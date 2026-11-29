@@ -451,7 +451,19 @@ std::string replaced(std::string text, const char *token, const std::string &val
     if (at != std::string::npos) text.replace(at, std::strlen(token), value);
     return text;
 }
-std::string headline() { return std::string("|@H|") + game_text(kTextTitle) + "|@N|"; }
+// The headline as PS3 shows it (owner request 2026-11-29, PS3 / RPCS3 friends list): the game's title without the
+// PS4 suffix " Remastered" (the GOTY PS3 banks' wording, spec 11.1), on two headline lines broken after its ": "
+// ("Uncharted 2:" / "Among Thieves™"), then an empty line before the status. In one piece the PS4 title wrapped
+// inside the column ("Among" on the first line) and the column kept re-laying it out (the text shook).
+std::string headline() {
+    std::string t = game_text(kTextTitle);
+    static constexpr char kSuffix[] = " Remastered";
+    if (t.size() > sizeof kSuffix - 1 && t.compare(t.size() - (sizeof kSuffix - 1), sizeof kSuffix - 1, kSuffix) == 0)
+        t.resize(t.size() - (sizeof kSuffix - 1));
+    const size_t colon = t.find(": ");
+    if (colon == std::string::npos) return "|@H|" + t + "|@N|" + kBreak;
+    return "|@H|" + t.substr(0, colon + 1) + kBreak + "|@H|" + t.substr(colon + 2) + "|@N|" + kBreak;
+}
 
 // Column 3 of a friend row (PS3 0x4c1fe0).
 std::string friend_status(const online::FriendView &v) {
