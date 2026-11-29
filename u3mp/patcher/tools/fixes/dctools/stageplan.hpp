@@ -54,9 +54,13 @@ struct Plan {
 // pak_dir: the retail paks; given (U3), a PS3 material of another shader family than prime-shader (water meshes,
 // waterfall sheets and foam) is planned on the retail non-prime material whose constants match it
 Plan make_plan(const fs::path &ps3, const fs::path &res, const fs::path &water_templates = {}, const std::vector<std::string> &also_exclude = {},
-               const fs::path &pak_dir = {}, const std::map<std::string, std::string> &pins = {});
+               const fs::path &pak_dir = {}, const std::map<std::string, std::string> &pins = {},
+               const std::map<std::string, std::string> &ptwins = {});
 // pins (pak23-levels/data/overrides/<overlay>/<level>.json 'templates'): PS3 material -> the retail template key the owner
 // approved for it; the planner keeps that key (as texture twin when it is one, else as the fallback choice among its paks)
+// ptwins (U3, pak23-levels/data/program_twins.tsv): PS3 material -> the retail key of its program twin, a retail material
+// whose PS3 original runs the same PS3 programs (fragment program without its constants, vertex program, render
+// state); the fallback choice takes it first
 std::string plan_json(const Plan &p);   // json.dump(plan, indent=1)
 
 // the device bundle: retail material records with their EFFECT closures, and texture descriptors + texels

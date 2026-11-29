@@ -30,6 +30,7 @@ struct Ps3Programs {   // per PS3 pak: the tables the three readers share (built
     std::optional<std::map<std::string, std::pair<std::vector<std::string>, std::vector<Ref_>>>> table;
     std::map<std::string, std::optional<double>> mask;
     std::optional<std::set<std::string>> vcpow;   // materials whose main-pass vertex program raises a vertex input to a power
+    std::optional<std::map<std::string, std::set<std::string>>> tokens;   // material -> program_tokens
 };
 
 std::optional<std::string> material_polarity(Ps3Programs &P, const std::string &name);
@@ -53,5 +54,35 @@ bool vc_blend_pow(Ps3Programs &P, const std::string &name);
 // the main-pass fragment program blends its layers with a hard edge: f = sat(100 * t.c + v) (MAD_SAT, constant 100, t a
 // texture channel), where the soft programs divide by 2s + 0.01; retail's twins of such materials have no BLEND_FACTOR_SOFTNESS
 bool hard_blend(Ps3Programs &P, const std::string &name);
+
+// the instruction lines of every technique pass of the material, normalised: register numbers and the values of inline
+// constants left out ('MAD H.xyz, R, {K}.xxxx, R'); the main pass's lines as they are, the other passes' prefixed
+// '@<pass id>:' (and '@<pass id>:' alone for each such pass). Empty for a material without a program
+std::set<std::string> program_tokens(Ps3Programs &P, const std::string &name);
+// U3: the prime-shader lighting / layer features the PS3 program decides. Learned on the PS3 programs of the 6185 PS3
+// materials whose retail PS4 twins carry their feature set (427 retail U3 levels): one normalised instruction of a
+// pass implies the feature (need = true) or its absence implies no feature (need = false); checked on the 20184
+// material instances of those levels, every rule held for at least 99.1 % of those it applies to, most for all
+struct FeatureNeed {
+    std::string feat;
+    bool need;
+};
+std::vector<FeatureNeed> program_features(Ps3Programs &P, const std::string &name);
+// U3: the PS3 program masks its specular light by the product of two channels of a layer's own colour map (the rock /
+// sand programs: spec * lerp(c2.r * c2.g, c1.r * c1.g, f)); per such layer (1 = the first colour map, 2 = the second)
+// the texture and the two channels (x, y, z = R, G, B). Retail carries it as COLOR_4 / COLOR_5_APPLY_MASK_COLOR_MAP_<layer>
+// _<channel>: all 93 retail twins whose PS3 program does it have the mask on that layer
+struct ColourSpecMask {
+    int layer = 0;
+    std::string full;   // the colour texture ('' when the sampler unit could not be mapped to a reference)
+    char c1 = 0, c2 = 0;
+    bool gamma = false;
+};
+std::vector<ColourSpecMask> colour_spec_mask(Ps3Programs &P, const std::string &name);
+// U3: the mean of c1 * c2 over the top mip of a PS3 colour texture (gamma: the sampler decodes sRGB), NaN without one
+double colour_mask_mean(const Pak &p, const std::string &full, char c1, char c2, bool gamma);
+// U3: how the PS3 programs of a pak read a texture: 1 every read decodes sRGB (gamma bits of its references), 0 none
+// does, -1 both kinds or no read. Keyed by the texture's short path's last component ('x-color.tga')
+int texture_gamma(Ps3Programs &P, const std::string &shrt);
 
 }  // namespace u3::fp

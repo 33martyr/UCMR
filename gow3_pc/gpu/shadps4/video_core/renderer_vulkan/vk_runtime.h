@@ -89,6 +89,10 @@ public:
     void CopyDepthStencil(VideoCore::Image* src, VideoCore::Image* dst,
                           const VideoCore::SubresourceRange& sub_range);
 
+    /// gow3: the stencil plane (mip 0, layer 0) of one depth image into another of the same
+    /// size and format; the depth planes are left as they are.
+    void CopyStencil(VideoCore::Image* src, VideoCore::Image* dst);
+
     void ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
                       const VideoCore::SubresourceRange& src_range,
                       const VideoCore::SubresourceRange& dst_range);

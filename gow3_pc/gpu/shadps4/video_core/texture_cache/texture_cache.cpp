@@ -24,6 +24,7 @@
 #include "video_core/texture_cache/aliasing.h"
 #include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/texture_cache.h"
+#include "gow3_netgame.h"
 #include "gow3_prompts.h"
 #include "video_core/texture_cache/tile_manager.h"
 
@@ -1488,6 +1489,42 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
 // stayed ~98% black: flat dark water. GOW3_HTILE_KEEP_CLEARS=1 (tools/probe_uncharted.py: U1)
 // remembers the HTILE addresses of freed depth images; a fill there counts as a clear for the
 // depth image that comes back with that HTILE.
+// gow3: one stencil plane, two depth buffers. A depth buffer can be bound with the stencil
+// address of another one (the hardware keeps depth and stencil at separate addresses), so the
+// stencil test reads the bits the other buffer's draws wrote. Here each depth buffer is one host
+// image with its own stencil plane; the plane at that address only follows the buffer bound
+// last (AssociateDepth), and its bits stayed in the previous buffer. In net games (multiplayer
+// and co-op: Gow3NetGame) the bits are copied to the buffer that takes the plane over, when
+// both are single-sample images of the same size and format. GOW3_STENCIL_CARRY=0 turns it off;
+// the campaign never takes it.
+void TextureCache::CarryStencil(Image& from, Image& to) {
+    static const bool enabled = [] {
+        const char* value = std::getenv("GOW3_STENCIL_CARRY");
+        return !(value && value[0] == '0');
+    }();
+    if (!enabled || !Gow3NetGame::Active()) {
+        return;
+    }
+    if (!(from.aspect_mask & vk::ImageAspectFlagBits::eStencil) ||
+        !(to.aspect_mask & vk::ImageAspectFlagBits::eStencil) ||
+        from.info.pixel_format != to.info.pixel_format ||
+        from.info.size.width != to.info.size.width ||
+        from.info.size.height != to.info.size.height || !from.backing || !to.backing ||
+        from.backing->num_samples != 1 || to.backing->num_samples != 1) {
+        return;
+    }
+    runtime.CopyStencil(&from, &to);
+    static std::set<std::pair<VAddr, VAddr>> logged;
+    if (logged.size() < 16 && logged.emplace(from.info.guest_address, to.info.guest_address).second) {
+        std::printf("GPU: net game: stencil of depth %#llx carried to depth %#llx (%ux%u; "
+                    "GOW3_STENCIL_CARRY=0 turns it off)\n",
+                    static_cast<unsigned long long>(from.info.guest_address),
+                    static_cast<unsigned long long>(to.info.guest_address), to.info.size.width,
+                    to.info.size.height);
+        std::fflush(stdout);
+    }
+}
+
 bool TextureCache::KeepHtileClears() {
     static const bool enabled = [] {
         const char* value = std::getenv("GOW3_HTILE_KEEP_CLEARS");
@@ -1579,6 +1616,9 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
         Image& depth_image = slot_images[image_id];
         Image& stencil_image = slot_images[stencil_id];
         TouchImage(stencil_image);
+        if (const ImageId owner = GetAssociatedDepth(stencil_image); owner && owner != image_id) {
+            CarryStencil(slot_images[owner], depth_image);
+        }
         stencil_image.AssociateDepth(image_id, depth_image.image_uid);
         return depth_image.FindView(desc.view_info, false);
     }

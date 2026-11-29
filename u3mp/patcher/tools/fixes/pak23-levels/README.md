@@ -79,3 +79,47 @@ Checked against the PS3 levels (fragment programs, material textures and constan
 | a shadow-only blocker submesh's pass-exclusion word (+0x24: 0x1 = left out of the rain / snow occluder depth map, 0x100 = left out of the surface-reflection pass) follows retail's blockers by material: general/shadowblocker boxes 0 (a roof box keeps snow and rain off the ground under it: Facility's hangar box Prototype114.Submesh17 was 0x101), canopy shadows 0x100, library / layout / ik-only blockers 0x101 | `ps4stage.cpp` `blocker_pass_flags` | 66 stage rows (Facility, Fort, Airstrip, Chateau, Dig, Museum, Village, Warzone, Shambhala, co-op levels) |
 
 Trade-off: the softness templates near some PS3 materials have no specular layers, so PS3 material textures bound 29050 -> 28990 of 30152 (107 lost, 66 of them on the co-op Monastery floors and walls: 83 spec masks, 12 second normal maps; 47 gained). Render classes unchanged. 154 stage rows rehashed, built together with the fix-up steps folded into the converter; 66 again for the blocker pass flags.
+
+## Grime masks, second normals, PS3 constants, full-size donors (2026-11-28)
+
+Checked against the PS3 levels (fragment programs, material textures and constants, the sRGB decode of each texture
+read) and the retail PS4 templates:
+
+| rule | where | effect (7 measured MP maps) |
+|---|---|---|
+| a PS3 grime / streak '-detail' map is a colour-layer mask: a template whose Mask slot holds a retail '-detail' map takes it (scored as the detail role, not as a foreign layer; -12 without such a slot, -6 when the mask cannot carry the PS3 `g_uvScale2` tiling). A Detail (detail-normal) slot never takes it. The old far-tiling penalty no longer fires when the grime map is the only texture on the second UV pair | `stageplan.cpp` (detail-mask scoring), `ps4stage.cpp` (Detail slot binding) | PS3 textures lost: Ruins 90 -> 36 (grime 50 -> 2), Museum 59 -> 30 (grime 21 -> 0), Yemen 27 -> 12 |
+| grime maps stay sRGB (the PS3 programs decode them as sRGB: Ruins 74 of 75 reads, Museum 79 of 81, Yemen 79 of 79); spec maps are stored linear (read without decode: Facility 64 of 64) | `ps4stage.cpp` `convert_ps3_texture` | grime keeps its PS3 darkness |
+| a template with NORMAL_2_USE_NORMAL_MAP (or another layer feature) but no slot for it gets the slot, filled with the PS3 second normal / layer texture (non-exact, non-twin prime-shader templates, only when the PS3 material has that texture) | `ps4stage.cpp` | features on with their map missing: Facility 16 -> 0, Museum 12 -> 0, Highrise 13 -> 0 |
+| PS3 shading constants (rim, surfer rim, metalness, ambient diffuse bias, normal strength, translucency, facing tint) need the template feature that carries them: -6 per constant a template cannot carry; rim / facing-tint layers carrying them are not foreign | `stageplan.cpp` | PS3 constants kept: Facility 60.3 -> 76.5 %, Ruins 68.8 -> 78.9 %, Museum 76.1 -> 83.7 % |
+| a retail texture the PS3 level lacks (a donor) gets its dictionary size, at most 512 x 512 (the size of the PS3 textures around it), not a 64 x 64 copy | `ps4stage.cpp` | 64 x 64 copies on Chateau 50 -> 8 (texture memory 81 -> 88 MB) |
+
+All of it is Uncharted 3 only (`!g_u2`). The stage rows' hashes were recorded again with `u3fix.exe levels <family>
+--apply --rehash`; a player's update rebuilds only the level paks whose hash changed.
+
+## The PS3 programs decide the template (2026-11-29)
+
+Retail ports the U3 levels straight from PS3: every material keeps the feature set ND compiled its PS3 program from,
+every PS3 constant, the PS3 layer order, the blend-map inversion exactly where the PS3 program inverts, and sRGB exactly
+where the PS3 sampler decodes gamma. Our exact twins already match that (208 of 208 feature sets on the retail MP
+twins); the fallback did not (3 of 109), and nearly every material of the problem maps is a fallback (Sanctuary 2
+exact of 174, Museum 7 of 211). The rules below were learned and checked on the 427 retail U3 levels that have their
+PS3 originals (20184 material instances):
+
+| rule | where | check on the 427 levels |
+|---|---|---|
+| lighting / layer features the PS3 program decides (`fp::program_features`: ambient diffuse, metalness, ambient-equalised env, env reflection, ambient spec, runtime / sun specular, black spec layer 4, normal map, normal blend): -18 per contradiction in the fallback score; a texture twin that contradicts one is no twin | `ps3fp.cpp`, `stageplan.cpp` | each rule holds for 99.1-100 % of the materials it applies to |
+| a PS3 program that masks its specular by two channels of a layer's colour map (rock, sand) wants a template with that colour-map mask (`COLOR_4/5_APPLY_MASK_COLOR_MAP_<layer>_<channel>`): -14 without any spec mask, +6 per layer, +2 per channel; a template without one gets its specular scaled by the mean of the PS3 mask | `ps3fp.cpp` `colour_spec_mask`, `stageplan.cpp`, `ps4stage.cpp` | 93 of 93 such twins have the mask on that layer |
+| a template that inverts its blend map on a PS3 program that blends by the map as it is gets the inverted copy of the map (the case the other way round already had it) | `ps4stage.cpp` | 6317 of the 6345 straight-read '-blend' twins have no inversion |
+| no specular rescale on an exact twin or a template that masks its specular otherwise | `ps4stage.cpp` | retail keeps the PS3 value on 4212 of 4245 twins |
+| a PS3 texture is sRGB exactly when the PS3 programs read it with gamma (read both ways: the role rule) | `ps4stage.cpp` `ps3_gamma` | per texture: colour maps with gamma 3160 sRGB / 7 linear, spec raw 668 linear / 1 |
+| outdoor water does not take a template with `ND_EXPOSURE_COMPENSATION` (retail has it on 19 interior waters only) | `stageplan.cpp` | Fort's ocean left the Syria puzzle-room puddle |
+| program twins (`data/program_twins.tsv`): a PS3 material whose PS3 programs (fragment program without its constants, its sampler gamma, vertex program, render state) a retail twin runs takes a template with that twin's feature set first (+60) | `levels.cpp`, `stageplan.cpp` | for materials not in the learning half: the twin's set was retail's for 81.8 % (fallback: 3 %) |
+| (removed) the ambient-specular tie-break of da192acf: it gave 46 Museum materials an ambient-equalised env reflection their PS3 programs do not have | `stageplan.cpp` | |
+
+### Program twins
+
+`data/program_twins.tsv` holds `level <TAB> PS3 material <TAB> retail key` (names only). It was made from the PS3
+programs of the 427 levels with retail twins and of every level we convert: a signature (fragment program hash with
+its inline constants left out, the sampler gamma bits, the vertex program hash, the render state word) is kept when one
+retail feature set holds at least 80 % of its twins, and the key is a retail material with that feature set in every
+pak it is in. Rows whose key is the material's own (exact twins) are left out.

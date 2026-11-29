@@ -376,6 +376,9 @@ public:
     /// depth images that were freed when another image took their memory (GOW3_HTILE_KEEP_CLEARS,
     /// texture_cache.cpp). Whether it is on.
     static bool KeepHtileClears();
+    /// Net games: the stencil bits of the depth image that held a stencil plane, copied to the
+    /// one taking it over (GOW3_STENCIL_CARRY, texture_cache.cpp).
+    void CarryStencil(Image& from, Image& to);
 
     /// gow3 (GOW3_HTILE_KEEP_CLEARS): a shader fill of the HTILE surface of a depth image freed
     /// since (no live metadata there). The clear is kept for the depth image that comes back with

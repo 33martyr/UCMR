@@ -1,6 +1,7 @@
 // u3fix hook helpers (see u3fix_hook.h) and the entry point the C runtime calls.
 #include "u3fix.h"
 #include "u3fix_hook.h"
+#include "../../gpu/shim/gow3_netgame.h"
 
 #include <climits>
 #include <cstring>
@@ -84,6 +85,8 @@ bool jump_to(unsigned char *image, uint64_t at, unsigned length, const unsigned 
 
 extern "C" int u3fix_install(unsigned char *image, uint64_t size) {
     if (!image || !size) return 0;
+    // the net-game byte (multiplayer and co-op, 0 in the campaign) for the renderer's net-game-only changes
+    if (size > 0x17d5c61) Gow3NetGame::Watch(image + 0x17d5c61);
     int applied = 0;
     applied += u3fix::raise_net_process_pool(image, size) ? 1 : 0;
     applied += u3fix::install_net_alloc_guard(image, size) ? 1 : 0;
@@ -104,6 +107,7 @@ extern "C" int u3fix_install(unsigned char *image, uint64_t size) {
     applied += u3fix::install_part_flag_guard(image, size) ? 1 : 0;
     applied += u3fix::install_improved_tonemap_curve(image, size) ? 1 : 0;
     applied += u3fix::exposure_filter_at_least_one(image, size) ? 1 : 0;
+    applied += u3fix::install_ps3_lut_grading(image, size) ? 1 : 0;
     applied += u3fix::install_hudnet_text_canvas(image, size) ? 1 : 0;
     applied += u3fix::install_split_pad(image, size) ? 1 : 0;
     applied += u3fix::install_pickup_log(image, size) ? 1 : 0;

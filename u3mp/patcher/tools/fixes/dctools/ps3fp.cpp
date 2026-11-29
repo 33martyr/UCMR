@@ -5,6 +5,8 @@
 #include "texcodec.hpp"
 #include "u3fix.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <regex>
@@ -907,6 +909,215 @@ bool hard_blend(Ps3Programs &P, const std::string &name) {
         if (j && *j >= 0 && starts(L[size_t(*j)].op, "TEX") && tex_unit(L[size_t(*j)].l)) return true;
     }
     return false;
+}
+
+namespace {
+// an instruction line without register numbers and inline constant values
+std::string norm_line(const std::string &l) {
+    std::string o;
+    bool in = false;
+    for (size_t i = 0; i < l.size(); i++) {
+        const char c = l[i];
+        if (c == '{') {
+            in = true;
+            o += "{K";
+            continue;
+        }
+        if (c == '}') {
+            in = false;
+            o += '}';
+            continue;
+        }
+        if (in) continue;
+        if ((c == 'R' || c == 'H') && i + 1 < l.size() && std::isdigit((unsigned char)l[i + 1]) && (i == 0 || !std::isalnum((unsigned char)l[i - 1]))) {
+            o += c;
+            while (i + 1 < l.size() && std::isdigit((unsigned char)l[i + 1])) i++;
+            continue;
+        }
+        o += c;
+    }
+    return o;
+}
+// the fragment program text of a pass node
+std::optional<std::vector<std::string>> node_lines(const Pak &p, const Ref &node, const Ref &sr) {
+    const uint32_t pid = bg::be16(p, p.pbase(node.first) + node.second);
+    const ORef t = bg::res(p, sr.first, sr.second + 0x10ull * pid + 12);
+    if (!t) return std::nullopt;
+    const uint64_t B = p.pbase(t->first) + t->second;
+    if (B + 0x14 > p.d.size()) return std::nullopt;
+    const uint32_t size = be32(p.d, B), off = be32(p.d, B + 16);
+    const uint64_t a = std::min<uint64_t>(B + off, p.d.size()), e = std::min<uint64_t>(B + off + size, p.d.size());
+    return dis(Bytes(p.d.begin() + std::ptrdiff_t(a), p.d.begin() + std::ptrdiff_t(std::max(a, e))), 4000);
+}
+}  // namespace
+
+std::set<std::string> program_tokens(Ps3Programs &P, const std::string &name) {
+    if (!P.tokens) {
+        P.tokens.emplace();
+        const Pak &p = P.p;
+        const auto mts = p.items_of("MATERIAL_TABLE_1");
+        if (!mts.empty()) {
+            const uint32_t pg = mts[0].page;
+            const uint64_t b = mts[0].data_off();
+            const uint32_t nmat = p.pu32(pg, b + 0xc);
+            const ORef ma = bg::res(p, pg, b + 0x20), sr = bg::res(p, pg, b + 0x1c);
+            for (uint32_t i = 0; i < nmat && ma && sr; i++) {
+                try {
+                    const Ref m = bg::need(p, ma->first, ma->second + 4 * i);
+                    const Ref nmr = bg::need(p, m.first, m.second);
+                    const std::string nm = p.pstr(nmr.first, nmr.second);
+                    if (P.tokens->count(nm)) continue;
+                    const ORef pl = bg::res(p, m.first, m.second + 0x10);
+                    std::optional<Ref> node;   // the main pass: the first technique pass of kind 0
+                    for (uint32_t k = 0; pl && k < 8 && !node; k++) {
+                        const ORef ps = bg::res(p, pl->first, pl->second + 4 * k);
+                        if (!ps || p.pu32(ps->first, ps->second) != 0) continue;
+                        if (const ORef nd = bg::res(p, ps->first, ps->second + 0x10)) node = *nd;
+                    }
+                    if (!node) continue;
+                    const auto L = node_lines(p, *node, *sr);
+                    if (!L) continue;
+                    std::set<std::string> tok;
+                    for (const std::string &l : *L) tok.insert(norm_line(l));
+                    for (uint32_t k = 0; pl && k < 8; k++) {
+                        const ORef ps = bg::res(p, pl->first, pl->second + 4 * k);
+                        if (!ps) continue;
+                        const ORef nd = bg::res(p, ps->first, ps->second + 0x10);
+                        if (!nd || (nd->first == node->first && nd->second == node->second)) continue;
+                        const auto L2 = node_lines(p, *nd, *sr);
+                        if (!L2) continue;
+                        const std::string pre = u3::fmt("@%x:", p.pu32(ps->first, ps->second + 8));
+                        tok.insert(pre);
+                        for (const std::string &l : *L2) tok.insert(pre + norm_line(l));
+                    }
+                    (*P.tokens)[nm] = std::move(tok);
+                } catch (const std::exception &) {
+                }
+            }
+        }
+    }
+    auto it = P.tokens->find(name);
+    return it == P.tokens->end() ? std::set<std::string>() : it->second;
+}
+
+std::vector<FeatureNeed> program_features(Ps3Programs &P, const std::string &name) {
+    // (feature, instruction, need): need = true: the instruction implies the feature; false: without the instruction the
+    // feature is absent. Material instances it applies to in the 427 levels / share of them retail agrees with
+    struct Rule {
+        const char *feat, *tok;
+        bool need;
+    };
+    static const Rule R[] = {
+        {"AMBIENT_LIGHT_ADD_AMBIENT_DIFFUSE", "@4:MAD H.xyz, R, {K}.xxxx, R", true},             // with the next: 1878, 1.000
+        {"AMBIENT_LIGHT_ADD_AMBIENT_DIFFUSE", "MAD H.xyz, R, {K}.xxxx, R", true},
+        {"AMBIENT_LIGHT_ADD_AMBIENT_DIFFUSE", "@6:MUL H.xyz, H, H.wwww", false},                 // 16617, 0.998
+        {"SPECULAR_LIGHT_ADD_ENVIRONMENT", "TEX H.xyz, H, tex3", true},                          // 903, 1.000
+        {"SPECULAR_LIGHT_APPLY_METALNESS", "@8:ADD H.xyz, R, {K}.xxxx", true},                   // 123, 1.000
+        {"SPECULAR_LIGHT_APPLY_METALNESS", "MUL H.xyz, H, H", false},                            // 1630, 1.000
+        {"SPECULAR_LIGHT_ENVIRONMENT_AMBIENT_EQUALIZATION", "MUL H.xyz, H, {K}.xxxx", false},    // 17080, 0.991
+        {"SPECULAR_LIGHT_ADD_AMBIENT_SPEC", "@5:TEX R, R, tex15", true},                         // 3297, 1.000
+        {"SPECULAR_LIGHT_ADD_RUNTIME_LIGHTS", "@5:TEX R, R, tex15", true},                       // 3297, 1.000
+        {"FINAL_COLOR_ADD_SPECULAR_LIGHT", "@5:TEX R, R, tex14", true},                          // 4408, 1.000
+        {"SPECULAR_LIGHT_ADD_SUNLIGHT", "@5:MUL H.x, R.wwww, H.wwww", true},                     // 917, 1.000
+        {"COLOR_4_BLACK", "MAD H.w, H, -H.yyyy, H.yyyy", true},                                  // 231, 1.000
+        {"DIFFUSE_LIGHT_ADD_SUNLIGHT", "DP3_SAT H.w, R, -{K}", true},                            // 9299, 1.000
+        {"NORMAL_1_USE_NORMAL_MAP", "@5:MAD H.xy, H.wwww, H, H", true},                          // 2546, 1.000
+        {"NORMAL_1_BLEND_NORMAL_2", "@2:MAD H.zw, H.xxxx, H, H.xxxy", true},                     // 4937, 1.000
+    };
+    std::vector<FeatureNeed> out;
+    const std::set<std::string> T = program_tokens(P, name);
+    if (T.empty()) return out;
+    for (const Rule &r : R) {
+        const bool t = T.count(r.tok) != 0;
+        if (r.need != t) continue;   // the rule does not apply
+        if (std::none_of(out.begin(), out.end(), [&](const FeatureNeed &x) { return x.feat == r.feat; })) out.push_back({r.feat, r.need});
+    }
+    return out;
+}
+
+std::vector<ColourSpecMask> colour_spec_mask(Ps3Programs &P, const std::string &name) {
+    std::vector<ColourSpecMask> out;
+    if (!P.table) build_table(P);
+    auto e = P.table->find(name);
+    if (e == P.table->end()) return out;
+    const auto &[L, nref] = e->second;
+    std::vector<Op> O;
+    for (const std::string &l : L) O.push_back(parse_op(l));
+    // the colour layers: the sampler units read as .xyz below 12 in ascending order (layer 1 the first colour map)
+    std::set<int> cu;
+    for (const Op &o : O)
+        if (starts(o.op, "TEX") && !o.d.empty() && o.d.find('.') != std::string::npos && dot1(o.d) == "xyz")
+            if (auto u = tex_unit(o.l); u && *u < 12) cu.insert(*u);
+    std::optional<std::map<int, size_t>> um;
+    try {
+        um = unit_map(nref, L);
+    } catch (const std::exception &) {
+    }
+    for (size_t k = 0; k < O.size(); k++) {
+        const Op &o = O[k];
+        // c = t.c1 * t.c2 (+ x): a product of two channels of one colour read, into .w
+        if (!((o.op == "MUL" && o.a.size() == 2) || (o.op == "MAD" && o.a.size() == 3)) || o.d.find('.') == std::string::npos || dot1(o.d) != "w") continue;
+        const std::string &a = o.a[0], &b = o.a[1];
+        if (starts(a, "-") || starts(b, "-") || base(a) != base(b) || a.find('.') == std::string::npos || b.find('.') == std::string::npos) continue;
+        const std::string sa = dot1(a), sb = dot1(b);
+        if (sa.size() != 4 || sb.size() != 4 || sa.find_first_not_of(sa[0]) != std::string::npos || sb.find_first_not_of(sb[0]) != std::string::npos ||
+            sa[0] == sb[0] || std::string("xyz").find(sa[0]) == std::string::npos || std::string("xyz").find(sb[0]) == std::string::npos)
+            continue;
+        const auto ja = writer(O, base(a), std::string(1, sa[0]), int(k)), jb = writer(O, base(a), std::string(1, sb[0]), int(k));
+        if (!ja || !jb || *ja < 0 || *ja != *jb) continue;
+        const Op &t = O[size_t(*ja)];
+        const auto u = tex_unit(t.l);
+        if (!starts(t.op, "TEX") || !u || !cu.count(*u) || dot1(t.d) != "xyz") continue;
+        ColourSpecMask m;
+        m.layer = int(std::distance(cu.begin(), cu.find(*u))) + 1;
+        m.c1 = sa[0];
+        m.c2 = sb[0];
+        if (um)
+            if (auto ui = um->find(*u); ui != um->end() && ui->second < nref.size()) {
+                const auto &r = nref[ui->second];
+                m.full = r.full;
+                m.gamma = ((r.fl[2] >> 20) >> xyzw(sa[0])) & 1;
+            }
+        if (m.layer <= 2 && std::none_of(out.begin(), out.end(), [&](const ColourSpecMask &x) { return x.layer == m.layer; })) out.push_back(m);
+    }
+    return out;
+}
+
+double colour_mask_mean(const Pak &p, const std::string &full, char c1, char c2, bool gamma) {
+    const std::string shrt = second_last(full);
+    for (const PakTexture &t : p.textures()) {
+        if (t.path.find("/" + shrt + "/") == std::string::npos) continue;
+        const auto f = tc::ps3_format(t);
+        if (!f || !f->compressed || t.type == 2) return std::nan("");
+        Bytes raw = p.vram_bytes(t.vramOffset, t.vramSize);
+        raw.resize(std::min<size_t>(raw.size(), tc::ps3_linear_size(t.width, t.height, 1, f->bpb)));
+        const tc::Img img = tc::decode(raw, t.width, t.height, f->kind);
+        const int i1 = xyzw(c1), i2 = xyzw(c2);
+        std::vector<double> v(size_t(t.width) * t.height);
+        for (size_t i = 0; i < v.size(); i++) {
+            double x = double(img.px[i * 4 + size_t(i1)]) / 255.0, y = double(img.px[i * 4 + size_t(i2)]) / 255.0;
+            if (gamma) {
+                x = srgb2lin(x);
+                y = srgb2lin(y);
+            }
+            v[i] = x * y;
+        }
+        return v.empty() ? std::nan("") : pairwise(v.data(), v.size()) / double(v.size());
+    }
+    return std::nan("");
+}
+
+int texture_gamma(Ps3Programs &P, const std::string &shrt) {
+    if (!P.table) build_table(P);
+    const std::string last = shrt.substr(shrt.rfind('/') == std::string::npos ? 0 : shrt.rfind('/') + 1);
+    bool g = false, lin = false;
+    for (const auto &[nm, t] : *P.table)
+        for (const auto &r : t.second) {
+            if (r.shrt != last) continue;
+            if (((r.fl[2] >> 20) & 7) != 0) g = true;
+            else lin = true;
+        }
+    return g && !lin ? 1 : lin && !g ? 0 : -1;
 }
 
 }  // namespace u3::fp
