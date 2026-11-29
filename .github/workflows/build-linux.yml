@@ -217,6 +217,13 @@ jobs:
           missing=$(find "$pkg/launcher-qt" -name '*.so*' -o -name UCMRLauncher | xargs ldd 2>/dev/null | grep 'not found' | sort -u || true)
           if [[ -n $missing ]]; then echo "$missing"; echo "::error title=package::libraries not found: $missing"; exit 1; fi
           echo "every library of the launcher window is found"
+          # a desktop without libOpenGL.so.0 (Debian / Ubuntu without libopengl0; the launcher did not start there,
+          # 2026-11-29): the self-check below then runs on the package's fallback copy, which UCMR_Launcher adds
+          [[ -f $pkg/launcher-qt/fallback/libOpenGL.so.0/libOpenGL.so.0 ]] ||
+            { echo "::error title=package::no libOpenGL.so.0 fallback in launcher-qt/fallback"; exit 1; }
+          sudo dpkg -r --force-depends libopengl0
+          sudo ldconfig
+          if ldconfig -p | grep -q 'libOpenGL\.so\.0 '; then echo "::error title=package::libOpenGL.so.0 still on the system"; exit 1; fi
           if ! QT_QPA_PLATFORM=offscreen timeout 120 "$pkg/UCMR_Launcher" --self-check > selfcheck.log 2>&1; then
             cat selfcheck.log; echo "::error title=launcher self-check::$(tail -n 4 selfcheck.log | tr '\n' ' ')"; exit 1
           fi
@@ -277,6 +284,73 @@ jobs:
           done
           gh release view "$TAG" > /dev/null 2>&1 || { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
           gh release upload "$TAG" dist/UCMR_linux.tar.gz
+
+  # The package on other distributions: each container gets only what a desktop install of that system has for sure
+  # (its GL / EGL stack with Mesa, X11 / xcb, xkbcommon, fontconfig / freetype, GLib, D-Bus), not the rarer libraries
+  # the launcher brings fallbacks for (libOpenGL.so.0 on Debian / Ubuntu / Fedora, curl, ...), and the launcher must
+  # start there (its self-check, as in the package check). The window failed on a desktop without libopengl0
+  # (2026-11-29); this catches that and every other library a distribution may lack.
+  distro-check:
+    name: Launcher on ${{ matrix.image }}
+    needs: linux-package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:12
+            setup: >-
+              apt-get update -q && apt-get install -y -q --no-install-recommends libgl1 libegl1 libglx-mesa0
+              libegl-mesa0 libgl1-mesa-dri libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 libfontconfig1 libfreetype6
+              libglib2.0-0 libdbus-1-3 libvulkan1
+          - image: ubuntu:22.04
+            setup: >-
+              apt-get update -q && apt-get install -y -q --no-install-recommends libgl1 libegl1 libglx-mesa0
+              libegl-mesa0 libgl1-mesa-dri libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 libfontconfig1 libfreetype6
+              libglib2.0-0 libdbus-1-3 libvulkan1
+          - image: ubuntu:24.04
+            setup: >-
+              apt-get update -q && apt-get install -y -q --no-install-recommends libgl1 libegl1 libglx-mesa0
+              libegl-mesa0 libgl1-mesa-dri libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 libfontconfig1 libfreetype6
+              libglib2.0-0t64 libdbus-1-3 libvulkan1
+          - image: fedora:latest
+            setup: >-
+              dnf -y -q install --setopt=install_weak_deps=False mesa-libGL mesa-libEGL mesa-dri-drivers libX11
+              libX11-xcb libxcb libxkbcommon fontconfig freetype glib2 dbus-libs vulkan-loader
+          - image: archlinux:latest
+            setup: >-
+              pacman -Sy --noconfirm --needed mesa libglvnd libx11 libxcb libxkbcommon fontconfig freetype2 glib2 dbus vulkan-icd-loader
+          - image: opensuse/tumbleweed
+            setup: >-
+              zypper -n -q in --no-recommends Mesa-libGL1 Mesa-libEGL1 Mesa-dri libX11-6 libX11-xcb1 libxcb1
+              libxkbcommon0 fontconfig libfreetype6 libglib-2_0-0 libdbus-1-3 libvulkan1
+    steps:
+      - name: The package
+        uses: actions/download-artifact@v4
+        with:
+          name: UCMR_linux
+
+      - name: Start the launcher
+        env:
+          IMAGE: ${{ matrix.image }}
+          SETUP: ${{ matrix.setup }}
+        run: |
+          mkdir pkg && tar -C pkg -xzf UCMR_linux.tar.gz
+          # as on a desktop: the system's libraries, the package unpacked into a folder of the player's
+          docker run --rm -v "$PWD/pkg:/pkg" -e SETUP "$IMAGE" sh -c '
+            eval "$SETUP" > /tmp/setup.log 2>&1 || { cat /tmp/setup.log; exit 1; }
+            echo "libOpenGL.so.0 on this system: $(ldconfig -p 2>/dev/null | grep -c "libOpenGL\.so\.0 ")"
+            cd /pkg/UCMR_linux && QT_QPA_PLATFORM=offscreen timeout 120 ./UCMR_Launcher --self-check || exit 1
+            # the game runtime starts here too (its usage, no game): its C library and its libraries are found
+            echo "== game runtime"
+            ./gow3_pc/out/gow3-probe > /tmp/probe.log 2>&1; s=$?; cat /tmp/probe.log
+            case "$(cat /tmp/probe.log)" in *Usage:*) [ "$s" = 1 ] || exit 3 ;; *) exit 3 ;; esac' > selfcheck.log 2>&1 ||
+            { cat selfcheck.log; echo "::error title=$IMAGE::$(tail -n 3 selfcheck.log | tr '\n' ' ')"; exit 1; }
+          cat selfcheck.log
+          grep -q 'self-check: window and launcher core ready' selfcheck.log ||
+            { echo "::error title=$IMAGE::the launcher's self-check did not finish"; exit 1; }
+          grep -q '^Usage: ' selfcheck.log || { echo "::error title=$IMAGE::the game runtime did not start"; exit 1; }
 
   # The game runtime (gow3_pc/build.sh: gow3-probe with the GPU library and every C++ subsystem, the same CMake
   # target as Windows) and the unit tests that need no game (gow3_pc/tests/run_unit_tests.sh), with lavapipe as a

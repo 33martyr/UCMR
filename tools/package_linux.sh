@@ -232,6 +232,32 @@ qt_window() {
     echo "launcher window: $(du -sh "$win" | cut -f1)"
 }
 
+# Libraries the launcher loads from the system that a Linux desktop does not always have: a copy of each in
+# launcher-qt/fallback/<name>/<name>, which UCMR_Launcher puts on the library path only when the system lacks that
+# library, so the system's own copy (and with it its graphics stack) always wins where there is one. Qt's GUI library
+# needs libOpenGL.so.0, a package of its own on Debian and Ubuntu (libopengl0) that a desktop install can lack: the
+# launcher then did not start ("libOpenGL.so.0: cannot open shared object file", 2026-11-29). Left to the system are
+# only the libraries every desktop has and that must be its own: the C and C++ libraries, the graphics drivers' loaders
+# (libGL / EGL / GLX, Vulkan, DRM / GBM), libX11 / libxcb themselves, fontconfig / freetype, GLib, D-Bus,
+# systemd / udev, sound and compression. ldd lists the whole tree, so a fallback's own needs are in the set too.
+fallback_libs() {
+    local dest=$out/launcher-qt/fallback listed name path
+    local core='^(ld-linux|linux-vdso|libc|libm|libdl|libpthread|librt|libresolv|libutil|libgcc_s|libstdc\+\+|libGL|libEGL|libGLX|libgbm|libdrm|libvulkan|libX11|libxcb.so|libXau|libXdmcp|libfontconfig|libfreetype|libexpat|libz|libglib-2|libpcre2|libffi|libmount|libblkid|libselinux|libsystemd|libudev|libdbus-1|libasound|libpulse|libbsd|libmd|libcap|libgcrypt|libgpg-error|liblzma|libzstd|liblz4|libbz2|libpng16|libbrotli|libharfbuzz|libgraphite2|libuuid|libatomic)[.-]'
+    local elves=("$out/launcher-qt/UCMRLauncher" "$out/launcher/native/libuncharted_native.so" "$out/launcher/native/game_starter")
+    mapfile -t -O "${#elves[@]}" elves < <(find "$out/launcher-qt/plugins" "$out/launcher-qt/qml" -name '*.so')
+    listed=$(LD_LIBRARY_PATH=$out/launcher-qt/lib ldd "${elves[@]}" 2>/dev/null) || true
+    while read -r name path; do
+        [[ -f $out/launcher-qt/lib/$name || $name =~ $core ]] && continue
+        [[ -f $dest/$name/$name ]] && continue
+        mkdir -p "$dest/$name"
+        cp -L "$path" "$dest/$name/$name"
+        from_distro+=("$path")
+    done < <(awk '$2 == "=>" && $3 ~ /^\// {print $1, $3}' <<< "$listed" | sort -u)
+    [[ -f $dest/libOpenGL.so.0/libOpenGL.so.0 ]] ||
+        { echo "launcher window: no libOpenGL.so.0 fallback (the build system lacks libopengl0?)" >&2; exit 1; }
+    echo "launcher fallbacks (used only where the system lacks them):" $(ls "$dest")
+}
+
 texts() {
     cp tools/linux_starter/UCMR_Launcher.sh "$out/UCMR_Launcher"
     chmod 755 "$out/UCMR_Launcher"
@@ -278,7 +304,7 @@ distro_licenses() {
         [[ -f /usr/share/doc/$p/copyright ]] && { mkdir -p "$lic/distro/$p"; cp "/usr/share/doc/$p/copyright" "$lic/distro/$p/"; }
     done
     {
-        echo "Libraries from the build system's distribution packages that ship in launcher-qt/lib."
+        echo "Libraries from the build system's distribution packages that ship in launcher-qt/lib and launcher-qt/fallback."
         dpkg-query -W -f '${Package} ${Version} (source: ${source:Package})\n' "${packages[@]}"
     } > "$lic/distro/THIRD-PARTY.txt"
 }
@@ -314,6 +340,7 @@ runtime
 u3_patcher
 launcher_core
 qt_window
+fallback_libs
 texts
 licenses
 nothing_from_games
