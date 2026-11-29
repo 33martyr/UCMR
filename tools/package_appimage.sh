@@ -8,12 +8,17 @@
 #   AppRun                   -> UCMR_Launcher (tools/linux_starter: as the AppImage it writes to a data folder of its
 #                               own, ~/.local/share/UCMR or UCMR_data beside the AppImage; launcher/native/port.h)
 #   UCMR_Launcher.desktop    the menu entry AppImage tools read (launcher-qt/linux), ucmr-launcher.png its icon
+#   usr/share/metainfo/      what software centres and AppImage tools show about it (AppStream, launcher-qt/linux)
 #   gow3_pc/out/Uncharted    the runtime under its game name, made here: the image can't be written, and the game
 #                            starter (starter_files.cpp game_executable) uses it when it matches gow3-probe
-# The runtime is a pinned release of https://github.com/AppImage/type2-runtime (MIT), checked by its SHA-256.
+# The runtime is a pinned release of https://github.com/AppImage/type2-runtime (MIT), checked by its SHA-256. Its
+# .upd_info section gets the update information of the AppImage specification (UPDATE_INFO: this project's releases),
+# so AppImageUpdate and the tools built on it (Gear Lever, AppImageLauncher) can update the file too, by the
+# UCMR_linux.AppImage.zsync made beside it (zsyncmake; left out when zsync isn't installed). The launcher updates
+# itself without these (launcher/native/updater.cpp).
 #
 # Run on Linux from the repository root after tools/package_linux.sh. Needs mksquashfs (squashfs-tools 4.4 or newer,
-# zstd) and curl.
+# zstd), objdump (binutils) and curl; zsyncmake (zsync) for the .zsync file.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 
@@ -23,6 +28,7 @@ runtime=downloads/appimage-runtime-$RUNTIME_RELEASE-x86_64
 pkg=${PKG:-dist/UCMR_linux}          # PKG / IMAGE: another package folder and AppImage (the CI's update test)
 appdir=$pkg.AppDir
 image=${IMAGE:-dist/UCMR_linux.AppImage}
+UPDATE_INFO=${UPDATE_INFO-gh-releases-zsync|UC-Resurrected|UCMR|latest|UCMR_linux.AppImage.zsync}
 
 [[ -x $pkg/UCMR_Launcher ]] || { echo "Missing $pkg: run tools/package_linux.sh first" >&2; exit 1; }
 command -v mksquashfs > /dev/null || { echo "mksquashfs is missing (squashfs-tools)" >&2; exit 1; }
@@ -36,12 +42,17 @@ if [[ ! -f $runtime ]] || ! sha256sum "$runtime" | grep -q "^$RUNTIME_SHA256 "; 
     mv "$runtime.part" "$runtime"
 fi
 
-rm -rf "$appdir" "$image"
+rm -rf "$appdir" "$image" "$image.zsync"
 cp -a "$pkg" "$appdir"
 ln -s UCMR_Launcher "$appdir/AppRun"
 cp launcher-qt/linux/UCMR_Launcher.desktop "$appdir/"
 cp launcher/assets/icon.png "$appdir/ucmr-launcher.png"
 ln -s ucmr-launcher.png "$appdir/.DirIcon"
+mkdir -p "$appdir/usr/share/metainfo"
+version=$(tr -d '[:space:]' < "$pkg/VERSION")   # the metadata names this version and the day of its commit
+day=$(git log -1 --format=%cs 2> /dev/null || date -u +%F)
+sed "s|</component>|  <releases>\n    <release version=\"$version\" date=\"$day\"/>\n  </releases>\n</component>|" \
+    launcher-qt/linux/io.github.uc_resurrected.UCMR.metainfo.xml > "$appdir/usr/share/metainfo/io.github.uc_resurrected.UCMR.metainfo.xml"
 cp -p "$appdir/gow3_pc/out/gow3-probe" "$appdir/gow3_pc/out/Uncharted"   # same size and time: used as it is
 mkdir -p "$appdir/licenses/appimage-runtime"
 printf '%s\n' "The AppImage runtime (the start of UCMR_linux.AppImage): https://github.com/AppImage/type2-runtime release" \
@@ -50,8 +61,20 @@ printf '%s\n' "The AppImage runtime (the start of UCMR_linux.AppImage): https://
 
 # identical files (gow3-probe and Uncharted) are stored once
 mksquashfs "$appdir" "$image.squashfs" -root-owned -noappend -comp zstd -Xcompression-level 19 -b 1M -quiet
-cat "$runtime" "$image.squashfs" > "$image"
-rm -f "$image.squashfs"
+# the update information goes into the runtime's .upd_info section (zero-filled, 1024 bytes in this runtime)
+cp "$runtime" "$image.runtime"
+read -r size offset < <(objdump -h "$runtime" | awk '$2 == ".upd_info" { print $3, $6 }') || true
+[[ -n ${offset:-} ]] || { echo "The runtime has no .upd_info section" >&2; exit 1; }
+(( ${#UPDATE_INFO} < 16#$size )) || { echo "UPDATE_INFO is longer than .upd_info" >&2; exit 1; }
+printf '%s' "$UPDATE_INFO" | dd of="$image.runtime" bs=1 seek=$((16#$offset)) conv=notrunc status=none
+cat "$image.runtime" "$image.squashfs" > "$image"
+rm -f "$image.squashfs" "$image.runtime"
 chmod 755 "$image"
 rm -rf "$appdir"
+if command -v zsyncmake > /dev/null; then
+    # the .zsync names the AppImage by its file name: AppImageUpdate finds it beside the .zsync in the release
+    (cd "$(dirname -- "$image")" && zsyncmake -u "$(basename -- "$image")" -o "$(basename -- "$image").zsync" "$(basename -- "$image")" > /dev/null)
+else
+    echo "zsyncmake is missing (zsync): no $image.zsync" >&2
+fi
 du -sh "$image"

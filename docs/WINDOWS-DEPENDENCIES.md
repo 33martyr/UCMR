@@ -496,7 +496,7 @@ The plan:
 - Steps: runtime (`gow3_pc/build.sh`), small FFmpeg (Linux branch), launcher core (`launcher/native/build.sh` →
   `libuncharted_native.so`), importers (`u3import`, `u3fix`, `u2import`), private package files (the same `apply.cpp`,
   compiled with `main` on Linux), Qt window (CMake), `tools/package_linux.sh`, tests (`ctest` / the same test
-  targets as Windows), upload `UCMR_linux.tar.gz` and `UCMR-x86_64.AppImage`.
+  targets as Windows), upload `UCMR_linux.tar.gz`, `UCMR_linux.AppImage` and its `.zsync`.
 - Both jobs run on every push/PR; the release moves to a third job (`needs: [windows, linux]`) that downloads both
   artifacts and runs `gh release create` once with both assets (bash, no `pwsh`).
 
@@ -561,6 +561,12 @@ The launcher writes into its own install folder (`analysis/` with `uncharted-use
   - **The update** swaps the whole image (`updater.cpp` `stage_appimage` / `install_appimage`): download
     `UCMR_linux.AppImage`, check its SHA-256 and the VERSION inside it (`--appimage-extract`), rename it over the
     running file, and start the new one once the launcher has closed.
+  - **The first start** (`appimage.cpp`, asked by `core.cpp`): installing moves the AppImage to
+    `~/Applications/UCMR_linux.AppImage` and starts it from there (asked once); with a tarball install already there
+    (the folder its menu entry starts in), the AppImage can use that folder as its data root (`uses-install.txt`, read by the start script), so its imports stay.
+  - **AppImage tools:** the runtime's `.upd_info` names this project's releases and each release carries
+    `UCMR_linux.AppImage.zsync`, for AppImageUpdate, Gear Lever and AppImageLauncher; AppStream metadata in
+    `usr/share/metainfo`. The menu entry's `TryExec` hides it once the AppImage is deleted.
   - **Other packages:** they leave the variable unset, so their data root is their own folder.
   - **RecompLauncher** unpacks AppImages into a plain folder (its schema says so), where the folder layout is
     writable.

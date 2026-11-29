@@ -42,7 +42,7 @@
 #include <system_error>
 #include <unistd.h>
 #include <zlib.h>
-extern char **environ;   // the environment the AppImage update's restart starts from
+#include "appimage.h"
 #endif
 
 #include <algorithm>
@@ -76,18 +76,7 @@ const char *const APPIMAGE_ASSET = "UCMR_linux.AppImage";
 const char *asset_name() { return ASSET; }
 const char *old_asset_name() { return OLD_ASSET; }
 #else
-// The AppImage the launcher runs from: $APPIMAGE (set by the AppImage's runtime; the file itself when it is reached
-// through a link) when the AppImage's start script gave the launcher a data folder of its own (UNCHARTED_DATA_ROOT,
-// tools/linux_starter); else "" (the tarball's folder)
-std::string running_appimage() {
-    std::string image, data;
-    std::error_code ec;
-    if (!port::env("APPIMAGE", image) || image.empty() || image[0] != '/' || !port::env("UNCHARTED_DATA_ROOT", data) ||
-        data.empty() || data[0] != '/' || !std::filesystem::is_regular_file(port::path_utf8(image), ec))
-        return "";
-    const std::filesystem::path real = std::filesystem::canonical(port::path_utf8(image), ec);
-    return ec ? image : real.string();
-}
+std::string running_appimage() { return appimage::running(); }   // appimage.h
 
 // where the new AppImage waits beside the running one until it replaces it (stage_appimage, install_appimage)
 std::filesystem::path appimage_part(const std::string &image) {
@@ -1182,31 +1171,8 @@ void install_appimage(const std::string &image, const std::wstring &staged) {
         throw UpdateError{why + ": '" + image + "'\n\nThe new version is downloaded (" + (ec ? part : kept).string() +
                           "). Put it in place of " + image + " yourself."};
     }
-    // the new AppImage once this process is gone; the old image's library folders leave its library path
-    std::string appdir, paths, kept;
-    port::env("APPDIR", appdir);
-    port::env("LD_LIBRARY_PATH", paths);
-    for (size_t at = 0; at <= paths.size();) {
-        size_t end = paths.find(':', at);
-        if (end == std::string::npos) end = paths.size();
-        const std::string p = paths.substr(at, end - at);
-        if (!p.empty() && (appdir.empty() || p.compare(0, appdir.size(), appdir) != 0)) kept += (kept.empty() ? "" : ":") + p;
-        at = end + 1;
-    }
-    port::Spawn s;
-    s.argv = {"/bin/sh", "-c", "while kill -0 \"$0\" 2>/dev/null; do sleep 0.2; done; exec \"$1\"",
-              std::to_string(getpid()), image};
-    s.set_env = true;
-    for (char **e = environ; *e; ++e) {
-        const std::string v = *e;
-        if (v.compare(0, 16, "LD_LIBRARY_PATH=") != 0) s.env.push_back(v);
-    }
-    if (!kept.empty()) s.env.push_back("LD_LIBRARY_PATH=" + kept);
-    s.out = port::Spawn::null;
-    s.own_group = true;
-    port::Child child;
-    std::string error;
-    if (!port::spawn(s, child, error)) throw UpdateError{"The new version is in place, but it couldn't be started: " + error};
+    std::string error;   // the new AppImage once this process is gone
+    if (!appimage::restart(image, error)) throw UpdateError{"The new version is in place, but it couldn't be started: " + error};
 }
 
 // Unpacks the downloaded package into update/staged, verifies the result and returns the folder's path (the Windows

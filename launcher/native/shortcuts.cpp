@@ -323,7 +323,8 @@ int menu_entry(const fs::path &root, const fs::path &user) {
     const fs::path dir = data / "applications", file = dir / "UCMR_Launcher.desktop", mark = user / "menu-entry.txt";
     const std::string text = entry("UCMR Launcher", "Uncharted Collection Multiplayer Resurrected", {port::utf8(start)},
                                    start.parent_path(), icon_file(root),
-                                   "GenericName=Game launcher\nStartupWMClass=UCMRLauncher\n");
+                                   "GenericName=Game launcher\nStartupWMClass=UCMRLauncher\nTryExec=" +
+                                       entry_text(port::utf8(start)) + "\n");   // TryExec: gone from the menu with its file
     std::string there, record;
     const bool exists = read_file(file, there), made = read_file(mark, record);
     const size_t at = record.find("entry: ");

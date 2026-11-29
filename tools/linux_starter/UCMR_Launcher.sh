@@ -57,6 +57,13 @@ if [ -n "${APPIMAGE:-}" ] && [ -n "${APPDIR:-}" ] && [ "$(readlink -f -- "$APPDI
         data=${XDG_DATA_HOME:-}
         case $data in /*) ;; *) data=$HOME/.local/share ;; esac
         UNCHARTED_DATA_ROOT=$data/UCMR
+        # a tar.gz install whose data the player chose to use (the first start's question, launcher/native/appimage.cpp
+        # takeover): its folder is on the first line of uses-install.txt, used while it holds a launcher.json
+        if [ -f "$UNCHARTED_DATA_ROOT/uses-install.txt" ]; then
+            other=
+            IFS= read -r other < "$UNCHARTED_DATA_ROOT/uses-install.txt" || :
+            case $other in /*) [ -f "$other/launcher.json" ] && UNCHARTED_DATA_ROOT=$other ;; esac
+        fi
     fi
     mkdir -p -- "$UNCHARTED_DATA_ROOT" && UNCHARTED_DATA_ROOT=$(cd -- "$UNCHARTED_DATA_ROOT" && pwd -P) || exit 1
     export UNCHARTED_DATA_ROOT

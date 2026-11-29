@@ -4,7 +4,7 @@
 # On Linux it builds libuncharted_native.so and game_starter instead (docs/WINDOWS-DEPENDENCIES.md §4.1, §7.4).
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
-SOURCES=(session_value steam hang memstat config display controls system gamepads patcher starter runtime_env starter_files
+SOURCES=(session_value appimage steam hang memstat config display controls system gamepads patcher starter runtime_env starter_files
          patch_tables prepare link start play updater gamefiles gameupdate pages shortcuts actions updates core)
 if [[ $(uname -s) == Linux ]]; then
     # CXX picks the compiler (clang++ by default, as on Windows); CXXFLAGS adds flags (an include folder, for example)

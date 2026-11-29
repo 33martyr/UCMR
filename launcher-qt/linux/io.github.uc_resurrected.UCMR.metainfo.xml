@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What software centres and AppImage tools (Gear Lever, AppImageLauncher) show about the AppImage
+     (tools/package_appimage.sh puts it in usr/share/metainfo). AppStream specification, desktop-application. -->
+<component type="desktop-application">
+  <id>io.github.uc_resurrected.UCMR</id>
+  <name>UCMR Launcher</name>
+  <summary>Uncharted Collection Multiplayer Resurrected</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0-or-later</project_license>
+  <developer_name>UC-Resurrected</developer_name>
+  <description>
+    <p>
+      An unofficial launcher for a PC port of the Uncharted Collection, with restored online multiplayer for
+      Uncharted 2 and Uncharted 3. It sets up and starts the games from the player's own copies; no game files are
+      included.
+    </p>
+  </description>
+  <launchable type="desktop-id">UCMR_Launcher.desktop</launchable>
+  <url type="homepage">https://github.com/UC-Resurrected/UCMR</url>
+  <url type="bugtracker">https://github.com/UC-Resurrected/UCMR/issues</url>
+  <categories>
+    <category>Game</category>
+  </categories>
+  <content_rating type="oars-1.1">
+    <content_attribute id="violence-realistic">moderate</content_attribute>
+    <content_attribute id="social-chat">intense</content_attribute>
+  </content_rating>
+</component>

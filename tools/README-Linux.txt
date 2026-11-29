@@ -40,7 +40,16 @@ The AppImage instead (UCMR_linux.AppImage, the same launcher as one file)
   ./UCMR_linux.AppImage. It adds its menu entry at the first start, as above.
 - It keeps its settings, logs, saves and the multiplayer imports in ~/.local/share/UCMR. To keep
   them next to the AppImage instead, make a folder named UCMR_data beside it before the first start.
-- Its update replaces the AppImage file itself, so keep it in a folder you can write to.
+- At the first start it offers to install itself: it moves to ~/Applications/UCMR_linux.AppImage
+  and starts from there, so the menu entry no longer depends on your download folder. It asks once
+  (delete analysis/uncharted-user/appimage-install.txt in its data folder to be asked again).
+- If you already use the tarball, the first start offers to use its games, imports and settings.
+  The AppImage then keeps using that folder (nothing is copied or moved), so keep it; delete
+  ~/.local/share/UCMR/uses-install.txt to have the AppImage use its own data folder again.
+- Its update replaces the AppImage file itself, so keep it in a folder you can write to. AppImage
+  tools (AppImageUpdate, Gear Lever, AppImageLauncher) can update it too.
+- To remove it, delete the AppImage; its menu entry disappears with it. Your data stays in
+  ~/.local/share/UCMR (or UCMR_data) until you delete that too.
 - It needs FUSE (most desktops have it). Where it says FUSE is missing, start it with
   ./UCMR_linux.AppImage --appimage-extract-and-run, or use the tarball.
 

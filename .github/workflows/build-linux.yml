@@ -136,7 +136,7 @@ jobs:
             libcurl4-openssl-dev libvulkan-dev libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libfontconfig1 \
             libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
             libxcb-xinerama0 libxcb-xkb1 libxcb-shape0 libxcb-randr0 libxcb-sync1 libxcb-xfixes0 libxcb-shm0 \
-            libxcb-glx0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libdbus-1-3 desktop-file-utils squashfs-tools busybox
+            libxcb-glx0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libdbus-1-3 desktop-file-utils squashfs-tools busybox zsync appstream
           "clang++-$LLVM_VERSION" --version | head -1
 
       - name: Reuse Qt
@@ -335,7 +335,16 @@ jobs:
             { cat extracted.log; echo "::error title=AppImage::it does not start unpacked"; exit 1; }
           # what the launcher's update checks in a downloaded AppImage
           mkdir -p check && (cd check && "$app" --appimage-extract VERSION > /dev/null) && cmp check/squashfs-root/VERSION tools/VERSION
-          echo "AppImage: starts mounted and unpacked, writes only to its data folder, menu entry, runtime, VERSION"
+          # what AppImage tools read: the update information (this project's releases, by the .zsync beside the
+          # AppImage) and the AppStream metadata
+          info=$("$app" --appimage-updateinformation)
+          [[ $info == 'gh-releases-zsync|UC-Resurrected|UCMR|latest|UCMR_linux.AppImage.zsync' ]] ||
+            { echo "::error title=AppImage::the update information is '$info'"; exit 1; }
+          grep -qxF 'Filename: UCMR_linux.AppImage' dist/UCMR_linux.AppImage.zsync ||
+            { head -n 12 dist/UCMR_linux.AppImage.zsync || true; echo "::error title=AppImage::no .zsync for the AppImage"; exit 1; }
+          (cd check && "$app" --appimage-extract 'usr/share/metainfo/*' > /dev/null)
+          appstreamcli validate --no-net --explain check/squashfs-root/usr/share/metainfo/*.xml
+          echo "AppImage: starts mounted and unpacked, writes only to its data folder, menu entry, runtime, VERSION, update information, AppStream"
 
       # The AppImage's own update (updater.cpp), end to end against a local releases list (UNCHARTED_UPDATE_API): a
       # "new" release (this package with VERSION 99.0.0) carries a tarball and an AppImage; the update must take the
@@ -372,6 +381,47 @@ jobs:
           pgrep -af UCMRLauncher || { echo "::error title=AppImage update::the new version did not start"; exit 1; }
           echo "AppImage update: found, downloaded, checked, replaced, restarted"
 
+      # The AppImage's first start (launcher/native/appimage.cpp): it installs itself in ~/Applications, and it can use
+      # the data of a tar.gz install that is there already (the folder that install's menu entry starts in); both
+      # start the AppImage again, which then writes its menu entry from its new place or into that install's folder.
+      - name: Install of the AppImage
+        run: |
+          set -o pipefail   # a smoke test that crashes fails the step, not only one that prints FAIL
+          t=$RUNNER_TEMP/install-test
+          rm -rf "$t" && mkdir -p "$t"
+          trap 'pkill -f UCMRLauncher || true' EXIT
+          "clang++-$LLVM_VERSION" -std=c++17 -O2 -Wall -Ilauncher/native launcher/native/appimage_smoke.cpp -o "$t/appimage_smoke" -ldl
+          lib=$PWD/dist/UCMR_linux/launcher/native/libuncharted_native.so
+          fail() {   # each FAIL line of a smoke test as an error; fails the step when there is one
+            if grep -q FAIL "$1"; then grep FAIL "$1" | while IFS= read -r l; do echo "::error title=AppImage install::$l"; done; return 1; fi
+          }
+          # installing: from the download folder to ~/Applications, started from there
+          h=$t/home1 && mkdir -p "$h/Downloads" "$h/.local/share/UCMR" && cp dist/UCMR_linux.AppImage "$h/Downloads/"
+          HOME=$h XDG_DATA_HOME= APPIMAGE=$h/Downloads/UCMR_linux.AppImage UNCHARTED_DATA_ROOT=$h/.local/share/UCMR \
+            QT_QPA_PLATFORM=offscreen "$t/appimage_smoke" "$lib" install "$h/Applications/UCMR_linux.AppImage" | tee install.log
+          fail install.log
+          entry=$h/.local/share/applications/UCMR_Launcher.desktop
+          for i in $(seq 1 120); do grep -qxF "Exec=$h/Applications/UCMR_linux.AppImage" "$entry" 2> /dev/null && break; sleep 0.5; done
+          grep -qxF "Exec=$h/Applications/UCMR_linux.AppImage" "$entry" ||
+            { cat "$entry" || true; echo "::error title=AppImage install::the installed AppImage did not start (no menu entry for it)"; exit 1; }
+          grep -qxF "TryExec=$h/Applications/UCMR_linux.AppImage" "$entry"
+          desktop-file-validate "$entry"
+          pkill -f UCMRLauncher || true
+          # a tar.gz install there already: the AppImage uses its folder as its data folder from its next start
+          h=$t/home2 old=$t/home2/Games/UCMR_linux
+          mkdir -p "$h/Downloads" "$h/.local/share/UCMR/analysis" "$h/.local/share/applications" "$h/Games"
+          cp -a dist/UCMR_linux "$old" && echo '{}' > "$old/launcher.json" && cp dist/UCMR_linux.AppImage "$h/Downloads/"
+          printf '[Desktop Entry]\nType=Application\nName=UCMR Launcher\nExec=%s/UCMR_Launcher\nPath=%s\n' "$old" "$old" \
+            > "$h/.local/share/applications/UCMR_Launcher.desktop"
+          HOME=$h XDG_DATA_HOME= APPIMAGE=$h/Downloads/UCMR_linux.AppImage UNCHARTED_DATA_ROOT=$h/.local/share/UCMR \
+            QT_QPA_PLATFORM=offscreen "$t/appimage_smoke" "$lib" takeover "$old" | tee takeover.log
+          fail takeover.log
+          for i in $(seq 1 120); do [[ -f $old/analysis/uncharted-user/menu-entry.txt ]] && break; sleep 0.5; done
+          [[ -f $old/analysis/uncharted-user/menu-entry.txt ]] ||
+            { ls -la "$h/.local/share" || true; echo "::error title=AppImage install::the AppImage did not start with the tar.gz install's data"; exit 1; }
+          grep -qxF "Exec=$h/Downloads/UCMR_linux.AppImage" "$h/.local/share/applications/UCMR_Launcher.desktop"
+          echo "AppImage install: offered, moved to ~/Applications, started there; a tar.gz install's data taken over, started with it"
+
       - name: Keep the package
         uses: actions/upload-artifact@v4
         with:
@@ -379,6 +429,7 @@ jobs:
           path: |
             dist/UCMR_linux.tar.gz
             dist/UCMR_linux.AppImage
+            dist/UCMR_linux.AppImage.zsync
           compression-level: 0   # already compressed
 
       # A release: the Windows build makes it (build-windows.yml, with the tag's notes); this adds the Linux package
@@ -396,7 +447,7 @@ jobs:
             sleep 60
           done
           gh release view "$TAG" > /dev/null 2>&1 || { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
-          gh release upload "$TAG" dist/UCMR_linux.tar.gz dist/UCMR_linux.AppImage
+          gh release upload "$TAG" dist/UCMR_linux.tar.gz dist/UCMR_linux.AppImage dist/UCMR_linux.AppImage.zsync
 
   # The package on other distributions: each container gets only what a desktop install of that system has for sure
   # (its GL / EGL stack with Mesa, X11 / xcb, xkbcommon, fontconfig / freetype, GLib, D-Bus), not the rarer libraries

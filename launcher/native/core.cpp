@@ -64,6 +64,9 @@ UN_API void un_update_cleanup(const un_path_char *root);
 UN_API int un_shortcuts(const un_path_char *root, const char *request_json, char *out, int cap);
 #ifndef _WIN32
 UN_API int un_menu_entry(const un_path_char *root, const un_path_char *user_dir);
+UN_API int un_appimage_offer(const char *data, const char *user_dir, char *out, int cap);
+UN_API int un_appimage_install(const char *user_dir, int yes, char *out, int cap);
+UN_API int un_appimage_takeover(const char *data, const char *folder, char *out, int cap);
 #endif
 }
 
@@ -561,6 +564,7 @@ struct Core {
     bool update_shown = false;
     bool hold_imports = false;   // the launcher's own update goes first (updates.cpp "hold_imports")
     Value update_view;
+    Value appimage = Value::object();   // what the AppImage's first start asks (appimage.cpp un_appimage_offer)
     std::string progress_game_dir, progress_update;
     // the imports
     Import u3, u2;
@@ -2815,6 +2819,46 @@ void prune_logs() {
     }
 }
 
+#ifndef _WIN32
+// ------------------------------------------------------------------------------------------------ the AppImage's first start
+
+void appimage_install_question() {
+    const std::string target = text(g.appimage, "install");
+    if (target.empty()) return;
+    ask("yesno",
+        "Install UCMR Launcher?\n\nThis AppImage moves to " + target + " and starts from there; the application menu "
+        "starts it from there too." + (truthy(g.appimage.get("replaces")) ? " The file there now is replaced." : "") +
+        "\n\nYour games and settings stay in " + text(g.appimage, "data") + ".",
+        [](const Value &yes) {
+            const std::string why =
+                text_call([&](char *o, int c) { return un_appimage_install(g.user_dir.c_str(), yes.truthy() ? 1 : 0, o, c); }).second;
+            if (!why.empty()) tell("error", "UCMR couldn't be installed:\n" + why);
+            else if (yes.truthy()) close_launcher();   // it starts again from its new place
+        });
+}
+
+// Asked once the window is up: whether to use a tar.gz install's data (the AppImage uses that folder as its data
+// folder from its next start, appimage.cpp takeover), then whether to install the AppImage in ~/Applications.
+void appimage_questions() {
+    const std::string folder = text(g.appimage, "takeover");
+    if (folder.empty() || g.playing) return appimage_install_question();
+    ask("yesno",
+        "UCMR is installed in " + folder + " already.\n\nShould this AppImage use its games, imports and settings? They "
+        "stay in that folder (nothing is copied or moved); the launcher starts again with them.\n\nNo: this AppImage "
+        "starts with its own data in " + g.data + ".",
+        [folder](const Value &yes) {
+            if (!yes.truthy()) return appimage_install_question();
+            const std::string why =
+                text_call([&](char *o, int c) { return un_appimage_takeover(g.data.c_str(), folder.c_str(), o, c); }).second;
+            if (!why.empty()) {
+                tell("error", why);
+                return appimage_install_question();
+            }
+            close_launcher();   // it starts again with that folder as its data folder
+        });
+}
+#endif
+
 void start(const std::string &root, const Value &args) {
     g.root = root;
     g.data = port::data_root(root);
@@ -2834,6 +2878,12 @@ void start(const std::string &root, const Value &args) {
         }
     }
 #ifndef _WIN32
+    if (text(args, "direct").empty()) {   // before the menu entry is written: it names a tar.gz install there may be
+        Value offer;
+        if (json::parse(text_call([](char *o, int c) { return un_appimage_offer(g.data.c_str(), g.user_dir.c_str(), o, c); }).second,
+                        offer) && offer.is_object())
+            g.appimage = offer;
+    }
     un_menu_entry(port::arg(root).c_str(), port::arg(g.user_dir).c_str());   // the desktop menu entry (shortcuts.cpp)
 #endif
     // Every install keeps its own settings file in its own folder (GitHub #47), so two launchers on one PC never read
@@ -2902,6 +2952,9 @@ void start(const std::string &root, const Value &args) {
     after(4000, auto_updates_after_launcher);
     after(3000, []() { un_update_cleanup(port::arg(g.data).c_str()); });
     after(5000, prune_logs);
+#ifndef _WIN32
+    after(800, appimage_questions);
+#endif
     if (truthy(g.config.get("check_updates")) || !g.config.get("check_updates"))
         if (g.direct.empty()) after(1500, []() { update_op("check"); });
     if (g.direct.empty()) {   // detect the GPU off-thread (Windows is slow to enumerate) for the Quick Setup suggestion
