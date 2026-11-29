@@ -822,21 +822,23 @@ void check_help_bar() {
     help_bar_ok = true;
 }
 
-// ---- co-op difficulty: Hard from the start (owner request 2026-11-28) --------------------------------------------
+// ---- co-op difficulty: every level unlocked from the start (owner request 2026-11-28/29) --------------------------
 //
 // The co-op difficulty lists (Profile, cond 80 query 0x65a1e0; custom lobby, cond 65 query 0x6576d0) end at
-// max(highest difficulty won + 1, 2, floor), so a new career sees Easy and Normal until a co-op win on Normal (1 Easy,
-// 2 Normal, 3 Hard, 4 Crushing; the highest win is NetPlayerData +0x120, saved with the career). The floor is a u32 at
-// 0x104f4b0 + 0x74 that nothing in the game writes (0); only those two queries read it. It becomes 3 here, so every
-// player has Hard from the start; Crushing still needs a co-op win on Hard. The career itself is not changed.
-// UNCHARTED_U2MP_COOP_HARD=0 leaves it as shipped.
+// max(highest difficulty won + 1, 2, floor), so a new career sees Easy and Normal until a co-op win on Normal, Hard
+// after it and Crushing only after a win on Hard (1 Easy, 2 Normal, 3 Hard, 4 Crushing; the highest win is
+// NetPlayerData +0x120, saved with the career). The floor is a u32 at 0x104f4b0 + 0x74 that nothing in the game
+// writes (0); only those two queries read it. It becomes 4 here, so every player can pick any level from the start.
+// Nothing is preselected: the Profile row shows the saved choice (+0x124) and a custom lobby starts from it
+// (0x63dd0f); the career itself is not changed. UNCHARTED_U2MP_COOP_DIFFICULTIES=0 (or the older
+// UNCHARTED_U2MP_COOP_HARD=0) leaves it as shipped.
 constexpr uint64_t kCoopDifficultyFloor = 0x104f4b0 + 0x74;
-constexpr uint32_t kCoopFloorHard = 3;
+constexpr uint32_t kCoopFloorAll = 4;   // Crushing, the last level
 const unsigned char kFloorReader[] = {0x48, 0x8d, 0x05, 0, 0, 0, 0, 0x8b, 0x40, 0x74};   // lea rax, [floor base]; mov eax, [rax+0x74]
 
-void unlock_coop_hard() {
-    const char *env = std::getenv("UNCHARTED_U2MP_COOP_HARD");
-    if (env && env[0] == '0') return;
+void unlock_coop_difficulties() {
+    for (const char *name : {"UNCHARTED_U2MP_COOP_DIFFICULTIES", "UNCHARTED_U2MP_COOP_HARD"})
+        if (const char *env = std::getenv(name); env && env[0] == '0') return;
     // both readers: the lea's displacement points at 0x104f4b0 from its own end
     bool same = kCoopDifficultyFloor + 4 <= image.size;
     for (const uint64_t at : {uint64_t(0x65a2d5), uint64_t(0x657817)}) {
@@ -847,12 +849,12 @@ void unlock_coop_hard() {
         same = same && image.matches(at, want, sizeof want);
     }
     const uint32_t floor = same ? get<uint32_t>(abs_at(kCoopDifficultyFloor)) : 0;
-    if (!same || (floor != 0 && floor != kCoopFloorHard)) {
-        log("menus: co-op difficulty floor not as expected, Hard stays locked until a Normal win");
+    if (!same || floor > kCoopFloorAll) {
+        log("menus: co-op difficulty floor not as expected, the levels stay locked as shipped");
         return;
     }
-    put<uint32_t>(abs_at(kCoopDifficultyFloor), kCoopFloorHard);
-    log("menus: co-op difficulty: Easy, Normal and Hard from the start (Crushing after a win on Hard)");
+    put<uint32_t>(abs_at(kCoopDifficultyFloor), kCoopFloorAll);
+    log("menus: co-op difficulty: Easy, Normal, Hard and Crushing unlocked from the start");
 }
 
 // ---- install ----------------------------------------------------------------------------------------
@@ -969,7 +971,7 @@ void menus_help_bar_frame() {
 
 void install_menus(int &installed) {
     check_help_bar();
-    unlock_coop_hard();
+    unlock_coop_difficulties();
     if (kQueryTable + kQueryEntries * kEntrySize > image.size || get<uint32_t>(entry(0)) != 50 ||
         get<uint64_t>(entry(0) + 8) != reinterpret_cast<uint64_t>(abs_at(kStartMatchQuery))) {
         log("menus: query table 0x%llx differs, menu queries not installed", (unsigned long long)kQueryTable);
