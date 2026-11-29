@@ -475,6 +475,11 @@ startup phase is 1; or it is 2; or the match state (image offset 0x17d1868) is 2
 4. `u3h_k43_step(base, 0)`.
 5. If `u3h_show(base, s, 0x9e1863b1, 0)` answers 0: startup phase = 0, startup error = 1.
 
+**v7.270.** After 4: the NetInit stage (6.3) = sign-in, the walk index = 0. The page always opens here, also while
+the RPCN sign-in still runs (owner, 29 Nov 2026: no "Signing in..." popup; PS3's Play Online opens this page at once):
+its step 0 (spinner, "Connecting...") holds until the sign-in wait of 6.3 lets NetInit start. Note: the startup tick
+(6.2) comes from hook kind 3, this page's own data source, so it only runs while the page is drawn.
+
 ### 6.2 `u3x_startup_tick(base, s)`
 
 1. Nothing when the startup phase is 0, or 3 or more.
@@ -492,6 +497,15 @@ Each numbered item happens in this order; "stop" ends the step for this frame.
 1. If `u3h_onb_signin_wait(base, s)` answers non-zero: stop (it is asked again next frame, or it has ended the
    startup itself).
 2. `u3h_k43_step(base, 0)`.
+
+**v7.270 stages (the PS3 NetInit worker's steps; switch U3MP_CONNECT_WORK=0, eb[3] 0x200: one frame as written
+here).** A stage byte, reset by 6.1, splits this step over frames; "live" = switch on and `u3h_onb_lan_flag()` 0.
+Sign-in: item 1 only (once it answered 0 the sign-in wait is not asked again). Module: live -> step 1; item 3 (the net
+script module); live -> step 3, stop; otherwise straight on with the main stage in the same frame. Levels: n = count of
+the net script list 0x4e45f19f (symbol lookup `s` + 656, u32 count at +0, entries at +8; 0 when missing); while
+i < n: step 8 + 11 i / n, i + 1, stop. Actors: the same with 0x5a4731d2 and 19 + 11 i / n; then step 30, stop. Main,
+one frame (nothing of the network state is set before it, only the module is loaded): step 0, step 5, then item 4 on
+unchanged (7, 43, 44). G13 4.3 item 5 writes step 0 instead of 8 + E / 900 (switch on).
 3. **The net script module.** Call the lookup function (`s` + 656; not tested for null) with 0xbd3bb3b9. If the
    symbol is not present (3.3): put the load tag 0x12 into a u32 variable, call the loader (`s` + 664) with
    (0x4240ef2e, address of that variable), and look the symbol up again. If it is still not present: startup

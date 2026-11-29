@@ -441,6 +441,14 @@ one u32 (the random state).
    if the show-page function (s + 648) is not null: `u3h_show(base, s, u3h_k01_back_page(), 1)`; then
    `u3x_online_failed(base, s)`; result −1.
 
+v7.270 (owner, 29 Nov 2026): no "Signing in..." popup in the multiplayer start. The v7.254 call of
+`u3x_svc_signin_popup` while `u3h_rc_signing_in()` is non-zero (between the two "still coming" tests of 7) is gone:
+the Connecting page is open from the press on (G39 6.1) and its step 0 holds while the sign-in runs; a failure or a
+timeout is item 9 as before (back page, failure dialog). 4.1: a Play Online press while the startup phase is 1 or 2
+does nothing (the Connecting page is up; the startup would refuse the press and the profile page would open).
+Item 5 (profile sync hold) writes step 0 instead of 8 + min(E′ / 900, 10) unless U3MP_CONNECT_WORK=0 (eb[3] bit 9):
+PS3 shows its server contact before NetInit at step 0; 8..18 are the live-data level list (G39 6.3 stages).
+
 ### 4.4 `u3x_online_netinit(base, s)`
 
 1. The backend object = `u3h_onb_setup(base)` (4.5).
