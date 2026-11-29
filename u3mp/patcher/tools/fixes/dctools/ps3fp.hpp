@@ -40,6 +40,13 @@ struct BlendSource {
     bool gamma = false;
 };
 std::optional<BlendSource> blend_source(Ps3Programs &P, const std::string &name);
+// the soft layer blend f = sat(v + t.c / (2s + 0.01)) of the main-pass program (the same trace as blend_source): the
+// softness s its code uses and whether t is read inverted (1 - t)
+struct BlendTerm {
+    double s = 0;
+    bool inv = false;
+};
+std::optional<BlendTerm> blend_term(Ps3Programs &P, const std::string &name);
 // one channel of a PS3 texture as grey BC1 (PS4 tiled, the full mip chain): (texels, w, h, mips)
 std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> derive_texels(const Pak &p, const PakTexture &t, const std::string &chan, bool gamma, bool invert);
 std::optional<double> mask_scale(Ps3Programs &P, const std::string &name);

@@ -13,6 +13,7 @@
 // the blend map): Color1Map in the patch's uv0 box, Overlay4Map (the cloth's layer 4 base) in the emblem square.
 #include "ndpak.hpp"
 #include "ps3bg.hpp"
+#include "ps3fp.hpp"
 #include "ps4actor.hpp"
 #include "ps4ingame.hpp"
 #include "ps4writer.hpp"
@@ -58,6 +59,9 @@ struct Patch {
     std::vector<Tri> tris;
     size_t nout = 0;
     bool blackboard = false;
+    // the PS3 layer blend of a material whose vertex program raises the blend value to its offset (see patches()):
+    // f = sat(v + t / (2s + 0.01)), v = |blend|^offset (0..1, kept in v.blend), t the blend map; none: the generic blend
+    std::optional<fp::BlendTerm> ps3_blend;
 };
 
 // a*b+c rounded once (the BLAS kernels the reference used multiply-add in one step)
@@ -195,10 +199,26 @@ void clip(Verts &V, std::vector<Tri> &tris, size_t &nout) {
 std::vector<Patch> patches(const Pak &P3) {
     std::vector<Patch> res;
     const std::vector<bg::Proto> col = bg::collection(P3);
+    fp::Ps3Programs progs(P3);
+    std::optional<std::map<std::string, bg::Params>> prm;
     for (size_t pi = 0; pi < col.size(); pi++) {
         const bg::Proto &c = col[pi];
         for (const bg::Group &g : c.groups) {
             if (g.mat.find("emblem") == std::string::npos) continue;
+            // The layer-blend vertex program of some PS3 materials raises the vertex blend value to the material's blend
+            // offset (LG2 of the vertex input, then EX2: fp::vc_blend_pow). LG2 takes the absolute value, so PS3 blends
+            // these with |v|^offset, and its fragment program adds the blend map: f = sat(|v|^offset + t / (2s + 0.01))
+            // (fp::blend_term; f = the first layer). Museum's ivy courtyard wall carries negative blend values at its
+            // emblems: PS3 shows its marble layer there, the generic (v + 1) / 2 baked the ivy layer.
+            double vpow = 0;
+            std::optional<fp::BlendTerm> term;
+            if (fp::vc_blend_pow(progs, g.mat)) {
+                if (!prm) prm = bg::all_material_params(P3);
+                const auto pm = prm->find(g.mat);
+                const std::vector<double> *bo = pm == prm->end() ? nullptr : bg::param(pm->second, "g_blendSoftness_blendOffset_linearBlendOffset");
+                vpow = bo && bo->size() >= 2 && (*bo)[1] > 0 ? (*bo)[1] : 1.0;
+                term = fp::blend_term(progs, g.mat);
+            }
             for (size_t ii = 0; ii < c.insts.size(); ii++) {
                 const bg::Instance I = bg::instance(P3, bg::need(c.insts[ii]));
                 double M[4][3], R[3][3], Rd[3][3];
@@ -212,6 +232,7 @@ std::vector<Patch> patches(const Pak &P3) {
                     for (int k = 0; k < 3; k++) Rn[r][k] = R[r][k] / cb;
                 Patch pt;
                 pt.proto = pi, pt.inst = ii, pt.mat = g.mat, pt.blackboard = g.mat.find("blackboard") != std::string::npos;
+                pt.ps3_blend = term;
                 uint32_t base = 0;
                 for (uint32_t k = g.first; k < g.first + g.count; k++) {
                     const BgBlock d = decode_bg_block(P3, c.blocks.at(k));
@@ -242,7 +263,9 @@ std::vector<Patch> patches(const Pak &P3) {
                         pt.v.tan.push_back({t3[0], t3[1], t3[2], tan.cols > 3 ? tan.at(i, 3) : 1.0});
                         pt.v.uv0.push_back({uv0.at(i, 0), uv0.at(i, 1)});
                         pt.v.uv1.push_back({uv1.at(i, 0), uv1.at(i, 1)});
-                        pt.v.blend.push_back({d.a.count(0x15) ? d.a.at(0x15).at(i, 0) : 1.0});
+                        const double bv = d.a.count(0x15) ? d.a.at(0x15).at(i, 0) : 1.0;
+                        const double pv = std::pow(std::fabs(bv), vpow);   // used when vpow > 0
+                        pt.v.blend.push_back({vpow <= 0 ? bv : term ? pv : 2 * pv - 1});   // no traced term: the generic blend's -1..1
                     }
                     for (size_t t = 0; t < d.tris.size(); t++)
                         if (t < em.size() && em[t]) pt.tris.push_back({d.tris[t][0] + base, d.tris[t][1] + base, d.tris[t][2] + base});
@@ -348,8 +371,15 @@ tc::Img bake(const Patch &pt, const std::vector<Tri> &tris, const std::function<
                     u += bw[k] * pt.v.uv0[t[size_t(k)]][0], v += bw[k] * pt.v.uv0[t[size_t(k)]][1];
                     bl += bw[k] * pt.v.blend[t[size_t(k)]][0];
                 }
-                double f = std::clamp((bl + 1) / 2, 0.0, 1.0);   // weight of the first layer
-                if (blendmap) f = std::clamp(f + (sample(*blendmap, u, v)[0] / 255.0 - 0.5) * 0.5, 0.0, 1.0);
+                double f;   // weight of the first layer
+                if (pt.ps3_blend) {   // the PS3 program's own blend (Patch::ps3_blend)
+                    double tb = blendmap ? sample(*blendmap, u, v)[0] / 255.0 : 0.0;
+                    if (pt.ps3_blend->inv) tb = 1 - tb;
+                    f = std::clamp(bl + tb / (2 * pt.ps3_blend->s + 0.01), 0.0, 1.0);
+                } else {
+                    f = std::clamp((bl + 1) / 2, 0.0, 1.0);
+                    if (blendmap) f = std::clamp(f + (sample(*blendmap, u, v)[0] / 255.0 - 0.5) * 0.5, 0.0, 1.0);
+                }
                 std::array<double, 3> c1{}, c2{};
                 if (l1.img) c1 = sample(*l1.img, u, v);
                 c2 = l2.img ? sample(*l2.img, u, v) : c1;
@@ -568,7 +598,10 @@ Built build_actor(const Inputs &in, const std::string &art, const Patch &pt) {
     double umin = 1e30, umax = -1e30, vmin = 1e30, vmax = -1e30;
     for (const auto &u : pt.v.uv0) umin = std::min(umin, u[0]), umax = std::max(umax, u[0]), vmin = std::min(vmin, u[1]), vmax = std::max(vmax, u[1]);
     const double du = std::max(umax - umin, 1e-6), dv = std::max(vmax - vmin, 1e-6);
-    const uint32_t bw = pow2_in(du * img.w, 16, 256), bh = pow2_in(dv * img.h, 16, 256);
+    // the bakes keep the wall colour map's own texel density (up to 1024): at a fixed 128 / at most 256 texels the patch
+    // showed as a blurred panel in the sharp wall around it (Museum's courtyard niches)
+    constexpr uint32_t BAKE_MAX = 1024;
+    const uint32_t bw = pow2_in(du * img.w, 16, BAKE_MAX), bh = pow2_in(dv * img.h, 16, BAKE_MAX);
     const tc::Img bakeA = bake(pt, pt.tris, [&](uint32_t i) { return std::array<double, 2>{(pt.v.uv0[i][0] - umin) / du, (pt.v.uv0[i][1] - vmin) / dv}; }, bw, bh,
                                l1, l2, bmap);
     std::vector<Tri> inside;   // the pieces in the emblem square (the clip gives the others uv1 (0, 0))
@@ -577,7 +610,12 @@ Built build_actor(const Inputs &in, const std::string &art, const Patch &pt) {
         for (uint32_t k : t) out = out && pt.v.uv1[k][0] == 0.0 && pt.v.uv1[k][1] == 0.0;
         if (!out) inside.push_back(t);
     }
-    const tc::Img bakeB = bake(pt, inside, [&](uint32_t i) { return std::array<double, 2>{pt.v.uv1[i][0], pt.v.uv1[i][1]}; }, 128, 128, l1, l2, bmap);
+    // the emblem square (uv1 0..1) at the density of the wall texels it covers: its uv0 extent
+    double su0 = 1e30, su1 = -1e30, sv0 = 1e30, sv1 = -1e30;
+    for (const Tri &t : inside)
+        for (uint32_t k : t) su0 = std::min(su0, pt.v.uv0[k][0]), su1 = std::max(su1, pt.v.uv0[k][0]), sv0 = std::min(sv0, pt.v.uv0[k][1]), sv1 = std::max(sv1, pt.v.uv0[k][1]);
+    const uint32_t sq = inside.empty() ? 128 : pow2_in(std::max((su1 - su0) * img.w, (sv1 - sv0) * img.h), 128, BAKE_MAX);
+    const tc::Img bakeB = bake(pt, inside, [&](uint32_t i) { return std::array<double, 2>{pt.v.uv1[i][0], pt.v.uv1[i][1]}; }, sq, sq, l1, l2, bmap);
     auto add_bake = [&](const std::string &tag, const tc::Img &im) {
         const auto [lin, mips] = bc3_mips(im);
         const Bytes tiled = tc::ps3_to_ps4_texels(lin, im.w, im.h, mips, 16);
@@ -781,7 +819,11 @@ Built build_actor(const Inputs &in, const std::string &art, const Patch &pt) {
     auto ji = p0.item("JOINT_HIERARCHY", copy_item_blob(SK, jh), jh.name);
     auto tv = std::make_shared<Blob>("t");
     {
-        const float f[4] = {0, 0, 0, rad};
+        // The game culled these actors with a sphere just around their triangles: the patch vanished as the camera turned,
+        // showing the hole the stage converter leaves in the wall. A sphere of at least 60 m keeps them drawn (tested in
+        // game on Museum); the actor is a single wall patch, so the larger sphere costs nothing measurable.
+        constexpr float VIS_RADIUS_MIN = 60.0f;
+        const float f[4] = {0, 0, 0, std::max(rad, VIS_RADIUS_MIN)};
         Bytes b(16);
         std::memcpy(b.data(), f, 16);
         tv->raw(b);
