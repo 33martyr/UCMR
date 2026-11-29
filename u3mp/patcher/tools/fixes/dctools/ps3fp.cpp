@@ -641,6 +641,15 @@ std::optional<BlendSource> blend_source(Ps3Programs &P, const std::string &name)
     return b;
 }
 
+std::optional<BlendTerm> blend_term(Ps3Programs &P, const std::string &name) {
+    if (!P.table) build_table(P);
+    auto e = P.table->find(name);
+    if (e == P.table->end()) return std::nullopt;
+    const auto ch = chain(e->second.first);
+    if (!ch) return std::nullopt;
+    return BlendTerm{ch->s, ch->pol == "inv"};
+}
+
 std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> derive_texels(const Pak &p, const PakTexture &t, const std::string &chan, bool gamma, bool invert) {
     const auto f = tc::ps3_format(t);
     if (!f) throw Stop("TypeError: cannot unpack non-iterable NoneType object");
