@@ -31,9 +31,10 @@ Getting started
      tar -xzf UCMR_linux.tar.gz
 2. Run "UCMR_Launcher" in the UCMR_linux folder (double-click it, or ./UCMR_Launcher in a
    terminal).
-3. Optional, a menu entry with the launcher's icon (run in the UCMR_linux folder):
-     sed -e "s|^Exec=.*|Exec=\"$PWD/UCMR_Launcher\"|" -e "s|^Icon=.*|Icon=$PWD/launcher/assets/icon.png|" \
-         UCMR_Launcher.desktop > ~/.local/share/applications/UCMR_Launcher.desktop
+3. The launcher adds itself to your desktop's application menu ("UCMR Launcher", with its icon)
+   at the first start, and points it at the new folder when you start it from somewhere else. If you
+   remove, hide or edit the entry, the launcher leaves it as it is (delete
+   analysis/uncharted-user/menu-entry.txt to have it made again).
 
 What works in this preview
 - The launcher window with all its pages, settings and the game-folder choice.

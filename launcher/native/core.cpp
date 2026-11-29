@@ -62,6 +62,9 @@ UN_API int un_action_poll(char *out, int cap);
 UN_API int un_updates(const char *request_json, char *out, int cap);
 UN_API void un_update_cleanup(const un_path_char *root);
 UN_API int un_shortcuts(const un_path_char *root, const char *request_json, char *out, int cap);
+#ifndef _WIN32
+UN_API int un_menu_entry(const un_path_char *root, const un_path_char *user_dir);
+#endif
 }
 
 namespace {
@@ -2815,6 +2818,9 @@ void start(const std::string &root, const Value &args) {
     g.u3mp_dir = join(join(root, "u3mp"), "patcher");
     g.u2mp_dir = join(g.user_dir, "u2mp");
     g.wine = un_wine() != 0;
+#ifndef _WIN32
+    un_menu_entry(port::arg(root).c_str(), port::arg(g.user_dir).c_str());   // the desktop menu entry (shortcuts.cpp)
+#endif
     // Every install keeps its own settings file in its own folder (GitHub #47), so two launchers on one PC never read
     // or write each other's settings. Earlier versions kept one file for all installs (%APPDATA%\Uncharted Launcher,
     // under Wine the XDG data folder); an install without its own file yet starts from that one, once.

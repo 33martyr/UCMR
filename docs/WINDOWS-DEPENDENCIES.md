@@ -529,7 +529,7 @@ The plan:
   GL integrations, compose-key input, the `.ico` reader, the xdg desktop portal theme for file dialogs), `qml/`
   (QtCore, QtQml, QtQuick pruned to the Basic style as on Windows). A copy of a library that is not installed stops
   the package. No custom tool (no linuxdeploy), so nothing is downloaded but Qt itself.
-- `UCMR_Launcher.desktop` (`launcher-qt/linux/`), `launcher/assets/` (icon.png), `launcher/native/`
+- `launcher/assets/` (icon.png; the core writes the menu entry at the first start), `launcher/native/`
   (`libuncharted_native.so`, `game_starter`), `u2mp/bin/u2import`, `u3mp/bin/` (`u3import`, `u3fix`, `ffmpeg`),
   `u3mp/patcher/` (the same newest-helper check as Windows), `tools/game_files_102.json.gz`, `README.txt`
   (`tools/README-Linux.txt`: **the games do not run on Linux yet**), `LICENSE.txt`, `VERSION`, `recomplauncher.json`,

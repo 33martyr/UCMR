@@ -174,9 +174,12 @@ UN_API int un_shortcuts(const un_path_char *root, const char *request_json, char
 #else   // Linux: the same shortcuts as freedesktop .desktop files (docs/WINDOWS-DEPENDENCIES.md §4.1)
 
 #include <cerrno>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -228,15 +231,18 @@ std::string desktop() {
     return out;
 }
 
-// one .desktop file; "" when saved, else why not
-std::string save_entry(const fs::path &file, const std::string &name, const std::string &comment,
-                       const std::vector<std::string> &exec, const fs::path &dir, const fs::path &icon) {
+// the text of one .desktop file; extra: more "Key=value\n" lines
+std::string entry(const std::string &name, const std::string &comment, const std::vector<std::string> &exec,
+                  const fs::path &dir, const fs::path &icon, const std::string &extra = "") {
     std::string command;
     for (const std::string &a : exec) command += (command.empty() ? "" : " ") + exec_arg(a);
-    const std::string text = "[Desktop Entry]\nType=Application\nVersion=1.0\nName=" + entry_text(name) +
-                             "\nComment=" + entry_text(comment) + "\nExec=" + entry_text(command) +
-                             "\nPath=" + entry_text(port::utf8(dir)) + "\nIcon=" + entry_text(port::utf8(icon)) +
-                             "\nTerminal=false\nCategories=Game;\n";
+    return "[Desktop Entry]\nType=Application\nVersion=1.0\nName=" + entry_text(name) + "\nComment=" +
+           entry_text(comment) + "\nExec=" + entry_text(command) + "\nPath=" + entry_text(port::utf8(dir)) +
+           "\nIcon=" + entry_text(port::utf8(icon)) + "\nTerminal=false\nCategories=Game;\n" + extra;
+}
+
+// one .desktop file; "" when saved, else why not
+std::string save_entry(const fs::path &file, const std::string &text) {
     {
         std::ofstream f(file, std::ios::binary | std::ios::trunc);
         if (!f) return std::strerror(errno);
@@ -250,14 +256,103 @@ std::string save_entry(const fs::path &file, const std::string &name, const std:
     return ec ? ec.message() : "";
 }
 
+// What the shortcuts and the menu entry start: the AppImage when the launcher runs from one ($APPIMAGE, which its
+// runtime sets: the folder the launcher runs from is mounted only while it runs), else the package's start script
+// (tools/linux_starter), as UCMR_Launcher.exe on Windows.
+fs::path starter_file(const fs::path &root) {
+    std::string image;
+    std::error_code ec;
+    if (port::env("APPIMAGE", image) && !image.empty() && image[0] == '/' &&
+        fs::is_regular_file(port::path_utf8(image), ec))
+        return port::path_utf8(image);
+    return root / "UCMR_Launcher";
+}
+
+// $XDG_DATA_HOME, else ~/.local/share (XDG Base Directory Specification: a relative value is ignored); "" without HOME
+fs::path data_home() {
+    std::string data, home;
+    if (port::env("XDG_DATA_HOME", data) && !data.empty() && data[0] == '/') return port::path_utf8(data);
+    if (port::env("HOME", home) && !home.empty() && home[0] == '/') return port::path_utf8(home) / ".local" / "share";
+    return {};
+}
+
+bool read_file(const fs::path &file, std::string &out) {
+    std::ifstream f(file, std::ios::binary);
+    if (!f) return false;
+    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return !f.bad();
+}
+
+// The launcher's icon (256 x 256) in the player's icon folder, copied there when missing or different: the package's
+// folder can move, and an AppImage's is gone once it stops. The package's own copy when the copy can't be made.
+fs::path icon_file(const fs::path &root) {
+    const fs::path own = root / "launcher" / "assets" / "icon.png", data = data_home();
+    std::string bytes, there;
+    if (data.empty() || !read_file(own, bytes)) return own;
+    const fs::path dir = data / "icons" / "hicolor" / "256x256" / "apps", copy = dir / "ucmr-launcher.png";
+    if (read_file(copy, there) && there == bytes) return copy;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    {
+        std::ofstream f(copy, std::ios::binary | std::ios::trunc);
+        if (!(f << bytes) || !f.flush()) return own;
+    }
+    return copy;
+}
+
+// a text's FNV-1a 64 as 16 hex digits: which menu entry text the launcher wrote last (menu_entry)
+std::string text_hash(const std::string &text) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (unsigned char c : text) h = (h ^ c) * 0x100000001b3ull;
+    char hex[17];
+    std::snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
+    return hex;
+}
+
+// The launcher's entry in the desktop's application menu ($XDG_DATA_HOME/applications/UCMR_Launcher.desktop, the name
+// the window gives itself in main.cpp, so a Wayland desktop shows its icon too). Made at the first start, and written
+// again when this version's entry differs (the package moved, a new version's entry) while the file is still the one
+// the launcher wrote last. <user>/menu-entry.txt records that it was made and the text written ("entry: <hash>"): once
+// the player removed the entry it isn't made again, and once the player (a menu editor hiding it: NoDisplay=true) or
+// another install changed it, it is left as it is. 0 made or up to date, 1 not made (no package or no home folder,
+// removed or changed by the player), 2 couldn't be written.
+int menu_entry(const fs::path &root, const fs::path &user) {
+    const fs::path start = starter_file(root), data = data_home();
+    std::error_code ec;
+    if (!fs::is_regular_file(start, ec) || data.empty()) return 1;
+    const fs::path dir = data / "applications", file = dir / "UCMR_Launcher.desktop", mark = user / "menu-entry.txt";
+    const std::string text = entry("UCMR Launcher", "Uncharted Collection Multiplayer Resurrected", {port::utf8(start)},
+                                   start.parent_path(), icon_file(root),
+                                   "GenericName=Game launcher\nStartupWMClass=UCMRLauncher\n");
+    std::string there, record;
+    const bool exists = read_file(file, there), made = read_file(mark, record);
+    const size_t at = record.find("entry: ");
+    const std::string written = at == std::string::npos ? "" : record.substr(at + 7, 16);
+    auto remember = [&]() {   // the record of the text now in the file
+        fs::create_directories(user, ec);
+        std::ofstream f(mark, std::ios::binary | std::ios::trunc);
+        f << "The launcher made its menu entry (" << port::utf8(file) << "). It doesn't make it again after it was "
+             "removed, and leaves it as it is once it was changed; delete this file to have it made at the next start.\n"
+             "entry: " << text_hash(text) << "\n";
+    };
+    if (exists && there == text) {
+        if (written != text_hash(text)) remember();
+        return 0;
+    }
+    if (made && (!exists || written != text_hash(there))) return 1;   // removed, or no longer the launcher's
+    fs::create_directories(dir, ec);
+    if (!save_entry(file, text).empty()) return 2;
+    remember();
+    return 0;
+}
+
 Value shortcuts(const fs::path &root, const Value &request) {
     auto text = [&](const char *key) { const Value *v = request.get(key); return v && v->kind == Value::String ? v->s : ""; };
     const std::string which = text("which");
     std::string folder = text("folder");
     if (folder.empty()) folder = desktop();
     Value out = Value::object();
-    // what the shortcut runs: the package's start script (tools/linux_starter), as UCMR_Launcher.exe on Windows
-    const fs::path starter = root / "UCMR_Launcher";
+    const fs::path starter = starter_file(root);
     std::error_code ec;
     if (!fs::is_regular_file(starter, ec)) {
         out.set("kind", Value::text("error"));
@@ -265,7 +360,7 @@ Value shortcuts(const fs::path &root, const Value &request) {
                                     "."));
         return out;
     }
-    const fs::path icon = root / "launcher" / "assets" / "icon.png";
+    const fs::path icon = icon_file(root);
     struct Link { std::string name, description, play; };
     std::vector<Link> links;
     if (which == "games") {
@@ -288,7 +383,7 @@ Value shortcuts(const fs::path &root, const Value &request) {
         const fs::path file = port::path_utf8(folder) / port::path_utf8(l.name + ".desktop");
         std::vector<std::string> exec = {port::utf8(starter)};
         if (!l.play.empty()) exec.insert(exec.end(), {"--play", l.play});
-        const std::string error = save_entry(file, l.name, l.description, exec, root, icon);
+        const std::string error = save_entry(file, entry(l.name, l.description, exec, starter.parent_path(), icon));
         if (error.empty()) {
             made.push_back(l.name + ".desktop");
             if (first_link.empty()) first_link = port::utf8(file);
@@ -327,6 +422,12 @@ UN_API int un_shortcuts(const un_path_char *root, const char *request_json, char
     Value request;
     if (!json::parse(request_json ? request_json : "{}", request) || !request.is_object()) return 3;
     return give(json::dump(shortcuts(port::path_utf8(root && *root ? root : "."), request), false), out, cap);
+}
+
+// the launcher's menu entry (menu_entry above), at each start; Linux only
+UN_API int un_menu_entry(const un_path_char *root, const un_path_char *user_dir) {
+    if (!root || !*root || !user_dir || !*user_dir) return 1;
+    return menu_entry(port::path_utf8(root), port::path_utf8(user_dir));
 }
 
 }  // extern "C"

@@ -25,7 +25,7 @@ if (WIN32)
     ucmr_winres(UCMRLauncher "UCMR launcher window" ICON IDI_ICON1 assets/UCMR.ico)
 else()
     # the package's own Qt libraries first (launcher-qt/lib, tools/package_linux.sh), so no LD_LIBRARY_PATH is needed;
-    # the menu entry (linux/UCMR_Launcher.desktop) and its icon (launcher/assets/icon.png) ship beside the program
+    # the menu entry is written by the launcher core at its first start (launcher/native/shortcuts.cpp menu_entry)
     set_target_properties(UCMRLauncher PROPERTIES BUILD_RPATH "\$ORIGIN/lib" INSTALL_RPATH "\$ORIGIN/lib")
 endif()
 

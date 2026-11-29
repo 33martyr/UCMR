@@ -5,7 +5,6 @@
 #
 # What the package holds:
 #   UCMR_Launcher            what players start (tools/linux_starter/UCMR_Launcher.sh)
-#   UCMR_Launcher.desktop    a menu entry to install (README.txt says how)
 #   launcher-qt/             the launcher's window (Qt 6) with its Qt libraries, plugins and QML
 #   launcher/native/         the launcher core (libuncharted_native.so) and the game starter
 #   gow3_pc/out/             the game runtime (gow3-probe) with the libraries it brings (stage_runtime below)
@@ -261,7 +260,6 @@ fallback_libs() {
 texts() {
     cp tools/linux_starter/UCMR_Launcher.sh "$out/UCMR_Launcher"
     chmod 755 "$out/UCMR_Launcher"
-    cp launcher-qt/linux/UCMR_Launcher.desktop "$out/"
     cp tools/VERSION "$out/VERSION"   # the update check compares this with the releases
     cp tools/README-Linux.txt "$out/README.txt"
     cp recomplauncher.json "$out/"

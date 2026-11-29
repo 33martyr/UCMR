@@ -136,7 +136,7 @@ jobs:
             libcurl4-openssl-dev libvulkan-dev libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libfontconfig1 \
             libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
             libxcb-xinerama0 libxcb-xkb1 libxcb-shape0 libxcb-randr0 libxcb-sync1 libxcb-xfixes0 libxcb-shm0 \
-            libxcb-glx0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libdbus-1-3
+            libxcb-glx0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libdbus-1-3 desktop-file-utils
           "clang++-$LLVM_VERSION" --version | head -1
 
       - name: Reuse Qt
@@ -229,6 +229,34 @@ jobs:
           fi
           cat selfcheck.log
           grep -q 'self-check: window and launcher core ready' selfcheck.log
+          # the menu entry the core writes at the first start (shortcuts.cpp menu_entry): valid, starting this package,
+          # with the icon copied out; once removed it stays removed until its record in uncharted-user is deleted
+          entry=$HOME/.local/share/applications/UCMR_Launcher.desktop
+          [[ -f $entry ]] || { echo "::error title=menu entry::no $entry after the first start"; exit 1; }
+          cat "$entry"
+          desktop-file-validate "$entry"
+          grep -qxF "Exec=$pkg/UCMR_Launcher" "$entry" || { echo "::error title=menu entry::Exec is not $pkg/UCMR_Launcher"; exit 1; }
+          grep -qxF "Icon=$HOME/.local/share/icons/hicolor/256x256/apps/ucmr-launcher.png" "$entry" &&
+            cmp "$HOME/.local/share/icons/hicolor/256x256/apps/ucmr-launcher.png" "$pkg/launcher/assets/icon.png" ||
+            { echo "::error title=menu entry::the icon was not copied"; exit 1; }
+          rm "$entry"
+          QT_QPA_PLATFORM=offscreen timeout 120 "$pkg/UCMR_Launcher" --self-check > /dev/null 2>&1
+          [[ ! -e $entry ]] || { echo "::error title=menu entry::made again after the player removed it"; exit 1; }
+          rm "$pkg/analysis/uncharted-user/menu-entry.txt"
+          QT_QPA_PLATFORM=offscreen timeout 120 "$pkg/UCMR_Launcher" --self-check > /dev/null 2>&1
+          [[ -f $entry ]] || { echo "::error title=menu entry::not made again without its record"; exit 1; }
+          # the package moved: its untouched entry follows it (and back)
+          mv "$pkg" "$pkg.moved"
+          QT_QPA_PLATFORM=offscreen timeout 120 "$pkg.moved/UCMR_Launcher" --self-check > /dev/null 2>&1
+          grep -qxF "Exec=$pkg.moved/UCMR_Launcher" "$entry" || { echo "::error title=menu entry::it did not follow the moved package"; exit 1; }
+          mv "$pkg.moved" "$pkg"
+          QT_QPA_PLATFORM=offscreen timeout 120 "$pkg/UCMR_Launcher" --self-check > /dev/null 2>&1
+          grep -qxF "Exec=$pkg/UCMR_Launcher" "$entry" || { echo "::error title=menu entry::it did not follow the package back"; exit 1; }
+          # hidden with a menu editor (NoDisplay=true): the player's entry now, left as it is
+          echo "NoDisplay=true" >> "$entry"
+          QT_QPA_PLATFORM=offscreen timeout 120 "$pkg/UCMR_Launcher" --self-check > /dev/null 2>&1
+          grep -qxF "NoDisplay=true" "$entry" || { echo "::error title=menu entry::an entry the player hid was shown again"; exit 1; }
+          echo "menu entry: made, valid, stays removed, made again without its record, follows the package, stays hidden"
           # the launcher update's installer, which an update of this package needs (updater.cpp REQUIRED)
           "$pkg/tools/apply_update" --help | grep -q '^usage: apply_update' ||
             { echo "::error title=package::tools/apply_update is missing or does not start"; exit 1; }
@@ -342,6 +370,7 @@ jobs:
             eval "$SETUP" > /tmp/setup.log 2>&1 || { cat /tmp/setup.log; exit 1; }
             echo "libOpenGL.so.0 on this system: $(ldconfig -p 2>/dev/null | grep -c "libOpenGL\.so\.0 ")"
             cd /pkg/UCMR_linux && QT_QPA_PLATFORM=offscreen timeout 120 ./UCMR_Launcher --self-check || exit 1
+            [ -f "$HOME/.local/share/applications/UCMR_Launcher.desktop" ] || { echo "no menu entry"; exit 4; }
             # the game runtime starts here too (its usage, no game): its C library and its libraries are found
             echo "== game runtime"
             ./gow3_pc/out/gow3-probe > /tmp/probe.log 2>&1; s=$?; cat /tmp/probe.log
