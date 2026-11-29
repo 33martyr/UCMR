@@ -42,6 +42,7 @@
 #include <system_error>
 #include <unistd.h>
 #include <zlib.h>
+extern char **environ;   // the environment the AppImage update's restart starts from
 #endif
 
 #include <algorithm>
@@ -67,6 +68,34 @@ const char *const OLD_ASSET = ASSET;
 // what a Linux package needs before it may replace this install (the Windows list's counterparts)
 const char *const REQUIRED[] = {"UCMR_Launcher", "VERSION", "launcher/native/libuncharted_native.so", "tools/apply_update",
                                 "gow3_pc/out/gow3-probe"};
+// The AppImage package (tools/package_appimage.sh): one file, updated by putting the new file in its place
+const char *const APPIMAGE_ASSET = "UCMR_linux.AppImage";
+#endif
+
+#ifdef _WIN32
+const char *asset_name() { return ASSET; }
+const char *old_asset_name() { return OLD_ASSET; }
+#else
+// The AppImage the launcher runs from: $APPIMAGE (set by the AppImage's runtime; the file itself when it is reached
+// through a link) when the AppImage's start script gave the launcher a data folder of its own (UNCHARTED_DATA_ROOT,
+// tools/linux_starter); else "" (the tarball's folder)
+std::string running_appimage() {
+    std::string image, data;
+    std::error_code ec;
+    if (!port::env("APPIMAGE", image) || image.empty() || image[0] != '/' || !port::env("UNCHARTED_DATA_ROOT", data) ||
+        data.empty() || data[0] != '/' || !std::filesystem::is_regular_file(port::path_utf8(image), ec))
+        return "";
+    const std::filesystem::path real = std::filesystem::canonical(port::path_utf8(image), ec);
+    return ec ? image : real.string();
+}
+
+// where the new AppImage waits beside the running one until it replaces it (stage_appimage, install_appimage)
+std::filesystem::path appimage_part(const std::string &image) {
+    const std::filesystem::path target = port::path_utf8(image);
+    return target.parent_path() / ("." + target.filename().string() + ".part");
+}
+const char *asset_name() { return running_appimage().empty() ? ASSET : APPIMAGE_ASSET; }
+const char *old_asset_name() { return asset_name(); }   // an AppImage never takes the tarball
 #endif
 
 struct UpdateError { std::string message; };
@@ -443,12 +472,13 @@ Value latest_release(const std::vector<long long> &current, int timeout) {
         if ((draft && draft->truthy()) || version.empty() || version <= current) continue;
         if (!best_version.empty() && version <= best_version) continue;
         const Value *asset = nullptr;
+        const std::string wanted = asset_name(), old = old_asset_name();
         if (const Value *assets = release.get("assets"))
             for (const Value &a : assets->items) {
                 const Value *name = a.get("name");
-                if (name && name->kind == Value::String && (name->s == ASSET || (!asset && name->s == OLD_ASSET))) {
+                if (name && name->kind == Value::String && (name->s == wanted || (!asset && name->s == old))) {
                     asset = &a;
-                    if (name->s == ASSET) break;
+                    if (name->s == wanted) break;
                 }
             }
         const Value *digest = asset ? asset->get("digest") : nullptr;
@@ -532,7 +562,7 @@ std::wstring download(const Value &release, const std::wstring &root, int attemp
     std::filesystem::create_directory(port::path(folder), made);
     if (made) throw UpdateError{os_error(made.value()) + ": '" + utf8(folder) + "'"};
 #endif
-    const std::wstring target = join(folder, widen(ASSET)), partial = target + L".part";
+    const std::wstring target = join(folder, widen(asset_name())), partial = target + L".part";
     const Value *size_v = release.get("size");
     const long long size = size_v && size_v->kind == Value::Int ? size_v->i : 0;
     const Value *sha_v = release.get("sha256");
@@ -598,8 +628,10 @@ std::wstring download(const Value &release, const std::wstring &root, int attemp
                 Sleep((DWORD)(std::min(pause * std::max(failures, 1), 15.0) * 1000));
 #else
                     throw UpdateError{"The download from GitHub keeps breaking off (" + error + ").\n\nPress UPDATE again "
-                                      "later, or get UCMR_linux.tar.gz from the releases page yourself and unpack it "
-                                      "over this folder (the saves and settings in analysis/ stay)."};
+                                      "later, or get " + std::string(asset_name()) + " from the releases page yourself" +
+                                      (running_appimage().empty()
+                                           ? " and unpack it over this folder (the saves and settings in analysis/ stay)."
+                                           : " and put it in place of this AppImage (the saves and settings stay).")};
                 std::this_thread::sleep_for(
                     std::chrono::milliseconds((long long)(std::min(pause * std::max(failures, 1), 15.0) * 1000)));
 #endif
@@ -911,6 +943,7 @@ namespace fs = std::filesystem;
 void cleanup(const std::wstring &root) {   // links go, their targets are not entered (std::filesystem::remove_all)
     std::error_code ignored;
     fs::remove_all(port::path(join(root, L"update")), ignored);
+    if (const std::string image = running_appimage(); !image.empty()) fs::remove(appimage_part(image), ignored);
 }
 
 // The gzip stream of the download, read through zlib a piece at a time (the package is far too big to inflate in
@@ -1086,9 +1119,100 @@ void untar(Gunzip &gz, const fs::path &into) {
     }
 }
 
+// The downloaded AppImage (its SHA-256 is the release's already), moved beside the running one (appimage_part: on its
+// file system, which runs programs, so the swap is one rename) and made executable; its VERSION, which the AppImage's
+// own runtime takes out (--appimage-extract, no FUSE needed) into update/check, must be the release's. Returns the
+// staged file. When the running AppImage's folder can't be written to, the download is kept in the data folder (out of
+// update/, which the next start clears) and the player is told where it is.
+std::wstring stage_appimage(const std::wstring &file, const std::wstring &data, const std::vector<long long> &version) {
+    const std::string image = running_appimage();
+    const fs::path download = port::path(file), part = appimage_part(image),
+                   check = port::path(join(data, L"update")) / "check";
+    std::error_code ec;
+    fs::remove(part, ec);
+    fs::rename(download, part, ec);
+    if (ec) {   // another file system: a copy
+        ec.clear();
+        if (fs::copy_file(download, part, fs::copy_options::overwrite_existing, ec)) fs::remove(download, ec);
+    }
+    if (ec) {
+        const std::string why = os_error(ec.value());
+        fs::remove(part, ec);
+        const fs::path kept = port::path(data) / ("UCMR_linux-" + version_text(version) + ".AppImage");
+        fs::rename(download, kept, ec);
+        throw UpdateError{why + ": '" + part.parent_path().string() + "'\n\nThe new version is downloaded (" +
+                          (ec ? download : kept).string() + "). Put it in place of " + image + " yourself, or move the "
+                          "AppImage to a folder you can write to."};
+    }
+    fs::permissions(part, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read |
+                              fs::perms::others_exec, fs::perm_options::replace, ec);
+    fs::remove_all(check, ec);
+    fs::create_directories(check, ec);
+    if (ec) throw UpdateError{os_error(ec.value()) + ": '" + check.string() + "'"};
+    port::Spawn s;
+    s.argv = {part.string(), "--appimage-extract", "VERSION"};
+    s.cwd = check.string();
+    s.out = port::Spawn::null;
+    port::Child child;
+    std::string error;
+    if (!port::spawn(s, child, error)) {
+        fs::remove(part, ec);
+        throw UpdateError{"The new AppImage doesn't start: " + error};
+    }
+    if (port::wait(child, 120000) < 0 && !child.done) port::kill(child);
+    const std::wstring extracted = port::wide((check / "squashfs-root").string());
+    const bool same = child.done && child.code == 0 && installed_version(extracted) == version;
+    fs::remove_all(check, ec);
+    if (!same) {
+        fs::remove(part, ec);
+        throw UpdateError{"The downloaded AppImage doesn't hold the release's version."};
+    }
+    return port::wide(part.string());
+}
+
+// Puts the staged AppImage (beside the running one) in its place with one rename (the running launcher keeps the old
+// file it has open) and starts it once this launcher has ended.
+void install_appimage(const std::string &image, const std::wstring &staged) {
+    const fs::path target = port::path_utf8(image), part = port::path(staged);
+    if (!port::replace(part, target)) {
+        const std::string why = os_error(errno);
+        std::error_code ec;   // kept under a name the player sees, which the next start's cleanup leaves alone
+        const fs::path kept = target.parent_path() / "UCMR_linux-new.AppImage";
+        fs::rename(part, kept, ec);
+        throw UpdateError{why + ": '" + image + "'\n\nThe new version is downloaded (" + (ec ? part : kept).string() +
+                          "). Put it in place of " + image + " yourself."};
+    }
+    // the new AppImage once this process is gone; the old image's library folders leave its library path
+    std::string appdir, paths, kept;
+    port::env("APPDIR", appdir);
+    port::env("LD_LIBRARY_PATH", paths);
+    for (size_t at = 0; at <= paths.size();) {
+        size_t end = paths.find(':', at);
+        if (end == std::string::npos) end = paths.size();
+        const std::string p = paths.substr(at, end - at);
+        if (!p.empty() && (appdir.empty() || p.compare(0, appdir.size(), appdir) != 0)) kept += (kept.empty() ? "" : ":") + p;
+        at = end + 1;
+    }
+    port::Spawn s;
+    s.argv = {"/bin/sh", "-c", "while kill -0 \"$0\" 2>/dev/null; do sleep 0.2; done; exec \"$1\"",
+              std::to_string(getpid()), image};
+    s.set_env = true;
+    for (char **e = environ; *e; ++e) {
+        const std::string v = *e;
+        if (v.compare(0, 16, "LD_LIBRARY_PATH=") != 0) s.env.push_back(v);
+    }
+    if (!kept.empty()) s.env.push_back("LD_LIBRARY_PATH=" + kept);
+    s.out = port::Spawn::null;
+    s.own_group = true;
+    port::Child child;
+    std::string error;
+    if (!port::spawn(s, child, error)) throw UpdateError{"The new version is in place, but it couldn't be started: " + error};
+}
+
 // Unpacks the downloaded package into update/staged, verifies the result and returns the folder's path (the Windows
-// body's rules: a single top folder around everything, UCMR_linux/, is left out).
+// body's rules: a single top folder around everything, UCMR_linux/, is left out). The AppImage's: stage_appimage.
 std::wstring stage(const std::wstring &archive, const std::wstring &root, const std::vector<long long> &version) {
+    if (!running_appimage().empty()) return stage_appimage(archive, root, version);
     const fs::path update = port::path(join(root, L"update")), staged = update / "staged", unpacked = update / "unpacked";
     std::error_code ec;
     fs::remove_all(staged, ec);
@@ -1119,6 +1243,7 @@ std::wstring stage(const std::wstring &archive, const std::wstring &root, const 
 // Starts the installer of the staged version, its tools/apply_update (stage checks that it is there), which waits for
 // this process to end; in its own session, so it outlives the launcher. Its output goes to analysis/update-apply.log.
 void start_apply(const std::wstring &root, const std::wstring &staged) {
+    if (const std::string image = running_appimage(); !image.empty()) return install_appimage(image, staged);
     port::Spawn s;
     s.argv = {utf8(join(join(staged, L"tools"), L"apply_update")), "--root", utf8(root), "--wait-pid", std::to_string(getpid())};
     s.cwd = utf8(staged);

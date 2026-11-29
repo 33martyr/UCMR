@@ -11,9 +11,8 @@ today, use the Windows package (UCMR_windows.zip), on Windows or through Proton/
 port goes on phase by phase (docs/WINDOWS-DEPENDENCIES.md in the source).
 
 What you need
-- A 64-bit Linux with glibc 2.35 or newer (for example Ubuntu 22.04 or newer), X11 or Wayland,
-  for the launcher and the imports. The game runtime needs glibc 2.38 or newer (for example
-  Ubuntu 24.04 or newer).
+- A 64-bit Linux with glibc 2.35 or newer (for example Debian 12, Ubuntu 22.04, Mint 21 or
+  newer), X11 or Wayland, for the launcher, the imports and the game runtime.
 - For the games: a graphics card with Vulkan 1.3 and a current driver (Mesa or the NVIDIA driver),
   and a CPU with AVX (Intel "Sandy Bridge" 2011 or newer, AMD FX or newer). CPUs older than Intel
   "Haswell" or AMD Ryzen lack some instructions the PS4's CPU has (MOVBE, BMI1, F16C, LZCNT); the
@@ -35,6 +34,15 @@ Getting started
    at the first start, and points it at the new folder when you start it from somewhere else. If you
    remove, hide or edit the entry, the launcher leaves it as it is (delete
    analysis/uncharted-user/menu-entry.txt to have it made again).
+
+The AppImage instead (UCMR_linux.AppImage, the same launcher as one file)
+- Make it executable and start it: chmod +x UCMR_linux.AppImage, then double-click it or run
+  ./UCMR_linux.AppImage. It adds its menu entry at the first start, as above.
+- It keeps its settings, logs, saves and the multiplayer imports in ~/.local/share/UCMR. To keep
+  them next to the AppImage instead, make a folder named UCMR_data beside it before the first start.
+- Its update replaces the AppImage file itself, so keep it in a folder you can write to.
+- It needs FUSE (most desktops have it). Where it says FUSE is missing, start it with
+  ./UCMR_linux.AppImage --appimage-extract-and-run, or use the tarball.
 
 What works in this preview
 - The launcher window with all its pages, settings and the game-folder choice.

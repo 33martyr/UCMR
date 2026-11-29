@@ -914,7 +914,8 @@ json::Value play_end(const json::Value &state) {
     const json::Value *started = state.get("started_at");
     const double started_at = !started ? 0.0 : started->kind == json::Value::Float ? started->f : (double)started->i;
     bool found = false;
-    std::string reason = crash_reason(widen(root), started_at, found);
+    const std::string data = str_field(state, "data");   // where the game's logs are (port.h data_root)
+    std::string reason = crash_reason(widen(data.empty() ? root : data), started_at, found);
     if (!found) reason.clear();
     const bool froze = reason.compare(0, 14, "The game froze") == 0;
     const bool clean = !code || code->kind == json::Value::Null || (code->kind == json::Value::Int && code->i == 0);
@@ -957,7 +958,7 @@ UN_API int un_play_questions(const char *state_json, char *out, int cap) {
     return give(json::dump(play_questions(state), false), out, cap);
 }
 
-// What to say when the game ended: state {"root", "game_dir", "update_dir", "code" (exit code or null), "stopping",
+// What to say when the game ended: state {"root", "data", "game_dir", "update_dir", "code" (exit code or null), "stopping",
 // "started_at"}; out: {"status", "detail", "ask"}.
 UN_API int un_play_end(const char *state_json, char *out, int cap) {
     json::Value state;

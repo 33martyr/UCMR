@@ -5,7 +5,7 @@
 //
 //   un_updates(request_json, out, cap)
 //     request: {"op": "check" | "install" | "confirmed" | "mode" | "tick", "manual" (check: the player asked),
-//               "auto" (install: no question), "answer" (confirmed: the player's yes / no), "state": {"root",
+//               "auto" (install: no question), "answer" (confirmed: the player's yes / no), "state": {"root", "data",
 //               "mode": the launcher's update_mode, "game_running", "import_running"}}
 //     out: any of
 //       "status": [text, detail]         the launcher's status line
@@ -101,7 +101,7 @@ long long size_of(const Value &release) {
     return s && s->kind == Value::Int ? s->i : 0;
 }
 
-struct Host { std::string root, mode; bool game_running = false, import_running = false; };
+struct Host { std::string root, data, mode; bool game_running = false, import_running = false; };   // data: where the download goes
 
 struct Updates {
     std::mutex m;
@@ -205,7 +205,7 @@ void install(const Host &h, bool automatic, Value &out) {
     g.install_error.clear();
     join();
     const Value release = g.release;
-    const std::string root = h.root;
+    const std::string root = h.data;   // the download and its staging go to the data folder (port.h data_root)
     g.worker = std::thread([release, root]() {
         const port::arg_string r = port::arg(root);
         const std::string request = json::dump(release, false);
@@ -323,6 +323,8 @@ UN_API int un_updates(const char *request_json, char *out, int cap) {
     Host h;
     auto text = [](const Value &v, const char *k) { const Value *f = v.get(k); return f && f->kind == Value::String ? f->s : ""; };
     h.root = text(st, "root");
+    h.data = text(st, "data");
+    if (h.data.empty()) h.data = h.root;
     h.mode = text(st, "mode");
     h.game_running = st.get("game_running") && st.get("game_running")->truthy();
     h.import_running = st.get("import_running") && st.get("import_running")->truthy();

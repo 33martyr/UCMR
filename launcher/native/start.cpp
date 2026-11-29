@@ -337,7 +337,7 @@ template <typename F> int call_grow(F f, std::string &text, int size = 1 << 16) 
     }
 }
 
-std::wstring g_root;
+std::wstring g_root, g_data;   // the launcher's folder (its programs) and the folder written to (port.h data_root)
 
 std::string starter(const char *what, const std::string &arg = "") {
     std::string text;
@@ -372,7 +372,7 @@ std::string instance_suffix() { return starter("instance_suffix"); }
 // Folder that holds this instance's saves, settings and caches, as starter_files.cpp chooses it.
 std::wstring user_dir() {
     std::string text;
-    if (starter_files("user_dir", {g_root, widen(instance_suffix())}, text) == 1) throw Stop{"OSError: " + text};
+    if (starter_files("user_dir", {g_data, widen(instance_suffix())}, text) == 1) throw Stop{"OSError: " + text};
     size_t nl = text.find('\n');
     std::string path = text.substr(0, nl), message = nl == std::string::npos ? "" : text.substr(nl + 1);
     if (!message.empty()) print(message);
@@ -736,7 +736,7 @@ Result run_game(const Args &args, const std::wstring &game, const std::string &e
                 const std::vector<std::string> &guest_args, const std::wstring &loadexec, const std::wstring &app0 = L"",
                 const std::vector<std::wstring> &extra_overlays = {}) {
     const std::wstring stem = executable == "eboot.bin" ? L"uncharted" : widen(executable.substr(0, executable.rfind('.')));
-    const std::wstring out = join(join(g_root, L"analysis"), stem + widen(instance_suffix()));
+    const std::wstring out = join(join(g_data, L"analysis"), stem + widen(instance_suffix()));
     const std::wstring user = user_dir();
     make_dirs(user);
     // Preparation step: prepare.cpp and link.cpp write boot.bin, boot-linked.bin and the content profile into `out`.
@@ -984,7 +984,7 @@ Result run_game(const Args &args, const std::wstring &game, const std::string &e
     bool started = false;
     if (mp) {
         try {
-            process = start_process(command, g_root, vars, log, true);
+            process = start_process(command, g_data, vars, log, true);
             started = true;
         } catch (const std::string &error) {
             print("Uncharted 3 multiplayer: could not reserve its address layout, starting it the normal way (" + error + ")");
@@ -995,7 +995,7 @@ Result run_game(const Args &args, const std::wstring &game, const std::string &e
     }
     if (!started) {
         try {
-            process = start_process(command, g_root, vars, log, false);
+            process = start_process(command, g_data, vars, log, false);
         } catch (const std::string &error) {
 #ifdef _WIN32
             CloseHandle(log);
@@ -1172,7 +1172,7 @@ Result run_once(const Args &args, const std::string &executable, const std::vect
     // and update over the copy. This avoids building a hard-link view of the whole game, which is very slow on some
     // external drives.
     std::string text;
-    if (starter_files("boot_view", {g_root, base, update}, text) == 1) {
+    if (starter_files("boot_view", {g_data, base, update}, text) == 1) {
         print("Copying the update files failed (" + text + "): the game starts without its update");
         return run_game(args, base, executable, guest_args, loadexec);
     }
@@ -1191,7 +1191,7 @@ Args parse_args(const std::vector<std::string> &argv) {
                                           "--cpu-only", "--capture", "--seconds", "--help"};
     auto fail = [](const std::string &why) { return Stop{std::string(USAGE) + "probe_uncharted.py: error: " + why, 2}; };
     Args a;
-    a.game = join(g_root, L"game\\CUSA02344\\uroot");
+    a.game = join(g_data, L"game\\CUSA02344\\uroot");
     for (size_t i = 0; i < argv.size(); ++i) {
         std::string arg = argv[i], value;
         bool has_value = false;
@@ -1339,6 +1339,7 @@ extern "C" {
 // stopped on timeout, 2 for an invalid command line, 1 if starting failed.
 UN_API long long un_start_game(const un_path_char *root, const char *args_json) {
     g_root = path_str(port::wtext(root, L"."));
+    g_data = path_str(port::data_root(g_root));
     Value args;
     std::vector<std::string> argv;
     if (json::parse(args_json ? args_json : "[]", args))

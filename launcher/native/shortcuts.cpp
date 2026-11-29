@@ -430,6 +430,11 @@ UN_API int un_menu_entry(const un_path_char *root, const un_path_char *user_dir)
     return menu_entry(port::path_utf8(root), port::path_utf8(user_dir));
 }
 
+// the launcher's icon where it stays (icon_file above: Add to Steam uses it too); Linux only
+UN_API int un_launcher_icon(const un_path_char *root, char *out, int cap) {
+    return give(port::utf8(icon_file(port::path_utf8(root && *root ? root : "."))), out, cap);
+}
+
 }  // extern "C"
 
 #endif

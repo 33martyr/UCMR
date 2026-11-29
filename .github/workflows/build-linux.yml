@@ -136,7 +136,7 @@ jobs:
             libcurl4-openssl-dev libvulkan-dev libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libfontconfig1 \
             libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
             libxcb-xinerama0 libxcb-xkb1 libxcb-shape0 libxcb-randr0 libxcb-sync1 libxcb-xfixes0 libxcb-shm0 \
-            libxcb-glx0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libdbus-1-3 desktop-file-utils
+            libxcb-glx0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libdbus-1-3 desktop-file-utils squashfs-tools busybox
           "clang++-$LLVM_VERSION" --version | head -1
 
       - name: Reuse Qt
@@ -201,6 +201,7 @@ jobs:
         run: |
           export QT_DIR=$(ls -d "$HOME/Qt/$QT_VERSION"/*gcc_64 | head -1)
           CXX="clang++-$LLVM_VERSION" bash tools/package_linux.sh
+          bash tools/package_appimage.sh   # the same package as one file (UCMR_linux.AppImage)
 
       - name: Contents
         run: |
@@ -289,11 +290,95 @@ jobs:
           cat usage.log
           [[ $status == 1 ]] && grep -q '^Usage: ' usage.log
 
+      # The AppImage (tools/package_appimage.sh): mounted with FUSE as on a desktop, its image is read-only, so the
+      # launcher must write only to its data folder (~/.local/share/UCMR, or UCMR_data beside the AppImage); it also
+      # starts without FUSE (unpacked), and the update reads its VERSION as updater.cpp stage_appimage does.
+      - name: Check the AppImage
+        run: |
+          app=$PWD/dist/UCMR_linux.AppImage
+          data=$HOME/.local/share/UCMR
+          entry=$HOME/.local/share/applications/UCMR_Launcher.desktop
+          rm -rf "$data" "$entry"
+          mv "$HOME/Qt" "$HOME/Qt.hidden"   # only the AppImage's own Qt may be found
+          trap 'mv "$HOME/Qt.hidden" "$HOME/Qt"' EXIT
+          ls -l /dev/fuse; command -v fusermount3 fusermount || true
+          if ! QT_QPA_PLATFORM=offscreen timeout 120 "$app" --self-check > appimage.log 2>&1; then
+            cat appimage.log; echo "::error title=AppImage::$(tail -n 4 appimage.log | tr '\n' ' ')"; exit 1
+          fi
+          cat appimage.log
+          grep -q 'self-check: window and launcher core ready' appimage.log
+          if grep -qi 'read-only file system' appimage.log; then echo "::error title=AppImage::a write into the image"; exit 1; fi
+          [[ -f $data/launcher.json && -d $data/analysis/uncharted-user/qmlcache ]] ||
+            { ls -laR "$data" || true; echo "::error title=AppImage::the launcher did not write to $data"; exit 1; }
+          cmp "$data/analysis/uncharted-user/disabled-optimizations.txt" tools/defaults/disabled-optimizations.txt
+          grep -qxF "Exec=$app" "$entry" || { cat "$entry"; echo "::error title=AppImage::the menu entry doesn't start the AppImage"; exit 1; }
+          desktop-file-validate "$entry"
+          # the runtime under its game name is in the image already, with gow3-probe's size and time (starter_files.cpp
+          # game_executable copies nothing then), and it starts from the image
+          "$app" --appimage-mount > mount.txt & mounter=$!
+          for i in $(seq 1 50); do [[ -s mount.txt ]] && break; sleep 0.2; done
+          mnt=$(head -n 1 mount.txt)
+          a=$(stat -c '%s %y' "$mnt/gow3_pc/out/gow3-probe"); b=$(stat -c '%s %y' "$mnt/gow3_pc/out/Uncharted")
+          echo "gow3-probe: $a, Uncharted: $b"
+          status=0; "$mnt/gow3_pc/out/Uncharted" > usage.log 2>&1 || status=$?
+          kill "$mounter"; wait "$mounter" || true
+          [[ $a == "$b" ]] || { echo "::error title=AppImage::Uncharted differs from gow3-probe in the image"; exit 1; }
+          [[ $status == 1 ]] && grep -q '^Usage: ' usage.log || { cat usage.log; echo "::error title=AppImage::the runtime does not start"; exit 1; }
+          # a folder UCMR_data beside the AppImage takes everything (a portable install)
+          mkdir dist/UCMR_data
+          QT_QPA_PLATFORM=offscreen timeout 120 "$app" --self-check > /dev/null 2>&1
+          [[ -f dist/UCMR_data/launcher.json ]] || { echo "::error title=AppImage::UCMR_data beside the AppImage was not used"; exit 1; }
+          rm -rf dist/UCMR_data
+          # without FUSE the runtime unpacks the image and runs that
+          APPIMAGE_EXTRACT_AND_RUN=1 QT_QPA_PLATFORM=offscreen timeout 180 "$app" --self-check > extracted.log 2>&1 || true
+          grep -q 'self-check: window and launcher core ready' extracted.log ||
+            { cat extracted.log; echo "::error title=AppImage::it does not start unpacked"; exit 1; }
+          # what the launcher's update checks in a downloaded AppImage
+          mkdir -p check && (cd check && "$app" --appimage-extract VERSION > /dev/null) && cmp check/squashfs-root/VERSION tools/VERSION
+          echo "AppImage: starts mounted and unpacked, writes only to its data folder, menu entry, runtime, VERSION"
+
+      # The AppImage's own update (updater.cpp), end to end against a local releases list (UNCHARTED_UPDATE_API): a
+      # "new" release (this package with VERSION 99.0.0) carries a tarball and an AppImage; the update must take the
+      # AppImage, check it, put it in place of the running one and start it once the old launcher has ended.
+      - name: Update of the AppImage
+        run: |
+          t=$RUNNER_TEMP/update-test
+          rm -rf "$t" && mkdir -p "$t/www" "$t/data"
+          cp -a dist/UCMR_linux "$t/UCMR_linux" && echo 99.0.0 > "$t/UCMR_linux/VERSION"
+          PKG=$t/UCMR_linux IMAGE=$t/www/UCMR_linux.AppImage bash tools/package_appimage.sh
+          cp dist/UCMR_linux.tar.gz "$t/www/"
+          asset() { echo "{\"name\": \"$1\", \"size\": $(stat -c %s "$t/www/$1"), \"digest\": \"sha256:$(sha256sum "$t/www/$1" | cut -d' ' -f1)\", \"browser_download_url\": \"http://127.0.0.1:8765/$1\"}"; }
+          echo "[{\"tag_name\": \"v99.0.0\", \"draft\": false, \"body\": \"\", \"assets\": [$(asset UCMR_linux.tar.gz), $(asset UCMR_linux.AppImage)]}]" > "$t/www/releases.json"
+          busybox httpd -f -p 127.0.0.1:8765 -h "$t/www" & server=$!
+          trap 'kill $server 2>/dev/null; pkill -f UCMRLauncher || true' EXIT
+          cp dist/UCMR_linux.AppImage "$t/UCMR_linux.AppImage"   # the AppImage that "runs"
+          "clang++-$LLVM_VERSION" -std=c++17 -O2 -Wall -Ilauncher/native launcher/native/update_smoke.cpp -o "$t/update_smoke" -ldl
+          # an AppImage in a folder the player can't write to: the update stops and keeps the download in the data folder
+          mkdir -p "$t/read-only" "$t/data-ro" && cp dist/UCMR_linux.AppImage "$t/read-only/" && chmod 555 "$t/read-only"
+          APPIMAGE=$t/read-only/UCMR_linux.AppImage UNCHARTED_DATA_ROOT=$t/data-ro UNCHARTED_UPDATE_API=http://127.0.0.1:8765/releases.json \
+            "$t/update_smoke" dist/UCMR_linux/launcher/native/libuncharted_native.so "$(tr -d '[:space:]' < tools/VERSION)" 99.0.0 \
+            read-only | tee update-ro.log
+          chmod 755 "$t/read-only"
+          ! grep -q FAIL update-ro.log || { grep FAIL update-ro.log | while IFS= read -r l; do echo "::error title=AppImage update::$l"; done; exit 1; }
+          APPIMAGE=$t/UCMR_linux.AppImage UNCHARTED_DATA_ROOT=$t/data UNCHARTED_UPDATE_API=http://127.0.0.1:8765/releases.json \
+            QT_QPA_PLATFORM=offscreen "$t/update_smoke" dist/UCMR_linux/launcher/native/libuncharted_native.so \
+            "$(tr -d '[:space:]' < tools/VERSION)" 99.0.0 | tee update.log
+          grep FAIL update.log | while IFS= read -r l; do echo "::error title=AppImage update::$l"; done
+          ! grep -q FAIL update.log
+          cmp "$t/UCMR_linux.AppImage" "$t/www/UCMR_linux.AppImage" ||
+            { echo "::error title=AppImage update::the running AppImage was not replaced"; exit 1; }
+          [[ -x $t/UCMR_linux.AppImage ]] || { echo "::error title=AppImage update::the new AppImage is not executable"; exit 1; }
+          for i in $(seq 1 60); do pgrep -f UCMRLauncher > /dev/null && break; sleep 0.5; done
+          pgrep -af UCMRLauncher || { echo "::error title=AppImage update::the new version did not start"; exit 1; }
+          echo "AppImage update: found, downloaded, checked, replaced, restarted"
+
       - name: Keep the package
         uses: actions/upload-artifact@v4
         with:
           name: UCMR_linux
-          path: dist/UCMR_linux.tar.gz
+          path: |
+            dist/UCMR_linux.tar.gz
+            dist/UCMR_linux.AppImage
           compression-level: 0   # already compressed
 
       # A release: the Windows build makes it (build-windows.yml, with the tag's notes); this adds the Linux package
@@ -311,7 +396,7 @@ jobs:
             sleep 60
           done
           gh release view "$TAG" > /dev/null 2>&1 || { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
-          gh release upload "$TAG" dist/UCMR_linux.tar.gz
+          gh release upload "$TAG" dist/UCMR_linux.tar.gz dist/UCMR_linux.AppImage
 
   # The package on other distributions: each container gets only what a desktop install of that system has for sure
   # (its GL / EGL stack with Mesa, X11 / xcb, xkbcommon, fontconfig / freetype, GLib, D-Bus), not the rarer libraries
@@ -366,7 +451,8 @@ jobs:
         run: |
           mkdir pkg && tar -C pkg -xzf UCMR_linux.tar.gz
           # as on a desktop: the system's libraries, the package unpacked into a folder of the player's
-          docker run --rm -v "$PWD/pkg:/pkg" -e SETUP "$IMAGE" sh -c '
+          chmod 755 UCMR_linux.AppImage   # artifacts lose the executable bit
+          docker run --rm -v "$PWD/pkg:/pkg" -v "$PWD/UCMR_linux.AppImage:/app/UCMR_linux.AppImage:ro" -e SETUP "$IMAGE" sh -c '
             eval "$SETUP" > /tmp/setup.log 2>&1 || { cat /tmp/setup.log; exit 1; }
             echo "libOpenGL.so.0 on this system: $(ldconfig -p 2>/dev/null | grep -c "libOpenGL\.so\.0 ")"
             cd /pkg/UCMR_linux && QT_QPA_PLATFORM=offscreen timeout 120 ./UCMR_Launcher --self-check || exit 1
@@ -374,7 +460,11 @@ jobs:
             # the game runtime starts here too (its usage, no game): its C library and its libraries are found
             echo "== game runtime"
             ./gow3_pc/out/gow3-probe > /tmp/probe.log 2>&1; s=$?; cat /tmp/probe.log
-            case "$(cat /tmp/probe.log)" in *Usage:*) [ "$s" = 1 ] || exit 3 ;; *) exit 3 ;; esac' > selfcheck.log 2>&1 ||
+            case "$(cat /tmp/probe.log)" in *Usage:*) [ "$s" = 1 ] || exit 3 ;; *) exit 3 ;; esac
+            # the AppImage (a container has no FUSE: the runtime unpacks it), writing to its data folder
+            echo "== AppImage"
+            APPIMAGE_EXTRACT_AND_RUN=1 QT_QPA_PLATFORM=offscreen timeout 180 /app/UCMR_linux.AppImage --self-check || exit 5
+            [ -f "$HOME/.local/share/UCMR/launcher.json" ] || { echo "the AppImage wrote no launcher.json"; exit 6; }' > selfcheck.log 2>&1 ||
             { cat selfcheck.log; echo "::error title=$IMAGE::$(tail -n 3 selfcheck.log | tr '\n' ' ')"; exit 1; }
           cat selfcheck.log
           grep -q 'self-check: window and launcher core ready' selfcheck.log ||

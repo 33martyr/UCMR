@@ -32,7 +32,7 @@ Phase 4 is done in code: one `gow3-probe` CMake target for both systems, the run
 (§4.3–§4.6). The runtime starts on Linux and its tests pass there; no game has been played on Linux yet. Phase 5 is
 done in code: the runtime's host function table, the helper's one PC backend over it (helper v7.267, not shipped yet:
 it needs a LAN and online test first) and both online programs on Linux. Phase 6 is done except DLSS and the U2 crash
-log (§13), phase 7 except the AppImage (the tarball comes first, as decided).
+log (§13), and phase 7: the tarball and, beside it, the AppImage (§7.6).
 
 ## How to help
 
@@ -551,10 +551,19 @@ The launcher writes into its own install folder (`analysis/` with `uncharted-use
 - **Tarball (folder) package**: same layout and same updater flow as Windows (download, verify SHA-256, replace
   files, restart). On Linux a running binary can be replaced by `rename`, so `apply_update` can be a mode of the
   launcher itself instead of a separate program.
-- **AppImage**: needs a writable data root outside the image (e.g. a folder next to the `.AppImage` taken from
-  `$APPIMAGE`, or `$XDG_DATA_HOME/UCMR`), and updates the whole image (download the new AppImage, verify, swap).
-  RecompLauncher unpacks AppImages into a plain folder (its schema says so), where the folder layout is writable.
-- Simplest first step: ship the tarball; add the AppImage when the data root can be moved.
+- **AppImage** (`UCMR_linux.AppImage`, `tools/package_appimage.sh`, **done**): the pinned type2 runtime in front of
+  a SquashFS image of the tarball's folder. The launcher keeps its programs in the image and writes to a data root:
+  - **The data root:** `UNCHARTED_DATA_ROOT` (`port.h` `data_root`), which only the AppImage's `AppRun` (the start
+    script) sets: `UCMR_data` beside the AppImage when that folder exists, else `$XDG_DATA_HOME/UCMR`.
+  - **What goes there:** `launcher.json`, `analysis/`, the default import folders, the default game folder, the
+    update's download and the game's working folder.
+  - **What stays with the programs:** VERSION, the programs, recipes, tools and assets.
+  - **The update** swaps the whole image (`updater.cpp` `stage_appimage` / `install_appimage`): download
+    `UCMR_linux.AppImage`, check its SHA-256 and the VERSION inside it (`--appimage-extract`), rename it over the
+    running file, and start the new one once the launcher has closed.
+  - **Other packages:** they leave the variable unset, so their data root is their own folder.
+  - **RecompLauncher** unpacks AppImages into a plain folder (its schema says so), where the folder layout is
+    writable.
 
 ### 7.7 One release with both packages
 

@@ -543,7 +543,7 @@ using Answer = std::function<void(const Value &)>;
 
 struct Core {
     bool open = false, closing = false;
-    std::string root, user_dir, u3mp_dir, u2mp_dir, config_file, prefix_file;
+    std::string root, data, user_dir, u3mp_dir, u2mp_dir, config_file, prefix_file;   // root: the code; data: written (port.h data_root)
     bool wine = false;
     Value config = Value::object(), ini = Value::object(), games = array(), ini_defaults = Value::object();
     std::string direct;
@@ -768,7 +768,7 @@ void change_all_games(const std::string &key, const Value &value) {   // written
 
 std::string game_dir() {
     const std::string folder = text(g.config, "game_dir");
-    if (folder.empty()) return join(join(join(g.root, "game"), "CUSA02344"), "uroot");
+    if (folder.empty()) return join(join(join(g.data, "game"), "CUSA02344"), "uroot");
     if (g.wine && !exists(folder)) {   // the path came from a different Wine prefix (e.g. a second Steam shortcut):
                                        // try the stored Linux path mapped into this prefix
         const std::string here = sys("windows_path", text(g.config, "game_dir_unix"));
@@ -858,7 +858,7 @@ std::string python_exe() {
 
 std::string u3_data() {
     const std::string chosen = text(g.config, "u3mp_data");
-    return as_path(!chosen.empty() ? chosen : sys("u3mp_default_data", g.root));
+    return as_path(!chosen.empty() ? chosen : sys("u3mp_default_data", g.data));
 }
 Value read_json(const std::string &path) {
     Value v;
@@ -1373,7 +1373,7 @@ std::string u2_dir() {
         const std::string beside = join(parent_of(u3_data()), "U2 Multiplayer");
         if (is_file(join(beside, "state.json"))) return as_path(beside);
     }
-    return as_path(sys("u2mp_default_data", g.root));
+    return as_path(sys("u2mp_default_data", g.data));
 }
 // the converted files the game lays over its own (recipe/work/u2data/...)
 std::string u2_files() { return join(join(u2_dir(), "recipe"), "work"); }
@@ -2002,6 +2002,7 @@ void run_action(const std::string &name, const Value &value, long long step, con
     request.set("answer", answer);
     Value state = Value::object();
     state.set("root", Value::text(g.root));
+    state.set("data", Value::text(g.data));
     state.set("user_dir", Value::text(g.user_dir));
     state.set("game_dir", Value::text(game_dir()));
     state.set("game_running", Value::boolean(g.playing));
@@ -2080,6 +2081,7 @@ void update_op(const char *op, Value fields = Value::object()) {
     fields.set("op", Value::text(op));
     Value state = Value::object();
     state.set("root", Value::text(g.root));
+    state.set("data", Value::text(g.data));
     state.set("mode", g.config.get("update_mode") ? *g.config.get("update_mode") : Value::null());
     state.set("game_running", Value::boolean(g.playing));
     state.set("import_running", Value::boolean(import_running()));
@@ -2247,7 +2249,7 @@ void start_game(std::function<void(bool)> done, const std::string &overlay) {
     Value request = Value::object();
     request.set("command", command);
     request.set("env", env_list);
-    request.set("cwd", Value::text(g.root));
+    request.set("cwd", Value::text(g.data));
     request.set("log", Value::text(join(g.user_dir, "launcher-last-run.log")));
     const std::string r = json::dump(request, false);
     auto t = text_call([&](char *o, int c) { return un_play_start(r.c_str(), o, c); });
@@ -2365,6 +2367,7 @@ void finished_game(long long code, bool known) {
     g.playing = false;
     Value state = Value::object();
     state.set("root", Value::text(g.root));
+    state.set("data", Value::text(g.data));
     state.set("game_dir", Value::text(game_dir()));
     state.set("update_dir", Value::text(update_dir()));
     state.set("code", known ? Value::integer(code) : Value::null());
@@ -2804,7 +2807,7 @@ void prune_logs() {
     prune_old_logs(u2, L"import.", L".log");
     prune_old_logs(u2, L"launcher-run.", L".log");
     for (const wchar_t *game : {L"uncharted", L"big2-ps4_Shipping", L"big3-ps4_Shipping"}) {
-        const fs::path dir = port::path(wide(g.root)) / L"analysis" / game;
+        const fs::path dir = port::path(wide(g.data)) / L"analysis" / game;
         prune_old_logs(dir / L"attempts", L"", L"");
         prune_old_logs(dir, L"hang-", L".txt");
         prune_old_logs(dir, L"memory-", L".csv");
@@ -2814,17 +2817,29 @@ void prune_logs() {
 
 void start(const std::string &root, const Value &args) {
     g.root = root;
-    g.user_dir = join(join(root, "analysis"), "uncharted-user");
+    g.data = port::data_root(root);
+    g.user_dir = join(join(g.data, "analysis"), "uncharted-user");
     g.u3mp_dir = join(join(root, "u3mp"), "patcher");
     g.u2mp_dir = join(g.user_dir, "u2mp");
     g.wine = un_wine() != 0;
+    // A data folder of its own (the AppImage): the defaults file the package ships in analysis/uncharted-user, which
+    // the runtime reads and an update of the other packages replaces (apply.cpp DEFAULTS), is the package's copy
+    if (g.data != g.root) {
+        const std::string own = join(join(join(root, "analysis"), "uncharted-user"), "disabled-optimizations.txt"),
+                          copy = join(g.user_dir, "disabled-optimizations.txt");
+        if (is_file(own) && read_file(copy) != read_file(own)) {
+            std::error_code ec;
+            std::filesystem::create_directories(port::path(wide(g.user_dir)), ec);
+            write_text_file(copy, read_file(own));
+        }
+    }
 #ifndef _WIN32
     un_menu_entry(port::arg(root).c_str(), port::arg(g.user_dir).c_str());   // the desktop menu entry (shortcuts.cpp)
 #endif
     // Every install keeps its own settings file in its own folder (GitHub #47), so two launchers on one PC never read
     // or write each other's settings. Earlier versions kept one file for all installs (%APPDATA%\Uncharted Launcher,
     // under Wine the XDG data folder); an install without its own file yet starts from that one, once.
-    g.config_file = join(root, "launcher.json");
+    g.config_file = join(g.data, "launcher.json");
     if (is_file(g.config_file)) {
         g.prefix_file = g.config_file;
     } else {
@@ -2885,7 +2900,7 @@ void start(const std::string &root, const Value &args) {
     every(1000, []() { u3_poll(); u2_poll(); });
     every(2000, record_settings);   // the game's in-game menu and the online section change their own files
     after(4000, auto_updates_after_launcher);
-    after(3000, []() { un_update_cleanup(port::arg(g.root).c_str()); });
+    after(3000, []() { un_update_cleanup(port::arg(g.data).c_str()); });
     after(5000, prune_logs);
     if (truthy(g.config.get("check_updates")) || !g.config.get("check_updates"))
         if (g.direct.empty()) after(1500, []() { update_op("check"); });
@@ -2894,7 +2909,7 @@ void start(const std::string &root, const Value &args) {
         background([found]() {
             std::wstring logs;
             for (const char *folder : {"uncharted", "big2-ps4_Shipping", "big3-ps4_Shipping"})
-                logs += (logs.empty() ? L"" : L"\n") + wide(join(join(join(g.root, "analysis"), folder), "boot.log"));
+                logs += (logs.empty() ? L"" : L"\n") + wide(join(join(join(g.data, "analysis"), folder), "boot.log"));
             *found = text_call([&](char *o, int c) { return un_gpu_recommendation(port::arg(logs).c_str(), o, c); }).second;
         }, [found]() {
             std::vector<std::string> f;

@@ -8,7 +8,7 @@
 //               check_game_files | add_to_steam, "value": the action's
 //               argument (add_to_steam: one entry per game), "step": 0 to start, else the step the last answer said,
 //               "data": what the last answer said to keep, "answer": the dialog's answer (true / false, a path, "" for
-//               cancelled), "state": {"root", "user_dir", "game_dir", "game_running", "wine", "python", "script",
+//               cancelled), "state": {"root", "data" (where the launcher writes), "user_dir", "game_dir", "game_running", "wine", "python", "script",
 //               "games": [{"key", "name"}]}}
 //     out: what the launcher does next, and any of "config" (launcher settings to save), "progress" (TOOLS' lines
 //          to show: {"update" | "game_dir": text}), "result" (choose_game_dir: true when a folder was chosen):
@@ -38,6 +38,9 @@ extern "C" {
 UN_API int un_game_update(const char *what, const un_path_char *root, const char *args_json, char *out, int cap);
 UN_API int un_game_update_step(char *out, int cap);
 UN_API int un_check_game_files(const un_path_char *root, const un_path_char *game_dir, char *out, int cap);
+#ifndef _WIN32
+UN_API int un_launcher_icon(const un_path_char *root, char *out, int cap);   // shortcuts.cpp
+#endif
 }
 
 namespace {
@@ -175,7 +178,7 @@ struct Work {
 // ------------------------------------------------------------------------------------------------ the answers
 
 struct Request {
-    std::string name, root, user_dir, game_dir, python, script;
+    std::string name, root, data_root, user_dir, game_dir, python, script;   // data_root: port.h data_root
     bool game_running = false, wine = false;
     Value games, value, data, answer, steam_accounts;
     long long step = 0;
@@ -247,7 +250,7 @@ Value open_logs(const Request &q) {
 #ifdef _WIN32
     FILETIME best_time{};
     for (const char *folder : {"uncharted", "big2-ps4_Shipping", "big3-ps4_Shipping"}) {
-        const std::string log = q.root + "\\analysis\\" + folder + "\\boot.log";
+        const std::string log = q.data_root + "\\analysis\\" + folder + "\\boot.log";
         WIN32_FILE_ATTRIBUTE_DATA a;
         if (!GetFileAttributesExW(wide(log).c_str(), GetFileExInfoStandard, &a)) continue;
         if (best.empty() || CompareFileTime(&a.ftLastWriteTime, &best_time) > 0) {
@@ -258,7 +261,7 @@ Value open_logs(const Request &q) {
 #else
     std::filesystem::file_time_type best_time{};
     for (const char *folder : {"uncharted", "big2-ps4_Shipping", "big3-ps4_Shipping"}) {
-        const std::string log = q.root + "/analysis/" + folder + "/boot.log";
+        const std::string log = q.data_root + "/analysis/" + folder + "/boot.log";
         std::error_code ec;
         const auto t = std::filesystem::last_write_time(port::path_utf8(log), ec);
         if (ec) continue;
@@ -268,7 +271,11 @@ Value open_logs(const Request &q) {
         }
     }
 #endif
-    open_folder(best.empty() ? q.root + "\\analysis" : parent_of(best));
+#ifdef _WIN32
+    open_folder(best.empty() ? q.data_root + "\\analysis" : parent_of(best));
+#else
+    open_folder(best.empty() ? q.data_root + "/analysis" : parent_of(best));
+#endif
     return done();
 }
 
@@ -309,7 +316,7 @@ Value game_folder_change(const Request &q, const std::string &folder) {
 Value choose_game_dir(const Request &q) {
     if (q.step == 0)
         return file_dialog("directory", "Pick the game folder (it contains eboot.bin and sce_sys)",
-                           exists(q.game_dir) ? q.game_dir : q.root, 1);
+                           exists(q.game_dir) ? q.game_dir : q.data_root, 1);
     if (q.step == 1) {
         const std::string folder = answered_path(q);
         if (folder.empty()) return with(done(), "result", Value::boolean(false));
@@ -397,6 +404,12 @@ std::vector<std::string> split_tabs(const std::string &line) {
     return f;
 }
 
+#ifndef _WIN32
+std::string launcher_icon(const std::string &root) {
+    return text_call([&](char *o, int c) { return un_launcher_icon(root.c_str(), o, c); }).second;
+}
+#endif
+
 Value add_to_steam(const Request &q) {
     const bool per_game = q.value.truthy();
     if (q.step == 1 && !answered_yes(q)) return done();   // Retry / Cancel on "Steam is open"
@@ -410,8 +423,11 @@ Value add_to_steam(const Request &q) {
 #ifdef _WIN32
     std::vector<std::vector<std::string>> rows = {{"root", q.root}, {"starter", q.root + "\\UCMR_Launcher.exe"},
                                                   {"python", q.python}, {"script", q.script}};
-#else   // the package's start script (tools/linux_starter)
-    std::vector<std::vector<std::string>> rows = {{"root", q.root}, {"starter", q.root + "/UCMR_Launcher"},
+#else   // the package's start script (tools/linux_starter), or the AppImage the launcher runs from (shortcuts.cpp)
+    std::string image;
+    const std::string starter = port::env("APPIMAGE", image) && !image.empty() && image[0] == '/' && exists(image)
+                                    ? image : q.root + "/UCMR_Launcher";
+    std::vector<std::vector<std::string>> rows = {{"root", parent_of(starter)}, {"starter", starter},
                                                   {"python", q.python}, {"script", q.script}};
 #endif
     std::vector<std::string> names = {APP_TITLE, OLD_APP_TITLE};
@@ -431,8 +447,8 @@ Value add_to_steam(const Request &q) {
     for (auto &n : names) add.push_back({"name", n});
 #ifdef _WIN32
     add.push_back({"icon", q.root + "\\launcher\\assets\\UCMR.ico"});
-#else   // Steam on Linux shows a PNG icon (the package's 256x256 launcher icon)
-    add.push_back({"icon", q.root + "/launcher/assets/icon.png"});
+#else   // Steam on Linux shows a PNG icon (the launcher's 256x256 icon, copied where it stays: shortcuts.cpp)
+    add.push_back({"icon", launcher_icon(q.root)});
 #endif
     const bool pictures = is_game_dir(q.game_dir);
     if (pictures) add.push_back({"game_dir", q.game_dir});
@@ -498,6 +514,8 @@ UN_API int un_action(const char *request_json, char *out, int cap) {
     const Value none = Value::object();
     const Value &st = v.get("state") && v.get("state")->is_object() ? *v.get("state") : none;
     q.root = field(st, "root");
+    q.data_root = field(st, "data");
+    if (q.data_root.empty()) q.data_root = q.root;
     q.user_dir = field(st, "user_dir");
     q.game_dir = field(st, "game_dir");
     q.python = field(st, "python");
