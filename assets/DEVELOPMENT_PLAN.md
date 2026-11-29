@@ -14,21 +14,23 @@ Restore *Uncharted 2: Among Thieves* and *Uncharted 3: Drake’s Deception* mult
 
 ## 2. Uncharted 3 - Windows
 
-- [ ] Re-implement all online dead functions in the PS4 version in a clean way (no directly rewriting PS3 functions, as this is ND code and violates Copyright Infringement).
+- [x] Re-implement all online dead functions in the PS4 version in a clean way (no directly rewriting PS3 functions, as this is ND code and violates Copyright Infringement).
 - [x] Create an asset converter that will recreate PS3 assets in PS4 version - Only assets that do not exist in the PS4 version already (Example: Baseball-shirt Drake is a multiplayer skin but also exists in PS4 single player and with better textures, so we can use that version instead of porting, it makes import faster and reduces work).
 - [ ] Fixing all broken gameplay mechanics, aim for 1:1 functionality that PS3 gives.
 - [ ] Fix all visual issues, such as missing assets inside a map, or assets in a wrong color, or badly formatted assets.
+- [ ] Bug squashing.
 
 ## 3. Uncharted 2 - Windows
 
-- [ ] Re-implement all online dead functions in the PS4 version in a clean way (no directly rewriting PS3 functions, as this is ND code and violates Copyright Infringement).
+- [x] Re-implement all online dead functions in the PS4 version in a clean way (no directly rewriting PS3 functions, as this is ND code and violates Copyright Infringement).
 - [x] Create an asset converter that will recreate PS3 assets in PS4 version - Only assets that do not exist in the PS4 version already (Example: Baseball-shirt Drake is a multiplayer skin but also exists in PS4 single player and with better textures, so we can use that version instead of porting, it makes import faster and reduces work).
 - [ ] Fixing all broken gameplay mechanics, aim for 1:1 functionality that PS3 gives.
 - [ ] Fix all visual issues, such as missing assets inside a map, or assets in a wrong color, or badly formatted assets.
+- [ ] Bug squashing.
 
 ## 4. Support Linux and macOS
 
-- [ ] Port all the progress made in Windows to Linux.
+- [x] Port all the progress made in Windows to Linux (Currently tar.gz - AppImage planned for the future).
 - [ ] Port all the progress made in Windows to MacOS.
 
 ## 5. Bring PS3 into crossplay

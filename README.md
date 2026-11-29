@@ -26,7 +26,7 @@ The games' x86-64 code runs directly on your PC, with a runtime for PS4 system l
 
 - **Singleplayer:** All three games play, with working menus, game switching, saves, audio, cutscenes and controllers. Uncharted 2 and 3 have been played at up to 4K and above 60 FPS on fast GPUs; Uncharted 3 has had less testing.
 [Releases](../../releases)
-- **Multiplayer:** Besta version, around 90% ported for both U2 and U3! See the [**progress**](/assets/DEVELOPMENT_PLAN.md) for our long-term development plan! We plan to add crossplay by introducing Linux support, and also PS3, PS4 and PS5 (research being made about how to approach this the best way possible, while keeping it legal). You can also join our [**Discord server**](https://discord.com/invite/T545xWcpSw) to play with the community or report any issues!
+- **Multiplayer:** Beta version, around 90% ported for both U2 and U3! See the [**progress**](/assets/DEVELOPMENT_PLAN.md) for our long-term development plan! We plan to add crossplay by introducing MacOS support, and also PS3, PS4 and PS5 (research being made about how to approach this the best way possible, while keeping it legal). You can also join our [**Discord server**](https://discord.com/invite/T545xWcpSw) to play with the community or report any issues!
 
 ## Requirements
 
