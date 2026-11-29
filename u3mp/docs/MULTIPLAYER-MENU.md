@@ -35,6 +35,17 @@ Bluepoint's inline spinner. PS4's kind 13 is still the PS3 box (Friendly Fire us
   and PAGE_CUSTOMRULES2 (0xd7a415a2) in overlay-r3 menu.bin becomes kind 13 (16 rows; an unknown row stops the step);
 - helper v7.269: the Friendly Fire row is no longer turned back into kind 6 at menu load (G38 5.4 step 1 removed);
 - launcher (`patch_tables.cpp` `dropdown_hidden_rows`): a kind-13 row without a label (Rounds outside round modes,
-  Difficulty outside co-op) measures 0 x 0 as on PS3, instead of leaving a blank line.
+  Difficulty outside co-op) measures 0 x 0 as on PS3, instead of leaving a blank line;
+- launcher (`patch_tables.cpp` `dropdown_value_column`, 29 Nov 2026): the value column. The kind-13 size function
+  (0x5ebad0) measures a row with a menu width W (record +0x5a = 400) as max(label, 0.6 W + 0.4 W), so the column is
+  W wide as PS3's panel, but the draw (0x5eaf50) gave all of W to the label when +0x5a is set (0x5eafcc) and the
+  laid-out width minus W, i.e. 0, to the value: 0.10.175 showed labels only, the box opened empty at the panel edge,
+  and recipe 1.34.2 (PR #85) went back to kind 6. The +0x5a path now jumps into the draw's fraction path (0x5eb017)
+  with W, so the label gets 0.6 W and the value 0.4 W at x + 0.6 W, as PS3 (value at x 507 of 1918, panel to 760).
+  Recipe 1.34.3 makes the rows kind 13 again.
+
+Uncharted 2 does the same with its own data and runtime: the U2 import's overlay makes its lobby rows kind 13 and
+gow3_pc `u2mp/menudraw.cpp` `install_dropdown_rows` makes hidden rows 0 x 0 (u2mp/docs/MENUS.md 3.2); its draw
+(U2 0x587300) already splits the record width by fractions, so U2 needs no value-column fix.
 
 Game Type and Map are buttons to their own list pages on both PS3 and PS4 (unchanged). Not verified in the game yet.

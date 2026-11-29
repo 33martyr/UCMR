@@ -104,6 +104,9 @@ UN_API int un_starter_files(const char *what, const char *args_json, char *out, 
  * 1: a setting is not valid (out: why). */
 UN_API int un_image_patches(const char *executable, char *out, int cap);
 UN_API int un_apply_image_patches(const un_path_char *image, const char *executable, char *out, int cap);
+/* The Uncharted 3 multiplayer menu patches (patch_tables.cpp mp_image_patches) for the multiplayer image, which the
+ * patches above skip; 0 also when none apply to the executable. */
+UN_API int un_apply_mp_image_patches(const un_path_char *image, const char *executable, char *out, int cap);
 /* The game's preparation (prepare.cpp, gow3_pc/scripts/prepare.py): boot.bin, eboot.elf, entry.bin and analysis.json in
  * out_dir from the game folder's executable. out: the lines prepare.py prints; 1 failed (out: why). */
 UN_API int un_prepare(const un_path_char *game, const un_path_char *out_dir, const char *executable, char *out, int cap);

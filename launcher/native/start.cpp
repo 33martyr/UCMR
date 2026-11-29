@@ -245,6 +245,9 @@ int un_link_modules(const wchar_t *game, const wchar_t *out_dir, const char *exe
 int un_content_profile(const wchar_t *game, const wchar_t *out_dir, const char *sku, char *out, int cap) {
     return ::un_content_profile(A(game).c_str(), A(out_dir).c_str(), sku, out, cap);
 }
+int un_apply_mp_image_patches(const wchar_t *image, const char *executable, char *out, int cap) {
+    return ::un_apply_mp_image_patches(A(image).c_str(), executable, out, cap);
+}
 int un_apply_image_patches(const wchar_t *image, const char *executable, char *out, int cap) {
     return ::un_apply_image_patches(A(image).c_str(), executable, out, cap);
 }
@@ -774,6 +777,18 @@ Result run_game(const Args &args, const std::wstring &game, const std::string &e
         const Value *version = info.get("version");
         print("Using Uncharted 3 multiplayer v" + (version ? (version->kind == Value::String ? version->s : std::to_string(version->i)) : "") +
               ": " + utf8(mp_image) + " with " + std::to_string(mp_overlays.size()) + " overlays");
+        // the multiplayer menu patches (patch_tables.cpp mp_image_patches) on the copy; one that does not fit this
+        // image is reported and the game starts without it
+        std::string text;
+        const int status = call_grow([&](char *o, int c) { return un_apply_mp_image_patches(image.c_str(), executable.c_str(), o, c); },
+                                     text);
+        for (size_t a = 0; a < text.size();) {
+            size_t b = text.find('\n', a);
+            if (b == std::string::npos) b = text.size();
+            if (b > a) print(text.substr(a, b - a));
+            a = b + 1;
+        }
+        if (status == 1) print("Uncharted 3 multiplayer menu patches not applied");
     } else {
         // Apply the code patches that match the current settings (tables in patch_tables.cpp, applied by patcher.cpp).
         std::string text;

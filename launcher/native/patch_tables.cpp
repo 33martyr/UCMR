@@ -292,6 +292,44 @@ Patch convoy_sink() {
                       B("8a9080000000c0e10280e2fb08ca889080000000"), B("80e101c0e10280a080000000fb08888000000090"))});
 }
 
+// Uncharted 3 multiplayer, 28 Nov 2026: the Custom Game SETTINGS / ADVANCED SETTINGS rows are drop-down boxes (control
+// kind 13) as on PS3 (the import's menu.bin, dc-recipes). A row the current mode hides (Rounds outside round modes,
+// Difficulty outside co-op) has no label; PS3 measures such a drop-down as 0 x 0, but the PS4 kind-13 size function
+// (image 0x5ebad0) gives it the height of one empty text line, which leaves a blank line in the page. Its no-label path
+// (0x5ebb3d, also taken for an empty value range) now writes width 0 and height 0 to the result and returns through the
+// function's end (0x5ebe45). Every other kind-13 row has a label, so nothing else changes. 1.02.
+// UNCHARTED_DROPDOWN_HIDDEN_ROWS=0 turns it off.
+Patch dropdown_hidden_rows() {
+    return patch("Uncharted 3 drop-down rows: a hidden row takes no space (as PS3)",
+                 {one("55 4889e5 4157 4156 4155 4154 53 4881ece8000000 4889d3 4989f4 4889bd08ffffff 4c8d35???????? 498b06"
+                      " 488945d0 498b7c2418 488b07 ff5030 4885c0 742e 803800 7429 4989df 498b5c2418 488b03 4889df ff5038"
+                      " 4189c5 488b03 4889df 4c89fb ff5040 4139c5 0f8ec1000000 c78530ffffff01000000 c78548ffffff00000000",
+                      0x6d, B("c78530ffffff01000000 c78548ffffff00000000"),
+                      // mov rax, [rbp-0xf8] (the result); mov qword [rax], 0 (width, height); jmp to the end; nop
+                      B("488b8508ffffff 48c70000000000 e9f5020000 90"))});
+}
+
+// Uncharted 3 multiplayer, 29 Nov 2026: the value column of those drop-down rows, as on PS3. A kind-13 row with a menu
+// width W (record +0x5a, 400 on both Custom Game pages) is measured as max(label, 0.6 W + 0.4 W) = W (size function
+// 0x5ebad0), so the page's column is W wide, as PS3's panel. The draw (0x5eaf50) splits the row differently: with +0x5a
+// set (0x5eafcc) it gives all of W to the label and the laid-out width minus W (0 here) to the value, so 0.10.175
+// showed labels only and the box opened empty at the panel's right edge. Without +0x5a (0x5eb011) it gives the label
+// 0.6 and the value 0.4 of a width (0.25 / 0.75 with the row's flag bit 0, the size function's own table), the value
+// right-aligned in the row, and reads +0x5a itself for the value part. The +0x5a path now converts W and jumps into
+// that path just after its width load (0x5eb017), so the label gets 0.6 W, the value 0.4 W (160) at x + 240 and the box
+// opens beside the value, where PS3 draws them (Score Limit / 50 kills at x 143 / 507 of 1918, panel to x 760). Only
+// kind-13 rows with +0x5a set take the changed path: the two Custom Game pages (the campaign's drop-down, the in-game
+// difficulty row of PAGE_GAMEPLAY_INGAME, has none). Uncharted 2 needs no such patch: its draw (0x587300) already
+// splits the record width by its fractions. 1.02. UNCHARTED_DROPDOWN_VALUE_COLUMN=0 turns it off.
+Patch dropdown_value_column() {
+    return patch("Uncharted 3 drop-down rows: value column at 0.6 of the row width (as PS3)",
+                 {one("498b8580000000 4885c0 744e 668b485a 6685c9 7445 0fbfc1 c5f857c0 c5fa2ac0 c5fa118568feffff"
+                      " c4c17a108d98000000 c5fa118d90fdffff c5f25cc0",
+                      0x20, B("c5fa118568feffff"),
+                      // jmp 0x5eb017 (xmm0 = W, into the fraction path); the rest of the old store is never reached
+                      B("eb3e") + cc(6))});
+}
+
 // Uncharted 2, chapter 21 (the convoy) above 60 FPS, 28 Nov 2026: a vehicle's speed controller counts its frame time in
 // ticks of the game clock (1/300 s) and divides by that count. A frame shorter than one tick (8 ms at 120 FPS) counts 0
 // ticks, the target speed comes out infinite or NaN, and SetTargetSpeed_mps stops the game on its
@@ -858,6 +896,18 @@ Patches image_patches(const std::string &exe) {
     return patches;
 }
 
+// The patches for the Uncharted 3 multiplayer image (the import's linked image, copied over the game's image at every
+// start). The patches above are not applied to it: the multiplayer build carries its own fixes. Only the multiplayer
+// menu patches are: the Custom Game SETTINGS / ADVANCED SETTINGS drop-down rows (kind 13 in the import's menu.bin).
+// Until 2026-11-29 they sat in the list above, which the multiplayer start skips, and never reached the game.
+Patches mp_image_patches(const std::string &exe) {
+    Patches patches;
+    if (exe != "big3-ps4_Shipping.elf") return patches;
+    if (env("UNCHARTED_DROPDOWN_HIDDEN_ROWS", "1") != "0") patches.push_back(dropdown_hidden_rows());
+    if (env("UNCHARTED_DROPDOWN_VALUE_COLUMN", "1") != "0") patches.push_back(dropdown_value_column());
+    return patches;
+}
+
 std::string hex(const std::string &bytes) {
     static const char *d = "0123456789abcdef";
     std::string out;
@@ -932,6 +982,14 @@ UN_API int un_apply_image_patches(const un_path_char *image, const char *executa
         int status = give(f.message, out, cap);
         return status < 0 ? status : 1;
     }
+    return un_apply_patches(image, list.c_str(), out, cap);
+}
+
+// The same for the Uncharted 3 multiplayer image (mp_image_patches): 0 when applied or none apply to this executable.
+UN_API int un_apply_mp_image_patches(const un_path_char *image, const char *executable, char *out, int cap) {
+    const Patches patches = mp_image_patches(executable ? executable : "");
+    if (patches.empty()) return give("", out, cap);
+    const std::string list = json::dump(spec(patches));
     return un_apply_patches(image, list.c_str(), out, cap);
 }
 
