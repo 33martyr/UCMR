@@ -34,6 +34,15 @@
 #include <thread>
 #include <fcntl.h>
 #include <linux/userfaultfd.h>
+// gow3: the Linux package is built against older kernel headers (Ubuntu 22.04, 5.15) than these features (5.19, 6.4);
+// the kernel's own values, so the request is the same on every build. A kernel without them refuses UFFDIO_API and
+// the constructor falls back to the signal implementation, as before.
+#ifndef UFFD_FEATURE_WP_HUGETLBFS_SHMEM
+#define UFFD_FEATURE_WP_HUGETLBFS_SHMEM (1 << 12)
+#endif
+#ifndef UFFD_FEATURE_WP_UNPOPULATED
+#define UFFD_FEATURE_WP_UNPOPULATED (1 << 13)
+#endif
 #include <poll.h>
 #include <unordered_set>
 #include <cstdio>

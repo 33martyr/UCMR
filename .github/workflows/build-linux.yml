@@ -107,7 +107,7 @@ jobs:
   # their source) it is the player package; without them (a pull request from a fork) a test package without the helper.
   # A pushed tag vX.Y.Z adds it to that release (§13 phase 7). The check unpacks it, hides the Qt it was built with,
   # starts the launcher without a screen until its core is ready, asks the online program for its hello and runs the
-  # importers' checks on the unpacked folder. The game runtime comes from the runtime job (gpu-tests, Ubuntu 24.04).
+  # importers' checks on the unpacked folder. The game runtime comes from the runtime job (gpu-tests, also Ubuntu 22.04).
   linux-package:
     name: Linux package
     needs: gpu-tests   # the game runtime is built there (C++23 toolchain) and staged into this package
@@ -236,20 +236,23 @@ jobs:
             echo "online programs: libraries found, the account client answers"
           fi
           OUT=$pkg bash tools/importer_smoke.sh
-          # the game runtime (built on Ubuntu 24.04 by the runtime job): its libraries, and a start without a game where
-          # this system's C library is new enough for it
+          # the game runtime (built on Ubuntu 22.04 by the runtime job, as this package): its libraries and the newest C
+          # library version they ask for (2.35 at most: Debian 12, Ubuntu 22.04, Mint 21 and every newer system), and a
+          # start without a game
           probe=$pkg/gow3_pc/out/gow3-probe
           ldd "$probe" > runtime-ldd.log 2>&1 || true
           cat runtime-ldd.log
-          if grep -q 'version .GLIBC_[0-9.]*. not found' runtime-ldd.log; then
-            echo "::warning title=runtime::gow3-probe needs a newer C library than Ubuntu 22.04's: $(grep -o 'GLIBC_[0-9.]*' runtime-ldd.log | sort -uV | tail -1)"
-          else
-            missing=$(grep 'not found' runtime-ldd.log || true)
-            if [[ -n $missing ]]; then echo "::error title=runtime::libraries not found: $missing"; exit 1; fi
-            status=0; "$probe" > usage.log 2>&1 || status=$?
-            cat usage.log
-            [[ $status == 1 ]] && grep -q '^Usage: ' usage.log
+          missing=$(grep 'not found' runtime-ldd.log || true)
+          if [[ -n $missing ]]; then echo "::error title=runtime::libraries not found: $missing"; exit 1; fi
+          newest=$(find "$pkg/gow3_pc/out" -type f \( -name gow3-probe -o -name '*.so*' \) -exec objdump -T {} \; 2>/dev/null |
+            grep -o 'GLIBC_[0-9][0-9.]*' | sort -uV | tail -1)
+          echo "the runtime needs at most $newest"
+          if [[ $(printf '%s\n' "$newest" GLIBC_2.35 | sort -V | tail -1) != GLIBC_2.35 ]]; then
+            echo "::error title=runtime::the runtime needs $newest, newer than Ubuntu 22.04's C library (2.35)"; exit 1
           fi
+          status=0; "$probe" > usage.log 2>&1 || status=$?
+          cat usage.log
+          [[ $status == 1 ]] && grep -q '^Usage: ' usage.log
 
       - name: Keep the package
         uses: actions/upload-artifact@v4
@@ -277,16 +280,19 @@ jobs:
 
   # The game runtime (gow3_pc/build.sh: gow3-probe with the GPU library and every C++ subsystem, the same CMake
   # target as Windows) and the unit tests that need no game (gow3_pc/tests/run_unit_tests.sh), with lavapipe as a
-  # software Vulkan device. Ubuntu 24.04 for a C++23 compiler and library; SDL3 is built from source (no distro
-  # package yet) with the X11, Wayland and sound parts it loads at run time; the runtime links the small FFmpeg
-  # (tools/build_ffmpeg.sh). No game files exist here: gow3-probe is built, linked and started (usage, the Vulkan
-  # check, a missing boot file), no game. The staged runtime goes into the Linux package job.
+  # software Vulkan device. Built on Ubuntu 22.04 like the package, so it asks for no newer C library than glibc 2.35
+  # (Debian 12, Ubuntu 22.04, Mint 21 and everything newer; built on 24.04 it needed 2.38): clang 18 from apt.llvm.org
+  # with GCC 14's C++ library (the toolchain PPA; C++23, linked into gow3-probe, gpu/CMakeLists.txt). SDL3 is built
+  # from source (no distro package yet) with the X11, Wayland and sound parts it loads at run time; the runtime links
+  # the small FFmpeg (tools/build_ffmpeg.sh). No game files exist here: gow3-probe is built, linked and started (usage,
+  # the Vulkan check, a missing boot file), no game. The staged runtime goes into the Linux package job.
   gpu-tests:
     name: Game runtime and unit tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
     env:
       SDL3_VERSION: release-3.4.10   # as the Windows build (MSYS2 sdl3 3.4.10)
+      LLVM_VERSION: 18
     steps:
       - name: Check out (with submodules)
         uses: actions/checkout@v4
@@ -295,25 +301,30 @@ jobs:
 
       - name: Tools
         run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-$LLVM_VERSION main" |
+            sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
+          sudo add-apt-repository -y -n ppa:ubuntu-toolchain-r/test > /dev/null   # GCC 14's C++ library for 22.04
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends clang cmake ninja-build pkg-config glslang-tools nasm \
-            zlib1g-dev libopus-dev libvulkan-dev libfmt-dev libboost-dev libxxhash-dev mesa-vulkan-drivers \
+          sudo apt-get install -y -q --no-install-recommends "clang-$LLVM_VERSION" libstdc++-14-dev ninja-build \
+            pkg-config nasm zlib1g-dev libopus-dev libvulkan-dev libxxhash-dev mesa-vulkan-drivers \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxtst-dev \
             libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgles-dev libdrm-dev \
             libgbm-dev libpulse-dev libasound2-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev
           # mesa-vulkan-drivers: lavapipe, a software Vulkan device (async-pipeline-cache-test, gow3-probe --vulkan-only)
-          # names that differ between Ubuntu releases: each one on its own, so a missing one is named
-          for p in libvulkan-memory-allocator-dev libvma-dev robin-map-dev libtsl-robin-map-dev libzydis-dev; do
-            sudo apt-get install -y -q --no-install-recommends "$p" > /dev/null 2>&1 && echo "installed $p" ||
-              echo "::warning::no package $p"
-          done
+          # every later step compiles with this clang, which takes the newest GCC's library (14)
+          echo "CC=clang-$LLVM_VERSION" >> "$GITHUB_ENV"
+          echo "CXX=clang++-$LLVM_VERSION" >> "$GITHUB_ENV"
+          "clang++-$LLVM_VERSION" -v 2>&1 | grep -E 'clang version|Selected GCC'
+          "clang++-$LLVM_VERSION" -v 2>&1 | grep -q 'Selected GCC installation: .*/14$' ||
+            { echo "::error::clang does not take GCC 14's C++ library"; exit 1; }
 
       - name: Reuse SDL3
         id: sdl3
         uses: actions/cache@v4
         with:
           path: ~/sdl3
-          key: sdl3-${{ env.SDL3_VERSION }}-ubuntu-24.04-desktop
+          key: sdl3-${{ env.SDL3_VERSION }}-ubuntu-22.04-desktop
 
       - name: SDL3
         if: steps.sdl3.outputs.cache-hit != 'true'
@@ -329,52 +340,82 @@ jobs:
         uses: actions/cache@v4
         with:
           path: downloads/ffmpeg-8.1.1-min-linux
-          key: ffmpeg-min-linux-${{ hashFiles('tools/build_ffmpeg.sh') }}-ubuntu-24.04
+          key: ffmpeg-min-linux-${{ hashFiles('tools/build_ffmpeg.sh') }}-ubuntu-22.04
 
       - name: Small FFmpeg
-        run: CC=clang bash tools/build_ffmpeg.sh
+        run: bash tools/build_ffmpeg.sh
 
-      # The GPU code is built on Windows with MSYS2's libraries; Ubuntu 24.04's are older (Vulkan headers 1.3.275 without
-      # vk::DriverId::eMesaKosmickrisp or vk::PipelineBinaryKeyKHR, VMA 3.0.1 without VmaAllocationInfo2, fmt 9,
-      # robin-map 1.2). The MSYS2 versions are built here into ~/deps: the header-only ones installed, fmt as a static
-      # library (position-independent), so the package bundles no new library. The system's Vulkan loader stays linked.
+      # The GPU code is built on Windows with MSYS2's libraries; Ubuntu 22.04's are older or missing (Vulkan headers,
+      # VMA, fmt, robin-map; Boost 1.74, Zydis 3 and glslang 11 where the code needs Boost 1.83, Zydis 4's
+      # ZydisDecoderDecodeFull and a newer GLSL compiler). They are built here into ~/deps: the header-only ones
+      # installed, fmt and Zydis as static libraries (position-independent), so the package bundles no new library;
+      # glslang only for building the host shaders. The system's Vulkan loader stays linked. The licenses of what is
+      # linked into gow3-probe go into ~/deps/share/licenses (tools/package_linux.sh stage_runtime, DEPS_PREFIX).
       - name: Reuse the libraries of the Windows build
         id: deps
         uses: actions/cache@v4
         with:
           path: ~/deps
-          key: deps-vulkan1.4.350-vma3.4.0-fmt12.1.0-robinmap1.4.1-ubuntu-24.04
+          key: deps-vulkan1.4.350-vma3.4.0-fmt12.1.0-robinmap1.4.1-zydis4.1.1-boost1.83.0-glslang14.0.0-clang18-ubuntu-22.04
 
       - name: Libraries of the Windows build
         if: steps.deps.outputs.cache-hit != 'true'
         run: |
+          install_from() {   # install_from <source folder> [CMake options]
+            cmake -S "$1" -B "$1/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/deps" \
+              -DCMAKE_PREFIX_PATH="$HOME/deps" \
+              "${@:2}" > "$1.log" 2>&1 || { cat "$1.log"; exit 1; }
+            cmake --build "$1/build" >> "$1.log" 2>&1 || { cat "$1.log"; exit 1; }
+            cmake --install "$1/build" >> "$1.log" 2>&1 || { cat "$1.log"; exit 1; }
+          }
           dep() {   # dep <GitHub repository> <tag> [CMake options]
             local src=$RUNNER_TEMP/dep-${1##*/}
-            git clone -q --depth 1 -b "$2" "https://github.com/$1.git" "$src"
-            cmake -S "$src" -B "$src/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/deps" \
-              "${@:3}" > "$src.log" 2>&1 || { cat "$src.log"; exit 1; }
-            cmake --build "$src/build" >> "$src.log" 2>&1 || { cat "$src.log"; exit 1; }
-            cmake --install "$src/build" >> "$src.log" 2>&1 || { cat "$src.log"; exit 1; }
+            git clone -q --depth 1 --recurse-submodules --shallow-submodules -b "$2" "https://github.com/$1.git" "$src"
+            [[ $1 == */zydis ]] && install_from "$src/dependencies/zycore" "${@:3}"   # its Zycore, as a package of its own
+            install_from "$src" "${@:3}"
             echo "$1 $2 installed"
+          }
+          license() {   # license <name> <files...>: kept for the package (what is linked into gow3-probe)
+            mkdir -p "$HOME/deps/share/licenses/$1"; cp "${@:2}" "$HOME/deps/share/licenses/$1/"
           }
           dep KhronosGroup/Vulkan-Headers v1.4.350 -DVULKAN_HEADERS_ENABLE_TESTS=OFF -DVULKAN_HEADERS_ENABLE_MODULE=OFF
           dep GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator v3.4.0
+          license VulkanMemoryAllocator "$RUNNER_TEMP/dep-VulkanMemoryAllocator/LICENSE.txt"
           dep Tessil/robin-map v1.4.1
           dep fmtlib/fmt 12.1.0 -DFMT_DOC=OFF -DFMT_TEST=OFF -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+          license fmt "$RUNNER_TEMP/dep-fmt/LICENSE"
+          dep zyantific/zydis v4.1.1 -DZYDIS_BUILD_SHARED_LIB=OFF -DZYDIS_BUILD_TOOLS=OFF -DZYDIS_BUILD_EXAMPLES=OFF \
+            -DZYDIS_BUILD_DOXYGEN=OFF -DZYDIS_BUILD_MAN=OFF -DZYAN_SYSTEM_ZYCORE=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_C_FLAGS="-I$HOME/deps/include"   # 4.1.1 links a plain "Zycore" (no include path from the package)
+          license Zydis "$RUNNER_TEMP/dep-zydis/LICENSE"
+          license Zycore "$RUNNER_TEMP/dep-zydis/dependencies/zycore/LICENSE"
+          dep KhronosGroup/glslang 14.0.0 -DENABLE_OPT=OFF -DGLSLANG_TESTS=OFF -DENABLE_GLSLANG_BINARIES=ON
+          # Boost: only header-only parts are used (icl, asio, container, ...): the release's boost/ folder
+          curl -fsSL -o "$RUNNER_TEMP/boost.tar.bz2" https://archives.boost.io/release/1.83.0/source/boost_1_83_0.tar.bz2
+          tar -C "$RUNNER_TEMP" -xjf "$RUNNER_TEMP/boost.tar.bz2" boost_1_83_0/boost boost_1_83_0/LICENSE_1_0.txt
+          mv "$RUNNER_TEMP/boost_1_83_0/boost" "$HOME/deps/include/"
+          license Boost "$RUNNER_TEMP/boost_1_83_0/LICENSE_1_0.txt"
+          echo "boost 1.83.0 installed"
 
       - name: Use them
         run: |
           grep -m1 'define VK_HEADER_VERSION ' ~/deps/include/vulkan/vulkan_core.h
           grep -m1 'define VMA_VERSION ' ~/deps/include/vk_mem_alloc.h
+          grep -m1 'define BOOST_LIB_VERSION ' ~/deps/include/boost/version.hpp
+          ~/deps/bin/glslang --version | head -1
           # every later compile (the runtime, the unit tests, the package's runtime build) and every find_package take
           # them before the system's
           echo "CPATH=$HOME/deps/include" >> "$GITHUB_ENV"
           echo "CMAKE_PREFIX_PATH=$HOME/deps" >> "$GITHUB_ENV"
+          echo "BOOST_ROOT=$HOME/deps" >> "$GITHUB_ENV"
+          echo "DEPS_PREFIX=$HOME/deps" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$HOME/deps/lib" >> "$GITHUB_ENV"   # Zydis's plain "Zycore" link
+          echo "$HOME/deps/bin" >> "$GITHUB_PATH"
 
       - name: Build the runtime
         run: |
           export PKG_CONFIG_PATH="$HOME/sdl3/lib/pkgconfig:$HOME/sdl3/lib64/pkgconfig:$PWD/downloads/ffmpeg-8.1.1-min-linux/lib/pkgconfig"
-          if ! CC=clang CXX=clang++ bash gow3_pc/build.sh > build.log 2>&1; then
+          if ! bash gow3_pc/build.sh > build.log 2>&1; then
             cat build.log
             grep -E 'error|undefined reference|CMake Error' gow3_pc/out/gpu-build.log build.log 2>/dev/null | head -20 |
               while IFS= read -r l; do echo "::error::$(cut -c1-900 <<< "$l")"; done
@@ -411,7 +452,7 @@ jobs:
       - name: Stage the runtime for the package
         run: |
           export PKG_CONFIG_PATH="$HOME/sdl3/lib/pkgconfig:$HOME/sdl3/lib64/pkgconfig"
-          CC=clang CXX=clang++ bash tools/package_linux.sh runtime
+          bash tools/package_linux.sh runtime
           ls -l dist/runtime/gow3_pc/out; find dist/runtime/licenses | sort
 
       - name: Keep the runtime

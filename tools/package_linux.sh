@@ -52,9 +52,11 @@ stage_runtime() {
     done < <(awk '$2 == "=>" && $3 ~ /^\// {print $1, $3}' <<< "$listed" | sort -u)
     echo "runtime: $(du -sh "$dest" | cut -f1) with $(cd "$dest" && ls | grep -c '\.so') bundled libraries"
     # licenses: LibAtrac9 (MIT, in the source), FFmpeg (in licenses/ffmpeg), SDL3 (built from source, zlib license),
-    # and the copyright files of the distribution packages a bundled library or the static Opus came from
+    # the libraries built from source and linked in (DEPS_PREFIX/share/licenses: the Linux CI's ~/deps, Zydis, fmt,
+    # ...) and the copyright files of the distribution packages a bundled library or the static Opus came from
     mkdir -p "$rlic/runtime/LibAtrac9"
     cp gow3_pc/third_party/LibAtrac9/LICENSE* "$rlic/runtime/LibAtrac9/" 2>/dev/null || true
+    if [[ -n ${DEPS_PREFIX:-} && -d $DEPS_PREFIX/share/licenses ]]; then cp -r "$DEPS_PREFIX/share/licenses/." "$rlic/runtime/"; fi
     local sdl
     for path in "${files[@]}"; do
         if [[ $(basename -- "$path") == libSDL3.so* ]]; then
