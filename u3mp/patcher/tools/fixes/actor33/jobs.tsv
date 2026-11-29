@@ -352,7 +352,7 @@ overlay-port	gompa-lantern-b.pak	cc35a28c08f36232027e31d27aa2c9bfcae68a74629cfc4
 overlay-port	gompa-lantern-c.pak	99d212e4fc8544c766fc56224a5f16f2ac3c6d5d78bd33842b50667bc2f61463	identical	ps4actor	f525859	goty-dlc	crate-wood-1x1x1-a	own-notmpl	256	{"PS4ACTOR_NO_TMPL_TEX": "1"}	
 overlay-port	gompa-prayerbanner-a.pak	850b030348b9f20fcd4a7e6ccfe1909ebe140790f3502fe96ccf0e9e91067613	identical	ps4actor	f525859	goty-dlc	cloth-frontgate-b	own-notmpl	256	{"PS4ACTOR_NO_TMPL_TEX": "1"}	
 overlay-port	gompa-prayerbanner-b.pak	0220ce2285b354f0a168ac5ff342faa69a9ab0006c8566cc7f8adb808094e4bb	identical	ps4actor	f525859	goty-dlc	cloth-frontgate-b	own-notmpl	256	{"PS4ACTOR_NO_TMPL_TEX": "1"}	
-overlay-port	gompa-streamer-a.pak	6b485224be88d469c3aa3e73775d00cb4383f9950e246489a972f6829279f03a	identical	ps4actor	f525859	goty-dlc	cloth-frontgate-b	own	256	{}	
+overlay-port	gompa-streamer-a.pak	004915b8ac5082dc1f1c735c464ada619ec987ee6c529666f94033346d6bada8	identical	ps4actor	f525859	goty-dlc	cloth-frontgate-b	own	256	{}	
 overlay-port	hematite-17th-18thc-lion.pak	e8ac18ce193ca2271766c53294fe9c94735695532ab679ecd5c347e5c3d085d2	identical	ps4actor	f525859	dlc-patch13	silver-treasure-cg	graft	256	{}	
 overlay-port	hematite-animal.pak	ab76fdb03567258054832787fa6f8eb3bf63b482a3b457fb2536b9dbca2b1dc2	identical	ps4actor	f525859	dlc-patch13	silver-treasure-cg	graft	256	{}	
 overlay-port	hematite-apron.pak	d1fb34242ef10129ad88582e04646ebc676c7b21b5ac03a5db0da483ae388110	identical	ps4actor	f525859	dlc-patch13	silver-treasure-cg	graft	256	{}	

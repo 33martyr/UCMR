@@ -91,8 +91,15 @@ Bytes convert_blob(const Bytes &x) {
     set32(out, o_a + 16, nj);
     for (uint32_t g = 0; g < groups; g++) {
         if (8ull * g + 8 > grp.size()) throw Stop("ValueError: group table short");
+        // +0..+3: single bytes; +4 and +6: two u16 each (the group's first joint, its float-channel offset), each
+        // swapped on its own. Swapped as one u32 they traded places: a second group's joints went to joint 0 on, over
+        // the first group's, and the rest stayed unfilled (U2 Highrise's hi-crane, 2 groups: the game crashed at the
+        // first draw of the level's props; U3 gompa-streamer-a). One-group skeletons have a zero second half: unchanged
         for (int k = 0; k < 4; k++) out[o_b + 8 * g + k] = grp[8 * g + k];
-        for (int k = 0; k < 4; k++) out[o_b + 8 * g + 4 + k] = grp[8 * g + 7 - k];
+        for (int h = 0; h < 2; h++) {
+            out[o_b + 8 * g + 4 + 2 * h] = grp[8 * g + 5 + 2 * h];
+            out[o_b + 8 * g + 5 + 2 * h] = grp[8 * g + 4 + 2 * h];
+        }
     }
     set16(out, o_c, 0);
     set16(out, o_c + 2, csz);
