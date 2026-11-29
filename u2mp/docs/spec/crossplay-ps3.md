@@ -107,3 +107,62 @@ Presence and invites (this branch):
 
 Everything after a room join (party forming, custom game, matchmaking match, spawning, playing) is expected to fail
 until section 3 is done; a failure there is not a regression.
+
+## 7. First step applied: a PS3 in a PC party (branch `u2-rpcs3-party`)
+
+Goal: a PS3 accepts a PC party invite, joins, and the PC and the PS3 list each other in the party for 2 minutes; the PC
+logs what the PS3 sends. No match yet.
+
+- R6 +0 only: member data +0 is written big-endian; read big-endian, little-endian only when that alone names a known
+  room (PCs of older versions). The other fields are unchanged.
+- Peer kind (`peer_rules.h`): a datagram whose first byte is a packet kind 0..5 makes the sender a PS3; one with the
+  "U2MP" magic makes it a PC for good. The party leader also takes a player who joined its party room while it led,
+  whose link is up for 3 s without a PC transport datagram, for a PS3 (not a friend known as a PC, not during a
+  migration); a later U2MP datagram makes it a PC again.
+- L1 receive side: the transport hands every non-U2MP datagram to `on_foreign` (`net.h`); the PC logs them per kind
+  (the first 8 with a hex dump, 40 with `UNCHARTED_U2MP_PS3TRACE=1`, then a summary every 10 s) and answers a PS3
+  ping (kind 4) with a pong (kind 5, the f32 echoed). Kinds 0 and 2 are not answered yet.
+- The party leader lists a PS3 member with an active link (`session.cpp ps3_member_add`): a held transport slot, the
+  net id of that slot, in the roster and the NpId list, so every PC's party list shows it; removed when it leaves the
+  room or its link goes down. No game link (gamenet record) to it yet.
+- Signaling (the online program): a link is active only when the CONNECT_ACK to our own CONNECT comes (RPCS3's rule;
+  a CONFIRM only means "peer activated"), and game datagrams no longer keep a link alive (only signaling resets the
+  60-s timer).
+
+Test T7 (RPCS3 + PC, RPCN friends, both in the multiplayer menu): the PC invites the PS3 (Invite To Party), RPCS3
+accepts. PC log, in this order: `online: invite to <ps3> (PS3 form)`, `online: party: <ps3> joined party (member data
+48 bytes: ...)`, `online: peer <ps3>: active`, `online: peer <ps3> is a PS3 (...)`, `party: PS3 member <ps3> joined
+the party (net id N, slot S)`, then `ps3 link: kind K (...) from <ps3>, N bytes: <hex>` and `ps3 link: pong to <ps3>`.
+RPCS3: its party list shows the PC and no "Couldn't talk to the party host" after 5 s. Both still together after
+2 minutes. The PC log then answers Q2 (sizes), Q9 (`online: PS3 member data of <ps3>`) and U1 (kinds seen in the
+party menu).
+
+## 8. Second step: a PC in a PS3's party, rooms (branch `u2-rpcs3-step2`)
+
+- A party room owned by a PS3 (the PS3 invited the PC, or the PC joined a PS3 friend's party): the owner counts as a
+  PS3 when its presence is the PS3 block without a PC's join hint, or its datagrams have the PS3 form, or, for a party
+  the PC chose to join (invite, friend, list; not a follow or migration), it sends no Welcome within 3 s of the link
+  coming up. Never a player a U2MP datagram came from. The PC then sends no Hello and has no 20-s owner limit: its
+  transport closes, the online layer reads the link itself (PS3 packets logged, pings answered), and the party list
+  comes from the room members (the owner first as host, net id 1, then the others by member id). The owner's link must
+  come up within 20 s; an owner taken for a PS3 by silence alone must also send a PS3 packet by then (else it was a PC
+  that turned us away: the join ends as before). Owner leaves: the next owner is followed (a PS3 again, or the PC
+  path); this PC as the new owner hosts the party. Owner link down 5 s: "Couldn't talk to the party host", as for PCs.
+- Custom game or matchmaking room of a PS3: refused at once ("Games hosted by PS3 players cannot be joined yet.");
+  the 0x100 / 0x101 join handshake needs the game link (L1..L4).
+- R2: an invite with the PS3 party key (version | 0x100000) is accepted. Not applied to PC rooms: that key equals the
+  matchmaking key of playlist index 1 (Deathmatch, 0x0019004e), so a PS3 party room must be hidden (R5), and a hidden
+  PC party would drop out of the PC join list (PC <-> PC change; owner decision).
+- R1: the online program names the server's whole world list; the PC logs `online: world list of server S: ...`
+  (a PS3 takes the first world, the PC the lowest; Q1).
+- R5 / R9 / R6 (beyond +0): not needed for parties joined by id (a PC joins a PS3's hidden, signaling-NONE room by its
+  id and asks for the owner's address when the room gives none) and not applied (they would change PC <-> PC rooms).
+- R7: 0x10b / 0x10c are not known in NP message form (Q4); every message that is not an invite, and an invite of an
+  unknown size, is logged with its type, length and first 32 bytes.
+
+Test T8 (RPCS3 + PC, RPCN friends): RPCS3 invites the PC (or the PC uses Join Party on the PS3 friend), the PC
+accepts in Invites. PC log: `online: invite from <ps3>: party room <id>`, `online: joining <ps3>'s party room`,
+`online: party: the owner <ps3> of room <id> is a PS3 (...)`, `online: transport switch: the party owner is a PS3`,
+`party: the PS3-led party lists N member(s) from the room (owner <ps3>), our net id M`, then `ps3 link: ...` lines.
+Both list each other for 2 minutes; no `Couldn't talk to the party host`. Also note `online: world list of server ...`
+and any `online: message from <ps3> (type T, N bytes: ...)`.

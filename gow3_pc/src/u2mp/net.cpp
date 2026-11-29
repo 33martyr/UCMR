@@ -251,6 +251,7 @@ void Transport::close() {
     hosting_ = false;
     want_slot_ = 0;
     reserved_ = 0;
+    held_ = 0;
     local_slot_ = 0;
     hello_sent_ = -1;
 }
@@ -318,6 +319,21 @@ void Transport::send_raw(const Address &to, const std::vector<uint8_t> &packet) 
              reinterpret_cast<sockaddr *>(&a), sizeof a);
 }
 
+void Transport::send_datagram(const Address &to, const uint8_t *data, size_t size) {
+    if (!is_open() || !data || !size || size > kMaxPacket) return;
+    send_raw(to, std::vector<uint8_t>(data, data + size));
+}
+
+void Transport::hold_slot(uint8_t slot, bool on) {
+    if (slot < 1 || slot > kMaxPeers) return;
+    if (on) held_ |= 1u << slot;
+    else held_ &= ~(1u << slot);
+}
+
+bool Transport::slot_free(uint8_t slot) const {
+    return slot >= 1 && slot <= kMaxPeers && !peers_[slot].connected && slot != reserved_ && !(held_ >> slot & 1);
+}
+
 void Transport::send_control(const Address &to, uint8_t kind, uint8_t value) {
     std::vector<uint8_t> p;
     header(p, kind, 0, 0, 0);
@@ -332,7 +348,10 @@ Connection *Transport::find(const Address &from) {
 }
 
 void Transport::handle(const Address &from, const uint8_t *packet, size_t size, double now) {
-    if (size < kHeader || get32(packet) != kMagic || packet[4] != kVersion) return;
+    if (size < kHeader || get32(packet) != kMagic || packet[4] != kVersion) {
+        if (on_foreign && size) on_foreign(from, packet, size);   // a PS3 peer's bit stream, or other foreign data
+        return;
+    }
     const uint8_t kind = packet[5];
     if (kind == kHello && hosting_) {
         Connection *c = find(from);
@@ -349,9 +368,9 @@ void Transport::handle(const Address &from, const uint8_t *packet, size_t size, 
         if (!c) {
             if (admit && !admit(from)) return;   // refused: no Welcome, as when full
             const uint8_t want = size > kHeader ? packet[kHeader] : 0;   // the slot asked for (0 = any)
-            if (want >= 1 && want <= kMaxPeers && !peers_[want].connected) c = &peers_[want];
+            if (want >= 1 && want <= kMaxPeers && !peers_[want].connected && !(held_ >> want & 1)) c = &peers_[want];
             for (uint8_t slot = 1; slot <= kMaxPeers && !c; ++slot)
-                if (!peers_[slot].connected && slot != reserved_) c = &peers_[slot];
+                if (slot_free(slot)) c = &peers_[slot];
             if (!c) return;   // full
             c->reset();
             c->address = from;

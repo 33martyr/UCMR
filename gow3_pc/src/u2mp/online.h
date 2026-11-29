@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "net.h"
@@ -66,6 +67,9 @@ bool on_host_lost();
 // This PC's NpId, and the NpId behind a transport address of the online link ("" when unknown).
 std::string my_npid_text();
 std::string npid_at(const net::Address &a);
+// The transport's foreign datagrams (net::Transport::on_foreign) on the online link: a PS3 peer's packets are logged
+// and its pings answered over the link (crossplay-ps3.md L1).
+void on_foreign(const net::Address &from, const uint8_t *data, size_t size);
 // The leader hands the party to the member with this net id. False: not possible (offline, no room).
 bool promote(uint32_t net_id);
 
@@ -263,6 +267,19 @@ uint32_t net_id_of(const std::string &npid);
 std::string room_member_name(uint32_t net_id);
 // Match host migration: every player keeps its net id; owner NULL = this PC hosts now.
 void online_rehost(net::Link *link, const net::Address *owner, uint32_t new_host_net_id);
+// online.cpp -> session.cpp, party host: a PS3 player in our party room whose link is up joins the party list (a
+// held transport slot and its net id, listed in the roster); true when it is listed (also when it already was).
+// False when not hosting or the party is full. No game link to it yet.
+bool ps3_member_add(const std::string &npid, const std::string &name);
+// online.cpp -> session.cpp: that PS3 player left the party room or its link died: it leaves the party list. Nothing
+// happens for a player that is not listed.
+void ps3_member_remove(const std::string &npid, const char *why);
+// online.cpp -> session.cpp: we joined a party room whose owner is a PS3: the transport closes (no PC host to say Hello
+// to; online.cpp reads the link itself) and this PC is a member of a party listed from the room (ps3_party_roster).
+void online_ps3_party();
+// online.cpp -> session.cpp, in that party: the room's players, the owner (the host, net id 1) first, then the others in
+// room member order ({NpId, name}); our own entry gives our net id. Shown as the party list.
+void ps3_party_roster(const std::vector<std::pair<std::string, std::string>> &players);
 // Session message type of online.cpp (below session::kFrontendMessages).
 constexpr uint8_t kOnlineMessage = 7;
 }  // namespace u2mp::session

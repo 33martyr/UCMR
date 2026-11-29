@@ -1,6 +1,7 @@
 // u2mp presence block tests (gow3_pc/src/u2mp/presence_block.h). Build: ninja -C gow3_pc/out/gpu u2mp-presence-test
 // The PS3 88-byte block (spec parity-g-friends.md 1.2): field offsets and big-endian byte order, the exact-size
-// rule, the old PC "U2MP" data of 0.10.172 and older read with the PS3 meaning, the invite head and the PC join hint.
+// rule, the old PC "U2MP" data of 0.10.172 and older read with the PS3 meaning, the invite head and the PC join hint;
+// room member data +0 (big-endian, old little-endian fallback).
 #include "../src/u2mp/presence_block.h"
 
 #include <cstdio>
@@ -136,6 +137,34 @@ int main() {
     check(!pres::parse_join_hint("", 64, back) && !pres::parse_join_hint("hello", 64, back) &&
               !pres::parse_join_hint(nullptr, 64, back),
           "an empty or other comment is no hint (PS3 friends)");
+
+    // Member data 0x59 +0 (crossplay-ps3.md R6): written big-endian; read big-endian, little-endian only when that alone
+    // names a known room (a PC of an older version).
+    {
+        const uint64_t room = 0x0000000100000a2bull;
+        uint8_t bin[48] = {};
+        pres::put_member_party(bin, room);
+        const uint8_t want[8] = {0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x0a, 0x2b};
+        check(std::memcmp(bin, want, 8) == 0, "member data +0 is written big-endian");
+        const uint64_t known[] = {room, 77};
+        check(pres::member_party(bin, sizeof bin, known, 2) == room, "a big-endian +0 reads back");
+        check(pres::member_party(bin, sizeof bin, nullptr, 0) == room, "big-endian also without known rooms");
+        uint8_t old[48] = {};
+        for (int i = 0; i < 8; ++i) old[i] = uint8_t(room >> (8 * i));   // what an older PC (little-endian) wrote
+        check(pres::member_party(old, sizeof old, known, 2) == room, "an old PC's little-endian +0 of a known room");
+        uint64_t swapped = 0;
+        for (int i = 0; i < 8; ++i) swapped = swapped << 8 | old[i];
+        const uint64_t other[] = {5};
+        check(pres::member_party(old, sizeof old, other, 1) == swapped,
+              "little-endian of no known room: read big-endian (the PS3 form)");
+        const uint64_t both[] = {room, swapped};
+        check(pres::member_party(old, sizeof old, both, 2) == swapped, "both forms known: big-endian wins");
+        const uint8_t none[48] = {};
+        check(pres::member_party(none, sizeof none, known, 2) == 0, "no party: 0");
+        const uint64_t zero[] = {0};
+        check(pres::member_party(none, sizeof none, zero, 1) == 0, "a 0 in the known list matches nothing");
+        check(pres::member_party(bin, 7, known, 2) == 0, "under 8 bytes: no party");
+    }
 
     if (failures) return 1;
     std::printf("u2mp presence: all tests passed\n");

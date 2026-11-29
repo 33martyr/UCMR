@@ -3,9 +3,12 @@
 // 2. A host and a client over real UDP on 127.0.0.1: join, messages both ways, leave.
 #include "../src/u2mp/net.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace u2mp::net;
@@ -226,12 +229,85 @@ static void silent_peer_and_ping() {
     std::printf("silent peer: kept 19 s, dropped after 20 s (timeout %d, left %d); rtt measured\n", timed_out, left);
 }
 
+// 6. PS3 peers (crossplay-ps3.md L1): a datagram without the U2MP magic goes to on_foreign instead of being dropped, a
+//    raw datagram goes out as it is, and a held slot (a PS3 party member) is given to no newcomer.
+struct MemLink final : Link {
+    MemLink *other = nullptr;
+    Address self;
+    std::deque<std::pair<Address, std::vector<uint8_t>>> inbox;
+    void send(const Address &, const uint8_t *data, size_t size) override {
+        if (other) other->inbox.push_back({self, std::vector<uint8_t>(data, data + size)});
+    }
+    int receive(Address &from, uint8_t *data, size_t capacity) override {
+        if (inbox.empty()) return 0;
+        auto d = std::move(inbox.front());
+        inbox.pop_front();
+        if (d.second.size() > capacity) return 0;
+        from = d.first;
+        std::copy(d.second.begin(), d.second.end(), data);
+        return int(d.second.size());
+    }
+};
+
+static void foreign_and_held_slot() {
+    MemLink host_side, client_side;
+    host_side.self = Address{1, 1};
+    client_side.self = Address{2, 1};
+    host_side.other = &client_side;
+    client_side.other = &host_side;
+    Transport host, client;
+    CHECK(host.host_link(&host_side));
+    host.hold_slot(1, true);
+    CHECK(!host.slot_free(1) && host.slot_free(2));
+    std::vector<std::vector<uint8_t>> foreign;
+    Address foreign_from;
+    host.on_foreign = [&](const Address &from, const uint8_t *d, size_t n) {
+        foreign.emplace_back(d, d + n);
+        foreign_from = from;
+    };
+    const Address ps3{9, 1};
+    host_side.inbox.push_back({ps3, {4, 0x41, 0x20, 0x00, 0x00}});
+    CHECK(client.join_link(&client_side, host_side.self));
+    double now = 0;
+    for (int i = 0; i < 50 && !client.connected(); ++i) {
+        client.pump(now);
+        host.pump(now);
+        now += 0.016;
+    }
+    CHECK(foreign.size() == 1 && foreign[0].size() == 5 && foreign[0][0] == 4 && foreign_from == ps3);
+    CHECK(client.connected() && client.local_slot() == 2);   // slot 1 is held
+    // A U2MP datagram of the client never goes to on_foreign.
+    const uint8_t hi[] = {7};
+    client.send(0, true, hi, sizeof hi);
+    for (int i = 0; i < 10; ++i) {
+        client.pump(now);
+        host.pump(now);
+        now += 0.05;
+    }
+    CHECK(foreign.size() == 1);
+    // The raw path: the bytes arrive unchanged (the client sees them as foreign too).
+    std::vector<uint8_t> got;
+    client.on_foreign = [&](const Address &, const uint8_t *d, size_t n) { got.assign(d, d + n); };
+    const uint8_t pong[] = {5, 0x41, 0x20, 0x00, 0x00};
+    host.send_datagram(client_side.self, pong, sizeof pong);
+    client.pump(now);
+    CHECK(got.size() == 5 && got[0] == 5 && got[1] == 0x41);
+    host.hold_slot(1, false);
+    CHECK(host.slot_free(1) && !host.slot_free(2));
+    host.hold_slot(1, true);
+    host.close();
+    CHECK(host.slot_free(1));   // closing ends every hold
+    std::printf("foreign datagrams: %zu to on_foreign, held slot skipped (client in slot %u)\n", foreign.size(),
+                unsigned(client.local_slot()));
+}
+
 int main() {
     lossy_link();
     loopback();
     rejoin_same_address();
     refused_join();
     silent_peer_and_ping();
+    foreign_and_held_slot();
     std::printf(failures ? "u2mp net: %d FAILED\n" : "u2mp net: all passed\n", failures);
     return failures ? 1 : 0;
 }

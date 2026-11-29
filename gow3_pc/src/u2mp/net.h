@@ -102,6 +102,11 @@ public:
     bool join_link(Link *link, const Address &host_address, uint8_t want_slot = 0);
     // Host: a slot no newcomer gets (the new host of a migration keeps its old net id = that slot + 1).
     void reserve_slot(uint8_t slot) { reserved_ = slot; }
+    // Host: `slot` is taken by a player who is not on this transport (a PS3 party member, crossplay-ps3.md): no
+    // newcomer gets it while held.
+    void hold_slot(uint8_t slot, bool on);
+    // Host: nobody is in `slot` (1..kMaxPeers) and it is neither reserved nor held.
+    bool slot_free(uint8_t slot) const;
     void close();
     // Once per frame: receive everything, time out silent peers, send.
     void pump(double now);
@@ -120,6 +125,11 @@ public:
     std::function<void(uint8_t slot)> on_timeout;
     // Host: asked before a new peer gets a slot; false turns the Hello away as if the party were full.
     std::function<bool(const Address &from)> admit;
+    // A datagram without the U2MP magic and version: a PS3 peer's bit stream (crossplay-ps3.md L1) or anything else
+    // foreign. Given here instead of dropped; the transport itself does nothing with it.
+    std::function<void(const Address &from, const uint8_t *data, size_t size)> on_foreign;
+    // Sends one datagram as it is, without the transport's header (the answer to a foreign datagram).
+    void send_datagram(const Address &to, const uint8_t *data, size_t size);
     uint16_t bound_port() const { return port_; }
 
 private:
@@ -133,6 +143,7 @@ private:
     double hello_sent_ = -1;
     uint8_t want_slot_ = 0;
     uint8_t reserved_ = 0;
+    uint32_t held_ = 0;   // bit n: slot n is held (hold_slot)
     bool open(uint16_t port);
     bool is_open() const { return socket_ != ~uintptr_t(0) || link_; }
     void send_raw(const Address &to, const std::vector<uint8_t> &packet);

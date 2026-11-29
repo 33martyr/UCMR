@@ -137,6 +137,23 @@ inline void putle64(uint8_t *p, uint64_t v) {
 }
 }  // namespace detail
 
+// Room member data 0x59 +0 (crossplay-ps3.md R6): the party room the member is in (0 none). A PS3 writes it
+// big-endian, and PS3 counts the members whose +0 is its party room; so do we. PCs before this change wrote it
+// little-endian: the reader takes the big-endian value unless only the little-endian one is a room in `known`.
+inline void put_member_party(uint8_t *bin, uint64_t room) { detail::put64(bin, room); }
+inline uint64_t member_party(const uint8_t *bin, size_t len, const uint64_t *known, size_t known_count) {
+    if (len < 8) return 0;
+    const uint64_t be = detail::get64(bin), le = detail::le64(bin);
+    if (be == le) return be;
+    bool be_known = false, le_known = false;
+    for (size_t i = 0; i < known_count; ++i) {
+        if (!known[i]) continue;
+        be_known = be_known || known[i] == be;
+        le_known = le_known || known[i] == le;
+    }
+    return le_known && !be_known ? le : be;
+}
+
 // The room an old PC (or an invite) names.
 struct OldRoom {
     uint32_t key = 0, kind = 0;
