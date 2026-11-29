@@ -44,14 +44,14 @@ struct Fail : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-// Converter rule for the multiplayer menu.bin (overlay-r3), 28 Nov 2026: the Custom Game SETTINGS and ADVANCED
-// SETTINGS rows open a drop-down box, as on PS3. Both games' menu data give these rows control kind 6, but PS3's page
-// builder makes kind 6 and kind 13 the same drop-down box, while the PS4 game draws kind 6 as Bluepoint's inline
-// spinner ("<>", left / right). Kind 13 is still the drop-down box on PS4 (Friendly Fire already uses it), so every
-// kind-6 row of those two pages becomes kind 13; nothing else in the record changes (the box shows +0x60 = 5 rows).
-// A row that is not one of the known option rows stops the step instead of being changed. Returns the rows changed.
+// Converter rule for the multiplayer menu.bin (overlay-r3): every option row of the Custom Game SETTINGS and ADVANCED
+// SETTINGS pages is a value row (control kind 6), which shows its current value beside the label. The PS4 game draws
+// a kind-13 row (drop-down box) with its label only: 0.10.175 made all 16 rows kind 13 and the page showed no values
+// (and the rows a mode hides, Rounds and Difficulty, left blank lines). The data's Friendly Fire row is kind 13 and
+// becomes kind 6 too (until helper v7.268 the helper did that at menu load). Only the kind word changes; a row that is
+// not one of the known option rows stops the step instead of being changed. Returns the rows changed.
 const char *MENU_KEY = "overlay-r3/dc1/ps4/menu.bin";
-int option_boxes(Bytes &menu) {
+int option_rows(Bytes &menu) {
     constexpr uint32_t PAGES = 0x74ffceeb, PAGE = 0x80, RECORD = 0x68, SPINNER = 6, BOX = 13;
     constexpr uint32_t BOX_PAGES[] = {0x86799eee /* PAGE_CUSTOMRULES */, 0xd7a415a2 /* PAGE_CUSTOMRULES2 */};
     static const std::set<uint32_t> OPTION_ROWS = {   // label ids
@@ -74,11 +74,13 @@ int option_boxes(Bytes &menu) {
             const uint64_t rec = first + r * RECORD;
             const uint32_t kind = c.u32(rec + 0x10), label = c.u32(rec + 0x28);
             const int16_t shown = int16_t(c.u32(rec + 0x60) & 0xffff), arg = int16_t(c.u32(rec + 0x5c) >> 16);
-            if (kind == BOX && OPTION_ROWS.count(label)) continue;
-            if (kind != SPINNER || !OPTION_ROWS.count(label) || c.u32(rec + 0x14) != 0 || shown != 5 || arg != 0)
+            if (!OPTION_ROWS.count(label) || (kind != SPINNER && kind != BOX))
                 throw Fail(fmt("menu.bin: page %08x row %llu (label %08x, kind %u) is not a known option row", id,
                                (unsigned long long)r, label, kind));
-            wr32le(&menu[rec + 0x10], BOX);
+            (void)shown;
+            (void)arg;
+            if (kind == SPINNER) continue;
+            wr32le(&menu[rec + 0x10], SPINNER);
             changed++;
         }
     }
@@ -277,7 +279,7 @@ int dc_recipes(const std::vector<std::string> &argv) {
             for (const auto &[n, h] : rec.get("sources")->fields) s[n] = src(n);
             out = apply(rec, s, accepted, opmap);
             reference = sha256_hex(out) == want;
-            if (menu) std::printf("menu.bin: %d Custom Game option rows open a drop-down box\n", option_boxes(out));
+            if (menu) std::printf("menu.bin: %d Custom Game option rows made value rows\n", option_rows(out));
         } catch (const Fail &ex) {
             count("failed");
             std::printf("FAILED %s %s\n", key.c_str(), ex.what());
