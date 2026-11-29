@@ -45866,6 +45866,7 @@ struct Sock { int32_t fd; uint32_t open, sent, received; };          // the C pa
 struct Req { uint32_t ip, port; };
 struct Burst { uint32_t ip, port, left; uint64_t next; };
 U3X_BSS uint32_t bind_ip;           // the same-PC test address (as on the wire), 0 = none
+U3X_BSS uint32_t same_pc;           // v7.271: "same-pc" in the file: this PC leaves UDP 3658 to an RPCS3 on this PC
 U3X_BSS Req queue[8];               // written by the RPCN thread, read by the game thread
 U3X_BSS uint32_t q_head;
 U3X_BSS uint32_t q_tail;
@@ -45876,6 +45877,9 @@ U3X_RO const char path[] = "/data/u3-p2p-bind.txt";
 U3X_RO const char sock_name[] = "u3mp-peer";
 U3X_RO const char t_bind_on[] = "peer link: same-PC test address set (u3-p2p-bind.txt): UDP 3658 is bound to that address only";
 U3X_RO const char t_bind_bad[] = "peer link: u3-p2p-bind.txt holds no usable IPv4 address: ignored";
+U3X_RO const char same_word[] = "same-pc";
+U3X_RO const char t_same[] = "peer link: same-PC mode (u3-p2p-bind.txt: same-pc): this PC's link uses UDP 3659, UDP 3658 is left to "
+                             "RPCS3 on this PC (either may start first)";
 U3X_RO const char t_peer[] = "peer link: ";
 U3X_RO const char t_rpcs3[] = " is a PS3 player on RPCS3 (its signaling or its member data): PS3 packet form and layouts";
 U3X_RO const char t_asked[] = " looked us up on RPCN: INFO sent to it";
@@ -45939,12 +45943,25 @@ U3X_FN [[clang::minsize]] void u3x_pl2_load(void *s) {
     int64_t n = reinterpret_cast<int64_t (*)(int, void *, uint64_t)>(state_fn(s, 5))(static_cast<int>(fd), t, sizeof t);
     reinterpret_cast<int64_t (*)(int)>(state_fn(s, 7))(static_cast<int>(fd));
     if (n < 0 || n > static_cast<int64_t>(sizeof t)) n = 0;
+    // v7.271: "same-pc" (the word first, any case): RPCS3 on this PC binds UDP 3658 for every address and shares the
+    // port when it is taken, so the two programs' signaling and game datagrams were split between them (no link, no
+    // PS3 mark). This PC then never takes 3658 (pl_open goes to 3659): RPCS3 reaches it at the source address of its
+    // INFO answers (notification 12) and this PC reaches RPCS3 at the LAN address RPCN gives (that address:3658).
+    uint32_t same = n >= 7 ? 1 : 0;
+    for (uint32_t i = 0; same && i < 7; i++)
+        if ((t[i] | 0x20) != static_cast<uint8_t>(pl2::same_word[i])) same = 0;
+    pl2::same_pc = same;
+    if (same) {
+        u3h_fw_line(pl2::t_same, 0, 0, nullptr, -1);
+        return;
+    }
     pl2::bind_ip = u3x_pl2_parse_ip(t, static_cast<uint32_t>(n));
     u3h_fw_line(pl2::bind_ip ? pl2::t_bind_on : pl2::t_bind_bad, 0, 0, nullptr, -1);
 }
 
 // pl_open (C): pl01's socket on that port; on the test address when one is set (else exactly as before)
 U3X_FN [[clang::minsize]] int32_t u3x_pl2_open(void *sock, uint32_t port) {
+    if (pl2::same_pc && port == 3658) return -1;   // v7.271 same-PC mode: pl_open takes 3659
     if (!pl2::bind_ip) return u3x_gt_socket_open(sock, port);
     pl2::Sock *s = static_cast<pl2::Sock *>(sock);
     if (s->open && s->fd > 0) return 0;
@@ -47414,10 +47431,34 @@ XP_FN int u3x_xp_member_tick(uintptr_t base, uint64_t followed, Log log) {
     return leave;
 }
 
-// a received block (n bytes) of the member `name`: into PC order when it came from a PS3 player or in PS3 order from a PC
-XP_FN void u3x_xp_md_in(const char *name, uint8_t *md, uint32_t n) {
+// v7.271: true when a block's room id (+0, 8 bytes) is `room`, this PC's party room or its match room only when read
+// big-endian: the block came from a PS3 game (a PC block carries its room little-endian, a PC block in PS3 order the
+// flag, which the caller has ruled out). Rooms are never 0 and a room id read both ways the same proves nothing.
+XP_FN bool md_room_ps3(const uint8_t *md, uint64_t room) {
+    using namespace xp;
+    const uint64_t raw = rd<uint64_t>(md, 0);
+    uint64_t big = 0;
+    for (uint32_t i = 0; i < 8; i++) big = big << 8 | md[i];
+    if (!big || big == raw) return false;
+    if (room && big == room) return true;
+    for (uint32_t k = 0; st.base && k < 2; k++)
+        if (rd<uint64_t>(reinterpret_cast<const uint8_t *>(st.base + (k ? MATCH : PARTY)), 0x18) == big) return true;
+    return false;
+}
+
+// a received block (n bytes) of the member `name`: into PC order when it came from a PS3 player or in PS3 order from a PC.
+// v7.271: a block with its room id in PS3 order marks its sender as a PS3 player at once (before, only the peer link's
+// signaling did, and a link that never came up left a PS3 player unmarked: its blocks read raw, no PS3 party messages).
+// A PS3 block's bytes +0x30..+0x3b are not set by the PS3 game (stack bytes); the helpers keep their follow fields
+// there (net game, follow marks, room), so they are cleared: a PS3 leader's room comes from its 0x102 only (the xp
+// tick writes it there), never from those bytes (the follow joined such bytes as rooms, 20-s link gate loops).
+XP_FN void u3x_xp_md_in(const char *name, uint8_t *md, uint32_t n, uint64_t room) {
     if (n < 0x19) return;
-    if (xp::is_ps3(name) || (n >= 0x40 && md[0x2d] == xp::MD_FLAG)) xp::md_turn(md);
+    const bool pc_in_ps3_order = n >= 0x40 && md[0x2d] == xp::MD_FLAG;
+    if (!pc_in_ps3_order && n >= 0x40 && !xp::is_ps3(name) && md_room_ps3(md, room)) xp::add(name);
+    if (xp::is_ps3(name) || pc_in_ps3_order) xp::md_turn(md);
+    if (!pc_in_ps3_order && n >= 0x3c && xp::is_ps3(name))
+        for (uint32_t i = 0x30; i < 0x3c; i++) md[i] = 0;
 }
 
 // u3h_smn_got (C): one whole room message from the session server, already in PC order and before the backend takes
@@ -47430,17 +47471,17 @@ XP_FN void u3x_xp_room_msg(uint8_t *m, uint32_t id) {
         const uint32_t records = rd<uint16_t>(m, 26);
         for (uint32_t i = 0; i < records && i < 16; i++) {
             uint8_t *r = m + 160 + 104 * i;
-            u3x_xp_md_in(reinterpret_cast<const char *>(r), r + 40, r[39]);
+            u3x_xp_md_in(reinterpret_cast<const char *>(r), r + 40, r[39], rd<uint64_t>(m, 16));
         }
     } else if (id == 306) {
-        u3x_xp_md_in(reinterpret_cast<const char *>(m + 16), m + 56, m[16 + 39]);
+        u3x_xp_md_in(reinterpret_cast<const char *>(m + 16), m + 56, m[16 + 39], rd<uint64_t>(m, 8));
     } else if (id == 315 && st.base) {
         const uint64_t room = rd<uint64_t>(m, 8);
         for (uint32_t k = 0; k < 2; k++) {
             uint8_t *session = reinterpret_cast<uint8_t *>(st.base + (k ? MATCH : PARTY));
             if (!room || rd<uint64_t>(session, 0x18) != room) continue;
             const uint8_t *member = u3x_find_member(session, rd<uint16_t>(m, 4));
-            if (member) u3x_xp_md_in(reinterpret_cast<const char *>(member), m + 16, m[6] < 64 ? m[6] : 64);
+            if (member) u3x_xp_md_in(reinterpret_cast<const char *>(member), m + 16, m[6] < 64 ? m[6] : 64, room);
             return;
         }
     }
@@ -48529,10 +48570,59 @@ LINK_FN void u3x_link_sig(uintptr_t base, const uint8_t *d, uint32_t ip, uint32_
 
 // pl_tick (C), once per clock tick: the records' timers. ready = RPCN is up. 1 = UPnP wanted (a CONNECT unanswered
 // for 2 s)
+namespace lnk {
+// v7.271 diagnostics: a link that never came up said nothing in boot.log (2026-11-25, a PS3 on RPCS3 in the party):
+// one line per state change of every record, and the signaling counters every 30 s while a record is not up
+U3X_BSS uint8_t diag_st[MAX];
+U3X_BSS int32_t diag_t;
+U3X_BSS uint32_t diag_in, diag_bad;
+LINK_RO const char d_lookup[] = ": asking RPCN for its address", d_sent[] = ": RPCN asked for its address",
+                   d_fail[] = ": no answer from RPCN yet (asked again in 3 s)", d_addr[] = ": address from RPCN",
+                   d_conn[] = ": connecting (signaling CONNECT to its address and its neighbouring ports)",
+                   d_active[] = ": up (signaling ACTIVE)", d_lost[] = ": lost", d_closing[] = ": closing",
+                   d_noaddr[] = ": RPCN has no address for it (waiting for its signaling)",
+                   d_idle[] = ": known, no connection asked", d_other[] = ": state unknown";
+LINK_RO const char d_in[] = "peer link: signaling packets in so far ",
+                   d_bad[] = "peer link: signaling packets not taken so far (bad, unknown sender) ";
+LINK_FN const char *state_text(int32_t s) {
+    if (s == LOOKUP) return d_lookup;
+    if (s == LOOKUP_SENT) return d_sent;
+    if (s == LOOKUP_FAIL) return d_fail;
+    if (s == ADDR) return d_addr;
+    if (s == CONNECT) return d_conn;
+    if (s == ACTIVE) return d_active;
+    if (s == LOST) return d_lost;
+    if (s == CLOSING) return d_closing;
+    if (s == NOADDR) return d_noaddr;
+    if (s == IDLE) return d_idle;
+    return d_other;
+}
+LINK_FN void diag(int32_t now) {
+    bool waiting = false;
+    for (uint32_t i = 0; cx.pl && i < MAX; i++) {
+        Peer *p = &cx.pl[i];
+        const int32_t s = state(p);
+        if (s != diag_st[i]) {
+            diag_st[i] = static_cast<uint8_t>(s);
+            if (s != FREE) u3h_so_note(t_peer, p->name, -1, state_text(s));
+        }
+        if (s != FREE && s != ACTIVE && s != IDLE) waiting = true;
+    }
+    if (!waiting || now - diag_t < 30 * TPS) return;
+    diag_t = now;
+    if (cx.ctr[5] == diag_in && cx.ctr[6] == diag_bad && diag_in) return;   // nothing new since the last line
+    diag_in = cx.ctr[5];
+    diag_bad = cx.ctr[6];
+    u3h_so_note(d_in, nullptr, static_cast<int32_t>(diag_in & 0x7fffffff), nullptr);
+    u3h_so_note(d_bad, nullptr, static_cast<int32_t>(diag_bad & 0x7fffffff), nullptr);
+}
+}  // namespace lnk
+
 LINK_FN int u3x_link_tick(uintptr_t base, int32_t now, int ready) {
     using namespace lnk;
     now_t = now;
     int want = 0;
+    if (cx.ctr) diag(now);
     for (uint32_t i = 0; cx.pl && i < MAX; i++) {
         Peer *p = &cx.pl[i];
         int32_t st = state(p);
