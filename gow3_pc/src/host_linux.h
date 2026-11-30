@@ -44,6 +44,11 @@ int host_linux_fold_case(char *path, size_t fixed_length);
 /* macOS (host_macos.cpp): makes a heap in [8 GiB, 32 GiB) the default malloc zone, so host objects handed to the guest
  * fit its 40-bit pointers as on Linux and Windows. 1 when it is in place. Called first thing in main. */
 int host_macos_low_heap(void);
+/* (host_macos.cpp) Apple silicon: Rosetta 2 runs AVX (macOS 15 and newer) but names it in CPUID only to a process
+ * started with ROSETTA_ADVERTISE_AVX=1, and the games need AVX (cpu_check.c). Under Rosetta without that variable the
+ * runtime starts itself again with it (execv: the same process id, arguments and files); elsewhere nothing happens.
+ * Called first thing in main. */
+void host_macos_rosetta_avx(char **argv);
 /* (host_linux_shared.cpp) a lock taken with a deadline where macOS has no timed form: attempt(lock) (a try-lock: 0,
  * EBUSY or an error) is repeated until it is not EBUSY or the CLOCK_REALTIME deadline has passed (ETIMEDOUT). */
 struct timespec;

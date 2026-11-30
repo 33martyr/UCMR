@@ -1,5 +1,6 @@
 // host_macos.cpp - the runtime's macOS-only platform function (host_linux.h): a heap below 1 TiB for every malloc of
-// the process. Built on macOS only, next to host_linux.cpp (whose POSIX bodies macOS shares).
+// the process; and, on Apple silicon, Rosetta 2's AVX (host_macos_rosetta_avx at the end). Built on macOS only, next to
+// host_linux.cpp (whose POSIX bodies macOS shares).
 //
 // Guest code packs pointers into 40-bit fields, and the runtime hands it host objects from malloc (thread handles,
 // mutexes, TLS blocks). Linux keeps them low with one glibc arena on the brk heap of a fixed-address program, Windows
@@ -19,12 +20,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <climits>
+#include <cstdlib>
 #include <cstring>
 
+#include <mach-o/dyld.h>   // _NSGetExecutablePath
 #include <malloc/malloc.h>
 #include <mach/mach.h>
 #include <os/lock.h>
 #include <sys/mman.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 namespace {
@@ -377,4 +382,18 @@ extern "C" int host_macos_low_heap(void) {
         return 0;
     }
     return 1;
+}
+
+extern "C" void host_macos_rosetta_avx(char **argv) {
+    int translated = 0;
+    size_t size = sizeof translated;
+    if (sysctlbyname("sysctl.proc_translated", &translated, &size, nullptr, 0) != 0 || translated != 1) return;
+    if (std::getenv("ROSETTA_ADVERTISE_AVX")) return;   // set already (by us or the caller): what Rosetta reports stays
+    setenv("ROSETTA_ADVERTISE_AVX", "1", 1);
+    char self[PATH_MAX];
+    uint32_t length = sizeof self;
+    if (_NSGetExecutablePath(self, &length) != 0) return;
+    execv(self, argv);
+    // (it failed: the runtime goes on as it is, and the CPU check names AVX if it is still missing)
+    std::fprintf(stderr, "Runtime: could not start again with ROSETTA_ADVERTISE_AVX=1 (errno %d)\n", errno);
 }

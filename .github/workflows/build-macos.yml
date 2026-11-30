@@ -419,6 +419,10 @@ jobs:
           status=0; "$res/gow3_pc/out/gow3-probe" > usage.log 2>&1 || status=$?
           cat usage.log
           [[ $status == 1 ]] && grep -q '^Usage: ' usage.log || { echo "::error title=gow3-probe::usage check failed ($status)"; exit 1; }
+          # the CPU check a game start makes, and each PS4 instruction set the CPU reports run once (cpu_selftest.cpp)
+          status=0; "$res/gow3_pc/out/gow3-probe" --cpu-check > cpu.log 2>&1 || status=$?
+          cat cpu.log
+          [[ $status == 0 ]] && grep -q '^CPU check: PASS' cpu.log || { echo "::error title=gow3-probe::CPU check failed ($status)"; exit 1; }
           otool -L "$res/gow3_pc/out/gow3-probe"
           OUT=$res bash tools/importer_smoke.sh
 
@@ -482,6 +486,12 @@ jobs:
           cat usage.log
           [[ $status == 1 ]] && grep -q '^Usage: ' usage.log ||
             { echo "::error title=gow3-probe::usage check failed under Rosetta 2 ($status)"; exit 1; }
+          # Rosetta 2's x86-64: the PS4's instruction sets it reports must compute right, and a game start must pass
+          # the CPU check (AVX: macOS 15 or newer; the runner is macOS 15)
+          status=0; "$res/gow3_pc/out/gow3-probe" --cpu-check > cpu.log 2>&1 || status=$?
+          cat cpu.log
+          [[ $status == 0 ]] && grep -q '^CPU check: PASS' cpu.log ||
+            { echo "::error title=gow3-probe::CPU check failed under Rosetta 2 ($status)"; exit 1; }
           status=0; "$res/gow3_pc/out/gow3-probe" --vulkan-only > vulkan.log 2>&1 || status=$?
           cat vulkan.log
           grep -q 'readback PASS' vulkan.log && echo "Vulkan on Metal under Rosetta 2: PASS" ||

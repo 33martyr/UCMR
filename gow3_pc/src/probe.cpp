@@ -69,6 +69,7 @@ static uint64_t module_count;
 static int entered_game;
 static int gpu_enabled;
 int vulkan_smoke(void);
+int cpu_check_only(void);   /* cpu_selftest.cpp: --cpu-check */
 /* runtime_redzone.cpp: guest leaf functions' red zones kept clear of exception frames. */
 uint64_t runtime_redzone_install(unsigned char *image, uint64_t size, const uint64_t *segments, uint64_t count);
 void runtime_redzone_after_fault(void *context);
@@ -1183,6 +1184,7 @@ int main(int argc, char **argv) {
 #ifdef __APPLE__
     /* macOS: the same through the runtime's own malloc zone (host_macos.cpp), from a heap below 32 GiB; and writes to
        a closed socket or pipe fail with EPIPE instead of ending the process (MSG_NOSIGNAL, src/linux_compat.h) */
+    host_macos_rosetta_avx(argv);   /* Apple silicon: Rosetta 2 names AVX only when asked (before anything else) */
     host_macos_low_heap();
     signal(SIGPIPE,SIG_IGN);
 #else
@@ -1191,6 +1193,7 @@ int main(int argc, char **argv) {
 #endif
 #endif
     if (argc == 2 && !strcmp(argv[1], "--vulkan-only")) return vulkan_smoke();
+    if (argc == 2 && !strcmp(argv[1], "--cpu-check")) return cpu_check_only();
 #ifdef _WIN32
     /* The PS4 user range must stay free of host allocations (GPU driver, heaps), and the guest
      * TCB needs one of the 64 TEB TLS slots before DLLs (Vulkan drivers) take them. */
@@ -1233,7 +1236,7 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "Unknown option: %s\n", argv[i]); return 1; }
     }
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s boot.bin [--cpu-only] [--strict-imports] [--check-imports] [--no-game-hooks] [--content-profile file] [--app0 dir] [--app0-overlay dir]... [--user dir] [--patches file] [--timeout seconds] [--guest-path /app0/file] [--guest-arg value]... | --vulkan-only\n", argv[0]);
+        fprintf(stderr, "Usage: %s boot.bin [--cpu-only] [--strict-imports] [--check-imports] [--no-game-hooks] [--content-profile file] [--app0 dir] [--app0-overlay dir]... [--user dir] [--patches file] [--timeout seconds] [--guest-path /app0/file] [--guest-arg value]... | --vulkan-only | --cpu-check\n", argv[0]);
         return 1;
     }
     /* The guest code needs the PS4's instruction sets (#33, #66); GOW3_CPU_CHECK=0 skips this.
