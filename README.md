@@ -65,7 +65,7 @@ Competitive, co-op and LAN party modes are restored through the **MULTIPLAYER** 
 - **PS3 Uncharted 2 GOTY:** At the moment, just NPUA80698.
 - **PS3 data:** The game folder and RPCS3's `dev_hdd0/game` folder with Uncharted 2 GOTY update **1.10** and Uncharted 3 GOTY update **1.19**, the game data install and DLC map packs.
 - **Executable:** Your Uncharted 2 decrypted 1.10 `EBOOT.elf` and Uncharted 3 decrypted 1.19 `EBOOT.elf`.
-- **Storage:** About *12 GB free**.
+- **Storage:** About **12 GB free**.
 
 Press **IMPORT** and follow the progress log.  Conversion takes approximately 12 minutes, depending on the type of drive (SSD or HDD), and resumes if the launcher is closed. Map and character conversions are still being completed; failed steps appear in the log.
 
