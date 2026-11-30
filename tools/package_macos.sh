@@ -163,7 +163,7 @@ qt_window() {
     # the QML the window does not use (as on Windows and Linux)
     local qml=$app/Contents/Resources/qml style module
     for style in FluentWinUI3 Fusion Imagine Material Universal Windows iOS; do rm -rf "$qml/QtQuick/Controls/$style"; done
-    for module in QtQml/XmlListModel QtQuick/Dialogs QtQuick/LocalStorage QtQuick/Particles QtQuick/Shapes \
+    for module in QtQml/XmlListModel QtQuick/Dialogs QtQuick/Effects QtQuick/LocalStorage QtQuick/Particles QtQuick/Shapes \
             QtQuick/VectorImage QtQuick/tooling QtQuick/Scene2D QtQuick/Scene3D QtQuick/Timeline QtQuick/VirtualKeyboard \
             QtQuick/Pdf; do
         rm -rf "$qml/$module"

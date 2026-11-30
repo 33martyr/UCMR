@@ -2,7 +2,6 @@ import QtCore
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Effects
 
 // The launcher window: picture, game cards, tabs, the shown tab's page, and the PLAY bar.
 ApplicationWindow {
@@ -14,6 +13,7 @@ ApplicationWindow {
     visible: false   // shown by restoreGeometry(), at the last size and place
     color: Theme.bg
     title: backend.chrome.title || "UCMR"
+    readonly property color backgroundTint: "#9a0b0b0d"   // over the frosted picture
 
     // Saved window geometry: position, size and maximized state come back on the next start, provided the old spot
     // still lies on one of the screens.
@@ -61,26 +61,17 @@ ApplicationWindow {
         }
     }
 
-    // Frosted background: the cover art across the whole window, blurred and darkened, so text on it stays readable.
-    Image {
+    // Frosted background: the cover art across the whole window (cropped, top-aligned), blurred and darkened, so text
+    // on it stays readable (FrostedImage: src/effects.cpp). The page's rounded edges draw it again (PageView).
+    FrostedImage {
         id: backgroundArt
         anchors.fill: parent
         source: backend.fileUrl(backend.chrome.hero || "")
-        fillMode: Image.PreserveAspectCrop
-        verticalAlignment: Image.AlignTop
-        asynchronous: true
-        // the blur is this picture's own layer: it is redrawn at the window's size after every resize, maximize
-        // or restore (a separate effect kept a stale, offset copy)
-        layer.enabled: true
-        layer.effect: MultiEffect {
-            blurEnabled: true
-            blurMax: 64
-            blur: 0.85
-            saturation: -0.2
-            autoPaddingEnabled: false
-        }
+        blurMax: 64
+        blur: 0.85
+        saturation: -0.2
     }
-    Rectangle { anchors.fill: parent; color: "#9a0b0b0d" }
+    Rectangle { anchors.fill: parent; color: window.backgroundTint }
 
     ColumnLayout {
         id: layout
@@ -112,6 +103,8 @@ ApplicationWindow {
             Layout.topMargin: 14
             items: backend.page
             tab: backend.tab
+            backdrop: backgroundArt
+            backdropTint: window.backgroundTint
         }
 
         Footer {   // floating: centred, as wide as the tabs and the page, with a gap under it

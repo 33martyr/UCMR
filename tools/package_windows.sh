@@ -259,17 +259,18 @@ qt_window() {
             [[ -f $plugin && ! -f $win/qml/$dir/$(basename -- "$plugin") ]] && cp "$plugin" "$win/qml/$dir/"
         done
     done < <(cd "$win/qml" && find . -type d)
-    # the window is built for the Basic style, its QML imports (QtCore, QtQuick, Controls, Effects, Layouts), the
+    # the window is built for the Basic style, its QML imports (QtCore, QtQuick, Controls, Layouts), the
     # Windows platform plugin, the widget style of its file dialogs and the .ico reader; the rest goes
     local style module
     for style in FluentWinUI3 Fusion Imagine Material Universal Windows; do
         rm -rf "$win/qml/QtQuick/Controls/$style"
         rm -f "$win"/Qt6QuickControls2"$style"*.dll
     done
-    for module in QtQml/XmlListModel QtQuick/Dialogs QtQuick/LocalStorage QtQuick/NativeStyle QtQuick/Particles \
-            QtQuick/Shapes QtQuick/VectorImage QtQuick/tooling; do
+    for module in QtQml/XmlListModel QtQuick/Dialogs QtQuick/Effects QtQuick/LocalStorage QtQuick/NativeStyle \
+            QtQuick/Particles QtQuick/Shapes QtQuick/VectorImage QtQuick/tooling; do
         rm -rf "$win/qml/$module"
     done
+    rm -f "$win/Qt6QuickEffects.dll"   # the window's blur is its own C++ (launcher-qt/src/effects.cpp)
     rm -rf "$win/qmltooling" "$win/generic" "$win/tls" "$win/networkinformation"
     find "$win/imageformats" -name '*.dll' ! -name qico.dll -delete
     printf '[Paths]\r\nPrefix = .\r\nPlugins = .\r\nQmlImports = qml\r\n' > "$win/qt.conf"   # never an installed Qt

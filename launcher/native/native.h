@@ -29,6 +29,10 @@ extern "C" {
 
 UN_API int un_version(void);
 
+/* The update installer (apply.cpp; game_starter --apply-update calls it): argv[0] = the full path of the staged
+ * tools/apply_update, then its arguments (--root, --wait-pid, --no-restart, --quiet), UTF-8. Returns the exit code. */
+UN_API int un_apply_update(int argc, const char *const *argv);
+
 /* Steam ("Add to Steam": TOOLS, actions.cpp add_to_steam) */
 UN_API int un_steam_running(void);
 /* request lines: root\t<port folder>, starter\t<UCMR_Launcher.exe>, python\t<python.exe>, script\t<launcher script>,

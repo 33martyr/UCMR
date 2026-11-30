@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Effects
 
-// Frosted glass: what lies behind the panel (backdrop) blurred, inside rounded corners, under a dark tint.
+// Frosted glass: what lies behind the panel (backdrop, an Image) blurred, inside rounded corners, under a dark tint.
+// GlassBlur (src/effects.cpp) reaches blurMax past the panel on every side, where the blur's faint spill shows.
 Item {
     id: glass
     property Item backdrop: null
@@ -9,35 +9,14 @@ Item {
     property color tint: "#8c101014"
     property real blurAmount: 1.0
 
-    ShaderEffectSource {
-        id: behind
+    GlassBlur {
         anchors.fill: parent
-        visible: false
-        sourceItem: glass.backdrop
-        live: true
-        recursive: false
-        sourceRect: {
-            if (!glass.backdrop) return Qt.rect(0, 0, 0, 0)
-            const p = glass.mapToItem(glass.backdrop, 0, 0)
-            return Qt.rect(p.x, p.y, glass.width, glass.height)
-        }
-    }
-    Rectangle {
-        id: mask
-        anchors.fill: parent
-        radius: glass.radius
-        visible: false
-        layer.enabled: true
-    }
-    MultiEffect {
-        anchors.fill: parent
+        anchors.margins: -blurMax
         visible: !!glass.backdrop
-        source: behind
-        blurEnabled: true
+        backdrop: glass.backdrop
         blurMax: 48
         blur: glass.blurAmount
-        maskEnabled: true
-        maskSource: mask
+        radius: glass.radius
     }
     Rectangle {
         anchors.fill: parent

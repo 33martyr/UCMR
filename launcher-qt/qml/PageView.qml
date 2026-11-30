@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Effects
 
 // The shown tab's page. What is not in a section (an intro, the multiplayer banner) spans the width; the sections
 // (rounded cards) sit side by side in two columns, each card going to the shorter column. One column when the
@@ -10,6 +9,8 @@ Flickable {
     property var items: []
     property string tab: ""
     property var positions: ({})   // each tab keeps its scroll position
+    property FrostedImage backdrop: null   // the window background, drawn again outside the mask (MaskCover)
+    property color backdropTint: "transparent"
     readonly property int navZone: 3   // controller / keyboard navigation's band (Main.qml navMove)
     readonly property int columns: width >= 900 ? 2 : 1
     readonly property real gap: 16
@@ -55,8 +56,9 @@ Flickable {
 
     clip: true
     // Where the page meets the tabs and the PLAY bar, the cards curve away (rounded corners per column) instead of
-    // being cut straight: the page is drawn through this mask. Where a full-width card touches the top or the bottom
-    // edge, that edge is rounded across the whole width instead, so the card has no notch at the column gap.
+    // being cut straight: outside these shapes the window background is drawn over the page (MaskCover below). Where
+    // a full-width card touches the top or the bottom edge, that edge is rounded across the whole width instead, so
+    // the card has no notch at the column gap.
     readonly property real edgeRadius: Theme.radiusCard
     readonly property real viewBottom: contentY + height
     readonly property bool topWide: (wideBlock.visible && contentY < wideBlock.y + wideBlock.height)
@@ -68,7 +70,6 @@ Flickable {
         width: view.width
         height: view.height
         visible: false
-        layer.enabled: true
         Rectangle {   // the middle (the gap between the columns too, so a full-width card has no seam)
             x: Theme.gutter
             y: view.edgeRadius
@@ -101,11 +102,18 @@ Flickable {
         }
         Rectangle { x: view.width - 14; width: 14; height: view.height }   // the scroll bar
     }
-    layer.enabled: true
-    layer.effect: MultiEffect {
-        maskEnabled: true
-        maskSource: view.viewMask
+    // the window background over everything outside the mask's shapes (src/effects.cpp); the page itself is drawn
+    // through a layer, as it always was, so its text looks the same
+    MaskCover {
+        parent: view   // the Flickable itself, not its scrolling content
+        anchors.fill: parent
+        z: 1
+        backdrop: view.backdrop
+        base: Theme.bg
+        tint: view.backdropTint
+        maskItem: view.viewMask
     }
+    layer.enabled: true
     contentWidth: width
     contentHeight: content.implicitHeight + 24
     boundsBehavior: Flickable.StopAtBounds

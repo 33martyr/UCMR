@@ -6,12 +6,16 @@
 // launcher's folder (two folders up) and the command line, and ends with its exit code. Without Python.
 // On Windows the function is an ordinary import of that DLL (linked with its import library, build.sh), which Windows
 // loads from this program's folder before it starts.
+// game_starter --apply-update <tools/apply_update's path> <its arguments> runs the update installer instead
+// (un_apply_update, apply.cpp); the staged copy's tools/apply_update (apply_update.cpp) starts it that way.
 #ifdef _WIN32
 #include <windows.h>
 
 #include <string>
+#include <vector>
 
 extern "C" __declspec(dllimport) long long un_start_game(const wchar_t *root, const char *args_json);   // start.cpp
+extern "C" __declspec(dllimport) int un_apply_update(int argc, const char *const *argv);              // apply.cpp
 
 namespace {
 
@@ -44,6 +48,13 @@ void say(const char *text) {
 }  // namespace
 
 int wmain(int argc, wchar_t **argv) {
+    if (argc >= 3 && lstrcmpW(argv[1], L"--apply-update") == 0) {
+        std::vector<std::string> args;
+        for (int i = 2; i < argc; ++i) args.push_back(utf8(argv[i]));
+        std::vector<const char *> list;
+        for (const std::string &a : args) list.push_back(a.c_str());
+        return un_apply_update((int)list.size(), list.data());
+    }
     wchar_t self[32768];
     const DWORD n = GetModuleFileNameW(nullptr, self, 32768);
     if (!n || n >= 32768) { say("game_starter: its own path is unknown\n"); return 1; }
@@ -112,6 +123,12 @@ int main(int argc, char **argv) {
     const std::string root = parent(parent(folder));                          // the launcher's folder
     void *library = ::dlopen((folder + "/" + core).c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!library) { std::fprintf(stderr, "game_starter: launcher/native/%s could not be loaded\n", core); return 1; }
+    if (argc >= 3 && std::string(argv[1]) == "--apply-update") {
+        using ApplyFn = int (*)(int, const char *const *);
+        auto apply = reinterpret_cast<ApplyFn>(::dlsym(library, "un_apply_update"));
+        if (!apply) { std::fprintf(stderr, "game_starter: %s has no un_apply_update\n", core); return 1; }
+        return apply(argc - 2, argv + 2);
+    }
     using StartFn = long long (*)(const char *, const char *);
     auto start = reinterpret_cast<StartFn>(::dlsym(library, "un_start_game"));
     if (!start) { std::fprintf(stderr, "game_starter: %s has no un_start_game\n", core); return 1; }

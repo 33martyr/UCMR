@@ -16,8 +16,11 @@ qt_add_executable(UCMRLauncher
     src/backend.h
     src/navigator.cpp
     src/navigator.h
+    src/effects.cpp
+    src/effects.h
 )
 target_include_directories(UCMRLauncher PRIVATE ../launcher/native)   # native.h: the core's API types
+target_include_directories(UCMRLauncher PRIVATE src)   # effects.h, for the QML type registration
 if (WIN32)
     set_target_properties(UCMRLauncher PROPERTIES WIN32_EXECUTABLE ON)   # a window program, no console
     # version information, manifest and icon (Qt's window icon is the resource named IDI_ICON1)

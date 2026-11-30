@@ -308,7 +308,9 @@ jobs:
           cat appimage.log
           grep -q 'self-check: window and launcher core ready' appimage.log
           if grep -qi 'read-only file system' appimage.log; then echo "::error title=AppImage::a write into the image"; exit 1; fi
-          [[ -f $data/launcher.json && -d $data/analysis/uncharted-user/qmlcache ]] ||
+          # its settings and the per-game files the core writes at the first start (the QML disk cache is not a sign any
+          # more: every QML file of the window is compiled in, and QtQuick.Effects, compiled at run time, is gone)
+          [[ -f $data/launcher.json && -f $data/analysis/uncharted-user/probe-u1.ini ]] ||
             { ls -laR "$data" || true; echo "::error title=AppImage::the launcher did not write to $data"; exit 1; }
           cmp "$data/analysis/uncharted-user/disabled-optimizations.txt" tools/defaults/disabled-optimizations.txt
           grep -qxF "Exec=$app" "$entry" || { cat "$entry"; echo "::error title=AppImage::the menu entry doesn't start the AppImage"; exit 1; }

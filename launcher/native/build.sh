@@ -6,7 +6,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 SOURCES=(session_value appimage steam hang memstat config display controls system gamepads patcher starter runtime_env starter_files
-         patch_tables prepare link start play updater gamefiles gameupdate pages shortcuts actions updates core)
+         patch_tables prepare link start play updater gamefiles gameupdate pages shortcuts actions updates core apply)
 if [[ $(uname -s) == Linux ]]; then
     # CXX picks the compiler (clang++ by default, as on Windows); CXXFLAGS adds flags (an include folder, for example)
     CXX=(${CXX:-clang++})
@@ -24,8 +24,9 @@ if [[ $(uname -s) == Linux ]]; then
         -o libuncharted_native.so "${OBJECTS[@]}" -ldl -lpthread -lcurl -lz   # libcurl: the launcher update (updater.cpp); zlib: Steam artwork (steam.cpp)
     sha256sum libuncharted_native.so
     "${CXX[@]}" "${FLAGS[@]}" -s -static-libstdc++ -static-libgcc -o game_starter game_starter.cpp -ldl
-    # the launcher update's installer (apply.cpp: tools/apply_update in the package; it stands alone, as on Windows)
-    "${CXX[@]}" "${FLAGS[@]}" -s -static-libstdc++ -static-libgcc -o apply_update apply.cpp
+    # tools/apply_update in the package (apply_update.cpp): it starts game_starter --apply-update; the installer itself
+    # (apply.cpp) is in the library
+    "${CXX[@]}" "${FLAGS[@]}" -s -static-libstdc++ -static-libgcc -o apply_update apply_update.cpp
     exit 0
 fi
 if [[ $(uname -s) == Darwin ]]; then
@@ -46,7 +47,7 @@ if [[ $(uname -s) == Darwin ]]; then
     strip -x libuncharted_native.dylib
     shasum -a 256 libuncharted_native.dylib
     "${CXX[@]}" "${FLAGS[@]}" -Wl,-dead_strip -o game_starter game_starter.cpp
-    "${CXX[@]}" "${FLAGS[@]}" -Wl,-dead_strip -o apply_update apply.cpp
+    "${CXX[@]}" "${FLAGS[@]}" -Wl,-dead_strip -o apply_update apply_update.cpp   # tools/apply_update, as on Linux
     strip game_starter apply_update
     exit 0
 fi
@@ -76,9 +77,9 @@ winres build/game_starter.res.o game_starter.exe "UCMR game starter"
 "${CXX[@]}" "${FLAGS[@]}" -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp -o game_starter.exe game_starter.cpp \
     build/game_starter.res.o build/libuncharted_native.dll.a
 llvm-objdump -p game_starter.exe | grep "DLL Name" | sort -u
-# The launcher update's installer (apply.cpp: tools\apply_update.exe in the package). It stands alone (static, no DLL
-# of ours).
+# tools\apply_update.exe in the package (apply_update.cpp): it starts the staged copy's game_starter.exe --apply-update;
+# the installer itself (apply.cpp) is in uncharted_native.dll.
 winres build/apply_update.res.o apply_update.exe "UCMR update installer"
-"${CXX[@]}" "${FLAGS[@]}" -mwindows -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp -o apply_update.exe apply.cpp \
-    build/apply_update.res.o -luser32 -lgdi32 -lshell32
+"${CXX[@]}" "${FLAGS[@]}" -mwindows -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp -o apply_update.exe \
+    apply_update.cpp build/apply_update.res.o -luser32
 llvm-objdump -p apply_update.exe | grep "DLL Name" | sort -u

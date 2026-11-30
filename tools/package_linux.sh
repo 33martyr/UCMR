@@ -210,14 +210,14 @@ qt_window() {
         mkdir -p "$win/plugins/platformthemes"
         cp "$qt_plugins/platformthemes/libqxdgdesktopportal.so" "$win/plugins/platformthemes/"
     fi
-    # the QML the window imports (QtCore, QtQuick, Controls in the Basic style, Effects, Layouts); the rest goes, as on
+    # the QML the window imports (QtCore, QtQuick, Controls in the Basic style, Layouts); the rest goes, as on
     # Windows
     for dir in QtCore QtQml QtQuick; do cp -r "$qt_qml/$dir" "$win/qml/"; done
     local style module
     for style in FluentWinUI3 Fusion Imagine Material Universal Windows macOS iOS; do
         rm -rf "$win/qml/QtQuick/Controls/$style"
     done
-    for module in QtQml/XmlListModel QtQuick/Dialogs QtQuick/LocalStorage QtQuick/NativeStyle QtQuick/Particles \
+    for module in QtQml/XmlListModel QtQuick/Dialogs QtQuick/Effects QtQuick/LocalStorage QtQuick/NativeStyle QtQuick/Particles \
             QtQuick/Shapes QtQuick/VectorImage QtQuick/tooling QtQuick/Scene2D QtQuick/Scene3D QtQuick/Timeline \
             QtQuick/VirtualKeyboard QtQuick/Pdf; do
         rm -rf "$win/qml/$module"
