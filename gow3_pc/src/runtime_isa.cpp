@@ -51,8 +51,16 @@ unsigned runtime_isa_relocated(unsigned char *code, unsigned length);
 #include <sys/mman.h>
 #include <sys/uio.h>
 #include <time.h>
+#ifdef __APPLE__
+#include <sys/ucontext.h>   /* <ucontext.h> wants _XOPEN_SOURCE; the frame layout is all that is used */
+#else
 #include <ucontext.h>
+#endif
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 #endif
 #include <Zydis/Zydis.h>
 
@@ -101,6 +109,50 @@ void isa_make_executable(unsigned char *p, size_t n) {
     VirtualProtect(p, n, PAGE_EXECUTE_READ, &old);
     FlushInstructionCache(GetCurrentProcess(), p, n);
 }
+#elif defined(__APPLE__)
+/* macOS: the thread state behind uc_mcontext (also under Rosetta 2). An AVX frame (uc_mcsize of the AVX context)
+ * holds the upper halves of YMM0..15 after the XMM registers; sigreturn restores them from there. */
+typedef ucontext_t IsaContext;
+uint64_t *isa_gpr_slot(IsaContext *c, unsigned n) {
+    _STRUCT_X86_THREAD_STATE64 *const s = &c->uc_mcontext->__ss;
+    uint64_t *const slots[16] = {&s->__rax, &s->__rcx, &s->__rdx, &s->__rbx, &s->__rsp, &s->__rbp, &s->__rsi, &s->__rdi,
+                                 &s->__r8,  &s->__r9,  &s->__r10, &s->__r11, &s->__r12, &s->__r13, &s->__r14, &s->__r15};
+    return slots[n];
+}
+uint64_t isa_rip(const IsaContext *c) { return c->uc_mcontext->__ss.__rip; }
+void isa_set_rip(IsaContext *c, uint64_t rip) { c->uc_mcontext->__ss.__rip = rip; }
+uint32_t isa_flags(const IsaContext *c) { return (uint32_t)c->uc_mcontext->__ss.__rflags; }
+void isa_set_flags(IsaContext *c, uint32_t flags) {
+    c->uc_mcontext->__ss.__rflags = (c->uc_mcontext->__ss.__rflags & ~UINT64_C(0xffffffff)) | flags;
+}
+unsigned char *isa_xmm(IsaContext *c, unsigned n) {
+    return (unsigned char *)&(&c->uc_mcontext->__fs.__fpu_xmm0)[n];
+}
+unsigned char *isa_ymm_upper(IsaContext *c) {
+    if (c->uc_mcsize < sizeof(_STRUCT_MCONTEXT_AVX64)) return NULL;
+    _STRUCT_MCONTEXT_AVX64 *const avx = (_STRUCT_MCONTEXT_AVX64 *)c->uc_mcontext;
+    return (unsigned char *)&avx->__fs.__fpu_ymmh0;
+}
+/* a Mach read of this task: fails, instead of faulting, when the page cannot be read */
+int isa_readable(uintptr_t address) {
+    unsigned char byte;
+    mach_vm_size_t done = 0;
+    return mach_vm_read_overwrite(mach_task_self(), address, 1, (mach_vm_address_t)&byte, &done) == KERN_SUCCESS && done == 1;
+}
+void isa_write_line(const char *line, size_t n) {
+    while (n) {
+        const ssize_t put = write(1, line, n);
+        if (put <= 0) return;
+        line += put;
+        n -= (size_t)put;
+    }
+}
+int64_t isa_now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+void isa_make_executable(unsigned char *p, size_t n) { mprotect(p, n, PROT_READ | PROT_EXEC); }   /* x86: coherent caches */
 #else
 typedef ucontext_t IsaContext;
 uint64_t *isa_gpr_slot(IsaContext *c, unsigned n) {

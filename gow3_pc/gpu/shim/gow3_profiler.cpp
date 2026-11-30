@@ -36,9 +36,19 @@
 #include <cerrno>
 #include <csignal>
 #include <dlfcn.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <pthread.h>
+#else
 #include <sys/syscall.h>
+#endif
 #include <sys/uio.h>
+#ifdef __APPLE__
+#include <sys/ucontext.h>   /* <ucontext.h> wants _XOPEN_SOURCE; the frame layout is all that is used */
+#else
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -380,11 +390,37 @@ struct Stack {
     int depth;
 };
 
-/// A read that fails instead of faulting (process_vm_readv on this process; safe in a signal handler).
+/// A read that fails instead of faulting (process_vm_readv on this process, a Mach read on macOS; safe in a signal
+/// handler).
 bool Read(unsigned long long address, void* out, size_t size) {
+#ifdef __APPLE__
+    mach_vm_size_t got = 0;
+    return mach_vm_read_overwrite(mach_task_self(), address, size, reinterpret_cast<mach_vm_address_t>(out), &got) ==
+               KERN_SUCCESS && got == size;
+#else
     iovec local{out, size}, remote{reinterpret_cast<void*>(address), size};
     return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(size);
+#endif
 }
+
+/// The calling thread's number (gettid; on macOS its Mach thread port, gow3_mac_compat.h) and the interrupted
+/// frame's registers
+long ThisThread() {
+#ifdef __APPLE__
+    return gettid();
+#else
+    return syscall(SYS_gettid);
+#endif
+}
+#ifdef __APPLE__
+unsigned long long FrameRip(const ucontext_t* uc) { return uc->uc_mcontext->__ss.__rip; }
+unsigned long long FrameRsp(const ucontext_t* uc) { return uc->uc_mcontext->__ss.__rsp; }
+unsigned long long FrameRbp(const ucontext_t* uc) { return uc->uc_mcontext->__ss.__rbp; }
+#else
+unsigned long long FrameRip(const ucontext_t* uc) { return static_cast<unsigned long long>(uc->uc_mcontext.gregs[REG_RIP]); }
+unsigned long long FrameRsp(const ucontext_t* uc) { return static_cast<unsigned long long>(uc->uc_mcontext.gregs[REG_RSP]); }
+unsigned long long FrameRbp(const ucontext_t* uc) { return static_cast<unsigned long long>(uc->uc_mcontext.gregs[REG_RBP]); }
+#endif
 
 /// The saved frame pointers from the interrupted frame, every stack read checked.
 void Walk(unsigned long long rip, unsigned long long rsp, unsigned long long rbp, Stack& stack) {
@@ -418,7 +454,7 @@ Slot slots[MaxSlots];
 
 void OnSample(int, siginfo_t*, void* context) {
     const int saved_errno = errno;
-    const long me = syscall(SYS_gettid);
+    const long me = ThisThread();
     for (Slot& slot : slots) {
         if (slot.tid.load(std::memory_order_acquire) != me) {
             continue;
@@ -426,9 +462,8 @@ void OnSample(int, siginfo_t*, void* context) {
         const unsigned asked = slot.asked.load(std::memory_order_acquire);
         if (asked != slot.done.load(std::memory_order_relaxed)) {
             const auto* uc = static_cast<const ucontext_t*>(context);
-            slot.rip = static_cast<unsigned long long>(uc->uc_mcontext.gregs[REG_RIP]);
-            Walk(slot.rip, static_cast<unsigned long long>(uc->uc_mcontext.gregs[REG_RSP]),
-                 static_cast<unsigned long long>(uc->uc_mcontext.gregs[REG_RBP]), slot.stack);
+            slot.rip = FrameRip(uc);
+            Walk(slot.rip, FrameRsp(uc), FrameRbp(uc), slot.stack);
             slot.done.store(asked, std::memory_order_release);
         }
         break;
@@ -466,9 +501,16 @@ bool Sample(Target& target, unsigned long long& rip, Stack& stack, bool& taken) 
     Slot& slot = *target.slot;
     const unsigned number = slot.asked.load(std::memory_order_relaxed) + 1;
     slot.asked.store(number, std::memory_order_release);
+#ifdef __APPLE__
+    const pthread_t thread = pthread_from_mach_thread_np(static_cast<mach_port_t>(target.tid));
+    if (!thread || pthread_kill(thread, SIGPROF) != 0) {
+        return false;
+    }
+#else
     if (syscall(SYS_tgkill, getpid(), target.tid, SIGPROF) != 0) {
         return false;
     }
+#endif
     // the handler runs at the thread's next return to user space; a thread that does not answer in a second has
     // the signal blocked: stop sampling it
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
@@ -507,7 +549,7 @@ std::string NameOf(unsigned long long rip) {
 }
 
 unsigned long CurrentThread() {
-    return static_cast<unsigned long>(syscall(SYS_gettid));
+    return static_cast<unsigned long>(ThisThread());
 }
 
 } // namespace

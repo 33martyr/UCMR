@@ -173,6 +173,7 @@ UN_API int un_shortcuts(const un_path_char *root, const char *request_json, char
 
 #else   // Linux: the same shortcuts as freedesktop .desktop files (docs/WINDOWS-DEPENDENCIES.md §4.1)
 
+#include <cctype>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -260,6 +261,10 @@ std::string save_entry(const fs::path &file, const std::string &text) {
 // runtime sets: the folder the launcher runs from is mounted only while it runs), else the package's start script
 // (tools/linux_starter), as UCMR_Launcher.exe on Windows.
 fs::path starter_file(const fs::path &root) {
+#ifdef __APPLE__
+    // macOS: the app's own program (the package's files are UCMR.app/Contents/Resources/UCMR)
+    return root.parent_path().parent_path() / "MacOS" / "UCMRLauncher";
+#endif
     std::string image;
     std::error_code ec;
     if (port::env("APPIMAGE", image) && !image.empty() && image[0] == '/' &&
@@ -316,7 +321,58 @@ std::string text_hash(const std::string &text) {
 // the player removed the entry it isn't made again, and once the player (a menu editor hiding it: NoDisplay=true) or
 // another install changed it, it is left as it is. 0 made or up to date, 1 not made (no package or no home folder,
 // removed or changed by the player), 2 couldn't be written.
+#ifdef __APPLE__
+// macOS: UCMR.app is its own entry (Launchpad, Applications, Spotlight); a shortcut that opens one game is a small app
+// of its own on the desktop, whose program starts UCMR's with --play (a Finder alias can't pass arguments). "" when it
+// was made, else why not.
+std::string mini_app(const fs::path &file, const std::string &name, const fs::path &starter, const std::string &play,
+                     const fs::path &icons) {
+    std::error_code ec;
+    fs::remove_all(file, ec);
+    fs::create_directories(file / "Contents" / "MacOS", ec);
+    fs::create_directories(file / "Contents" / "Resources", ec);
+    if (ec) return ec.message();
+    auto xml = [](const std::string &t) {
+        std::string o;
+        for (char c : t) o += c == '&' ? "&amp;" : c == '<' ? "&lt;" : c == '>' ? "&gt;" : std::string(1, c);
+        return o;
+    };
+    std::string id;
+    for (char c : play) id += (char)std::tolower((unsigned char)c);
+    const std::string plist =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+        "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n"
+        "\t<key>CFBundleExecutable</key>\n\t<string>play</string>\n"
+        "\t<key>CFBundleIconFile</key>\n\t<string>UCMR</string>\n"
+        "\t<key>CFBundleIdentifier</key>\n\t<string>io.github.uc_resurrected.UCMR.play-" + id + "</string>\n"
+        "\t<key>CFBundleName</key>\n\t<string>" + xml(name) + "</string>\n"
+        "\t<key>CFBundlePackageType</key>\n\t<string>APPL</string>\n"
+        "\t<key>LSArchitecturePriority</key>\n\t<array><string>x86_64</string></array>\n"
+        "</dict>\n</plist>\n";
+    auto quoted = [](const std::string &t) {   // one shell word
+        std::string o = "'";
+        for (char c : t) o += c == '\'' ? std::string("'\\''") : std::string(1, c);
+        return o + "'";
+    };
+    const std::string script = "#!/bin/sh\nexec " + quoted(port::utf8(starter)) + " --play " + quoted(play) + "\n";
+    {
+        std::ofstream p(file / "Contents" / "Info.plist", std::ios::binary | std::ios::trunc);
+        std::ofstream r(file / "Contents" / "MacOS" / "play", std::ios::binary | std::ios::trunc);
+        if (!(p << plist) || !(r << script) || !p.flush() || !r.flush()) return std::strerror(errno);
+    }
+    fs::permissions(file / "Contents" / "MacOS" / "play", fs::perms::owner_all | fs::perms::group_read |
+                    fs::perms::group_exec | fs::perms::others_read | fs::perms::others_exec, fs::perm_options::replace, ec);
+    fs::copy_file(icons / "UCMR.icns", file / "Contents" / "Resources" / "UCMR.icns", fs::copy_options::overwrite_existing, ec);
+    return "";
+}
+#endif
+
 int menu_entry(const fs::path &root, const fs::path &user) {
+#ifdef __APPLE__
+    (void)root;
+    (void)user;
+    return 0;   // the app is its own entry
+#endif
     const fs::path start = starter_file(root), data = data_home();
     std::error_code ec;
     if (!fs::is_regular_file(start, ec) || data.empty()) return 1;
@@ -380,6 +436,29 @@ Value shortcuts(const fs::path &root, const Value &request) {
     }
     std::vector<std::string> made, failed;
     std::string first_link;
+#ifdef __APPLE__
+    // macOS: the launcher as a link to UCMR.app, each game as a small app that starts it (mini_app)
+    const fs::path app = starter.parent_path().parent_path().parent_path(), icons = app / "Contents" / "Resources";
+    for (auto &l : links) {
+        const fs::path file = port::path_utf8(folder) / port::path_utf8(l.name + (l.play.empty() ? "" : ".app"));
+        std::string error;
+        if (l.play.empty()) {
+            std::error_code e;
+            if (fs::is_symlink(fs::symlink_status(file, e))) fs::remove(file, e);
+            fs::create_directory_symlink(app, file, e);
+            if (e) error = e.message();
+        } else {
+            error = mini_app(file, l.name, starter, l.play, icons);
+        }
+        const std::string shown = l.name + (l.play.empty() ? "" : ".app");
+        if (error.empty()) {
+            made.push_back(shown);
+            if (first_link.empty()) first_link = port::utf8(file);
+        } else {
+            failed.push_back(shown + ": " + error);
+        }
+    }
+#else
     for (auto &l : links) {
         const fs::path file = port::path_utf8(folder) / port::path_utf8(l.name + ".desktop");
         std::vector<std::string> exec = {port::utf8(starter)};
@@ -392,12 +471,17 @@ Value shortcuts(const fs::path &root, const Value &request) {
             failed.push_back(l.name + ".desktop: " + error);
         }
     }
+#endif
     auto lines = [](const std::vector<std::string> &v) {
         std::string s;
         for (size_t i = 0; i < v.size(); ++i) s += (i ? "\n" : "") + v[i];
         return s;
     };
+#ifdef __APPLE__
+    const std::string allow;
+#else
     const std::string allow = "\n\nSome desktops ask once before they start a new shortcut (\"Allow Launching\").";
+#endif
     if (!failed.empty()) {
         out.set("kind", Value::text("error"));
         out.set("text", Value::text((which == "games" ? "The shortcuts couldn't be created:\n" : "The shortcut couldn't be created:\n") +

@@ -435,6 +435,10 @@ bool Instance::CreateDevice() {
         return false;
     };
 
+#if defined(__APPLE__)
+    // gow3: a portability device (MoltenVK) must have its subset extension enabled
+    add_extension("VK_KHR_portability_subset");
+#endif
     // Required
     ASSERT_MSG(add_extension(VK_KHR_SWAPCHAIN_EXTENSION_NAME),
                "Required Vulkan extension unavailable: {}", VK_KHR_SWAPCHAIN_EXTENSION_NAME);
@@ -447,10 +451,20 @@ bool Instance::CreateDevice() {
                "Required Vulkan extension unavailable: {}", VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
 
     const auto robustness2_features = feature_chain.get<vk::PhysicalDeviceRobustness2FeaturesEXT>();
+#if defined(__APPLE__)
+    // gow3: MoltenVK (Vulkan on Metal) offers the null descriptor but not robustBufferAccess2 / robustImageAccess2:
+    // on macOS the device's own robust access (core robustBufferAccess) stands in, and the parts it lacks are named
+    if (!robustness2_features.robustBufferAccess2 || !robustness2_features.robustImageAccess2) {
+        LOG_WARNING(Render_Vulkan, "Robustness2 on this device: robustBufferAccess2 {}, robustImageAccess2 {} "
+                    "(macOS: the core robust buffer access stands in)",
+                    bool(robustness2_features.robustBufferAccess2), bool(robustness2_features.robustImageAccess2));
+    }
+#else
     ASSERT_MSG(robustness2_features.robustBufferAccess2,
                "Required Vulkan feature unavailable: robustBufferAccess2");
     ASSERT_MSG(robustness2_features.robustImageAccess2,
                "Required Vulkan feature unavailable: robustImageAccess2");
+#endif
     ASSERT_MSG(robustness2_features.nullDescriptor,
                "Required Vulkan feature unavailable: nullDescriptor");
 
@@ -795,8 +809,14 @@ bool Instance::CreateDevice() {
             .depthClipEnable = true,
         },
         vk::PhysicalDeviceRobustness2FeaturesEXT{
+#if defined(__APPLE__)
+            // gow3: what the device has (MoltenVK lacks the first two, see above)
+            .robustBufferAccess2 = robustness2_features.robustBufferAccess2,
+            .robustImageAccess2 = robustness2_features.robustImageAccess2,
+#else
             .robustBufferAccess2 = true,
             .robustImageAccess2 = true,
+#endif
             .nullDescriptor = true,
         },
         vk::PhysicalDeviceVertexInputDynamicStateFeaturesEXT{

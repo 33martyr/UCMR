@@ -20,6 +20,8 @@ namespace {
 // The launcher core's file (launcher/native/build.sh builds it for each system)
 #ifdef _WIN32
 const QString CoreFile = QStringLiteral("launcher/native/uncharted_native.dll");
+#elif defined(__APPLE__)
+const QString CoreFile = QStringLiteral("launcher/native/libuncharted_native.dylib");
 #else
 const QString CoreFile = QStringLiteral("launcher/native/libuncharted_native.so");
 #endif

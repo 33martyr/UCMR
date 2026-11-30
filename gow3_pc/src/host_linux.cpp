@@ -23,23 +23,51 @@
 #include <vector>
 
 #include <dirent.h>
+#ifdef __linux__
 #include <linux/hw_breakpoint.h>
 #include <linux/perf_event.h>
 #ifndef TRAP_PERF
 #define TRAP_PERF 6   // si_code of a perf event's SIGTRAP (the kernel's asm-generic/siginfo.h; C libraries may lack it)
 #endif
+#include <sys/syscall.h>
+#endif
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/uio.h>
+#ifdef __APPLE__
+#include <sys/ucontext.h>   /* <ucontext.h> wants _XOPEN_SOURCE; the frame layout is all that is used */
+#else
 #include <ucontext.h>
+#endif
 #include <unistd.h>
+#ifdef __APPLE__
+// macOS (x86-64, also under Rosetta 2): the same handlers on the macOS signal frame; the thread list and safe memory
+// reads come from Mach
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
+
+// The interrupted thread's registers in the signal frame (Linux: gregs; macOS: the thread state behind uc_mcontext)
+#ifdef __APPLE__
+#define CTX_RIP(uc) ((uc)->uc_mcontext->__ss.__rip)
+#define CTX_RSP(uc) ((uc)->uc_mcontext->__ss.__rsp)
+#define CTX_RBP(uc) ((uc)->uc_mcontext->__ss.__rbp)
+#define CTX_RDI(uc) ((uc)->uc_mcontext->__ss.__rdi)
+#define CTX_ERR(uc) ((uc)->uc_mcontext->__es.__err)
+#else
+#define CTX_RIP(uc) ((uc)->uc_mcontext.gregs[REG_RIP])
+#define CTX_RSP(uc) ((uc)->uc_mcontext.gregs[REG_RSP])
+#define CTX_RBP(uc) ((uc)->uc_mcontext.gregs[REG_RBP])
+#define CTX_RDI(uc) ((uc)->uc_mcontext.gregs[REG_RDI])
+#define CTX_ERR(uc) ((uc)->uc_mcontext.gregs[REG_ERR])
+#endif
 
 extern "C" {
 extern __thread sigjmp_buf *runtime_fault_recover;      // runtime.h
@@ -51,10 +79,27 @@ void gow3gpu_note_fatal_fault(void);                      // vk_pipeline_seriali
 
 namespace {
 
+#ifdef __APPLE__
+// (gettid on macOS: src/linux_compat.h, force-included)
+// copies size bytes from address; false (nothing faults) when they are not all readable
+bool read_memory(void *out, uintptr_t address, size_t size) {
+    mach_vm_size_t done = 0;
+    return mach_vm_read_overwrite(mach_task_self(), address, size, reinterpret_cast<mach_vm_address_t>(out), &done) ==
+               KERN_SUCCESS && done == size;
+}
+#else
+bool read_memory(void *out, uintptr_t address, size_t size) {
+    struct iovec local = {out, size}, remote = {reinterpret_cast<void *>(address), size};
+    return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(size);
+}
+#endif
+
 const HostLinuxGuest *guest;
 uintptr_t exe_base;
 int fault_trace;  // GOW3_FAULT_TRACE=1: the first 64 access violations are written to stdout
+#ifdef __linux__
 void watch_hit(const siginfo_t *info, const ucontext_t *uc);   // the exec watch's breakpoints (below)
+#endif
 
 uintptr_t image_base() { return guest && guest->image ? reinterpret_cast<uintptr_t>(*guest->image) : 0; }
 bool in_image(uintptr_t address) {
@@ -77,7 +122,7 @@ bool first_time(uintptr_t (&seen)[64], int &count, uintptr_t at) {
 }
 
 void report(int sig, siginfo_t *info, ucontext_t *uc) {
-    const uintptr_t rip = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RIP]);
+    const uintptr_t rip = static_cast<uintptr_t>(CTX_RIP(uc));
     char line[512];
     Dl_info where;
     if (in_image(rip))
@@ -130,17 +175,23 @@ void fault(int sig, siginfo_t *info, void *context) {
 
 void fault_level(int sig, siginfo_t *info, void *context) {
     ucontext_t *uc = static_cast<ucontext_t *>(context);
-    greg_t &rip = uc->uc_mcontext.gregs[REG_RIP];
+    auto &rip = CTX_RIP(uc);
     // a hardware breakpoint of the exec watch (GOW3_EXEC_WATCH, a perf event): logged; the program goes on (the kernel
     // resumes an instruction breakpoint past itself)
+#ifdef __linux__
     if (sig == SIGTRAP && info->si_code == TRAP_PERF) {
         watch_hit(info, uc);
         return;
     }
+#endif
     // Uncharted 3, 10 Nov 2026: Naughty Dog's assertion trap, int 0x41 (cd 41), after the assertion's message. The
     // console returns from it and the game goes on; Linux reports it as a general protection fault (SIGSEGV from
-    // the kernel). Stepped over and logged once per address.
+    // the kernel), macOS as SIGSEGV or SIGILL with rip on the instruction. Stepped over and logged once per address.
+#ifdef __APPLE__
+    if ((sig == SIGSEGV || sig == SIGILL || sig == SIGBUS) && in_image(static_cast<uintptr_t>(rip))) {
+#else
     if (sig == SIGSEGV && info->si_code == SI_KERNEL && in_image(static_cast<uintptr_t>(rip))) {
+#endif
         const uint8_t *p = reinterpret_cast<const uint8_t *>(rip);
         if (p[0] == 0xCD && p[1] == 0x41) {
             static uintptr_t seen[64];
@@ -165,7 +216,7 @@ void fault_level(int sig, siginfo_t *info, void *context) {
             static int seen_count;
             const uintptr_t at = reinterpret_cast<uintptr_t>(p) - image_base();
             if (first_time(seen, seen_count, at)) {
-                const uint64_t *sp = reinterpret_cast<const uint64_t *>(uc->uc_mcontext.gregs[REG_RSP]);
+                const uint64_t *sp = reinterpret_cast<const uint64_t *>(CTX_RSP(uc));
                 std::fprintf(stderr, "Runtime: guest debug break at guest offset 0x%" PRIxPTR " (thread %ld, return 0x%"
                              PRIxPTR "), stepped over\n", at, static_cast<long>(gettid()),
                              static_cast<uintptr_t>(sp[0]) - image_base());
@@ -180,7 +231,7 @@ void fault_level(int sig, siginfo_t *info, void *context) {
     if (sig == SIGSEGV || sig == SIGBUS) {
         if (fault_trace > 0 && sig == SIGSEGV) {
             --fault_trace;
-            const unsigned long error = static_cast<unsigned long>(uc->uc_mcontext.gregs[REG_ERR]);
+            const unsigned long error = static_cast<unsigned long>(CTX_ERR(uc));
             Dl_info where;
             const bool known = dladdr(reinterpret_cast<void *>(rip), &where) && where.dli_fname;
             const char *name = known ? std::strrchr(where.dli_fname, '/') : nullptr;
@@ -223,13 +274,13 @@ void write_hex(char *out, uint64_t v) {
 }
 void dump_frames(ucontext_t *uc) {
     char line[] = "  tid=0000000000000000 rip=0000000000000000 image-relative=0000000000000000 host-relative=0000000000000000\n";
-    uintptr_t rip = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RIP]),
-              rbp = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RBP]);
+    uintptr_t rip = static_cast<uintptr_t>(CTX_RIP(uc)),
+              rbp = static_cast<uintptr_t>(CTX_RBP(uc));
     const uint64_t tid = static_cast<uint64_t>(gettid());
     // first argument register: the lock address when a thread waits on a futex
     char arg[] = "  tid=0000000000000000 rdi=0000000000000000\n";
     write_hex(arg + 6, tid);
-    write_hex(arg + 27, static_cast<uint64_t>(uc->uc_mcontext.gregs[REG_RDI]));
+    write_hex(arg + 27, static_cast<uint64_t>(CTX_RDI(uc)));
     put(arg, sizeof arg - 1);
     for (int level = 0; level < 24; ++level) {
         write_hex(line + 6, tid);
@@ -238,8 +289,7 @@ void dump_frames(ucontext_t *uc) {
         write_hex(line + 90, rip - exe_base);
         put(line, sizeof line - 1);
         uintptr_t frame[2];
-        struct iovec local = {frame, sizeof frame}, remote = {reinterpret_cast<void *>(rbp), sizeof frame};
-        if (!rbp || process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != static_cast<ssize_t>(sizeof frame)) break;
+        if (!rbp || !read_memory(frame, rbp, sizeof frame)) break;
         if (frame[0] <= rbp) break;
         rbp = frame[0];
         rip = frame[1];
@@ -249,6 +299,19 @@ void thread_dump(int, siginfo_t *, void *context) { dump_frames(static_cast<ucon
 void watchdog(int sig, siginfo_t *, void *context) {
     put("STOP: watchdog timeout; thread stacks:\n");
     dump_frames(static_cast<ucontext_t *>(context));
+#ifdef __APPLE__
+    // every other thread of the task, one after the other (the Mach thread list; pthread_kill sends to each)
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t count = 0;
+    const thread_t self_port = mach_thread_self();
+    if (task_threads(mach_task_self(), &threads, &count) == KERN_SUCCESS)
+        for (mach_msg_type_number_t i = 0; i < count; ++i)
+            if (threads[i] != self_port)
+                if (pthread_t t = pthread_from_mach_thread_np(threads[i])) {
+                    pthread_kill(t, SIGUSR2);
+                    usleep(20000);
+                }
+#else
     const int dir = open("/proc/self/task", O_RDONLY | O_DIRECTORY);
     alignas(8) char buffer[4096];
     long n;
@@ -270,6 +333,7 @@ void watchdog(int sig, siginfo_t *, void *context) {
             }
             at += d->reclen;
         }
+#endif
     usleep(100000);
     _exit(128 + sig);
 }
@@ -307,12 +371,17 @@ extern "C" void host_linux_restart(void) {
         _exit(1);
     }
     std::puts("Runtime: restarting through GOW3_RESTART_COMMAND");
+#ifdef __APPLE__
+    for (int fd = 3, last = getdtablesize(); fd < last; ++fd) close(fd);
+#else
     syscall(SYS_close_range, 3u, ~0u, 0u);
+#endif
     execl("/bin/sh", "sh", "-c", command, static_cast<char *>(nullptr));
     std::perror("runtime_restart: exec");
     _exit(1);
 }
 
+#ifdef __linux__
 // ------------------------------------------------------------------------------------------------------ exec watch
 // The Linux body of probe.c's exec watch (diagnostics): GOW3_EXEC_WATCH=<off>[,<off>...] (hex guest image offsets;
 // w:<address> an 8-byte write watch, r:<address> a 4-byte read/write watch; up to 4), GOW3_EXEC_WATCH_FILE=<path> (the
@@ -536,33 +605,15 @@ extern "C" void runtime_exec_watch_retarget(uint64_t address) {
     std::fflush(stdout);
 }
 
-extern "C" unsigned char *host_linux_alloc_between(uintptr_t lo, uintptr_t hi, size_t bytes, int prot) {
-    constexpr uintptr_t granule = 0x10000;
-    // the mapped ranges, in address order (/proc/self/maps lists them sorted)
-    std::vector<std::pair<uintptr_t, uintptr_t>> used;
-    std::ifstream maps("/proc/self/maps");
-    for (std::string line; std::getline(maps, line);) {
-        unsigned long long start = 0, end = 0;
-        if (std::sscanf(line.c_str(), "%llx-%llx", &start, &end) == 2) used.emplace_back(start, end);
-    }
-    uintptr_t free_from = lo;
-    used.emplace_back(UINTPTR_MAX, UINTPTR_MAX);
-    for (const auto &[start, end] : used) {
-        if (end <= free_from) continue;
-        if (start > free_from) {
-            const uintptr_t at = (free_from + granule - 1) & ~(granule - 1);
-            if (at >= hi) break;
-            if (at + bytes <= start && at + bytes <= hi) {
-                void *p = mmap(reinterpret_cast<void *>(at), bytes, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
-                               -1, 0);
-                if (p != MAP_FAILED) return static_cast<unsigned char *>(p);
-            }
-        }
-        if (end > free_from) free_from = end;
-        if (free_from >= hi) break;
-    }
-    return nullptr;
+#else
+// macOS: no hardware-breakpoint watch (perf events are Linux's; the Windows body sets debug registers): a run that
+// asks for it gets a line saying so
+extern "C" void host_linux_start_exec_watch(void) {
+    if (std::getenv("GOW3_EXEC_WATCH") || std::getenv("GOW3_EXEC_WATCH_FILE"))
+        std::puts("Exec watch: not available on macOS");
 }
+extern "C" void runtime_exec_watch_retarget(uint64_t) {}
+#endif
 
 extern "C" int host_linux_fold_case(char *path, size_t fixed_length) {
     struct stat st;

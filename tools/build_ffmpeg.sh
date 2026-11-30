@@ -12,7 +12,8 @@
 # Run from an MSYS2 CLANG64 shell (needs make and nasm); a finished build is kept. Prints the pkg-config folder.
 # On Linux (make, nasm, a C compiler: CC, default cc; zlib's headers) it builds the same FFmpeg as one ffmpeg program
 # with the libraries linked in, into downloads/ffmpeg-8.1.1-min-linux (tools/package_linux.sh ships bin/ffmpeg; the
-# game runtime links its static libraries, lib/pkgconfig).
+# game runtime links its static libraries, lib/pkgconfig). On macOS the same, into downloads/ffmpeg-8.1.1-min-macos
+# (MACOSX_DEPLOYMENT_TARGET sets the oldest macOS it runs on).
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 version=8.1.1
@@ -25,7 +26,8 @@ unpack() {
         curl -fsSL --retry 3 -o "$source.part" "https://ffmpeg.org/releases/ffmpeg-$version.tar.xz"
         mv -- "$source.part" "$source"
     fi
-    echo "$sha256 *$source" | sha256sum -c --quiet - >&2
+    if command -v sha256sum > /dev/null; then echo "$sha256 *$source" | sha256sum -c --quiet - >&2
+    else echo "$sha256  $source" | shasum -a 256 -c --quiet - >&2; fi   # macOS
     local work=downloads/ffmpeg-$version-build
     rm -rf -- "$work"
     mkdir -p "$work"
@@ -33,8 +35,9 @@ unpack() {
     cd "$work"
 }
 
-if [[ $(uname -s) == Linux ]]; then
-    prefix=$PWD/downloads/ffmpeg-$version-min-linux
+case $(uname -s) in Linux) posix=linux ;; Darwin) posix=macos ;; *) posix= ;; esac
+if [[ -n $posix ]]; then
+    prefix=$PWD/downloads/ffmpeg-$version-min-$posix
     if [[ -x $prefix/bin/ffmpeg ]] && grep -qs "^prefix=$prefix\$" "$prefix/lib/pkgconfig/libavcodec.pc"; then
         echo "$prefix/lib/pkgconfig"
         exit 0
@@ -54,7 +57,7 @@ if [[ $(uname -s) == Linux ]]; then
         --enable-encoder=rawvideo,pcm_s16le \
         --enable-filter=scale,format,aresample,aformat,null,anull,buffer,buffersink,abuffer,abuffersink \
         --enable-protocol=file,pipe,fd > configure.log 2>&1 || { tail -30 configure.log >&2; exit 1; }
-    make -j"$(nproc)" > make.log 2>&1 || { tail -40 make.log >&2; exit 1; }
+    make -j"$(getconf _NPROCESSORS_ONLN)" > make.log 2>&1 || { tail -40 make.log >&2; exit 1; }
     make install > /dev/null
     strip "$prefix/bin/ffmpeg"
     cp COPYING.LGPLv2.1 "$prefix/COPYING.LGPLv2.1"

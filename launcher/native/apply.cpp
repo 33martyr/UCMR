@@ -39,6 +39,9 @@
 
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/proc.h>   // SZOMB
+#endif
 #endif
 
 #include <algorithm>
@@ -491,11 +494,18 @@ void status(const std::wstring &text) { print(text); }
 
 // the launcher has ended (gone, or a zombie its parent has not collected yet)
 bool ended(unsigned long pid) {
+#ifdef __APPLE__
+    // macOS: the process list's entry (a zombie keeps it, in state SZOMB)
+    proc_bsdinfo info;
+    if (proc_pidinfo((int)pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != (int)sizeof info) return true;
+    return info.pbi_status == SZOMB;
+#else
     std::ifstream f("/proc/" + std::to_string(pid) + "/stat");
     std::string stat;
     if (!std::getline(f, stat)) return true;
     const size_t close = stat.rfind(')');
     return close != std::string::npos && close + 2 < stat.size() && (stat[close + 2] == 'Z' || stat[close + 2] == 'X');
+#endif
 }
 
 bool wait_for_exit(unsigned long pid, int seconds) {

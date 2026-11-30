@@ -62,6 +62,14 @@ const char *const OLD_ASSET = "Uncharted-windows.zip";   // releases before 0.10
 // and the package's own update installer. None of these is Python, so packages that no longer ship Python qualify.
 const char *const REQUIRED[] = {"UCMR_Launcher.exe", "VERSION", "launcher/native/uncharted_native.dll",
                                 "tools/apply_update.exe", "gow3_pc/out/gow3-probe.exe"};
+#elif defined(__APPLE__)
+// macOS: UCMR.app, zipped (tools/package_macos.sh); what it needs inside Contents/Resources/UCMR (the package's files)
+// and its window program before it may replace the running app
+const char *const ASSET = "UCMR_macos.zip";
+const char *const OLD_ASSET = ASSET;
+const char *const REQUIRED[] = {"VERSION", "launcher/native/libuncharted_native.dylib", "tools/apply_update",
+                                "gow3_pc/out/gow3-probe", "../../MacOS/UCMRLauncher"};
+const char *const APPIMAGE_ASSET = ASSET;   // (no AppImage on macOS)
 #else
 const char *const ASSET = "UCMR_linux.tar.gz";   // the Linux package (§7.7); it never had another name
 const char *const OLD_ASSET = ASSET;
@@ -85,6 +93,17 @@ std::filesystem::path appimage_part(const std::string &image) {
 }
 const char *asset_name() { return running_appimage().empty() ? ASSET : APPIMAGE_ASSET; }
 const char *old_asset_name() { return asset_name(); }   // an AppImage never takes the tarball
+#endif
+#ifdef __APPLE__
+// The running app (UCMR.app: its window program is Contents/MacOS/UCMRLauncher), or "" outside an app
+std::filesystem::path running_app() {
+    const std::filesystem::path app = port::executable_path().parent_path().parent_path().parent_path();
+    return app.extension() == ".app" ? app : std::filesystem::path();
+}
+// where the new app waits beside the running one, and where the old one goes for the moment of the swap
+std::filesystem::path app_beside(const std::filesystem::path &app, const char *what) {
+    return app.parent_path() / ("." + app.filename().string() + "." + what);
+}
 #endif
 
 struct UpdateError { std::string message; };
@@ -933,6 +952,12 @@ void cleanup(const std::wstring &root) {   // links go, their targets are not en
     std::error_code ignored;
     fs::remove_all(port::path(join(root, L"update")), ignored);
     if (const std::string image = running_appimage(); !image.empty()) fs::remove(appimage_part(image), ignored);
+#ifdef __APPLE__
+    if (const fs::path app = running_app(); !app.empty()) {   // what an update left beside the app
+        fs::remove_all(app_beside(app, "new"), ignored);
+        fs::remove_all(app_beside(app, "old"), ignored);
+    }
+#endif
 }
 
 // The gzip stream of the download, read through zlib a piece at a time (the package is far too big to inflate in
@@ -1175,9 +1200,83 @@ void install_appimage(const std::string &image, const std::wstring &staged) {
     if (!appimage::restart(image, error)) throw UpdateError{"The new version is in place, but it couldn't be started: " + error};
 }
 
+#ifdef __APPLE__
+// macOS: the downloaded zip (its SHA-256 is the release's already) unpacked by the system's ditto (which keeps the Qt
+// frameworks' links and the files' modes) into update/unpacked; its UCMR.app checked (REQUIRED, VERSION) and moved
+// beside the running app (app_beside "new": the same folder, so the swap is two renames). When that folder can't be
+// written to, the new app stays in the data folder and the player is told where it is. Returns the staged app.
+std::wstring stage_app(const std::wstring &archive, const std::wstring &data, const std::vector<long long> &version) {
+    const fs::path app = running_app();
+    if (app.empty()) throw UpdateError{"This launcher does not run from UCMR.app, so it can't replace it."};
+    const fs::path unpacked = port::path(join(data, L"update")) / "unpacked", next = app_beside(app, "new");
+    std::error_code ec;
+    fs::remove_all(unpacked, ec);
+    fs::create_directories(unpacked, ec);
+    if (ec) throw UpdateError{os_error(ec.value()) + ": '" + unpacked.string() + "'"};
+    port::Spawn s;
+    s.argv = {"/usr/bin/ditto", "-x", "-k", utf8(archive), unpacked.string()};
+    s.out = port::Spawn::null;
+    port::Child child;
+    std::string error;
+    if (!port::spawn(s, child, error)) throw UpdateError{"The package could not be unpacked: " + error};
+    if (port::wait(child, 600000) < 0 && !child.done) port::kill(child);
+    if (!child.done || child.code != 0) throw UpdateError{"The package could not be unpacked (it may be damaged)."};
+    const fs::path got = unpacked / "UCMR.app", files = got / "Contents" / "Resources" / "UCMR";
+    std::string missing;
+    for (const char *path : REQUIRED)
+        if (!fs::is_regular_file(files / path, ec)) missing += (missing.empty() ? "" : ", ") + std::string(path);
+    if (!missing.empty()) throw UpdateError{"Files are missing from the package: " + missing};
+    if (installed_version(port::wide(files.string())) != version)
+        throw UpdateError{"The VERSION in the package differs from the release's."};
+    fs::remove_all(next, ec);
+    fs::rename(got, next, ec);
+    if (ec) {
+        const std::string why = os_error(ec.value());
+        const fs::path kept = port::path(data) / ("UCMR-" + version_text(version) + ".app");
+        fs::remove_all(kept, ec);
+        fs::rename(got, kept, ec);
+        throw UpdateError{why + ": '" + app.parent_path().string() + "'\n\nThe new version is downloaded (" +
+                          (ec ? got : kept).string() + "). Put it in place of " + app.string() + " yourself, or move "
+                          "UCMR to a folder you can write to (Applications)."};
+    }
+    fs::remove_all(unpacked, ec);
+    return port::wide(next.string());
+}
+
+// Puts the staged app in place of the running one (two renames in one folder: the running launcher keeps the files
+// it has open) and starts it once this launcher has ended; the old app is deleted then.
+void install_app(const std::wstring &staged) {
+    const fs::path app = running_app(), next = port::path(staged), old = app_beside(app, "old");
+    std::error_code ec;
+    fs::remove_all(old, ec);
+    fs::rename(app, old, ec);
+    if (!ec) {
+        fs::rename(next, app, ec);
+        if (ec) {   // back as it was
+            std::error_code ignored;
+            fs::rename(old, app, ignored);
+        }
+    }
+    if (ec) throw UpdateError{os_error(ec.value()) + ": '" + app.string() + "'\n\nThe new version is downloaded (" +
+                              next.string() + "). Put it in place of " + app.string() + " yourself."};
+    // a waiter in its own session: once this process has ended, the new app opens and the old one goes
+    port::Spawn s;
+    s.argv = {"/bin/sh", "-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; /usr/bin/open -n \"$2\"; rm -rf \"$3\"",
+              "ucmr-update", std::to_string(getpid()), app.string(), old.string()};
+    s.out = port::Spawn::null;
+    s.own_group = true;
+    port::Child child;
+    std::string error;
+    if (!port::spawn(s, child, error)) throw UpdateError{"The new version is in place, but it couldn't be started: " + error};
+}
+#endif
+
 // Unpacks the downloaded package into update/staged, verifies the result and returns the folder's path (the Windows
 // body's rules: a single top folder around everything, UCMR_linux/, is left out). The AppImage's: stage_appimage.
 std::wstring stage(const std::wstring &archive, const std::wstring &root, const std::vector<long long> &version) {
+#ifdef __APPLE__
+    return stage_app(archive, root, version);
+#endif
     if (!running_appimage().empty()) return stage_appimage(archive, root, version);
     const fs::path update = port::path(join(root, L"update")), staged = update / "staged", unpacked = update / "unpacked";
     std::error_code ec;
@@ -1209,6 +1308,9 @@ std::wstring stage(const std::wstring &archive, const std::wstring &root, const 
 // Starts the installer of the staged version, its tools/apply_update (stage checks that it is there), which waits for
 // this process to end; in its own session, so it outlives the launcher. Its output goes to analysis/update-apply.log.
 void start_apply(const std::wstring &root, const std::wstring &staged) {
+#ifdef __APPLE__
+    return install_app(staged);
+#endif
     if (const std::string image = running_appimage(); !image.empty()) return install_appimage(image, staged);
     port::Spawn s;
     s.argv = {utf8(join(join(staged, L"tools"), L"apply_update")), "--root", utf8(root), "--wait-pid", std::to_string(getpid())};

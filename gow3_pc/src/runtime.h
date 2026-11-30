@@ -12,6 +12,10 @@ typedef gow3_jmp_buf sigjmp_buf;
 #include <setjmp.h>
 #include "host_linux.h"
 #endif
+/* The runtime's functions keep C names in its C++ files too, so its C and C++ files call each other as before. */
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Recovery point for speculative guest memory reads on this thread (probe.c fault handler). */
 extern __thread sigjmp_buf *runtime_fault_recover;
 /* Restarts the game (in-game settings menu, render resolution change). */
@@ -51,7 +55,21 @@ uintptr_t runtime_time_resolve(const char *name);
 void runtime_content_configure(const uint32_t values[5]);
 uintptr_t runtime_content_resolve(const char *name);
 void runtime_content_report(void);
-typedef struct { const char *name; void *function; } RuntimeExport;
+/* One entry of a module's export table (PS4 name -> host function); in C++ files any function's address (declared
+ * outside the C-name block: a type needs no C name, and C++ does not allow its template constructor in there). */
+#ifdef __cplusplus
+}
+#endif
+typedef struct RuntimeExport {
+    const char *name;
+    void *function;
+#ifdef __cplusplus
+    template <class F> RuntimeExport(const char *n, F *f) : name(n), function(reinterpret_cast<void *>(f)) {}
+#endif
+} RuntimeExport;
+#ifdef __cplusplus
+extern "C" {
+#endif
 #define RUNTIME_LOOKUP(table, nid) runtime_lookup(table, sizeof(table)/sizeof(*(table)), nid)
 const char *runtime_symbol(const char *nid);
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *nid);
@@ -111,4 +129,7 @@ int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size)
 /* Save list delete: moves the save aside into savedata-deleted (not erased); 0 on success. */
 int runtime_savedata_trash(int32_t user, const char *dir_name);
 void runtime_thread_attach_host(const char *name);
+#ifdef __cplusplus
+}
+#endif
 #endif

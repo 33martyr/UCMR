@@ -147,6 +147,13 @@ UN_API int un_memory_monitor(unsigned long pid, const un_path_char *folder, doub
 #include <system_error>
 #include <thread>
 #include <vector>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <mach/mach.h>
+#include <sys/proc.h>
+#include <sys/resource.h>
+#include <sys/sysctl.h>
+#endif
 
 namespace {
 
@@ -175,6 +182,40 @@ bool proc_values(const std::string &file, std::vector<std::pair<std::string, dou
     return true;
 }
 
+#ifdef __APPLE__
+// macOS: the same columns from the kernel's task counters (libproc) and the machine's memory statistics: rss_anon is
+// the physical footprint (what Activity Monitor calls "Memory"), peak_rss its peak, vm_data the footprint as well,
+// peak_vm_size the address space now (macOS keeps no peak of it)
+bool sample(unsigned long pid, char *row, size_t cap) {
+    proc_taskinfo task;
+    if (proc_pidinfo((int)pid, PROC_PIDTASKINFO, 0, &task, sizeof task) != (int)sizeof task) return false;
+    proc_bsdinfo bsd;
+    if (proc_pidinfo((int)pid, PROC_PIDTBSDINFO, 0, &bsd, sizeof bsd) != (int)sizeof bsd || bsd.pbi_status == SZOMB)
+        return false;
+    rusage_info_v4 usage{};
+    proc_pid_rusage((int)pid, RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t *>(&usage));
+    const int fd_bytes = proc_pidinfo((int)pid, PROC_PIDLISTFDS, 0, nullptr, 0);
+    const unsigned long fds = fd_bytes > 0 ? (unsigned long)fd_bytes / sizeof(proc_fdinfo) : 0;
+    uint64_t total = 0;
+    size_t length = sizeof total;
+    sysctlbyname("hw.memsize", &total, &length, nullptr, 0);
+    vm_statistics64_data_t vm{};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    host_statistics64(mach_host_self(), HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &count);
+    const double available = double(vm.free_count + vm.inactive_count + vm.purgeable_count) * double(vm_page_size);
+    xsw_usage swap{};
+    length = sizeof swap;
+    sysctlbyname("vm.swapusage", &swap, &length, nullptr, 0);
+    const double MiB = 1024.0 * 1024.0;
+    const unsigned long load = total ? (unsigned long)(100.0 - available * 100.0 / double(total) + 0.5) : 0;
+    std::snprintf(row, cap, "%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%lu,%lu,%.1f,%.1f,%lu", double(usage.ri_phys_footprint) / MiB,
+                  double(task.pti_resident_size) / MiB, double(usage.ri_lifetime_max_phys_footprint) / MiB,
+                  double(usage.ri_phys_footprint) / MiB, double(task.pti_virtual_size) / MiB,
+                  double(task.pti_virtual_size) / MiB, fds, (unsigned long)task.pti_threadnum, available / MiB,
+                  double(swap.xsu_avail) / MiB, load);
+    return true;
+}
+#else
 // the measured columns of one CSV row; false once the process has exited (or is a zombie waiting for its parent)
 bool sample(unsigned long pid, char *row, size_t cap) {
     const std::string proc = "/proc/" + std::to_string(pid);
@@ -202,6 +243,7 @@ bool sample(unsigned long pid, char *row, size_t cap) {
                   m[1].second / KiB_per_MiB, m[2].second / KiB_per_MiB, load);
     return true;
 }
+#endif
 
 // deletes older memory-*.csv files so that only KEEP_FILES - 1 remain, leaving room for the file about to be created
 void trim_old(const fs::path &folder) {

@@ -651,7 +651,7 @@ private:
         VAddr span_hi = 0;
         void NoteRewrite(VAddr address, u64 size) {
             const VAddr lo = std::max(address, span_lo);
-            const VAddr hi = std::min(address + size, span_hi);
+            const VAddr hi = std::min<VAddr>(address + size, span_hi);
             if (lo < hi) {
                 rewritten.Add(lo, hi - lo);
             }

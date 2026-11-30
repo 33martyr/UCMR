@@ -19,6 +19,10 @@
 #else
 #include <fcntl.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 #endif
 
 namespace pokes {
@@ -67,6 +71,32 @@ bool safe_read(uintptr_t address, void *out, size_t size) {
 }
 void safe_write(uintptr_t address, const void *data, size_t size) {
     WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<LPVOID>(address), data, size, nullptr);
+}
+#elif defined(__APPLE__)
+// macOS: Mach reads and writes of the own task; a write to a read-only page makes it writable for that write and puts
+// its protection back, as WriteProcessMemory does
+bool safe_read(uintptr_t address, void *out, size_t size) {
+    mach_vm_size_t got = 0;
+    return mach_vm_read_overwrite(mach_task_self(), address, size, reinterpret_cast<mach_vm_address_t>(out), &got) ==
+               KERN_SUCCESS && got == size;
+}
+void safe_write(uintptr_t address, const void *data, size_t size) {
+    mach_vm_address_t region = address;
+    mach_vm_size_t region_size = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    if (mach_vm_region(mach_task_self(), &region, &region_size, VM_REGION_BASIC_INFO_64,
+                       reinterpret_cast<vm_region_info_t>(&info), &count, &object) != KERN_SUCCESS || region > address)
+        return;   // not mapped
+    const mach_vm_address_t page = address & ~mach_vm_address_t(vm_page_size - 1);
+    const mach_vm_size_t span = ((address + size + vm_page_size - 1) & ~mach_vm_address_t(vm_page_size - 1)) - page;
+    const bool writable = info.protection & VM_PROT_WRITE;
+    if (!writable && mach_vm_protect(mach_task_self(), page, span, false, info.protection | VM_PROT_WRITE | VM_PROT_COPY) !=
+                         KERN_SUCCESS)
+        return;
+    std::memcpy(reinterpret_cast<void *>(address), data, size);
+    if (!writable) mach_vm_protect(mach_task_self(), page, span, false, info.protection);
 }
 #else
 int self_memory() {

@@ -14,12 +14,67 @@
 #include <QTimer>
 
 #include <cstdio>
+#ifdef __APPLE__
+#include <cstdlib>
+#include <filesystem>
+#include <string>
+#include <system_error>
+
+#include <mach-o/dyld.h>
+#include <unistd.h>
+#endif
 
 #include "backend.h"
 #include "navigator.h"
 
+#ifdef __APPLE__
+// The app (UCMR.app): the package's files are in Contents/Resources/UCMR and stay as they were signed, so the launcher
+// writes to a data folder of its own, as the AppImage does (launcher/native/port.h data_root): a folder UCMR_data next
+// to UCMR.app when the player made one (everything kept beside it), else ~/Library/Application Support/UCMR. The game's
+// Vulkan driver (MoltenVK, Vulkan on Metal) is the package's. A value the caller set is kept.
+static void bundleEnvironment()
+{
+    namespace fs = std::filesystem;
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string exe(size, '\0');
+    if (_NSGetExecutablePath(exe.data(), &size) != 0)
+        return;
+    std::error_code ec;
+    const fs::path self = fs::canonical(fs::path(exe.c_str()), ec);
+    if (ec)
+        return;
+    const fs::path contents = self.parent_path().parent_path();   // UCMR.app/Contents
+    const fs::path root = contents / "Resources" / "UCMR";
+    if (!fs::is_directory(root / "launcher" / "native", ec))
+        return;   // not the app (a build folder): everything stays beside the program
+    setenv("UNCHARTED_LAUNCHER_ROOT", root.c_str(), 0);
+    if (!std::getenv("UNCHARTED_DATA_ROOT")) {
+        fs::path data = contents.parent_path().parent_path() / "UCMR_data";
+        if (!fs::is_directory(data, ec)) {
+            const char *home = std::getenv("HOME");
+            if (!home || !*home)
+                return;
+            data = fs::path(home) / "Library" / "Application Support" / "UCMR";
+        }
+        fs::create_directories(data, ec);
+        const fs::path real = fs::canonical(data, ec);
+        if (ec)
+            return;
+        setenv("UNCHARTED_DATA_ROOT", real.c_str(), 1);
+    }
+    if (chdir(std::getenv("UNCHARTED_DATA_ROOT")) != 0) {}
+    const fs::path icd = root / "gow3_pc" / "out" / "MoltenVK_icd.json";
+    if (fs::is_regular_file(icd, ec))
+        setenv("VK_DRIVER_FILES", icd.c_str(), 0);
+}
+#endif
+
 int main(int argc, char *argv[])
 {
+#ifdef __APPLE__
+    bundleEnvironment();   // before Qt and the launcher core read their paths
+#endif
     QApplication app(argc, argv);   // QApplication (not QGuiApplication): the native file dialogs
     app.setApplicationName("Uncharted Launcher");
     app.setOrganizationName("Uncharted Launcher");

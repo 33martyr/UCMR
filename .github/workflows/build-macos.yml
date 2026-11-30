@@ -1,0 +1,488 @@
+# The macOS build: the same sources as the Windows and Linux builds, for macOS on x86-64 (an Intel Mac runs it as it is,
+# Apple silicon with Rosetta 2: the game runtime runs the PS4's x86-64 code directly, so the whole package is x86-64).
+# Its own workflow, as the Linux one, so it never holds up the other builds; a red job shows which part broke.
+name: Build macOS
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']   # a release: the macOS package is added to the release the Windows build makes (macos-package)
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # the oldest macOS the package runs on (13.3: the system C++ library's std::format and floating-point to_chars);
+  # every compiler run takes it from here
+  MACOSX_DEPLOYMENT_TARGET: '13.3'
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  HOMEBREW_NO_INSTALL_CLEANUP: '1'
+
+jobs:
+  # The launcher core (launcher/native/build.sh): libuncharted_native.dylib, game_starter and apply_update.
+  launcher-core:
+    name: Launcher core (libuncharted_native.dylib)
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Tools
+        run: brew install vulkan-headers > /dev/null   # the launcher core's GPU list (display.cpp): headers only
+
+      - name: Build
+        run: |
+          clang++ --version | head -1
+          if ! bash launcher/native/build.sh > build.log 2>&1; then
+            cat build.log
+            # every file's errors at once (build.sh stops at the first)
+            for s in launcher/native/*.cpp; do
+              case $s in *_smoke.cpp) continue ;; esac
+              clang++ -std=c++17 -fsyntax-only -Wno-everything -I/usr/local/include "$s" 2>&1 | grep -E ': error: ' | head -8 |
+                while IFS= read -r l; do echo "::error::$l"; done
+            done
+            exit 1
+          fi
+          cat build.log
+
+      - name: Check the library
+        run: |
+          echo "exported functions: $(nm -gU launcher/native/libuncharted_native.dylib | grep -c ' T _un_')"
+          echo "libraries it needs:"; otool -L launcher/native/libuncharted_native.dylib
+          clang++ -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Ilauncher/native launcher/native/core_smoke.cpp \
+            -o core_smoke
+          ./core_smoke launcher/native/libuncharted_native.dylib . | tee smoke.log
+          grep FAIL smoke.log | while IFS= read -r l; do echo "::error::core_smoke: $l"; done
+          ! grep -q FAIL smoke.log
+
+      - name: Check the process layer
+        run: |
+          clang++ -std=c++17 -O2 -Wall -Wextra -Ilauncher/native launcher/native/port_smoke.cpp -o port_smoke
+          ./port_smoke | tee port.log
+          grep FAIL port.log | while IFS= read -r l; do echo "::error::port_smoke: $l"; done
+          ! grep -q FAIL port.log
+
+      - name: Keep the build
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-core-macos
+          path: |
+            launcher/native/libuncharted_native.dylib
+            launcher/native/game_starter
+            launcher/native/apply_update
+
+  # The importers (u2import, u3import, u3fix) and the package's build tools, as on Linux.
+  importers:
+    name: Importer core and build tools
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Build the importers
+        run: bash tools/build_importers_linux.sh
+
+      - name: Importer checks (no game files)
+        run: bash tools/importer_smoke.sh
+
+      - name: mkzip and code_ids
+        run: |
+          for t in "mkzip -std=c++17 tools/mkzip.cpp -lz" "code_ids -std=c++20 tools/code_ids.cpp"; do
+            set -- $t
+            if ! clang++ -O2 -Wall -Wextra "$2" -o "out/$1" "$3" ${4:-} 2> "out/$1.log"; then
+              cat "out/$1.log"; echo "::error title=$3::$(grep -m4 'error' "out/$1.log" | tr '\n' ' ')"; exit 1
+            fi
+          done
+          out/mkzip out/test.zip launcher/native
+          unzip -tq out/test.zip
+
+  # The game runtime (gow3_pc/build.sh) and its unit tests. The libraries it links are built here for the oldest macOS
+  # the package runs on (Homebrew's are built for the runner's own macOS), into ~/deps: as on Linux, plus the Vulkan
+  # loader (the package ships it with MoltenVK, Vulkan on Metal), SDL3, Opus and xxHash.
+  runtime:
+    name: Game runtime and unit tests
+    runs-on: macos-15-intel
+    timeout-minutes: 150
+    env:
+      SDL3_VERSION: release-3.4.10
+      MOLTENVK_VERSION: v1.4.2
+    steps:
+      - name: Check out (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Tools
+        run: |
+          brew install ninja nasm pkg-config coreutils > /dev/null   # coreutils: gtimeout for the unit tests
+          clang++ --version | head -1; cmake --version | head -1
+
+      - name: Reuse the libraries
+        id: deps
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/deps
+          key: deps-macos13.3-vulkan1.4.350-loader-vma3.4.0-fmt12.1.0-robinmap1.4.1-zydis4.1.1-boost1.83.0-glslang14.0.0-sdl3.4.10-opus1.5.2-xxhash0.8.3-moltenvk1.4.2
+
+      - name: Libraries
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          install_from() {   # install_from <source folder> [CMake options]
+            cmake -S "$1" -B "$1/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/deps" \
+              -DCMAKE_PREFIX_PATH="$HOME/deps" -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+              "${@:2}" > "$1.log" 2>&1 || { cat "$1.log"; exit 1; }
+            cmake --build "$1/build" >> "$1.log" 2>&1 || { cat "$1.log"; exit 1; }
+            cmake --install "$1/build" >> "$1.log" 2>&1 || { cat "$1.log"; exit 1; }
+          }
+          dep() {   # dep <GitHub repository> <tag> [CMake options]
+            local src=$RUNNER_TEMP/dep-${1##*/}
+            git clone -q --depth 1 --recurse-submodules --shallow-submodules -b "$2" "https://github.com/$1.git" "$src"
+            [[ $1 == */zydis ]] && install_from "$src/dependencies/zycore" "${@:3}"
+            install_from "$src" "${@:3}"
+            echo "$1 $2 installed"
+          }
+          license() {   # license <name> <files...>: kept for the package
+            mkdir -p "$HOME/deps/share/licenses/$1"; cp "${@:2}" "$HOME/deps/share/licenses/$1/"
+          }
+          dep KhronosGroup/Vulkan-Headers v1.4.350 -DVULKAN_HEADERS_ENABLE_TESTS=OFF -DVULKAN_HEADERS_ENABLE_MODULE=OFF
+          dep KhronosGroup/Vulkan-Loader v1.4.350 -DBUILD_TESTS=OFF -DUPDATE_DEPS=OFF
+          license Vulkan-Loader "$RUNNER_TEMP/dep-Vulkan-Loader/LICENSE.txt"
+          dep GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator v3.4.0
+          license VulkanMemoryAllocator "$RUNNER_TEMP/dep-VulkanMemoryAllocator/LICENSE.txt"
+          dep Tessil/robin-map v1.4.1
+          dep fmtlib/fmt 12.1.0 -DFMT_DOC=OFF -DFMT_TEST=OFF -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+          license fmt "$RUNNER_TEMP/dep-fmt/LICENSE"
+          dep zyantific/zydis v4.1.1 -DZYDIS_BUILD_SHARED_LIB=OFF -DZYDIS_BUILD_TOOLS=OFF -DZYDIS_BUILD_EXAMPLES=OFF \
+            -DZYDIS_BUILD_DOXYGEN=OFF -DZYDIS_BUILD_MAN=OFF -DZYAN_SYSTEM_ZYCORE=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_C_FLAGS="-I$HOME/deps/include"
+          license Zydis "$RUNNER_TEMP/dep-zydis/LICENSE"
+          license Zycore "$RUNNER_TEMP/dep-zydis/dependencies/zycore/LICENSE"
+          dep KhronosGroup/glslang 14.0.0 -DENABLE_OPT=OFF -DGLSLANG_TESTS=OFF -DENABLE_GLSLANG_BINARIES=ON
+          dep libsdl-org/SDL "$SDL3_VERSION" -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          license SDL3 "$RUNNER_TEMP/dep-SDL/LICENSE.txt"
+          dep xiph/opus v1.5.2 -DOPUS_BUILD_SHARED_LIBRARY=OFF -DOPUS_BUILD_TESTING=OFF -DOPUS_BUILD_PROGRAMS=OFF
+          license Opus "$RUNNER_TEMP/dep-opus/COPYING"
+          git clone -q --depth 1 -b v0.8.3 https://github.com/Cyan4973/xxHash.git "$RUNNER_TEMP/xxhash"
+          make -C "$RUNNER_TEMP/xxhash" -j"$(sysctl -n hw.ncpu)" PREFIX="$HOME/deps" install > /dev/null
+          rm -f "$HOME"/deps/lib/libxxhash*.dylib   # linked in, as on Windows
+          license xxHash "$RUNNER_TEMP/xxhash/LICENSE"
+          curl -fsSL -o "$RUNNER_TEMP/boost.tar.bz2" https://archives.boost.io/release/1.83.0/source/boost_1_83_0.tar.bz2
+          tar -C "$RUNNER_TEMP" -xjf "$RUNNER_TEMP/boost.tar.bz2" boost_1_83_0/boost boost_1_83_0/LICENSE_1_0.txt
+          mv "$RUNNER_TEMP/boost_1_83_0/boost" "$HOME/deps/include/"
+          license Boost "$RUNNER_TEMP/boost_1_83_0/LICENSE_1_0.txt"
+          # MoltenVK (Vulkan on Metal): Khronos's release build, the Vulkan driver the package ships
+          curl -fsSL -o "$RUNNER_TEMP/moltenvk.tar" \
+            "https://github.com/KhronosGroup/MoltenVK/releases/download/$MOLTENVK_VERSION/MoltenVK-macos.tar"
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/moltenvk.tar"
+          mkdir -p "$HOME/deps/moltenvk"
+          find "$RUNNER_TEMP/MoltenVK" -name libMoltenVK.dylib -path '*dynamic*' -exec cp {} "$HOME/deps/moltenvk/" \;
+          find "$RUNNER_TEMP/MoltenVK" -name MoltenVK_icd.json -path '*dynamic*' -exec cp {} "$HOME/deps/moltenvk/" \;
+          license MoltenVK "$RUNNER_TEMP/MoltenVK/LICENSE"
+          ls -l "$HOME/deps/moltenvk" "$HOME/deps/lib"
+
+      # kept at once, so a later failing step does not make the next run build them again
+      - name: Keep the libraries
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/deps
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      - name: Use them
+        run: |
+          grep -m1 'define VK_HEADER_VERSION ' ~/deps/include/vulkan/vulkan_core.h
+          ~/deps/bin/glslang --version | head -1
+          lipo -info ~/deps/moltenvk/libMoltenVK.dylib
+          echo "CPATH=$HOME/deps/include" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$HOME/deps" >> "$GITHUB_ENV"
+          echo "BOOST_ROOT=$HOME/deps" >> "$GITHUB_ENV"
+          echo "DEPS_PREFIX=$HOME/deps" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$HOME/deps/lib" >> "$GITHUB_ENV"
+          echo "$HOME/deps/bin" >> "$GITHUB_PATH"
+          # the Vulkan loader finds MoltenVK through its manifest (the package does the same inside the app)
+          sed -i '' 's|"library_path": *"[^"]*"|"library_path": "./libMoltenVK.dylib"|' ~/deps/moltenvk/MoltenVK_icd.json
+          echo "VK_DRIVER_FILES=$HOME/deps/moltenvk/MoltenVK_icd.json" >> "$GITHUB_ENV"
+
+      - name: Reuse the small FFmpeg
+        uses: actions/cache@v4
+        with:
+          path: downloads/ffmpeg-8.1.1-min-macos
+          key: ffmpeg-min-macos13.3-${{ hashFiles('tools/build_ffmpeg.sh') }}
+
+      - name: Small FFmpeg
+        run: bash tools/build_ffmpeg.sh
+
+      - name: Build the runtime
+        run: |
+          export PKG_CONFIG_PATH="$HOME/deps/lib/pkgconfig:$PWD/downloads/ffmpeg-8.1.1-min-macos/lib/pkgconfig"
+          if ! bash gow3_pc/build.sh > build.log 2>&1; then
+            cat build.log
+            grep -E 'error|Undefined symbols|CMake Error' gow3_pc/out/gpu-build.log build.log 2>/dev/null | head -20 |
+              while IFS= read -r l; do echo "::error::$(cut -c1-900 <<< "$l")"; done
+            if [[ -f gow3_pc/out/gpu/build.ninja ]]; then
+              ninja -C gow3_pc/out/gpu -k 0 gow3-probe gow3-gpu-capabilities > keep-going.log 2>&1 || true
+              grep -E ': error: |Undefined symbols|ld: ' keep-going.log | sort -u | head -60 |
+                while IFS= read -r l; do echo "::error title=also::$(cut -c1-600 <<< "$l")"; done
+            fi
+            exit 1
+          fi
+          cat build.log
+          grep -c 'warning:' gow3_pc/out/gpu-build.log | xargs echo "compiler warnings:"
+          ls -l gow3_pc/out
+
+      - name: Start the runtime (no game)
+        run: |
+          probe=gow3_pc/out/gow3-probe
+          echo "libraries:"; otool -L "$probe"
+          echo "exports uncharted_u3_voice: $(nm -gU "$probe" | grep -c ' _uncharted_u3_voice$')"
+          nm -gU "$probe" | grep -q ' _uncharted_u3_voice$'
+          status=0; "$probe" > usage.log 2>&1 || status=$?
+          cat usage.log
+          [[ $status == 1 ]] && grep -q '^Usage: ' usage.log || { echo "::error title=gow3-probe::usage check failed ($status)"; exit 1; }
+          status=0; "$probe" /nonexistent/boot.bin > missing.log 2>&1 || status=$?
+          cat missing.log
+          [[ $status == 1 ]] && grep -q 'cannot open boot file' missing.log || { echo "::error title=gow3-probe::missing boot file check failed ($status)"; exit 1; }
+          # a Vulkan device: MoltenVK on the runner's Metal device, when the runner has one
+          status=0; "$probe" --vulkan-only > vulkan.log 2>&1 || status=$?
+          cat vulkan.log
+          if grep -q 'readback PASS' vulkan.log; then echo "Vulkan on Metal: PASS"
+          else echo "::warning title=gow3-probe::no Vulkan device on this runner ($status): the GPU check is left out"; fi
+
+      # The runner is a virtual Mac: its Metal device (paravirtual) stops the process when MoltenVK probes Metal argument
+      # buffers (Metal's newIndirectArgumentEncoderWithLayout aborts); MoltenVK is told not to use them here. Players'
+      # Macs keep MoltenVK's defaults. Without argument buffers MoltenVK has no null descriptors, which the game's renderer
+      # needs: the four tests that start the renderer are built here and run on Linux (lavapipe), not on this machine.
+      - name: Unit tests
+        env:
+          MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS: "0"
+          GOW3_NOT_RUN: camera-motion-test taa-shader-test scene-resolution-test pipeline-binary-initialization-test
+          GOW3_NOT_RUN_WHY: the virtual runner's Metal device has no Vulkan null descriptors (MoltenVK needs argument buffers for them, and this device stops on those); the Linux build runs these tests
+        run: bash gow3_pc/tests/run_unit_tests.sh out/gpu
+
+      # a test that ended with a signal: where (the first Vulkan one, under lldb, with MoltenVK's own log)
+      - name: Where a Vulkan test stopped
+        if: failure()
+        run: |
+          cd gow3_pc/gpu
+          MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 MVK_CONFIG_LOG_LEVEL=4 lldb --batch -o run -o "thread backtrace all" -k "thread backtrace" -k quit \
+            -- ../out/gpu/async-pipeline-cache-test 2>&1 | grep -v '^	VK_' | tail -120
+
+      - name: Stage the runtime for the package
+        run: |
+          export PKG_CONFIG_PATH="$HOME/deps/lib/pkgconfig:$PWD/downloads/ffmpeg-8.1.1-min-macos/lib/pkgconfig"
+          bash tools/package_macos.sh runtime
+          ls -l dist/runtime/gow3_pc/out; find dist/runtime/licenses -maxdepth 2 | sort
+
+      - name: Keep the runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-macos
+          path: dist/runtime
+
+  # The macOS package (tools/package_macos.sh): UCMR.app as UCMR_macos.dmg (for players) and UCMR_macos.zip (for the
+  # launcher's update), with Qt from download.qt.io (aqtinstall) and GNU objdump built from binutils. The check starts
+  # the launcher without a screen until its core is ready, with a home folder of its own, and runs the importers'
+  # checks on the app's files. A pushed tag vX.Y.Z adds the package to that release.
+  macos-package:
+    name: macOS package
+    needs: runtime
+    runs-on: macos-15-intel
+    timeout-minutes: ${{ startsWith(github.ref, 'refs/tags/v') && 240 || 75 }}
+    permissions:
+      contents: write   # adding the package to a tag's release
+    env:
+      QT_VERSION: 6.8.3
+      BINUTILS_VERSION: '2.43'
+      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Tools
+        run: brew install ninja nasm vulkan-headers > /dev/null
+
+      - name: Reuse Qt
+        id: qt
+        uses: actions/cache@v4
+        with:
+          path: ~/Qt
+          key: qt-${{ env.QT_VERSION }}-macos
+
+      - name: Qt
+        if: steps.qt.outputs.cache-hit != 'true'
+        run: |
+          python3 -m pip install -q --break-system-packages aqtinstall 2>/dev/null || python3 -m pip install -q aqtinstall
+          python3 -m aqt install-qt -O "$HOME/Qt" mac desktop "$QT_VERSION" clang_64
+          ls "$HOME/Qt/$QT_VERSION"
+
+      - name: Reuse GNU objdump
+        id: binutils
+        uses: actions/cache@v4
+        with:
+          path: ~/deps/binutils
+          key: binutils-${{ env.BINUTILS_VERSION }}-macos13.3
+
+      - name: GNU objdump
+        if: steps.binutils.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/binutils.tar.xz" "https://ftp.gnu.org/gnu/binutils/binutils-$BINUTILS_VERSION.tar.xz"
+          tar -C "$RUNNER_TEMP" -xJf "$RUNNER_TEMP/binutils.tar.xz"
+          cd "$RUNNER_TEMP/binutils-$BINUTILS_VERSION"
+          ./configure --enable-targets=x86_64-elf,x86_64-pe --disable-nls --disable-werror --disable-gdb --disable-gprof \
+            --disable-ld --disable-gold --disable-gas --without-zstd --with-system-zlib > configure.log 2>&1 || { tail -30 configure.log; exit 1; }
+          # MAKEINFO=true: no manuals (the runner has no texinfo; the package ships the program only)
+          make -j"$(sysctl -n hw.ncpu)" MAKEINFO=true all-binutils > make.log 2>&1 ||
+            { grep -n -i -E 'error|\*\*\*' make.log | head -30; tail -20 make.log; exit 1; }
+          mkdir -p ~/deps/binutils
+          cp binutils/objdump ~/deps/binutils/objdump
+          strip ~/deps/binutils/objdump
+          cp COPYING COPYING3 ~/deps/binutils/
+          echo "binutils $BINUTILS_VERSION" > ~/deps/binutils/VERSION
+          ~/deps/binutils/objdump --version | head -1
+
+      - name: Reuse the small FFmpeg
+        uses: actions/cache@v4
+        with:
+          path: downloads/ffmpeg-8.1.1-min-macos
+          key: ffmpeg-min-macos13.3-${{ hashFiles('tools/build_ffmpeg.sh') }}
+
+      - name: Small FFmpeg
+        run: bash tools/build_ffmpeg.sh
+
+      - name: The runtime (from the runtime job)
+        uses: actions/download-artifact@v4
+        with:
+          name: runtime-macos
+          path: dist/runtime
+
+      # The private package files, as in the other builds: a release needs them, other builds go on without them. The
+      # online programs are built from their source here, so they run on macOS; nothing of that source reaches this
+      # public log.
+      - name: Private package files
+        env:
+          EXTRA_REPO: ${{ vars.PACKAGE_EXTRA_REPO || secrets.PACKAGE_EXTRA_REPO }}
+          EXTRA_TOKEN: ${{ secrets.PACKAGE_EXTRA_TOKEN }}
+        run: |
+          if [[ -z $EXTRA_REPO || -z $EXTRA_TOKEN ]]; then
+            [[ $IS_RELEASE == true ]] && { echo "::error::the private package files are not set up"; exit 1; }
+            echo "no private package files: building without them"
+            echo "PACKAGE_WITHOUT_HELPER=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          files=$RUNNER_TEMP/private-files
+          git clone -q --depth 1 "https://x-access-token:${EXTRA_TOKEN}@github.com/${EXTRA_REPO}.git" "$files" > /dev/null 2>&1 ||
+            { echo "::error::the private package files could not be fetched"; exit 1; }
+          if ! grep -q '^macos ' "$files/private-files.txt"; then
+            [[ $IS_RELEASE == true ]] && { echo "::error::the private package files have no macOS part yet"; exit 1; }
+            echo "the private package files have no macOS part yet: a test package without them"
+            echo "PACKAGE_WITHOUT_HELPER=1" >> "$GITHUB_ENV"
+            rm -rf "$files"
+            exit 0
+          fi
+          CC=clang CXX=clang++ bash "$files/online-source/build.sh" > /dev/null 2>&1 ||
+            { echo "::error::the online programs did not build"; exit 1; }
+          install -m 755 "$files/online-source/build/uncharted_online" "$files/online-source/build/u2_online" \
+            "$files/launcher-files/u3mp/patcher/online/"
+          clang++ -std=c++20 -O2 "$files/apply.cpp" -o "$files/apply" > /dev/null 2>&1 ||
+            { echo "::error::the private package files' apply program did not build"; exit 1; }
+          APPLY_FILES="$files" "$files/apply" "$GITHUB_WORKSPACE"
+          rm -rf "$files"
+
+      - name: Package
+        run: |
+          export QT_DIR=$(ls -d "$HOME/Qt/$QT_VERSION"/macos "$HOME/Qt/$QT_VERSION"/clang_64 2>/dev/null | head -1)
+          bash tools/package_macos.sh
+
+      - name: Contents
+        run: |
+          (cd dist/UCMR.app/Contents/Resources/UCMR && find . -maxdepth 3 -not -path './u3mp/patcher/*' | sort)
+          du -sh dist/UCMR.app/Contents/*
+
+      - name: Check the package
+        run: |
+          app=dist/UCMR.app
+          # a home folder of its own: the launcher's data goes to ~/Library/Application Support/UCMR there
+          export HOME=$RUNNER_TEMP/home
+          mkdir -p "$HOME"
+          status=0
+          QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/UCMRLauncher" --self-check > self-check.log 2>&1 || status=$?
+          cat self-check.log
+          [[ $status == 0 ]] && grep -q 'self-check: window and launcher core ready' self-check.log ||
+            { echo "::error title=launcher::the self-check failed ($status)"; exit 1; }
+          [[ -f "$HOME/Library/Application Support/UCMR/launcher.json" ]] ||
+            { echo "::error title=launcher::no launcher.json in the data folder"; ls -R "$HOME/Library" | head -40; exit 1; }
+          res=$app/Contents/Resources/UCMR
+          status=0; "$res/gow3_pc/out/gow3-probe" > usage.log 2>&1 || status=$?
+          cat usage.log
+          [[ $status == 1 ]] && grep -q '^Usage: ' usage.log || { echo "::error title=gow3-probe::usage check failed ($status)"; exit 1; }
+          otool -L "$res/gow3_pc/out/gow3-probe"
+          OUT=$res bash tools/importer_smoke.sh
+
+      - name: Keep the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: UCMR_macos
+          path: |
+            dist/UCMR_macos.dmg
+            dist/UCMR_macos.zip
+          compression-level: 0
+
+      # A release: the Windows build makes it (build-windows.yml, with the tag's notes); this adds the macOS package
+      # once it is there. GitHub records each file's SHA-256, which the launcher's update checks before installing.
+      - name: Release
+        if: env.IS_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(tr -d '[:space:]' < tools/VERSION)
+          [[ $TAG == "v$version" ]] || { echo "::error::the tag $TAG is not tools/VERSION ($version)"; exit 1; }
+          for i in $(seq 1 170); do
+            gh release view "$TAG" > /dev/null 2>&1 && break
+            sleep 60
+          done
+          gh release view "$TAG" > /dev/null 2>&1 || { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
+          gh release upload "$TAG" dist/UCMR_macos.dmg dist/UCMR_macos.zip
+
+  # Apple silicon: the same x86-64 app under Rosetta 2 (the runner's arm64 Mac); the launcher must start and the game
+  # runtime must answer, as on the Intel runner.
+  rosetta-check:
+    name: The app on Apple silicon (Rosetta 2)
+    needs: macos-package
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: The package
+        uses: actions/download-artifact@v4
+        with:
+          name: UCMR_macos
+
+      - name: Rosetta 2
+        run: |
+          uname -m
+          arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
+
+      - name: Start the launcher
+        run: |
+          ditto -x -k UCMR_macos.zip .
+          app=UCMR.app
+          export HOME=$RUNNER_TEMP/home
+          mkdir -p "$HOME"
+          status=0
+          QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/UCMRLauncher" --self-check > self-check.log 2>&1 || status=$?
+          cat self-check.log
+          [[ $status == 0 ]] && grep -q 'self-check: window and launcher core ready' self-check.log ||
+            { echo "::error title=launcher::the self-check failed under Rosetta 2 ($status)"; exit 1; }
+          res=$app/Contents/Resources/UCMR
+          status=0; "$res/gow3_pc/out/gow3-probe" > usage.log 2>&1 || status=$?
+          cat usage.log
+          [[ $status == 1 ]] && grep -q '^Usage: ' usage.log ||
+            { echo "::error title=gow3-probe::usage check failed under Rosetta 2 ($status)"; exit 1; }
+          status=0; "$res/gow3_pc/out/gow3-probe" --vulkan-only > vulkan.log 2>&1 || status=$?
+          cat vulkan.log
+          grep -q 'readback PASS' vulkan.log && echo "Vulkan on Metal under Rosetta 2: PASS" ||
+            echo "::warning title=gow3-probe::no Vulkan device on this runner ($status)"

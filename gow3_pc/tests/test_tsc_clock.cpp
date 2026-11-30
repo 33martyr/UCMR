@@ -1,5 +1,7 @@
 /* The guest's TSC: sceKernelReadTsc and sceKernelGetTscFrequency (src/runtime_kernel.c). */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -7,7 +9,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
-#include "../src/runtime_kernel.c"
+#include "../src/runtime_kernel.cpp"
 
 /* Neighbours of runtime_kernel.c that the clocks never call. */
 int32_t *runtime_errno(void) { static int32_t value; return &value; }

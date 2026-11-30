@@ -10,7 +10,11 @@
 
 // The stub ends with a jump to its resume address; here that is a `ret` back to the test.
 extern "C" void actor_hook_return();
+#ifdef __APPLE__
+asm(".globl _actor_hook_return\n_actor_hook_return:\n    ret\n");   // Mach-O: C names carry a leading underscore
+#else
 asm(".globl actor_hook_return\nactor_hook_return:\n    ret\n");
+#endif
 
 alignas(64) static Gow3ActorSlot slots[2];
 

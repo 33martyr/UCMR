@@ -233,7 +233,17 @@ std::vector<std::string> adapters() {
 // names of the Vulkan devices, skipping CPU renderers and duplicates (the runtime renders through Vulkan too)
 std::vector<std::string> adapters() {
     std::vector<std::string> out;
+#ifdef __APPLE__
+    // macOS: the Vulkan loader the package brings for the game (gow3_pc/out, beside MoltenVK), found from this
+    // library's own place (launcher/native)
+    Dl_info self{};
+    void *lib = nullptr;
+    if (dladdr(reinterpret_cast<void *>(&adapters), &self) && self.dli_fname)
+        lib = port::load_library(port::fs::path(self.dli_fname).parent_path().parent_path().parent_path() / "gow3_pc" /
+                                 "out" / "libvulkan.1.dylib");
+#else
     void *lib = port::load_library_name("libvulkan.so.1");
+#endif
     if (!lib) return out;
     typedef VkResult (*CreateInstance)(const VkInstanceCreateInfo *, const VkAllocationCallbacks *, VkInstance *);
     typedef void (*DestroyInstance)(VkInstance, const VkAllocationCallbacks *);

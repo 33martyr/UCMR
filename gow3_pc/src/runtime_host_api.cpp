@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #else
 #include <cerrno>
+#include <cstring>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
@@ -39,14 +40,96 @@
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/socket.h>
-#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/syscall.h>
 
 #include <asm/prctl.h>
+#endif
 
 extern char **environ;
-extern "C" void *runtime_low_map(size_t size, int prot);   // runtime_memory.c: host memory below 1 TiB
+extern "C" void *runtime_low_map(size_t size, int prot);   // runtime_memory.cpp: host memory below 1 TiB
+
+// Descriptors that no started program inherits, and sockets whose writes never raise SIGPIPE: Linux says so in each
+// call (SOCK_CLOEXEC, accept4, pipe2, MSG_NOSIGNAL), macOS once per descriptor (FD_CLOEXEC, SO_NOSIGPIPE).
+namespace {
+#ifdef __APPLE__
+#ifndef MSG_NOSIGNAL   // (newer macOS SDKs have it; older ones rely on SO_NOSIGPIPE below alone)
+#define MSG_NOSIGNAL 0
+#endif
+int own_socket(int s) {
+    if (s >= 0) {
+        fcntl(s, F_SETFD, FD_CLOEXEC);
+        const int one = 1;
+        setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+    }
+    return s;
+}
+int new_socket(int family, int type, int protocol) { return own_socket(::socket(family, type, protocol)); }
+int accept_socket(int s, sockaddr *a, socklen_t *n) { return own_socket(::accept(s, a, n)); }
+int new_pipe(int fd[2]) {
+    if (::pipe(fd) != 0) return -1;
+    fcntl(fd[0], F_SETFD, FD_CLOEXEC);
+    fcntl(fd[1], F_SETFD, FD_CLOEXEC);
+    return 0;
+}
+#else
+int new_socket(int family, int type, int protocol) { return ::socket(family, type | SOCK_CLOEXEC, protocol); }
+int accept_socket(int s, sockaddr *a, socklen_t *n) { return ::accept4(s, a, n, SOCK_CLOEXEC); }
+int new_pipe(int fd[2]) { return ::pipe2(fd, O_CLOEXEC); }
+#endif
+
+// The table's socket addresses are Winsock's (and Linux's) layout: a 16-bit family first. macOS's start with a length
+// byte and an 8-bit family; AddressIn / AddressOut turn one into the other there and pass addresses through elsewhere.
+struct AddressIn {
+    const sockaddr *p;
+    socklen_t n;
+#ifdef __APPLE__
+    sockaddr_storage bsd{};
+    AddressIn(const void *a, int length) : p(nullptr), n(0) {
+        if (!a || length < 2 || length > (int)sizeof bsd) return;
+        std::memcpy(&bsd, a, (size_t)length);
+        uint16_t family;
+        std::memcpy(&family, a, 2);
+        bsd.ss_len = (uint8_t)length;
+        bsd.ss_family = (sa_family_t)family;
+        p = (const sockaddr *)&bsd;
+        n = (socklen_t)length;
+    }
+#else
+    AddressIn(const void *a, int length) : p((const sockaddr *)a), n((socklen_t)length) {}
+#endif
+};
+struct AddressOut {
+    void *guest;
+    int *guest_length;
+    socklen_t n;
+#ifdef __APPLE__
+    sockaddr_storage bsd{};
+    AddressOut(void *a, int *length) : guest(a), guest_length(length), n(sizeof bsd) {}
+    sockaddr *p() { return guest ? (sockaddr *)&bsd : nullptr; }
+    // the address the call gave, in the table's layout (no longer than the caller's room)
+    void done() {
+        if (!guest || !guest_length) return;
+        const uint16_t family = bsd.ss_family;
+        const int room = *guest_length, size = (int)(n < sizeof bsd ? n : sizeof bsd);
+        uint8_t out[sizeof(sockaddr_storage)];
+        std::memcpy(out, &bsd, (size_t)size);
+        std::memcpy(out, &family, 2);
+        std::memcpy(guest, out, (size_t)(size < room ? size : room));
+        *guest_length = size;
+    }
+#else
+    AddressOut(void *a, int *length) : guest(a), guest_length(length), n(length ? (socklen_t)*length : 0) {}
+    sockaddr *p() { return (sockaddr *)guest; }
+    void done() {
+        if (guest_length) *guest_length = (int)n;
+    }
+#endif
+    socklen_t *length() { return guest ? &n : nullptr; }
+};
+}  // namespace
 #endif
 
 #define HOST UNCHARTED_HOST_ABI
@@ -293,7 +376,7 @@ int failed_on(int s, int r) {
 
 HOST int h_startup() { return 0; }
 HOST uint64_t h_socket(int family, int type, int protocol) {
-    const int s = ::socket(family, type | SOCK_CLOEXEC, protocol);
+    const int s = new_socket(family, type, protocol);
     if (s < 0) {
         failed(-1);
         return ~(uint64_t)0;
@@ -301,18 +384,22 @@ HOST uint64_t h_socket(int family, int type, int protocol) {
     return (uint64_t)s;
 }
 HOST int h_close(uint64_t s) { return ::close((int)s) == 0 ? 0 : failed(-1); }
-HOST int h_bind(uint64_t s, const void *a, int n) { return ::bind((int)s, (const sockaddr *)a, (socklen_t)n) == 0 ? 0 : failed(-1); }
+HOST int h_bind(uint64_t s, const void *a, int n) {
+    const AddressIn to(a, n);
+    return ::bind((int)s, to.p, to.n) == 0 ? 0 : failed(-1);
+}
 HOST int h_connect(uint64_t s, const void *a, int n) {
-    return ::connect((int)s, (const sockaddr *)a, (socklen_t)n) == 0 ? 0 : failed_on((int)s, -1);
+    const AddressIn to(a, n);
+    return ::connect((int)s, to.p, to.n) == 0 ? 0 : failed_on((int)s, -1);
 }
 HOST uint64_t h_accept(uint64_t s, void *a, int *n) {
-    socklen_t length = n ? (socklen_t)*n : 0;
-    const int r = ::accept4((int)s, (sockaddr *)a, a ? &length : nullptr, SOCK_CLOEXEC);
+    AddressOut from(a, n);
+    const int r = accept_socket((int)s, from.p(), from.length());
     if (r < 0) {
         failed_on((int)s, -1);
         return ~(uint64_t)0;
     }
-    if (n) *n = (int)length;
+    from.done();
     return (uint64_t)r;
 }
 HOST int h_listen(uint64_t s, int backlog) { return ::listen((int)s, backlog) == 0 ? 0 : failed(-1); }
@@ -325,14 +412,15 @@ HOST int h_recv(uint64_t s, void *d, int n, int flags) {
     return r < 0 ? failed_on((int)s, -1) : (int)r;
 }
 HOST int h_sendto(uint64_t s, const void *d, int n, int flags, const void *to, int tn) {
-    const ssize_t r = ::sendto((int)s, d, (size_t)n, flags | MSG_NOSIGNAL, (const sockaddr *)to, (socklen_t)tn);
+    const AddressIn address(to, tn);
+    const ssize_t r = ::sendto((int)s, d, (size_t)n, flags | MSG_NOSIGNAL, address.p, address.n);
     return r < 0 ? failed_on((int)s, -1) : (int)r;
 }
 HOST int h_recvfrom(uint64_t s, void *d, int n, int flags, void *from, int *fn) {
-    socklen_t length = fn ? (socklen_t)*fn : 0;
-    const ssize_t r = ::recvfrom((int)s, d, (size_t)n, flags, (sockaddr *)from, from ? &length : nullptr);
+    AddressOut sender(from, fn);
+    const ssize_t r = ::recvfrom((int)s, d, (size_t)n, flags, sender.p(), sender.length());
     if (r < 0) return failed_on((int)s, -1);
-    if (fn) *fn = (int)length;
+    sender.done();
     return (int)r;
 }
 // Winsock's (= FreeBSD's) option numbers to Linux's; the timeouts take milliseconds as on Winsock
@@ -389,9 +477,9 @@ HOST int h_nonblocking(uint64_t s, uint32_t *on) {
     return fcntl((int)s, F_SETFL, (on && *on) ? flags | O_NONBLOCK : flags & ~O_NONBLOCK) == 0 ? 0 : failed(-1);
 }
 HOST int h_getsockname(uint64_t s, void *a, int *n) {
-    socklen_t length = n ? (socklen_t)*n : 0;
-    if (::getsockname((int)s, (sockaddr *)a, &length) != 0) return failed(-1);
-    if (n) *n = (int)length;
+    AddressOut self(a, n);
+    if (::getsockname((int)s, self.p(), self.length()) != 0) return failed(-1);
+    self.done();
     return 0;
 }
 HOST int h_last_error() { return t_error; }
@@ -412,10 +500,13 @@ struct ThreadStart {
 void *thread_start(void *p) {
     const ThreadStart start = *(ThreadStart *)p;
     delete (ThreadStart *)p;
-    // A helper thread is a host thread, as on Windows: no guest TCB. Windows reads its TLS slot as 0 there; here GS
-    // points at a zeroed page, so a gs-relative read gives 0 too instead of faulting.
+    // A helper thread is a host thread, as on Windows: no guest TCB. Windows reads its TLS slot as 0 there, and so does
+    // macOS (a new thread's value of the TCB key is empty); on Linux GS points at a zeroed page, so a gs-relative read
+    // gives 0 too instead of faulting.
+#ifdef __linux__
     if (void *none = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); none != MAP_FAILED)
         syscall(SYS_arch_prctl, ARCH_SET_GS, (unsigned long)none);
+#endif
     start.fn(start.arg);
     return nullptr;
 }
@@ -454,7 +545,13 @@ HOST void h_utc(uint16_t time[8]) {   // SYSTEMTIME's fields
 }
 HOST int h_random(void *out, uint32_t n) {
     for (uint32_t done = 0; done < n;) {
+#ifdef __APPLE__
+        // getentropy: at most 256 bytes a call, all of them or none
+        const size_t part = n - done < 256 ? n - done : 256;
+        const ssize_t got = getentropy((uint8_t *)out + done, part) == 0 ? (ssize_t)part : -1;
+#else
         const ssize_t got = getrandom((uint8_t *)out + done, n - done, 0);
+#endif
         if (got < 0) {
             if (errno == EINTR) continue;
             return -1;
@@ -508,7 +605,7 @@ void *box_thread(void *p) {
     int out[2];
     bool ok = false;
     std::string text;
-    if (pipe2(out, O_CLOEXEC) == 0) {
+    if (new_pipe(out) == 0) {
         posix_spawn_file_actions_t actions;
         posix_spawn_file_actions_init(&actions);
         posix_spawn_file_actions_adddup2(&actions, out[1], 1);
@@ -589,7 +686,7 @@ extern "C" int runtime_host_api_fd(void) {
         return -1;
     }
 #else
-    if (pipe2(fd, O_CLOEXEC) != 0) return -1;
+    if (new_pipe(fd) != 0) return -1;
     const bool ok = ::write(fd[1], &address, sizeof address) == (ssize_t)sizeof address;
     ::close(fd[1]);
     if (!ok) {

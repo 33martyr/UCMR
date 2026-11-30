@@ -552,7 +552,12 @@ double mtime_of(const std::wstring &path, bool &ok) {   // Unix seconds of the l
     struct stat st;
     ok = ::stat(port::path(path).c_str(), &st) == 0 && !S_ISDIR(st.st_mode);
     if (!ok) return 0;
-    return (double)st.st_mtim.tv_sec + (double)(st.st_mtim.tv_nsec / 100) / 1e7;   // 100 ns steps, as FILETIME
+#ifdef __APPLE__
+    const struct timespec &t = st.st_mtimespec;   // macOS's name for it
+#else
+    const struct timespec &t = st.st_mtim;
+#endif
+    return (double)t.tv_sec + (double)(t.tv_nsec / 100) / 1e7;   // 100 ns steps, as FILETIME
 }
 #endif
 

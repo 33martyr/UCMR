@@ -1,5 +1,5 @@
 /* Test diagnostic naming without reserving/mapping host address space. */
-#include "../src/runtime_memory.c"
+#include "../src/runtime_memory.cpp"
 #include <assert.h>
 static int32_t test_errno;
 static size_t notification_count;

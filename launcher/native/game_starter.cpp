@@ -62,6 +62,11 @@ int wmain(int argc, wchar_t **argv) {
 // Linux: the same program as game_starter (no .exe), next to libuncharted_native.so; arguments are UTF-8 already.
 #include <dlfcn.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <climits>
+#include <cstdlib>
+#include <mach-o/dyld.h>   // _NSGetExecutablePath
+#endif
 
 #include <cstdio>
 #include <string>
@@ -87,16 +92,31 @@ std::string parent(const std::string &p) { return p.substr(0, p.find_last_of('/'
 }  // namespace
 
 int main(int argc, char **argv) {
+#ifdef __APPLE__
+    // macOS: the program's own path from dyld, made absolute and free of links
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::vector<char> self(size + 1);
+    char resolved[PATH_MAX];
+    if (_NSGetExecutablePath(self.data(), &size) != 0 || !::realpath(self.data(), resolved)) {
+        std::fputs("game_starter: its own path is unknown\n", stderr);
+        return 1;
+    }
+    const std::string folder = parent(resolved);   // launcher/native
+    const char *const core = "libuncharted_native.dylib";
+#else
     std::vector<char> self(4096);
     const ssize_t n = ::readlink("/proc/self/exe", self.data(), self.size());
     if (n <= 0 || (size_t)n >= self.size()) { std::fputs("game_starter: its own path is unknown\n", stderr); return 1; }
     const std::string folder = parent(std::string(self.data(), (size_t)n));   // launcher/native
+    const char *const core = "libuncharted_native.so";
+#endif
     const std::string root = parent(parent(folder));                          // the launcher's folder
-    void *library = ::dlopen((folder + "/libuncharted_native.so").c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (!library) { std::fputs("game_starter: launcher/native/libuncharted_native.so could not be loaded\n", stderr); return 1; }
+    void *library = ::dlopen((folder + "/" + core).c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!library) { std::fprintf(stderr, "game_starter: launcher/native/%s could not be loaded\n", core); return 1; }
     using StartFn = long long (*)(const char *, const char *);
     auto start = reinterpret_cast<StartFn>(::dlsym(library, "un_start_game"));
-    if (!start) { std::fputs("game_starter: libuncharted_native.so has no un_start_game\n", stderr); return 1; }
+    if (!start) { std::fprintf(stderr, "game_starter: %s has no un_start_game\n", core); return 1; }
     std::string args = "[";
     for (int i = 1; i < argc; ++i) args += (i > 1 ? "," : "") + quoted(argv[i]);
     args += "]";

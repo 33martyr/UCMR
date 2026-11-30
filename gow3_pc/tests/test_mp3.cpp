@@ -3,7 +3,7 @@
  * encoder field of its tag frame is renamed from "Lavc63.1" to "LAME3.10", the only one the
  * SDK reads). */
 #undef NDEBUG /* the checks are asserts; release builds define NDEBUG */
-#include "../src/runtime_ajm.c"
+#include "../src/runtime_ajm.cpp"
 #include <assert.h>
 
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *nid) { (void)table; (void)count; (void)nid; return 0; }
@@ -25,7 +25,7 @@ static uint64_t frame_size_of(const unsigned char *data) {
 static int32_t run(uint32_t ctx, uint32_t instance, const void *in, uint64_t in_size, void *out, uint64_t out_size,
                    uint64_t flags, SidebandStream *stream, SidebandGapless *gapless) {
     unsigned char batch[256], side[64]={0};
-    unsigned char *end=job_run(batch,instance,flags,(void *)in,in_size,out,out_size,side,sizeof(side),NULL);
+    unsigned char *end=(unsigned char *)job_run(batch,instance,flags,(void *)in,in_size,out,out_size,side,sizeof(side),NULL);
     uint32_t id;
     assert(ajm_batch_start(ctx,batch,(uint32_t)(end-batch),0,NULL,&id)==0);
     assert(ajm_batch_wait(ctx,id,0,NULL)==0);
@@ -67,7 +67,7 @@ int main(int argc, char **argv) {
     /* Reset, then a small output: the skipped tag frame fits, the next frame does not. */
     unsigned char control[8];
     unsigned char batch[128];
-    unsigned char *end=job_control(batch,instance,UINT64_C(1)<<13,control,0,control,sizeof(control),NULL);
+    unsigned char *end=(unsigned char *)job_control(batch,instance,UINT64_C(1)<<13,control,0,control,sizeof(control),NULL);
     uint32_t id; assert(ajm_batch_start(ctx,batch,(uint32_t)(end-batch),0,NULL,&id)==0 && ajm_batch_wait(ctx,id,0,NULL)==0);
     int16_t small[16];
     r=run(ctx,instance,mp3,size,small,sizeof(small),multi,&stream,NULL);

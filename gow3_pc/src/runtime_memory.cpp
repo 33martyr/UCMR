@@ -6,7 +6,9 @@
  * as shadPS4 does); see the "host mappings" section below.
  * Guest addresses are placed below 1 TiB (PS4 user range): GPU descriptors
  * encode 40-bit addresses, so host-default 0x7f... addresses would not fit. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "runtime.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +26,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
+extern "C" {
 /* sceKernelGetDirectMemorySize on retail PS4: 5056 MiB. GOW3_DMEM_MB raises it (the resolution
  * patches above 1080p need about 4 GiB more; run.sh sets it). */
 static uint64_t pool_size_bytes(void) {
@@ -172,7 +175,7 @@ static size_t region_index(uintptr_t a) { /* first region with end > a */
 static void region_insert(size_t at, HostRegion r) {
     if (region_count==region_capacity) {
         size_t capacity=region_capacity ? region_capacity*2 : 256;
-        HostRegion *next=realloc(regions,capacity*sizeof(*regions));
+        HostRegion *next=(HostRegion *)realloc(regions,capacity*sizeof(*regions));
         if (!next) { fputs("Out of memory (host regions)\n",stderr); exit(1); }
         regions=next; region_capacity=capacity;
     }
@@ -202,7 +205,7 @@ static size_t save_protections(uintptr_t start, uintptr_t end, ProtRun **runs, s
         if (!VirtualQuery((void *)at,&m,sizeof(m))) win_fail("VirtualQuery",at,0);
         uintptr_t next=(uintptr_t)m.BaseAddress+m.RegionSize;
         if (next>end) next=end;
-        if (count==*capacity) { *capacity=*capacity ? *capacity*2 : 16; *runs=realloc(*runs,*capacity*sizeof(**runs)); }
+        if (count==*capacity) { *capacity=*capacity ? *capacity*2 : 16; *runs=(ProtRun *)realloc(*runs,*capacity*sizeof(**runs)); }
         (*runs)[count++]=(ProtRun){at,next,m.Protect};
         at=next;
     }
@@ -399,9 +402,50 @@ static int pool(void) {
     uint64_t bytes=POOL_SIZE+FLEX_SPAN;
     section=CreateFileMapping2(INVALID_HANDLE_VALUE,NULL,FILE_MAP_ALL_ACCESS,PAGE_EXECUTE_READWRITE,SEC_RESERVE,bytes,NULL,NULL,0);
     if (!section) { fprintf(stderr,"Runtime: cannot create %" PRIu64 " MiB of guest memory (error %lu); is the page file large enough?\n",bytes>>20,GetLastError()); return -1; }
-    backing_base=MapViewOfFile3(section,GetCurrentProcess(),NULL,0,bytes,0,PAGE_READWRITE,NULL,0);
+    backing_base=(unsigned char *)MapViewOfFile3(section,GetCurrentProcess(),NULL,0,bytes,0,PAGE_READWRITE,NULL,0);
     return backing_base ? 0 : -1;
 }
+#elif defined(__APPLE__)
+/* macOS: a POSIX shared memory object plays the memfd's part (named only until it is open), and the PS4 user range
+ * is reserved at start (PROT_NONE), as on Windows: the system's own "anywhere" allocations (Metal, the Vulkan driver)
+ * then never land inside it, and a released guest range goes back to that reservation instead of to the system. */
+static int pool(void) {
+    if (pool_fd>=0) return 0;
+    char name[64];
+    snprintf(name,sizeof(name),"/gow3-guest-memory-%d",(int)getpid());
+    pool_fd=shm_open(name,O_RDWR|O_CREAT|O_EXCL,0600);
+    shm_unlink(name);
+    if (pool_fd<0 || ftruncate(pool_fd,(off_t)(POOL_SIZE+FLEX_SPAN))) return -1;
+    fcntl(pool_fd,F_SETFD,FD_CLOEXEC);
+    void *view=mmap(NULL,POOL_SIZE+FLEX_SPAN,PROT_READ|PROT_WRITE,MAP_SHARED,pool_fd,0);
+    if (view==MAP_FAILED) return -1;
+    backing_base=(unsigned char *)view;
+    return 0;
+}
+void runtime_memory_reserve(void) {
+    static int done;
+    if (done) return;
+    done=1;
+    void *p=mmap((void *)USER_MIN,USER_MAX-USER_MIN,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    if (p!=(void *)USER_MIN) {
+        if (p!=MAP_FAILED) munmap(p,USER_MAX-USER_MIN);
+        fprintf(stderr,"Runtime: the PS4 address range could not be reserved (something is mapped there already)\n");
+    }
+}
+int runtime_memory_wait_carve(uintptr_t address) { (void)address; return 0; } /* mmap replaces in place */
+static int host_map(uintptr_t address, uint64_t size, int prot, int reserved, uint64_t phys) {
+    void *mapped = !reserved
+        ? mmap((void *)address,size,prot,MAP_SHARED|MAP_FIXED,pool_fd,(off_t)phys)
+        : mmap((void *)address,size,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED,-1,0);
+    return mapped==MAP_FAILED ? -1 : 0;
+}
+static int host_unmap(uintptr_t address, uint64_t size) {
+    return mmap((void *)address,size,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED,-1,0)==MAP_FAILED ? -1 : 0;
+}
+static int host_protect(uintptr_t address, uint64_t size, int prot) { return mprotect((void *)address,size,prot); }
+/* Released pages read as zero when reused, as on Windows (a shared memory object has no holes to punch). */
+static void host_discard(uint64_t phys, uint64_t size) { memset(backing_base+phys,0,size); }
+static int host_commit(uint64_t phys, uint64_t size) { (void)phys; (void)size; return 0; }
 #else
 /* Direct memory occupies [0,POOL_SIZE) of the memfd, flexible memory [POOL_SIZE,+FLEX_SPAN). */
 static int pool(void) {
@@ -410,7 +454,7 @@ static int pool(void) {
     if (pool_fd<0 || ftruncate(pool_fd,(off_t)(POOL_SIZE+FLEX_SPAN))) return -1;
     void *view=mmap(NULL,POOL_SIZE+FLEX_SPAN,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_NORESERVE,pool_fd,0);
     if (view==MAP_FAILED) return -1;
-    backing_base=view;
+    backing_base=(unsigned char *)view;
     return 0;
 }
 void runtime_memory_reserve(void) {}
@@ -436,7 +480,7 @@ static void queue_hook(int kind, uintptr_t address, uint64_t size) {
         if (capacity<pending_capacity || capacity>SIZE_MAX/sizeof(*pending)) {
             fputs("STOP: GPU hook queue capacity overflow\n",stderr); exit(21);
         }
-        PendingHook *next=realloc(pending,capacity*sizeof(*pending));
+        PendingHook *next=(PendingHook *)realloc(pending,capacity*sizeof(*pending));
         if (!next) { fputs("STOP: GPU hook queue allocation failed\n",stderr); exit(21); }
         pending=next; pending_capacity=capacity;
     }
@@ -480,7 +524,7 @@ static size_t vma_index(uintptr_t a) { /* first VMA with end > a */
 static int vma_insert(size_t at, Vma v) {
     if (vma_count==vma_capacity) {
         size_t capacity=vma_capacity ? vma_capacity*2 : 256;
-        Vma *next=realloc(vmas,capacity*sizeof(*vmas));
+        Vma *next=(Vma *)realloc(vmas,capacity*sizeof(*vmas));
         if (!next) return -1;
         vmas=next; vma_capacity=capacity;
     }
@@ -982,7 +1026,13 @@ void *runtime_low_map(size_t size, int prot) {
 #else
     void *p=MAP_FAILED;
     while (low_next+size<=USER_MIN) {
+#ifdef __APPLE__
+        /* no MAP_FIXED_NOREPLACE: the address as a hint, kept only when it is the one asked for */
+        p=mmap((void *)low_next,size,prot,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+        if (p!=MAP_FAILED && p!=(void *)low_next) { munmap(p,size); p=MAP_FAILED; }
+#else
         p=mmap((void *)low_next,size,prot,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
+#endif
         low_next+=size+PAGE; /* unmapped gap catches overruns */
         if (p!=MAP_FAILED) break;
     }
@@ -1013,7 +1063,7 @@ uint64_t runtime_disabled_optimizations;
 __thread sigjmp_buf *runtime_fault_recover;
 static void *toggle_watcher(void *path) {
     for (unsigned long long last=ULLONG_MAX;;) {
-        FILE *f=fopen(path,"r");
+        FILE *f=fopen((const char *)path,"r");
         unsigned long long value=0;
         if (f) { if (fscanf(f,"%llu",&value)!=1) value=0; fclose(f); }
         if (value!=last) {
@@ -1082,7 +1132,7 @@ int runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size) {
  * handler that needs the same locks (Uncharted 3 hung while loading, 16 Oct). An upload copies
  * CPU-written bytes only, so it never needs to wait for a readback's GPU bytes. */
 void runtime_memory_copy_backing(uintptr_t address, void *dest, uint64_t size) {
-    unsigned char *out=dest;
+    unsigned char *out=(unsigned char *)dest;
     { const void *fast=cached_backing(address,size); if (fast) { memcpy(dest,fast,size); return; } }
     read_lock();
     { size_t first=vma_index(address); if (first<vma_count && vmas[first].start<=address) cache_region(first); }
@@ -1188,4 +1238,4 @@ void runtime_memory_report(void) {
     printf("Runtime: flexible maps=%zu, in use=%" PRIu64 ", protects=%zu, queries=%zu, regions=%zu\n",
            flexible_maps, flexible_bytes, protects, queries, vma_count);
 }
-
+}  // extern "C"

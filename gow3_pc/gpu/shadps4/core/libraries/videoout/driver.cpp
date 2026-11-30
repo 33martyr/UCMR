@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "common/polyfill_thread.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include <cstring>
 #include <functional>
@@ -158,7 +159,7 @@ void VideoOutDriver::SwapThread(std::stop_token token) {
         {
             std::unique_lock lock{swap_mutex};
             swap_busy = false;
-            if (!swap_cv.wait(lock, token, [this] { return !swap_queue.empty(); })) {
+            if (!Common::CondvarWaitStoppable(swap_cv, lock, token, [this] { return !swap_queue.empty(); })) {
                 return;
             }
             work = std::move(swap_queue.front());

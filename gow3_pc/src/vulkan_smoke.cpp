@@ -1,24 +1,29 @@
-/* Independent backend smoke test: command submission and readback, no game graphics. */
+/* Independent backend smoke test: command submission and readback, no game graphics. C++ with a C name (probe.cpp
+ * calls it); macOS's portability driver (MoltenVK) through vulkan_portability.h. */
 #include <vulkan/vulkan.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <vector>
+#include "vulkan_portability.h"
 #define CHECK(call) do { VkResult r = (call); if (r != VK_SUCCESS) { \
     fprintf(stderr, "Vulkan: %s returned %d\n", #call, r); exit(1); } } while (0)
 
-int vulkan_smoke(void) {
+extern "C" int vulkan_smoke(void) {
     VkApplicationInfo app = {.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName="Uncharted", .apiVersion=VK_API_VERSION_1_0};
     VkInstanceCreateInfo ici = {.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo=&app};
+    std::vector<const char *> instance_names;
+    vulkan_portability_instance(ici, instance_names);
     VkInstance instance; CHECK(vkCreateInstance(&ici, NULL, &instance));
     uint32_t count = 0; CHECK(vkEnumeratePhysicalDevices(instance, &count, NULL));
     if (!count) { fprintf(stderr, "Vulkan: no physical devices\n"); vkDestroyInstance(instance, NULL); return 1; }
-    VkPhysicalDevice *devices = calloc(count, sizeof(*devices));
+    VkPhysicalDevice *devices = (VkPhysicalDevice *)calloc(count, sizeof(*devices));
     if (!devices) exit(1);
     CHECK(vkEnumeratePhysicalDevices(instance, &count, devices));
     VkPhysicalDevice physical = devices[0]; free(devices);
     VkPhysicalDeviceProperties properties; vkGetPhysicalDeviceProperties(physical, &properties);
     uint32_t nq = 0; vkGetPhysicalDeviceQueueFamilyProperties(physical, &nq, NULL);
-    VkQueueFamilyProperties *families = calloc(nq, sizeof(*families));
+    VkQueueFamilyProperties *families = (VkQueueFamilyProperties *)calloc(nq, sizeof(*families));
     if (!families) exit(1);
     vkGetPhysicalDeviceQueueFamilyProperties(physical, &nq, families);
     uint32_t family = 0;
@@ -28,6 +33,8 @@ int vulkan_smoke(void) {
     float priority = 1;
     VkDeviceQueueCreateInfo qci = {.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex=family, .queueCount=1, .pQueuePriorities=&priority};
     VkDeviceCreateInfo dci = {.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount=1, .pQueueCreateInfos=&qci};
+    std::vector<const char *> device_names;
+    vulkan_portability_device(physical, dci, device_names);
     VkDevice device; CHECK(vkCreateDevice(physical, &dci, NULL, &device));
     VkQueue queue; vkGetDeviceQueue(device, family, 0, &queue);
     VkBufferCreateInfo bci = {.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size=4096, .usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT, .sharingMode=VK_SHARING_MODE_EXCLUSIVE};

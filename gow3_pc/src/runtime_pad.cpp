@@ -16,10 +16,14 @@
  * buttons: the game's own for PlayStation controllers, Xbox-style for others;
  * gpu/shim/gow3_prompts.cpp), or the fixed choice.
  * Handle RUNTIME_PAD2_HANDLE is the second local player's pad (Uncharted 3 splitscreen, runtime_split.h). */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "runtime.h"
 #include "gpu/gow3gpu.h"
+extern "C" {   /* a C file's header without a C++ guard: its functions keep C names */
 #include "runtime_gamesettings.h"
+}
 #include "runtime_split.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +34,7 @@
 #include <time.h>
 #include <SDL3/SDL.h>
 #include <sys/stat.h>
+extern "C" {
 
 #define ERR_INVALID_ARG ((int32_t)0x80920001)
 #define ERR_INVALID_HANDLE ((int32_t)0x80920003)
@@ -114,7 +119,7 @@ static void play_click(PadData *d) {
     else if (click.released>up) up=click.released;
     if (now>=up && now-up>=CLICK_TAIL_US) { click.side=-1; return; }
     if (d->touch_count<2) {
-        d->touches[d->touch_count]=(PadTouch){.x=click.side ? 1440 : 480,.y=471,.id=d->touch_count};
+        d->touches[d->touch_count]=(PadTouch){.x=(uint16_t)(click.side ? 1440 : 480),.y=471,.id=d->touch_count};
         ++d->touch_count;
     }
     if (now>=down && now<up) d->buttons|=BTN_TOUCHPAD;
@@ -733,8 +738,13 @@ static void read_inject(void) {
     if (st.st_mtime==mtime.tv_sec && st.st_size==mtime.tv_nsec) return;
     mtime=(struct timespec){st.st_mtime,(long)st.st_size};
 #else
-    if (st.st_mtim.tv_sec==mtime.tv_sec && st.st_mtim.tv_nsec==mtime.tv_nsec) return;
-    mtime=st.st_mtim;
+#ifdef __APPLE__
+    const struct timespec changed=st.st_mtimespec;   /* macOS's name for it */
+#else
+    const struct timespec changed=st.st_mtim;
+#endif
+    if (changed.tv_sec==mtime.tv_sec && changed.tv_nsec==mtime.tv_nsec) return;
+    mtime=changed;
 #endif
     FILE *f=fopen(path,"r");
     if (!f) return;
@@ -818,7 +828,7 @@ static void replay_sample(PadData *d) {
             PadSample s; unsigned v[8]; size_t cap=0;
             while (f && fscanf(f,"%u %u %u %u %u %u %u %u",&v[0],&v[1],&v[2],&v[3],&v[4],&v[5],&v[6],&v[7])==8) {
                 s=(PadSample){v[0],v[1],{(uint8_t)v[2],(uint8_t)v[3],(uint8_t)v[4],(uint8_t)v[5]},(uint8_t)v[6],(uint8_t)v[7]};
-                if (replay_count==cap && !(replay=realloc(replay,(cap=cap ? cap*2 : 1024)*sizeof(*replay)))) break;
+                if (replay_count==cap && !(replay=(PadSample *)realloc(replay,(cap=cap ? cap*2 : 1024)*sizeof(*replay)))) break;
                 replay[replay_count++]=s;
             }
             if (f) fclose(f);
@@ -1029,3 +1039,4 @@ static const RuntimeExport exports[]={
 };
 uintptr_t runtime_pad_resolve(const char *name) { return RUNTIME_LOOKUP(exports,name); }
 void runtime_pad_report(void) { printf("Runtime: pad reads=%zu, gamepad=%s\n",reads,gamepad ? SDL_GetGamepadName(gamepad) : "none"); }
+}  // extern "C"

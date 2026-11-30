@@ -48,6 +48,18 @@ asm(".section .rdata,\"dr\"\n"
     ".global gow3_font_ttf_end\n"
     "gow3_font_ttf_end:\n"
     ".text\n");
+#elif defined(__APPLE__)
+// macOS (Mach-O): read-only data in __TEXT,__const; C names carry a leading underscore
+asm(".section __TEXT,__const\n"
+    ".p2align 4\n"
+    ".private_extern _gow3_font_ttf\n"
+    ".globl _gow3_font_ttf\n"
+    "_gow3_font_ttf:\n"
+    ".incbin \"" GOW3_FONT_PATH "\"\n"
+    ".private_extern _gow3_font_ttf_end\n"
+    ".globl _gow3_font_ttf_end\n"
+    "_gow3_font_ttf_end:\n"
+    ".text\n");
 #else
 asm(".section .rodata\n"
     ".balign 16\n"

@@ -170,6 +170,7 @@ int main(int argc, char **argv) {   // Linux: UTF-8 arguments
         std::istringstream s(l.substr(c + 2));
         std::string sym, type;
         if (!(s >> sym >> type) || !objs.count(o)) continue;
+        if (sym.rfind("__Z", 0) == 0) sym.erase(0, 1);   // Mach-O (macOS) names carry one more leading underscore
         if (type == "U") needs[o].push_back(sym);
         else if (type != "w" && type != "v") defined_by[sym].push_back(o);   // weak undefined: not a definition
     }

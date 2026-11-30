@@ -7,10 +7,13 @@
 #include <vector>
 #include <vulkan/vulkan.h>
 #include "video_core/renderer_vulkan/vk_async_compiler.h"
+#include "../src/vulkan_portability.h"   // macOS: MoltenVK, a portability driver
 
 int main() {
     VkInstance instance{};
     VkInstanceCreateInfo instance_info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    std::vector<const char *> instance_names;
+    vulkan_portability_instance(instance_info, instance_names);
     assert(vkCreateInstance(&instance_info, nullptr, &instance) == VK_SUCCESS);
     uint32_t count = 0;
     assert(vkEnumeratePhysicalDevices(instance, &count, nullptr) == VK_SUCCESS && count);
@@ -34,6 +37,8 @@ int main() {
     VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     device_info.queueCreateInfoCount = 1;
     device_info.pQueueCreateInfos = &queue_info;
+    std::vector<const char *> device_names;
+    vulkan_portability_device(physical[0], device_info, device_names);
     VkDevice device{};
     assert(vkCreateDevice(physical[0], &device_info, nullptr, &device) == VK_SUCCESS);
     // GLSL 450: layout(local_size_x=1) in; void main() {}. No dispatch or game resources.

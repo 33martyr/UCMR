@@ -540,9 +540,16 @@ UN_API int un_minidump(unsigned long pid, const un_path_char *path) {
 #include <vector>
 
 #include <csignal>
+#ifdef __linux__
 #include <sys/ptrace.h>
 #include <sys/uio.h>
 #include <sys/user.h>
+#else
+// macOS: the freeze watchdog as on Linux; no thread report (stopping another program's threads takes a debugger's
+// rights, which a downloaded program does not have) and the process state from libproc
+#include <libproc.h>
+#include <sys/proc.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -550,6 +557,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
+#ifdef __linux__
 const int MAX_FRAMES = 28;
 
 struct Module {
@@ -744,6 +752,8 @@ bool stopped_registers(pid_t tid, user_regs_struct &regs, int &error) {
     return ok;
 }
 
+#endif
+
 std::string joined(const std::vector<std::string> &parts, const char *sep) {
     std::string out;
     for (size_t i = 0; i < parts.size(); ++i) out += (i ? sep : "") + parts[i];
@@ -760,6 +770,11 @@ int give(const std::string &text, char *out, int cap) {
 
 extern "C" {
 
+#ifdef __APPLE__
+UN_API int un_thread_report(unsigned long, unsigned long long, unsigned long long, char *out, int cap) {
+    return give("  (no thread report on macOS: stopping the game's threads takes a debugger's rights)\n", out, cap);
+}
+#else
 UN_API int un_thread_report(unsigned long pid, unsigned long long guest_base, unsigned long long guest_size, char *out,
                             int cap) {
     const std::string task = "/proc/" + std::to_string(pid) + "/task";
@@ -801,6 +816,8 @@ UN_API int un_thread_report(unsigned long pid, unsigned long long guest_base, un
     return give(text, out, cap);
 }
 
+#endif
+
 }  // extern "C"
 
 namespace {
@@ -819,11 +836,16 @@ std::vector<Watchdog *> watchdogs;   // never freed; the game starter may query 
 
 // the game is still running: alive and not a zombie waiting for the starter to collect it
 bool running(pid_t pid) {
+#ifdef __APPLE__
+    proc_bsdinfo info;
+    return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == (int)sizeof info && info.pbi_status != SZOMB;
+#else
     std::ifstream f("/proc/" + std::to_string(pid) + "/stat");
     std::string stat;
     if (!std::getline(f, stat)) return false;
     const size_t close = stat.rfind(')');
     return close != std::string::npos && close + 2 < stat.size() && stat[close + 2] != 'Z' && stat[close + 2] != 'X';
+#endif
 }
 
 // full paths of the plain files in `folder` whose names begin with `prefix` and end with `suffix`, in

@@ -40,6 +40,20 @@ unsigned char *host_linux_alloc_between(uintptr_t lo, uintptr_t hi, size_t bytes
  * Returns 1 when it changed path. */
 int host_linux_fold_case(char *path, size_t fixed_length);
 
+#ifdef __APPLE__
+/* macOS (host_macos.cpp): makes a heap in [8 GiB, 32 GiB) the default malloc zone, so host objects handed to the guest
+ * fit its 40-bit pointers as on Linux and Windows. 1 when it is in place. Called first thing in main. */
+int host_macos_low_heap(void);
+/* (host_linux_shared.cpp) a lock taken with a deadline where macOS has no timed form: attempt(lock) (a try-lock: 0,
+ * EBUSY or an error) is repeated until it is not EBUSY or the CLOCK_REALTIME deadline has passed (ETIMEDOUT). */
+struct timespec;
+int host_macos_timed(int (*attempt)(void *), void *lock, const struct timespec *deadline);
+/* the Linux names macOS spells another way */
+#ifndef PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP
+#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP PTHREAD_RECURSIVE_MUTEX_INITIALIZER
+#endif
+#endif
+
 /* In host_linux_shared.cpp, which the runtime's tests link (as they link compat_win.c on Windows) without the signal
  * handlers of host_linux.cpp: */
 /* The CPU's time stamp counter frequency in Hz, measured across a 100 ms sleep (GOW3_NATIVE_TSC, runtime_kernel.c). */

@@ -1,7 +1,9 @@
 /* GOW3_PAD_MAP / GOW3_KEY_MAP parsing (src/runtime_pad.c). */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <assert.h>
-#include "../src/runtime_pad.c"
+#include "../src/runtime_pad.cpp"
 
 int gow3gpu_overlay_captures_input(void) { return 0; }
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) {

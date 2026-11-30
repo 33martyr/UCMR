@@ -237,7 +237,7 @@ public:
         return gpu_id;
     }
 
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(_WIN32) || defined(__APPLE__)
     u32 GetGpuCommandProcessorThreadId() {
         return gpu_tid;
     }
@@ -357,7 +357,7 @@ private:
     std::atomic<u32> num_fault_commands{};
     u32 command_depth = 0; ///< GPU command thread: commands running (ServiceQueuedCommands)
     std::thread::id gpu_id;
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(_WIN32) || defined(__APPLE__)
     u32 gpu_tid{};
 #endif
     s32 curr_qid{-1};

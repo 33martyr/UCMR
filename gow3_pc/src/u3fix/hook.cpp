@@ -52,6 +52,18 @@ unsigned char *stub_page_near(const unsigned char *image, uint64_t size) {
         return pool;
     }
     return nullptr;
+#elif defined(__APPLE__)
+    // macOS has no MAP_32BIT: as on Windows, a free page within +-1.5 GiB of the image, the lowest first, on the
+    // 64 KiB steps Windows uses (each address a hint, kept only when it is the one asked for)
+    const uintptr_t img = reinterpret_cast<uintptr_t>(image);
+    const uintptr_t lo = img > 0x60000000u ? img - 0x60000000u : 0x10000;
+    const uintptr_t hi = img + static_cast<uintptr_t>(size) + 0x60000000u;
+    for (uintptr_t at = (lo + 0xffff) & ~uintptr_t{0xffff}; at + 0x1000 <= hi; at += 0x10000) {
+        void *p = mmap(reinterpret_cast<void *>(at), 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == reinterpret_cast<void *>(at)) return static_cast<unsigned char *>(p);
+        if (p != MAP_FAILED) munmap(p, 0x1000);
+    }
+    return nullptr;
 #else
     (void)size;
     void *p = mmap(nullptr, 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);

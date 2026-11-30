@@ -1,4 +1,4 @@
-#include "../src/runtime_pad.c"
+#include "../src/runtime_pad.cpp"
 #include <assert.h>
 int gow3gpu_overlay_captures_input(void) { return 0; }
 uintptr_t runtime_lookup(const RuntimeExport *table,size_t count,const char *name) {
