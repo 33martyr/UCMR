@@ -42110,6 +42110,7 @@ U3X_RO const char sock_name[] = "u3mp-game";
 U3X_RO const char note_synced[] = "net time synced with the match host, offset (1/300 s) ";
 U3X_RO const char note_set_back[] = "round start set back to the host's time ";
 U3X_RO const char note_host_start[] = "round start (this PC is the match host), net time ";
+U3X_RO const char note_no_master[] = "game socket: UDP 3232 is taken (RPCS3 on this PC?): the old master channel stays off";
 U3X_RO const char note_guest_start[] = "round start from the match host, its net time ";
 U3X_RO const char note_own_time[] = "  ... this PC's net time ";
 U3X_RO const char note_samples[] = "  ... time samples so far ";
@@ -42420,18 +42421,20 @@ U3X_FN int32_t u3x_gt_sendto(void *sock, const void *data, uint32_t size, uint32
     return sent;
 }
 
-// 4.4: the two game sockets, and the transport's state reset (on every call, whatever the result)
+// 4.4: the two game sockets, and the transport's state reset (on every call, whatever the result). v7.272: only 3233
+// (game traffic) is needed. 3232 is the old master-server channel, which is only emptied (u3x_gt_master_channel): a PS3
+// game in RPCS3 on this PC holds it, and requiring it stopped the online NetInit before the peer link opened (pl_open),
+// so RPCN had no address for this PC and an RPCS3 party member never followed it.
 U3X_FN int32_t u3x_gt_open(uintptr_t base) {
     uint32_t *eb = ext_eb();
     g11::Sock *socks = g11::sockets();
-    bool both = false;
+    bool game = false;
     eb[96] = 0;
     if (u3x_gt_socket_open(&socks[0], 3233) == 0) {
         eb[96] |= 1;
-        if (u3x_gt_socket_open(&socks[1], 3232) == 0) {
-            eb[96] |= 2;
-            both = true;
-        }
+        game = true;
+        if (u3x_gt_socket_open(&socks[1], 3232) == 0) eb[96] |= 2;
+        else u3h_so_note(g11::note_no_master, nullptr, -1, nullptr);
     }
     g11::sync_word(0) = 0;
     g11::next_request() = 0;
@@ -42443,7 +42446,7 @@ U3X_FN int32_t u3x_gt_open(uintptr_t base) {
         timer[i].trip = 0;
     }
     g11::table = reinterpret_cast<uint8_t *>(base + g11::CONNECTIONS);
-    return both ? 0 : -1;
+    return game ? 0 : -1;
 }
 
 // 4.5: the three timers of one connection entry start again; the round trip stays
@@ -46597,14 +46600,15 @@ XP_FN void send_to(uintptr_t base, uint32_t connection, uint32_t type, const voi
     }
 }
 
-// member data blocks between PS3 and PC order (SPEC-final 3.1): the u64 at +0 (the party room id) and the u32s at
-// +0x11, +0x15 (profile values); +0x0a..+0x0d are bytes. A PC block sent in that order carries MD_FLAG at +0x2d (in the
+// member data blocks between PS3 and PC order (SPEC-final 3.1): the u64 at +0 (the party room id) and the u32 at +0x15
+// (a profile value); +0x0a..+0x0d are bytes. v7.272: +0x11..+0x14 is the clan tag, four characters both games keep in
+// the same order (an RPCS3 test showed this PC's " Sk " as " kS " while it was turned), so it is no longer turned.
+// A PC block sent in that order carries MD_FLAG at +0x2d (in the
 // split-screen guest id: all zeros in a PC block, and the PS3 reads that id only when +0x19 is not 0). Not a bit of the
 // +0x3c rank word: its bit 30 is the paw and bit 31 the co-op stars (u3x_member_rank).
 constexpr uint8_t MD_FLAG = 0x58;
 XP_FN void md_turn(uint8_t *md) {
     rev(md, 8);
-    rev(md + 0x11, 4);
     rev(md + 0x15, 4);
 }
 // a session has a member (not this PC) who is a PS3 player
