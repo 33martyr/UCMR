@@ -13,7 +13,7 @@
   &nbsp;
   <a href="../../releases/latest/download/UCMR_linux.tar.gz"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20Linux-2ea44f?style=for-the-badge"></a>
   &nbsp;
-  <a href="../../releases/latest/download/UCMR_macos.dmg"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20macOS%20(preview)-2ea44f?style=for-the-badge"></a>
+  <a href="../../releases/latest/download/UCMR_macos.dmg"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20macOS%20-2ea44f?style=for-the-badge"></a>
   &nbsp;
   <a href="https://discord.com/invite/T545xWcpSw"><img src="https://img.shields.io/badge/JOIN-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white"></a>
 </p>
@@ -65,7 +65,7 @@ Competitive, co-op and LAN party modes are restored through the **MULTIPLAYER** 
 - **PS3 Uncharted 2 GOTY:** At the moment, just NPUA80698.
 - **PS3 data:** The game folder and RPCS3's `dev_hdd0/game` folder with Uncharted 2 GOTY update **1.10** and Uncharted 3 GOTY update **1.19**, the game data install and DLC map packs.
 - **Executable:** Your Uncharted 2 decrypted 1.10 `EBOOT.elf` and Uncharted 3 decrypted 1.19 `EBOOT.elf`.
-- **Storage:** About **14 GB free**.
+- **Storage:** About *12 GB free**.
 
 Press **IMPORT** and follow the progress log.  Conversion takes approximately 12 minutes, depending on the type of drive (SSD or HDD), and resumes if the launcher is closed. Map and character conversions are still being completed; failed steps appear in the log.
 
