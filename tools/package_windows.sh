@@ -339,6 +339,10 @@ licenses() {
         mkdir -p "$lic/opus"
         cp "$msys"/clang64/share/licenses/opus/* "$lic/opus/"
     fi
+    # Zydis and Zycore, linked into the runtime (the CI's static build in downloads/, as on Linux and macOS)
+    if [[ -d downloads/zydis-4.1.1-static/share/licenses ]]; then
+        cp -R downloads/zydis-4.1.1-static/share/licenses/. "$lic/"
+    fi
     mkdir -p "$lic/bearssl" "$lic/ffmpeg"
     cp tools/licenses/bearssl/LICENSE.txt tools/licenses/bearssl/SOURCE.txt "$lic/bearssl/"   # TLS of the online parts
     cp "$small_ffmpeg/../COPYING.LGPLv2.1" "$lic/ffmpeg/"

@@ -64,15 +64,17 @@ for s in "${SOURCES[@]}"; do
     OBJECTS+=("build/$s.o")
 done
 winres build/uncharted_native.res.o uncharted_native.dll "UCMR launcher core"
-"${CXX[@]}" -shared -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp -o uncharted_native.dll \
+"${CXX[@]}" -shared -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp -Wl,--out-implib,build/libuncharted_native.dll.a \
+    -o uncharted_native.dll \
     "${OBJECTS[@]}" build/uncharted_native.res.o \
     -lole32 -lwindowscodecs -luuid -ladvapi32 -luser32 -ldbghelp -ldxgi -lgdi32 -lshell32 -lbcrypt -lwinhttp
 llvm-objdump -p uncharted_native.dll | grep "DLL Name" | sort -u
 sha256sum uncharted_native.dll
-# The game starter PLAY runs (game_starter.cpp: a console program; it loads uncharted_native.dll next to it).
+# The game starter PLAY runs (game_starter.cpp: a console program; it imports un_start_game from uncharted_native.dll,
+# next to it, through the import library written above).
 winres build/game_starter.res.o game_starter.exe "UCMR game starter"
 "${CXX[@]}" "${FLAGS[@]}" -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp -o game_starter.exe game_starter.cpp \
-    build/game_starter.res.o
+    build/game_starter.res.o build/libuncharted_native.dll.a
 llvm-objdump -p game_starter.exe | grep "DLL Name" | sort -u
 # The launcher update's installer (apply.cpp: tools\apply_update.exe in the package). It stands alone (static, no DLL
 # of ours).

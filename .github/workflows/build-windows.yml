@@ -69,7 +69,7 @@ jobs:
             toolchain:p cmake:p ninja:p ccache:p pkgconf:p python:p nasm:p
             vulkan-headers:p vulkan-loader:p vulkan-memory-allocator:p glslang:p
             spirv-tools:p spirv-headers:p spirv-cross:p
-            sdl3:p fmt:p boost:p robin-map:p xxhash:p zydis:p opus:p
+            sdl3:p fmt:p boost:p robin-map:p xxhash:p opus:p
             qt6-base:p qt6-declarative:p
 
       # The small FFmpeg is built only when tools/build_ffmpeg.sh changes (that script reuses a finished build).
@@ -78,6 +78,35 @@ jobs:
         with:
           path: downloads/ffmpeg-8.1.1-min
           key: ffmpeg-min-${{ hashFiles('tools/build_ffmpeg.sh') }}
+
+      # Zydis (the runtime's x86 decoder) as a static library, as the Linux and macOS builds have it: linked into
+      # gow3-probe.exe, so the package ships no libZydis.dll / libZycore.dll of their own
+      - name: Reuse the static Zydis
+        id: zydis
+        uses: actions/cache@v4
+        with:
+          path: downloads/zydis-4.1.1-static
+          key: zydis-4.1.1-static-clang64-v1
+
+      - name: Static Zydis
+        if: steps.zydis.outputs.cache-hit != 'true'
+        run: |
+          prefix=$(cygpath -m "$PWD/downloads/zydis-4.1.1-static")
+          src=$(cygpath -u "$RUNNER_TEMP")/zydis
+          git clone -q --depth 1 --recurse-submodules --shallow-submodules -b v4.1.1 https://github.com/zyantific/zydis.git "$src"
+          install_from() {   # install_from <source folder> [CMake options]
+            cmake -S "$1" -B "$1/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang \
+              -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_PREFIX_PATH="$prefix" "${@:2}" > "$1.log" 2>&1 &&
+              cmake --build "$1/build" >> "$1.log" 2>&1 && cmake --install "$1/build" >> "$1.log" 2>&1 ||
+              { cat "$1.log"; exit 1; }
+          }
+          install_from "$src/dependencies/zycore" -DZYCORE_BUILD_SHARED_LIB=OFF
+          install_from "$src" -DZYDIS_BUILD_SHARED_LIB=OFF -DZYDIS_BUILD_TOOLS=OFF -DZYDIS_BUILD_EXAMPLES=OFF \
+            -DZYDIS_BUILD_DOXYGEN=OFF -DZYDIS_BUILD_MAN=OFF -DZYAN_SYSTEM_ZYCORE=ON -DCMAKE_C_FLAGS="-I$prefix/include"
+          mkdir -p "$prefix/share/licenses/Zydis" "$prefix/share/licenses/Zycore"
+          cp "$src/LICENSE" "$prefix/share/licenses/Zydis/"
+          cp "$src/dependencies/zycore/LICENSE" "$prefix/share/licenses/Zycore/"
+          ls "$prefix/lib"
 
       - name: Compiler cache before the build
         run: |
@@ -91,7 +120,13 @@ jobs:
           # the runtime links the small FFmpeg (the decoders the port uses) instead of MSYS2's full one
           small_ffmpeg_pc=$(tools/build_ffmpeg.sh) || exit 1
           export PKG_CONFIG_PATH=$small_ffmpeg_pc
+          export CMAKE_PREFIX_PATH=$(cygpath -m "$PWD/downloads/zydis-4.1.1-static")   # the static Zydis above
+          # its CMake package names Zycore by its plain name (-lZycore), so the linker gets the folder too (the Linux
+          # build does the same with LIBRARY_PATH)
+          export LDFLAGS="-L$CMAKE_PREFIX_PATH/lib"
           gow3_pc/build.sh
+          ! llvm-objdump -p gow3_pc/out/gow3-probe.exe | grep -i 'DLL Name: libZy' ||
+            { echo "::error::gow3-probe.exe still loads a Zydis DLL"; exit 1; }
 
       # DLAA (the DLSS SDK's files, the bridge built with the runner's MSVC): optional, the
       # package then offers TAA and FSR 3.1 only.
