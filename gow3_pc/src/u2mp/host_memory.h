@@ -22,6 +22,10 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>      // macOS: a mapping's protection (old_protection)
+#include <mach/mach_vm.h>
+#endif
 #endif
 
 namespace u2mp {
@@ -115,8 +119,25 @@ public:
 private:
 #ifndef _WIN32
     // The protection of the mapping holding `address`, from /proc/self/maps (false and errno set when it is not
-    // there: no /proc, or the address is not mapped).
+    // there: no /proc, or the address is not mapped). macOS, which has no /proc: the same answer from Mach.
     static bool old_protection(uintptr_t address, int &prot) {
+#ifdef __APPLE__
+        mach_vm_address_t region = address;
+        mach_vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t object = MACH_PORT_NULL;
+        // the first region at or above `address`: it holds `address` only when it starts at or below it
+        if (mach_vm_region(mach_task_self(), &region, &size, VM_REGION_BASIC_INFO_64,
+                           reinterpret_cast<vm_region_info_t>(&info), &count, &object) != KERN_SUCCESS ||
+            region > address) {
+            errno = ENOMEM;   // what mprotect answers for an address that is not mapped
+            return false;
+        }
+        prot = ((info.protection & VM_PROT_READ) ? PROT_READ : 0) | ((info.protection & VM_PROT_WRITE) ? PROT_WRITE : 0) |
+               ((info.protection & VM_PROT_EXECUTE) ? PROT_EXEC : 0);
+        return true;
+#else
         FILE *maps = std::fopen("/proc/self/maps", "r");
         if (!maps) return false;
         bool found = false;
@@ -132,6 +153,7 @@ private:
         std::fclose(maps);
         if (!found) errno = ENOMEM;   // what mprotect answers for an address that is not mapped
         return found;
+#endif
     }
     uintptr_t start_ = 0;
     size_t length_ = 0;
