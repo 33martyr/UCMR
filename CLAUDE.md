@@ -36,7 +36,9 @@ version, never touch the generated block at the end of `u3_lan_profiles.c`, writ
 and port only the rows assigned to you (see AGENTS.md, "Helper source: several people at once", and CONTRIBUTING.md,
 section 7).
 
-## Portable code
+## Portable code: Windows, Linux and macOS, x86-64 and arm64
 
-Always avoid Windows-only dependencies: add code that works on Linux as well (a Linux build is planned). Details:
-"Portable code: no Windows-only dependencies" in AGENTS.md.
+Write code that can be compiled on Windows, Linux (all distributions) and macOS, on x86-64 and on arm64. Every fix
+carries the code for all three systems in the same pull request, and the Windows, Linux and macOS builds must all pass.
+No Windows-only (or Linux-only, or Mac-only) dependencies; an operating-system call stays behind one small platform
+function. Details: "Portable code: Windows, Linux and macOS, x86-64 and arm64" in AGENTS.md.

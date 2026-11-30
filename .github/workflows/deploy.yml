@@ -6,7 +6,7 @@ on:
       - main
     paths:
       - ".github/workflows/deploy.yml"
-      - "assets/website/**"
+      - "docs/website/**"
   workflow_dispatch:
 
 permissions:
@@ -36,7 +36,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v4
         with:
-          path: assets/website
+          path: docs/website
           name: github-pages-${{ github.run_attempt }}
 
       - name: Deploy to GitHub Pages

@@ -11,4 +11,4 @@
 *.gz binary
 
 # Pages deploys the website; omit it from generated source archives.
-/assets/website/** export-ignore
+/docs/website/** export-ignore

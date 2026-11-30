@@ -68,16 +68,24 @@ reasons.
   import uses the PS4 asset.
 - Before adding a PS3 asset to an import step, check PS4's data (campaign and multiplayer) for the same asset.
 
-## Portable code: no Windows-only dependencies
+## Portable code: Windows, Linux and macOS, x86-64 and arm64
 
-- **Always avoid Windows-only dependencies: write code that works on Linux as well.** This prepares for a Linux build
-  of the port, the launcher and the tools.
+- **Write code that can be compiled on Windows, Linux (all distributions) and macOS, on x86-64 and on arm64.** The
+  launcher, the tools and the runtime ship for all three systems from one source. Every fix carries the code for all
+  three in the same pull request; a change that builds or works on only one of them is not finished. The Windows,
+  Linux and macOS CI builds must all pass before a merge.
 - Prefer the C++ standard library (`<filesystem>`, `<thread>`, `<chrono>`, `<mutex>`) and the cross-platform
-  libraries already in use (SDL3, Qt, Vulkan, zlib) over Win32 calls.
-- Where a system call has no portable form, keep it behind one small platform function (a Windows and a Linux
-  implementation side by side, chosen with `#ifdef _WIN32`), not spread through the code. New code adds the Linux
-  side too, or at least a clear `#error` / stub with a comment saying what Linux needs.
-- No new dependency on Windows-only tools or libraries (MSVC-only features, COM, the registry, PowerShell-only steps)
+  libraries already in use (SDL3, Qt, Vulkan, zlib) over Win32, Linux-only or Mac-only calls.
+- Where a system call has no portable form, keep it behind one small platform function (Windows, Linux and macOS
+  implementations side by side, chosen with `#ifdef _WIN32` / `__linux__` / `__APPLE__`), not spread through the
+  code. New code adds every system's side, not a stub.
+- Linux means every distribution: no distribution-specific paths or package names in code; link against what the
+  packages already bundle.
+- CPU: code must compile for x86-64 and arm64. x86 intrinsics or assembly stay behind
+  `#if defined(__x86_64__) || defined(_M_X64)` with a portable fallback. Code that runs the game's own x86-64
+  instructions (the runtime and the helper) is built for x86-64 and runs under Rosetta 2 on Apple silicon; keep it free
+  of anything Rosetta cannot run.
+- No new dependency on single-system tools or libraries (MSVC-only features, COM, the registry, PowerShell-only steps)
   where a portable choice exists. Paths: use `std::filesystem::path` and `/`-safe joins, never hard-coded `\` or
   drive letters. Text: UTF-8 inside the code; convert to wide strings only at a Windows API boundary.
 - Build scripts: keep new build and packaging steps runnable from a POSIX shell (bash) as well.

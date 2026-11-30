@@ -30,8 +30,9 @@ Restore *Uncharted 2: Among Thieves* and *Uncharted 3: Drake’s Deception* mult
 
 ## 4. Support Linux and macOS
 
-- [x] Port all the progress made in Windows to Linux (Currently tar.gz - AppImage planned for the future).
-- [ ] Port all the progress made in Windows to MacOS.
+- [x] Port all the progress made in Windows to Linux.
+- [x] Port all the progress made in Windows to MacOS.
+- [ ] Bug squashing.
 
 ## 5. Bring PS3 into crossplay
 
