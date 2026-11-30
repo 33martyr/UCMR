@@ -617,6 +617,9 @@ std::vector<std::wstring> steam_folders() {
     std::string data;
     if (!port::env("XDG_DATA_HOME", data) || data.empty() || data[0] != '/') data = home + "/.local/share";
     const std::vector<std::string> found = {
+#ifdef __APPLE__
+        home + "/Library/Application Support/Steam",                     // macOS
+#endif
         home + "/.steam/steam", home + "/.steam/root", data + "/Steam",
         home + "/.var/app/com.valvesoftware.Steam/.local/share/Steam",   // Flatpak
         home + "/.var/app/com.valvesoftware.Steam/.steam/steam",
@@ -1085,7 +1088,7 @@ UN_API int un_steam_running(void) {
 
 UN_API int un_steam_running(void) {
     for (const port::ProcessInfo &p : port::list_processes())
-        if (p.name == "steam") return 1;
+        if (p.name == "steam" || p.name == "steam_osx") return 1;   // (steam_osx: the macOS client)
     return 0;
 }
 

@@ -1,5 +1,5 @@
 #undef NDEBUG
-#include "../src/runtime_kernel.c"
+#include "../src/runtime_kernel.cpp"
 #include <assert.h>
 static int32_t test_errno;
 int32_t *runtime_errno(void) { return &test_errno; }

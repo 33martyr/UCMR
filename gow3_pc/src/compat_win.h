@@ -44,6 +44,10 @@
 #define PROT_WRITE 2
 #define PROT_EXEC 4
 #endif
+/* C names for the C++ files of the runtime too (compat_win.c is C) */
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* POSIX mkdir has a mode; the CRT's does not. */
 static inline int compat_mkdir(const char *path, int mode) { (void)mode; return _mkdir(path); }
@@ -83,5 +87,8 @@ int compat_cpu_times(int who, int64_t *user_us, int64_t *kernel_us);
 typedef unsigned long long gow3_jmp_buf[32];
 __attribute__((returns_twice)) int gow3_setjmp(gow3_jmp_buf buffer);
 __attribute__((noreturn)) void gow3_longjmp(gow3_jmp_buf buffer, int value);
+#ifdef __cplusplus
+}
+#endif
 #endif
 #endif

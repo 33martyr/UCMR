@@ -1,6 +1,8 @@
 /* Linux rwlocks behind PS4 pointer-to-handle ABI. The registry protects
    lifetime, static initialization and ownership; waiting happens outside it. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "runtime.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,6 +10,7 @@
 #include <pthread.h>
 #include <errno.h>
 #include <limits.h>
+extern "C" {
 typedef struct Holder {
     pthread_t thread;
     unsigned readers, writer, pending;
@@ -44,7 +47,7 @@ static Rwlock *find_locked(Rwlock *handle) {
     return NULL;
 }
 static int create_locked(Rwlock **out) {
-    Rwlock *r=calloc(1,sizeof(*r));
+    Rwlock *r=(Rwlock *)calloc(1,sizeof(*r));
     if (!r) return ENOMEM;
     int e=pthread_rwlock_init(&r->native,NULL);
     if (e) { free(r); return e; }
@@ -83,7 +86,7 @@ static int32_t acquire(Rwlock **handle, enum Operation op, const GuestTime *time
     }
     if (h && h->readers==UINT_MAX) { pthread_mutex_unlock(&registry_lock); return error(EAGAIN); }
     if (!h) {
-        h=calloc(1,sizeof(*h));
+        h=(Holder *)calloc(1,sizeof(*h));
         if (!h) { pthread_mutex_unlock(&registry_lock); return error(ENOMEM); }
         h->thread=pthread_self(); h->next=r->holders; r->holders=h;
     }
@@ -96,7 +99,12 @@ static int32_t acquire(Rwlock **handle, enum Operation op, const GuestTime *time
         if (!time || time->nanoseconds<0 || time->nanoseconds>=1000000000) e=EINVAL;
         else {
             struct timespec deadline={.tv_sec=(time_t)time->seconds,.tv_nsec=(long)time->nanoseconds};
+#ifdef __APPLE__
+            e=writer ? host_macos_timed([](void *l) { return pthread_rwlock_trywrlock((pthread_rwlock_t *)l); },&r->native,&deadline)
+                     : host_macos_timed([](void *l) { return pthread_rwlock_tryrdlock((pthread_rwlock_t *)l); },&r->native,&deadline);
+#else
             e=writer ? pthread_rwlock_timedwrlock(&r->native,&deadline) : pthread_rwlock_timedrdlock(&r->native,&deadline);
+#endif
         }
     }
     pthread_mutex_lock(&registry_lock);
@@ -159,4 +167,4 @@ void runtime_rwlock_report(void) {
     printf("Runtime: rwlocks created=%zu, reads=%zu, writes=%zu, unlocks=%zu\n",created,reads,writes,unlocks);
     pthread_mutex_unlock(&registry_lock);
 }
-
+}  // extern "C"

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # build.sh - builds uncharted_native.dll (the launcher's native code) with MSYS2 CLANG64, statically linked: it needs
 # only Windows system DLLs. Output: launcher/native/uncharted_native.dll (tools/package_windows.sh runs this).
-# On Linux it builds libuncharted_native.so and game_starter instead (docs/WINDOWS-DEPENDENCIES.md §4.1, §7.4).
+# On Linux it builds libuncharted_native.so and game_starter instead (docs/WINDOWS-DEPENDENCIES.md §4.1, §7.4), on macOS
+# libuncharted_native.dylib and game_starter.
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 SOURCES=(session_value appimage steam hang memstat config display controls system gamepads patcher starter runtime_env starter_files
@@ -25,6 +26,28 @@ if [[ $(uname -s) == Linux ]]; then
     "${CXX[@]}" "${FLAGS[@]}" -s -static-libstdc++ -static-libgcc -o game_starter game_starter.cpp -ldl
     # the launcher update's installer (apply.cpp: tools/apply_update in the package; it stands alone, as on Windows)
     "${CXX[@]}" "${FLAGS[@]}" -s -static-libstdc++ -static-libgcc -o apply_update apply.cpp
+    exit 0
+fi
+if [[ $(uname -s) == Darwin ]]; then
+    # macOS: libuncharted_native.dylib, game_starter and apply_update, with the system's C++ library, curl and zlib
+    CXX=(${CXX:-clang++})
+    command -v ccache >/dev/null && CXX=(ccache "${CXX[@]}")
+    FLAGS=(-O2 -DNDEBUG -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -std=c++17 -Wall -Wextra
+           -Wno-unused-parameter ${CXXFLAGS:-})
+    mkdir -p build
+    OBJECTS=()
+    for s in "${SOURCES[@]}"; do
+        "${CXX[@]}" "${FLAGS[@]}" -c "$s.cpp" -o "build/$s.o"
+        OBJECTS+=("build/$s.o")
+    done
+    # every symbol resolved at link time (the linker's default); the window loads it by its path
+    "${CXX[@]}" -dynamiclib -Wl,-dead_strip -install_name @rpath/libuncharted_native.dylib \
+        -o libuncharted_native.dylib "${OBJECTS[@]}" -lpthread -lcurl -lz
+    strip -x libuncharted_native.dylib
+    shasum -a 256 libuncharted_native.dylib
+    "${CXX[@]}" "${FLAGS[@]}" -Wl,-dead_strip -o game_starter game_starter.cpp
+    "${CXX[@]}" "${FLAGS[@]}" -Wl,-dead_strip -o apply_update apply.cpp
+    strip game_starter apply_update
     exit 0
 fi
 CLANG64=${CLANG64:-/c/msys64/clang64}

@@ -14,6 +14,11 @@
 inline unsigned char *TestCodeMemory(std::size_t size) {
 #ifdef _WIN32
     return static_cast<unsigned char *>(VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+#elif defined(__APPLE__)
+    // macOS: anywhere (a test program's first 4 GiB are its page zero); the hook stubs are found within a relative
+    // jump of it (u3fix/hook.cpp stub_page_near)
+    void *p = mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? nullptr : static_cast<unsigned char *>(p);
 #else
     void *p = mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
     return p == MAP_FAILED ? nullptr : static_cast<unsigned char *>(p);

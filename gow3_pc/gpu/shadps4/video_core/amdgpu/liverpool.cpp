@@ -144,7 +144,7 @@ void Liverpool::PrecompileScanner(std::stop_token stop) {
         std::pair<u32, std::vector<u32>> item;
         {
             std::unique_lock lock{scan_mutex};
-            scan_cv.wait(lock, stop, [this] { return !scan_queue.empty(); });
+            Common::CondvarWaitStoppable(scan_cv, lock, stop, [this] { return !scan_queue.empty(); });
             if (stop.stop_requested()) {
                 return;
             }
@@ -277,7 +277,7 @@ bool Liverpool::ServiceQueuedCommands() {
         command_depth != 0) {
         return false;
     }
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(_WIN32) || defined(__APPLE__)
     if (static_cast<u32>(gettid()) != gpu_tid) {
         return false;
     }
@@ -336,7 +336,9 @@ bool g_readback_woken = false;               ///< guarded by the target's submit
 
 void Liverpool::ProcessLoop(std::stop_token stoken) {
     Common::SetCurrentThreadName("shadPS4:GpuCommandProcessor");
-#ifndef _WIN32
+#if defined(__APPLE__)
+    // macOS: no clock of another thread (pthread_getcpuclockid): the GPU thread time stays out of the statistics
+#elif !defined(_WIN32)
     if (clockid_t clock; pthread_getcpuclockid(pthread_self(), &clock) == 0) {
         Gow3Stats::gpu_thread_clock.store(static_cast<int>(clock));
     }
@@ -362,7 +364,7 @@ void Liverpool::ProcessLoop(std::stop_token stoken) {
     }
 #endif
     gpu_id = std::this_thread::get_id();
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(_WIN32) || defined(__APPLE__)
     gpu_tid = gettid();
 #endif
 
@@ -2236,7 +2238,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
     }
     if (seq != NoSeq && Gow3Stats::enabled) {
         Gow3Stats::submissions.fetch_add(1, std::memory_order_relaxed);
-#ifndef _WIN32 // gow3: per-thread rusage statistics are Linux-only
+#if !defined(_WIN32) && !defined(__APPLE__) // gow3: per-thread rusage statistics are Linux-only
         if (rusage usage{}; getrusage(RUSAGE_THREAD, &usage) == 0) {
             Gow3Stats::gpu_user_us.store(u64(usage.ru_utime.tv_sec) * 1000000 + usage.ru_utime.tv_usec,
                                        std::memory_order_relaxed);

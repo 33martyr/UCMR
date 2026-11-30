@@ -64,6 +64,8 @@ std::vector<port::fs::path> sdl_paths(const port::fs::path &root) {
     const port::fs::path msys_dir = port::path_utf8(msys);
     out.push_back(msys_dir / "clang64" / "bin" / "SDL3.dll");
     out.push_back(root.parent_path() / "msys64" / "clang64" / "bin" / "SDL3.dll");
+#elif defined(__APPLE__)
+    out.push_back(root / "gow3_pc" / "out" / "libSDL3.0.dylib");
 #else
     out.push_back(root / "gow3_pc" / "out" / "libSDL3.so.0");
 #endif
@@ -101,7 +103,9 @@ void load(const port::fs::path &root) {
         use(m);
         return;
     }
-#ifndef _WIN32
+#ifdef __APPLE__
+    if (void *m = port::load_library_name("libSDL3.0.dylib")) use(m);
+#elif !defined(_WIN32)
     if (void *m = port::load_library_name("libSDL3.so.0")) use(m);
 #endif
 }

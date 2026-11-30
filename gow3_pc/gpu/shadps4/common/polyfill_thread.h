@@ -24,6 +24,12 @@ void CondvarWait(Condvar& cv, std::unique_lock<Lock>& lk, std::stop_token token,
     cv.wait(lk, token, std::forward<Pred>(pred));
 }
 
+// gow3: cv.wait(lock, token, pred) with its result (pred() at the end), the C++20 member; the same call on every system
+template <typename Condvar, typename Lock, typename Pred>
+bool CondvarWaitStoppable(Condvar& cv, std::unique_lock<Lock>& lk, std::stop_token token, Pred pred) {
+    return cv.wait(lk, std::move(token), std::move(pred));
+}
+
 template <typename Rep, typename Period>
 bool StoppableTimedWait(std::stop_token token, const std::chrono::duration<Rep, Period>& rel_time) {
     std::condition_variable_any cv;
@@ -346,6 +352,14 @@ void CondvarWait(Condvar& cv, std::unique_lock<Lock>& lk, std::stop_token token,
     });
 
     cv.wait(lk, [&] { return pred() || token.stop_requested(); });
+}
+
+// gow3: cv.wait(lock, token, pred) with its result (pred() at the end), where the C++ library has no stop tokens
+// (Apple's): waits until pred() holds or a stop is requested, then answers pred(), as the C++20 member does
+template <typename Condvar, typename Lock, typename Pred>
+bool CondvarWaitStoppable(Condvar& cv, std::unique_lock<Lock>& lk, std::stop_token token, Pred pred) {
+    CondvarWait(cv, lk, token, pred);
+    return pred();
 }
 
 template <typename Rep, typename Period>

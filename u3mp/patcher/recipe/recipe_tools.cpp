@@ -148,7 +148,12 @@ Stat stat_file(const fs::path &p) {
 #else
     struct stat st;
     if (::stat(p.c_str(), &st)) throw Fail{"cannot stat " + U(p)};
-    return {uint64_t(st.st_size), (long long)(double(st.st_mtim.tv_sec) + st.st_mtim.tv_nsec * 1e-9)};
+#ifdef __APPLE__
+    const struct timespec &t = st.st_mtimespec;   // macOS's name for it
+#else
+    const struct timespec &t = st.st_mtim;
+#endif
+    return {uint64_t(st.st_size), (long long)(double(t.tv_sec) + t.tv_nsec * 1e-9)};
 #endif
 }
 

@@ -12,6 +12,9 @@ given=$build
 build=$(cd -- "$given" && pwd) || { echo "no build folder $given in gow3_pc" >&2; exit 1; }
 exe=
 case $(uname -s) in MINGW*|MSYS*) exe=.exe ;; esac
+# a time limit per test where the system has one (macOS: GNU coreutils' gtimeout, else none)
+limit=()
+if command -v timeout > /dev/null; then limit=(timeout 300); elif command -v gtimeout > /dev/null; then limit=(gtimeout 300); fi
 tests=("$@")
 if (( ${#tests[@]} == 0 )); then
     tests=(
@@ -42,21 +45,35 @@ args_of() {
 }
 annotate() { [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::error title=$1::$(tr '\n' ' ' < "$2" | cut -c1-900)"; }
 failed=()
+# GOW3_NOT_RUN: tests this machine cannot run, named by whoever starts the script, with GOW3_NOT_RUN_WHY (the macOS
+# CI's virtual Mac has no Vulkan device with the renderer's features). They are built, named as not run, and the
+# summary counts them.
+not_run=()
 for t in "${tests[@]}"; do
     [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::group::$t"
     log="$build/$t.log"
+    if [[ " ${GOW3_NOT_RUN:-} " == *" $t "* ]]; then
+        if ! cmake --build "$build" --target "$t" > "$log" 2>&1; then
+            cat "$log"; [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::endgroup::"
+            grep -m4 'error' "$log" > "$log.short"; annotate "$t (build)" "$log.short"
+            failed+=("$t (build)"); continue
+        fi
+        echo "$t: built, not run here: ${GOW3_NOT_RUN_WHY:-not runnable on this machine}"
+        [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::endgroup::" && echo "::warning title=$t::built, not run here: ${GOW3_NOT_RUN_WHY:-}"
+        not_run+=("$t"); continue
+    fi
     if ! cmake --build "$build" --target "$t" > "$log" 2>&1; then
         cat "$log"; [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::endgroup::"
         grep -m4 'error' "$log" > "$log.short"; annotate "$t (build)" "$log.short"
         failed+=("$t (build)"); continue
     fi
     # shellcheck disable=SC2046
-    if ! (cd gpu && timeout 300 "$build/$t$exe" $(args_of "$t")) > "$build/$t.run" 2>&1; then
+    if ! (cd gpu && ${limit[@]+"${limit[@]}"} "$build/$t$exe" $(args_of "$t")) > "$build/$t.run" 2>&1; then
         cat "$build/$t.run"; [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::endgroup::"
         tail -n 4 "$build/$t.run" > "$log.short"; annotate "$t (run)" "$log.short"
         failed+=("$t (run)"); continue
     fi
     cat "$build/$t.run"; [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::endgroup::"
 done
-echo "${#tests[@]} tests, ${#failed[@]} failed${failed:+: ${failed[*]}}"
+echo "${#tests[@]} tests, ${#failed[@]} failed${failed:+: ${failed[*]}}${not_run:+, ${#not_run[@]} built but not run here: ${not_run[*]}}"
 (( ${#failed[@]} == 0 ))

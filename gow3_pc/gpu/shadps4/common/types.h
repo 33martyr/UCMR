@@ -22,8 +22,11 @@ using f64 = double;
 using u128 = std::array<std::uint64_t, 2>;
 static_assert(sizeof(u128) == 16, "u128 must be 128 bits wide");
 
-using VAddr = uintptr_t;
-using PAddr = uintptr_t;
+// gow3: u64, the type uintptr_t is on Windows and Linux (x86-64) already; on macOS uintptr_t is unsigned long and u64
+// unsigned long long, and the renderer mixes addresses and 64-bit sizes freely
+using VAddr = u64;
+using PAddr = u64;
+static_assert(sizeof(VAddr) == sizeof(uintptr_t));
 
 #define PS4_SYSV_ABI __attribute__((sysv_abi))
 

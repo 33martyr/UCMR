@@ -8,6 +8,12 @@ out=${OUT:-out/importers}
 mkdir -p "$out"
 fx=u3mp/patcher/tools/fixes im=u3mp/patcher/importer u2=u2mp/patcher/importer
 fail=0
+# macOS (the same programs, with the system C++ library): its linker spells the size flags and symbol names its own way
+if [[ $(uname -s) == Darwin ]]; then
+    link_flags=(-Wl,-dead_strip) sym=_
+else
+    link_flags=(-s -Wl,--gc-sections -static-libstdc++ -static-libgcc) sym=
+fi
 compile() {   # <object> <source> <flags...>: its first errors as an annotation when it fails
     local o=$1 s=$2
     shift 2
@@ -27,7 +33,7 @@ build() {   # <name> <flags as one string> <sources...>: compiles in parallel; t
         # shellcheck disable=SC2086
         compile "$o" "$s" $flags -MMD -MF "$o.d" &
         pids+=($!)
-        while (( $(jobs -rp | wc -l) >= $(nproc) )); do sleep 0.2; done
+        while (( $(jobs -rp | wc -l) >= $(getconf _NPROCESSORS_ONLN) )); do sleep 0.2; done
     done
     for p in "${pids[@]}"; do wait "$p" || failed=$((failed + 1)); done
     echo "$name: ${#pids[@]} files, $failed failed"
@@ -38,7 +44,7 @@ link() {   # <program> <objects.txt> [extra...]
     shift 2
     # the C++ runtime linked in (as the launcher core's): the programs need only the system's C library
     # shellcheck disable=SC2046
-    if ! "$CXX" -s -Wl,--gc-sections -static-libstdc++ -static-libgcc $(cut -d' ' -f1 "$list") "$@" -pthread -o "$exe" 2> "$exe.log"; then
+    if ! "$CXX" "${link_flags[@]}" $(cut -d' ' -f1 "$list") "$@" -pthread -o "$exe" 2> "$exe.log"; then
         cat "$exe.log"; echo "::error title=link $(basename "$exe")::$(grep -m4 'undefined\|error' "$exe.log" | tr '\n' ' ')"; return 1
     fi
 }
@@ -79,7 +85,7 @@ nm -A -P -g $(cut -d' ' -f1 "$out/u3fix/objects.txt") > "$out/u3fix/nm.txt"
 
 mkdir -p "$out/u2mp/bin" "$out/u3mp/bin"
 link "$out/u2mp/bin/u2import" "$out/u2import/objects.txt" || fail=1
-link "$out/u3mp/bin/u3fix" "$out/u3fix/objects.txt" "$out/u3fix/code_ids.o" -Wl,-u,u3fix_code_ids || fail=1
+link "$out/u3mp/bin/u3fix" "$out/u3fix/objects.txt" "$out/u3fix/code_ids.o" -Wl,-u,${sym}u3fix_code_ids || fail=1
 link "$out/u3mp/bin/u3import" "$out/u3import/objects.txt" -ldl || fail=1
 (( fail == 0 )) || exit 1
 grep -aq 'U3FIX-CODE-IDS 1' "$out/u3mp/bin/u3fix" || { echo "::error::u3fix carries no code ids"; exit 1; }

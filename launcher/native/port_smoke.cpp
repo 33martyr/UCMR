@@ -51,7 +51,7 @@ int main() {
     port::close(c);
 
     port::Spawn e;
-    e.argv = {"sh", "-c", "pwd; echo \"$UCMR_SMOKE\"; read line; echo \"got $line\""};
+    e.argv = {"sh", "-c", "pwd -P; echo \"$UCMR_SMOKE\"; read line; echo \"got $line\""};
     e.cwd = "/tmp";
     e.set_env = true;
     e.env = {"UCMR_SMOKE=value", "PATH=/usr/bin:/bin"};
@@ -60,7 +60,10 @@ int main() {
     check(port::spawn(e, c, error), "start with a folder, an environment and a stdin pipe");
     check(port::write_all(c.in, "hello\n", 6), "write its stdin");
     const std::string seen = drain(c);
-    check(seen == "/tmp\nvalue\ngot hello\n", "folder, environment and stdin reached it: [" + seen + "]");
+    // the folder as the system names it (macOS: /tmp is a link to /private/tmp)
+    std::error_code tmp_error;
+    const std::string tmp = std::filesystem::canonical("/tmp", tmp_error).string();
+    check(seen == tmp + "\nvalue\ngot hello\n", "folder, environment and stdin reached it: [" + seen + "]");
     port::wait(c);
     port::close(c);
 

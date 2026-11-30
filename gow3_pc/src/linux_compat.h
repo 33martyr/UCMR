@@ -17,3 +17,37 @@ inline int _putenv_s(const char *name, const char *value) {
     return failed == 0 ? 0 : errno;
 }
 #endif
+#if defined(__APPLE__) && !defined(GOW3_HAVE_GETTID)
+// macOS (force-included there as well): gettid, as gpu/shim/gow3_mac_compat.h gives the GPU library: the calling
+// thread's Mach thread port, unique among the running threads
+#define GOW3_HAVE_GETTID 1
+#include <pthread.h>
+static inline int gettid(void) { return (int)pthread_mach_thread_np(pthread_self()); }
+#endif
+#if defined(__APPLE__) && !defined(GOW3_HAVE_PIPE2)
+// macOS: the Linux spellings shared POSIX sources use for descriptors no started program inherits and for sockets
+// whose writes never raise SIGPIPE. pipe2 with O_CLOEXEC is pipe plus FD_CLOEXEC on both ends; a socket's
+// SOCK_CLOEXEC has no macOS flag (the programs the runtime starts close every other descriptor themselves);
+// MSG_NOSIGNAL is the process ignoring SIGPIPE (probe.cpp main), so such a write fails with EPIPE, as on Linux.
+#define GOW3_HAVE_PIPE2 1
+#include <fcntl.h>
+#include <unistd.h>
+static inline int pipe2(int fd[2], int flags) {
+    if (pipe(fd) != 0) return -1;
+    if (flags & O_CLOEXEC) {
+        fcntl(fd[0], F_SETFD, FD_CLOEXEC);
+        fcntl(fd[1], F_SETFD, FD_CLOEXEC);
+    }
+    if (flags & O_NONBLOCK) {
+        fcntl(fd[0], F_SETFL, fcntl(fd[0], F_GETFL) | O_NONBLOCK);
+        fcntl(fd[1], F_SETFL, fcntl(fd[1], F_GETFL) | O_NONBLOCK);
+    }
+    return 0;
+}
+#ifndef SOCK_CLOEXEC
+#define SOCK_CLOEXEC 0
+#endif
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+#endif

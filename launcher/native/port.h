@@ -6,6 +6,7 @@
 // Windows API boundary; port::utf8 / port::wide are the only conversions.
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -33,12 +34,21 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sched.h>
-#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+// macOS: the same POSIX bodies as Linux, with the program's path, the process list and "end with the parent" from
+// the macOS calls (no /proc, no prctl)
+#include <libproc.h>
+#include <mach-o/dyld.h>
+#include <sys/event.h>
+#include <sys/sysctl.h>
+#else
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#endif
 extern char **environ;
 #endif
 
@@ -180,9 +190,13 @@ inline void open_path(const fs::path &p) {
     ShellExecuteW(nullptr, L"open", p.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 #else
     const pid_t pid = ::fork();
-    if (pid == 0) {   // a grandchild runs xdg-open, so nobody has to wait for it
+    if (pid == 0) {   // a grandchild runs xdg-open (macOS: open), so nobody has to wait for it
         if (::fork() == 0) {
+#ifdef __APPLE__
+            ::execl("/usr/bin/open", "open", p.c_str(), (char *)nullptr);
+#else
             ::execlp("xdg-open", "xdg-open", p.c_str(), (char *)nullptr);
+#endif
             ::_exit(127);
         }
         ::_exit(0);
@@ -369,6 +383,15 @@ inline fs::path executable_path() {
     const DWORD n = GetModuleFileNameW(nullptr, buf.data(), (DWORD)buf.size());
     buf.resize(n);
     return fs::path(buf);
+#elif defined(__APPLE__)
+    // macOS: the path the program was started by, made absolute and free of links
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::vector<char> buf(size + 1);
+    if (_NSGetExecutablePath(buf.data(), &size) != 0) return fs::path();
+    std::error_code ec;
+    const fs::path canonical = fs::canonical(fs::path(buf.data()), ec);
+    return ec ? fs::path(buf.data()) : canonical;
 #else
     std::vector<char> buf(4096);
     for (;;) {
@@ -427,6 +450,9 @@ inline int hardware_threads() {
     }
     const DWORD all = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
     return all ? (int)all : 8;
+#elif defined(__APPLE__)
+    const unsigned n = std::thread::hardware_concurrency();   // macOS has no affinity masks
+    return n ? (int)n : 8;
 #else
     cpu_set_t set;
     CPU_ZERO(&set);
@@ -559,6 +585,18 @@ inline std::string find_program(const std::string &name, const std::vector<std::
     return name;   // execve fails with ENOENT, reported by spawn()
 }
 
+// a pipe neither end of which a started program inherits (pipe2(O_CLOEXEC); macOS: pipe, then FD_CLOEXEC)
+inline int pipe_cloexec(int fd[2]) {
+#ifdef __APPLE__
+    if (::pipe(fd) != 0) return -1;
+    ::fcntl(fd[0], F_SETFD, FD_CLOEXEC);
+    ::fcntl(fd[1], F_SETFD, FD_CLOEXEC);
+    return 0;
+#else
+    return ::pipe2(fd, O_CLOEXEC);
+#endif
+}
+
 // starts the program; false with the reason in `error` when it could not start
 inline bool spawn(const Spawn &s, Child &child, std::string &error) {
     child = Child();
@@ -578,9 +616,9 @@ inline bool spawn(const Spawn &s, Child &child, std::string &error) {
         error = why;
         return false;
     };
-    if (s.in_pipe && ::pipe2(in_fd, O_CLOEXEC) != 0) return fail(std::string("pipe: ") + std::strerror(errno));
-    if (s.out == Spawn::pipe && ::pipe2(out_fd, O_CLOEXEC) != 0) return fail(std::string("pipe: ") + std::strerror(errno));
-    if (s.err == Spawn::err_pipe && ::pipe2(err_fd, O_CLOEXEC) != 0) return fail(std::string("pipe: ") + std::strerror(errno));
+    if (s.in_pipe && pipe_cloexec(in_fd) != 0) return fail(std::string("pipe: ") + std::strerror(errno));
+    if (s.out == Spawn::pipe && pipe_cloexec(out_fd) != 0) return fail(std::string("pipe: ") + std::strerror(errno));
+    if (s.err == Spawn::err_pipe && pipe_cloexec(err_fd) != 0) return fail(std::string("pipe: ") + std::strerror(errno));
     if (s.out == Spawn::file) {
         out_file = ::open(s.out_file.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | (s.append ? O_APPEND : O_TRUNC), 0644);
         if (out_file < 0) return fail("could not open " + s.out_file + ": " + std::strerror(errno));
@@ -589,7 +627,7 @@ inline bool spawn(const Spawn &s, Child &child, std::string &error) {
         null_fd = ::open("/dev/null", O_RDWR | O_CLOEXEC);
         if (null_fd < 0) return fail(std::string("/dev/null: ") + std::strerror(errno));
     }
-    if (::pipe2(report, O_CLOEXEC) != 0) return fail(std::string("pipe: ") + std::strerror(errno));
+    if (pipe_cloexec(report) != 0) return fail(std::string("pipe: ") + std::strerror(errno));
     const int stdin_fd = s.in_pipe ? in_fd[0] : s.null_in ? null_fd : -1;
     const int stdout_fd = s.out == Spawn::pipe ? out_fd[1] : s.out == Spawn::file ? out_file : s.out == Spawn::null ? null_fd : -1;
     const pid_t parent = ::getpid();
@@ -598,10 +636,14 @@ inline bool spawn(const Spawn &s, Child &child, std::string &error) {
     if (pid < 0) return fail(std::string("fork: ") + std::strerror(errno));
     if (pid == 0) {   // the child: async-signal-safe calls only, up to execve
         int why = 0;
+#ifdef __linux__
         if (s.die_with_parent) {
             ::prctl(PR_SET_PDEATHSIG, SIGKILL);
             if (::getppid() != parent) ::_exit(127);   // the parent is already gone
         }
+#else
+        (void)parent;   // macOS has no PR_SET_PDEATHSIG (no caller asks for it)
+#endif
         if (s.own_group) ::setsid();
         if (stdin_fd >= 0) ::dup2(stdin_fd, 0);   // dup2 clears close-on-exec on the copy
         if (err_fd[1] >= 0) ::dup2(err_fd[1], 2);
@@ -742,9 +784,30 @@ struct ProcessInfo {
     std::string name;   // the program's file name ("steam", "gow3-probe"); /proc/<pid>/comm when the link is unreadable
 };
 
-// every process (the toolhelp snapshot's counterpart), from /proc
+// every process (the toolhelp snapshot's counterpart), from /proc (macOS: libproc)
 inline std::vector<ProcessInfo> list_processes() {
     std::vector<ProcessInfo> out;
+#ifdef __APPLE__
+    std::vector<pid_t> pids((size_t)std::max(::proc_listallpids(nullptr, 0), 0) + 64);
+    const int count = ::proc_listallpids(pids.data(), (int)(pids.size() * sizeof(pid_t)));
+    for (int i = 0; i < count; ++i) {
+        if (pids[(size_t)i] <= 0) continue;
+        proc_bsdshortinfo info;
+        if (::proc_pidinfo(pids[(size_t)i], PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info) != (int)sizeof info) continue;
+        ProcessInfo p;
+        p.pid = pids[(size_t)i];
+        p.parent = info.pbsi_ppid;
+        p.name = info.pbsi_comm;   // at most 16 characters
+        char path[PROC_PIDPATHINFO_MAXSIZE];
+        if (::proc_pidpath(pids[(size_t)i], path, sizeof path) > 0) {
+            const std::string exe(path);
+            const size_t slash = exe.rfind('/');
+            p.name = slash == std::string::npos ? exe : exe.substr(slash + 1);
+        }
+        out.push_back(p);
+    }
+    return out;
+#else
     DIR *d = ::opendir("/proc");
     if (!d) return out;
     while (dirent *e = ::readdir(d)) {
@@ -780,6 +843,7 @@ inline std::vector<ProcessInfo> list_processes() {
     }
     ::closedir(d);
     return out;
+#endif
 }
 
 // `taskkill /PID <pid> /T /F`'s counterpart: SIGKILL to the process and everything it started (children first

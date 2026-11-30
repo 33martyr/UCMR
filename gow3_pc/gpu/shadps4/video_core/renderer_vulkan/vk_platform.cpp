@@ -205,6 +205,11 @@ std::vector<const char*> GetInstanceExtensions(Frontend::WindowSystemType window
         extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     }
 
+#if defined(__APPLE__)
+    // gow3: MoltenVK is a portability driver, which the loader lists only to an instance that asks for those
+    extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+#endif
+
     // Sanitize extension list
     std::erase_if(extensions, [&](const char* extension) -> bool {
         const auto it =
@@ -268,7 +273,8 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
         _NSGetExecutablePath(path, &length);
         return std::filesystem::path(path).parent_path();
     }();
-    setenv("VK_DRIVER_FILES", icd_path.c_str(), true);
+    // gow3: a manifest the caller named (the launcher, the tests) is kept
+    setenv("VK_DRIVER_FILES", icd_path.c_str(), false);
 #endif
 
     static vk::detail::DynamicLoader dl;
@@ -404,8 +410,18 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
         },
     };
 
+    // gow3: portability drivers (MoltenVK on macOS) are enumerated when the extension is there
+    vk::InstanceCreateFlags instance_flags{};
+#if defined(__APPLE__)
+    if (std::find_if(extensions.begin(), extensions.end(), [](const char* e) {
+            return std::strcmp(e, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) == 0;
+        }) != extensions.end()) {
+        instance_flags |= vk::InstanceCreateFlagBits::eEnumeratePortabilityKHR;
+    }
+#endif
     vk::StructureChain<vk::InstanceCreateInfo, vk::LayerSettingsCreateInfoEXT> instance_ci_chain = {
         vk::InstanceCreateInfo{
+            .flags = instance_flags,
             .pApplicationInfo = &application_info,
             .enabledLayerCount = static_cast<u32>(layers.size()),
             .ppEnabledLayerNames = layers.data(),

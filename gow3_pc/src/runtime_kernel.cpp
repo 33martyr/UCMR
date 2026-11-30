@@ -1,7 +1,9 @@
 /* libkernel/libScePosix process services: clocks, sleeping, errno mapping,
  * pthread once/keys, signal bookkeeping and a narrow sysctl. Guest values
  * use FreeBSD numbering; host errno values never reach the guest directly. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "runtime.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +23,10 @@
 #include <sys/resource.h>
 #include "host_linux.h"
 #endif
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
+extern "C" {
 #define ERR(n) ((int32_t)(UINT32_C(0x80020000)|(n)))
 #define PAGE 16384
 
@@ -96,6 +102,9 @@ static void scale_timespec(struct timespec *t,const struct timespec *start) {
     t->tv_sec=(time_t)(total/1e9L);
     t->tv_nsec=(long)(total-(long double)t->tv_sec*1e9L);
 }
+#if defined(__APPLE__) && !defined(CLOCK_REALTIME_COARSE)
+#define CLOCK_REALTIME_COARSE CLOCK_REALTIME   /* macOS has no coarse clock: the precise one, as on Windows */
+#endif
 static struct timespec realtime_start;
 __attribute__((constructor)) static void remember_realtime(void) { clock_gettime(CLOCK_REALTIME,&realtime_start); }
 static int host_clock(uint32_t id,clockid_t *out) {
@@ -299,6 +308,23 @@ static ABI int32_t guest_getrusage(int who,GuestRusage *out) {
     compat_cpu_times(who,&user,&kernel);
     out->utime=(GuestTimeval){user/1000000,user%1000000};
     out->stime=(GuestTimeval){kernel/1000000,kernel%1000000};
+#elif defined(__APPLE__)
+    /* macOS: the process's times from getrusage, the calling thread's from Mach (no RUSAGE_THREAD) */
+    if (who==0) {
+        struct rusage r;
+        getrusage(RUSAGE_SELF,&r);
+        out->utime=(GuestTimeval){r.ru_utime.tv_sec,r.ru_utime.tv_usec};
+        out->stime=(GuestTimeval){r.ru_stime.tv_sec,r.ru_stime.tv_usec};
+    } else {
+        thread_basic_info_data_t info;
+        mach_msg_type_number_t count=THREAD_BASIC_INFO_COUNT;
+        const mach_port_t self=mach_thread_self();
+        if (thread_info(self,THREAD_BASIC_INFO,(thread_info_t)&info,&count)==KERN_SUCCESS) {
+            out->utime=(GuestTimeval){info.user_time.seconds,info.user_time.microseconds};
+            out->stime=(GuestTimeval){info.system_time.seconds,info.system_time.microseconds};
+        }
+        mach_port_deallocate(mach_task_self(),self);
+    }
 #else
     struct rusage r;
     getrusage(who==0 ? RUSAGE_SELF : RUSAGE_THREAD,&r);
@@ -315,7 +341,13 @@ static ABI int32_t guest_sysctl(const int32_t *name,uint32_t namelen,void *old,u
 #ifdef _WIN32
         if (compat_random(old,(size_t)*oldlen)) return fail_posix(EIO);
 #else
+#ifdef __APPLE__
+        /* macOS: getentropy, at most 256 bytes a call */
+        for (size_t done=0,total=(size_t)*oldlen; done<total; done+=256)
+            if (getentropy((unsigned char *)old+done,total-done<256 ? total-done : 256)) return fail_posix(errno);
+#else
         if (getrandom(old,(size_t)*oldlen,0)<0) return fail_posix(errno);
+#endif
 #endif
         return 0;
     }
@@ -422,3 +454,4 @@ static const RuntimeExport exports[]={
     {"pthread_setspecific",posix_key_set}, {"pthread_getspecific",key_get},
 };
 uintptr_t runtime_kernel_resolve(const char *name) { return RUNTIME_LOOKUP(exports,name); }
+}  // extern "C"

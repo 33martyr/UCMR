@@ -4,7 +4,9 @@
  * millisecond, so waiting always finds it complete. ATRAC9 is decoded by
  * LibAtrac9 (MIT, third_party/LibAtrac9), MP3 by FFmpeg (runtime_mp3.c). AAC instances
  * stop explicitly. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "runtime.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +14,7 @@
 #include <time.h>
 #include <pthread.h>
 #include "third_party/LibAtrac9/C/src/libatrac9.h"
+extern "C" {
 
 #define ERR_INVALID_CONTEXT ((int32_t)0x80930002)
 #define ERR_INVALID_INSTANCE ((int32_t)0x80930003)
@@ -118,7 +121,7 @@ static ABI void *job_control(void *buffer, uint32_t instance, uint64_t flags, vo
     flags &= instance==STATISTICS_INSTANCE ? UINT64_C(0xC0018007) : UINT64_C(0x60000000E7FF);
     p=put_flags(p,IDENT_CONTROL_FLAGS,flags);
     p=put_buffer(p,IDENT_OUTPUT_CONTROL,out,out_size);
-    return finish_job(buffer,p,instance);
+    return finish_job((unsigned char *)buffer,p,instance);
 }
 static ABI void *job_run(void *buffer, uint32_t instance, uint64_t flags, void *in, uint64_t in_size,
                          void *out, uint64_t out_size, void *sideband, uint64_t sideband_size, void *return_address) {
@@ -128,7 +131,7 @@ static ABI void *job_run(void *buffer, uint32_t instance, uint64_t flags, void *
     p=put_flags(p,IDENT_RUN_FLAGS,flags & UINT64_C(0xE00000001FFF));
     p=put_buffer(p,IDENT_OUTPUT_RUN,out,out_size);
     p=put_buffer(p,IDENT_OUTPUT_CONTROL,sideband,sideband_size);
-    return finish_job(buffer,p,instance);
+    return finish_job((unsigned char *)buffer,p,instance);
 }
 typedef struct { void *address; uint64_t size; } AjmBuffer;
 static ABI void *job_run_split(void *buffer, uint32_t instance, uint64_t flags, const AjmBuffer *in, uint64_t in_count,
@@ -140,7 +143,7 @@ static ABI void *job_run_split(void *buffer, uint32_t instance, uint64_t flags, 
     p=put_flags(p,IDENT_RUN_FLAGS,flags & UINT64_C(0xE00000001FFF));
     for (uint64_t i=0;i<out_count;++i) p=put_buffer(p,IDENT_OUTPUT_RUN,out[i].address,out[i].size);
     p=put_buffer(p,IDENT_OUTPUT_CONTROL,sideband,sideband_size);
-    return finish_job(buffer,p,instance);
+    return finish_job((unsigned char *)buffer,p,instance);
 }
 static ABI void *job_inline(void *buffer, const void *data, uint64_t size, const void **address) {
     Chunk c={header(IDENT_INLINE,0),(uint32_t)((size+7)&~UINT64_C(7))};
@@ -344,16 +347,16 @@ static int parse_job(const unsigned char *p, uint32_t size, Job *job) {
 }
 static void run_job(Context *ctx, uint32_t id, Job *job) {
     ++jobs_run;
-    unsigned char *side=job->output_control.size ? job->output_control.address : NULL;
+    unsigned char *side=(unsigned char *)(job->output_control.size ? job->output_control.address : NULL);
     unsigned char *side_end=side ? side+job->output_control.size : NULL;
     SidebandResult *result=NULL;
-    if (side && side+sizeof(SidebandResult)<=side_end) { result=(void *)side; side+=sizeof(*result); memset(result,0,sizeof(*result)); }
+    if (side && side+sizeof(SidebandResult)<=side_end) { result=(SidebandResult *)(void *)side; side+=sizeof(*result); memset(result,0,sizeof(*result)); }
     if (id==STATISTICS_INSTANCE) { if (side) memset(side,0,(size_t)(side_end-side)); return; }
     Instance *in=&ctx->instances[id & MAX_INSTANCES];
     if ((id & MAX_INSTANCES)==0 || !in->used) { if (result) result->result=(int32_t)(RESULT_FATAL|RESULT_INVALID_PARAMETER); return; }
     uint64_t f=job->flags;
     uint32_t flags_result=0;
-    const unsigned char *control=job->input_control.size ? job->input_control.address : NULL;
+    const unsigned char *control=(const unsigned char *)(job->input_control.size ? job->input_control.address : NULL);
     const unsigned char *control_end=control ? control+job->input_control.size : NULL;
     if (CONTROL_RESET(f)) {
         in->total_samples=0; gapless_reset(in);
@@ -384,9 +387,9 @@ static void run_job(Context *ctx, uint32_t id, Job *job) {
     for (int i=0;i<job->input_count;++i) in_size+=job->inputs[i].size;
     unsigned char *joined=NULL;
     const unsigned char *input=NULL;
-    if (job->input_count==1) input=job->inputs[0].address;
+    if (job->input_count==1) input=(const unsigned char *)job->inputs[0].address;
     else if (job->input_count>1) {
-        joined=malloc(in_size ? in_size : 1);
+        joined=(unsigned char *)malloc(in_size ? in_size : 1);
         uint64_t at=0;
         for (int i=0;i<job->input_count;++i) { memcpy(joined+at,job->inputs[i].address,job->inputs[i].size); at+=job->inputs[i].size; }
         input=joined;
@@ -474,7 +477,7 @@ static ABI int32_t ajm_initialize(int64_t reserved, uint32_t *out) {
     if (!out || reserved) return ERR_INVALID_PARAMETER;
     pthread_mutex_lock(&lock);
     for (uint32_t i=1;i<=MAX_CONTEXTS;++i) if (!contexts[i]) {
-        contexts[i]=calloc(1,sizeof(Context));
+        contexts[i]=(Context *)calloc(1,sizeof(Context));
         pthread_mutex_unlock(&lock);
         if (!contexts[i]) return ERR_OUT_OF_RESOURCES;
         *out=i; puts("Runtime: Ajm context initialized (ATRAC9 via LibAtrac9, MP3 via FFmpeg)");
@@ -613,3 +616,4 @@ uintptr_t runtime_ajm_resolve(const char *name) { return RUNTIME_LOOKUP(exports,
 void runtime_ajm_report(void) {
     printf("Runtime: Ajm batches=%zu, jobs=%zu, ATRAC9 frames decoded=%zu\n",batches_run,jobs_run,frames_decoded);
 }
+}  // extern "C"

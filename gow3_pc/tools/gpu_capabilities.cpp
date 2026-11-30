@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <vulkan/vulkan.h>
+#include <vector>
+#include "../src/vulkan_portability.h"   /* macOS: MoltenVK, a portability driver */
 
 static VkDeviceSize largest_local_heap(VkPhysicalDevice device) {
     VkPhysicalDeviceMemoryProperties memory;
@@ -42,7 +44,7 @@ static int better_device(VkPhysicalDevice candidate, VkPhysicalDevice current) {
 static int has_extension(VkPhysicalDevice device, const char *name) {
     uint32_t count = 0;
     if (vkEnumerateDeviceExtensionProperties(device, NULL, &count, NULL) != VK_SUCCESS) return 0;
-    VkExtensionProperties *list = calloc(count ? count : 1, sizeof(*list));
+    VkExtensionProperties *list = (VkExtensionProperties *)calloc(count ? count : 1, sizeof(*list));
     int found = 0;
     if (list && vkEnumerateDeviceExtensionProperties(device, NULL, &count, list) == VK_SUCCESS)
         for (uint32_t i = 0; i < count && !found; ++i) found = !strcmp(list[i].extensionName, name);
@@ -71,10 +73,12 @@ int main(int argc, char **argv) {
         .pApplicationName = "gow3 scene scaling probe",
         .apiVersion = VK_API_VERSION_1_3,
     };
-    const VkInstanceCreateInfo create = {
+    VkInstanceCreateInfo create = {
         .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &app,
     };
+    std::vector<const char *> instance_names;
+    vulkan_portability_instance(create, instance_names);
     VkInstance instance = VK_NULL_HANDLE;
     if (vkCreateInstance(&create, NULL, &instance) != VK_SUCCESS) {
         fputs("GPU scene scaling: cannot create Vulkan instance\n", stderr);
@@ -86,7 +90,7 @@ int main(int argc, char **argv) {
         vkDestroyInstance(instance, NULL);
         return 1;
     }
-    VkPhysicalDevice *devices = calloc(count, sizeof(*devices));
+    VkPhysicalDevice *devices = (VkPhysicalDevice *)calloc(count, sizeof(*devices));
     if (!devices || vkEnumeratePhysicalDevices(instance, &count, devices) != VK_SUCCESS) {
         fputs("GPU scene scaling: cannot enumerate Vulkan devices\n", stderr);
         free(devices);

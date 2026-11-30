@@ -1,5 +1,7 @@
 /* Minimal x86-64 native loader experiment. Not a PS4 emulator or game port. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,14 +14,17 @@
 #include "pokes.h"
 #include "debug_menus.h"
 #include "sid_names.h"
-#include "cpu_check.h"
 #include "orb_hook.h"
 #include "cheat_hook.h"
 #include "actor_hook.h"
 #include "damage_hook.h"
+#include "gpu/gow3gpu.h"
+/* the C files' headers without a C++ guard of their own: their functions keep C names */
+extern "C" {
+#include "cpu_check.h"
 #include "runtime_mouselook.h"
 #include "runtime_gamesettings.h"
-#include "gpu/gow3gpu.h"
+}
 #if !defined(__x86_64__) || !defined(__GNUC__)
 #error This prototype requires x86-64 GCC or Clang (including MinGW).
 #endif
@@ -28,16 +33,28 @@
 #include <tlhelp32.h>
 #else
 #include <sys/mman.h>
+#ifdef __linux__
 #include <malloc.h>
+#endif
 #include <unistd.h>
 #include <signal.h>
+#ifdef __APPLE__
+#include <sys/ucontext.h>   /* <ucontext.h> wants _XOPEN_SOURCE; the frame layout is all that is used */
+#else
 #include <ucontext.h>
+#endif
 #include <fcntl.h>
 #include <dlfcn.h>
 #include <execinfo.h>
+#ifdef __linux__
 #include <sys/syscall.h>
+#endif
 #include <sys/uio.h>
 #include "host_linux.h"
+#endif
+extern "C" {
+#ifdef _WIN32
+void runtime_thread_widen_stack_limit(void);   /* runtime_thread.cpp: fiber stacks inside the thread stack bounds */
 #endif
 
 typedef struct { uint64_t address, size, flags; } Segment;
@@ -67,9 +84,9 @@ static uint64_t read64(FILE *f) {
     return n;
 }
 static size_t round_page(size_t size) { return (size + page_size - 1) & ~(page_size - 1); }
-static void *allocate(size_t size) {
+static unsigned char *allocate(size_t size) {
     void *low=runtime_low_map(size,PROT_READ|PROT_WRITE);
-    if (low) return low;
+    if (low) return (unsigned char *)low;
 #ifdef _WIN32
     void *p = VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!p) fail("VirtualAlloc failed");
@@ -77,18 +94,25 @@ static void *allocate(size_t size) {
     void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) fail("mmap failed");
 #endif
-    return p;
+    return (unsigned char *)p;
 }
 /* Some games encode image pointers as offsets in a fixed 2 GiB static range.
  * Keep the image there without replacing any existing host mapping. */
-static void *allocate_low_image(size_t size) {
+static unsigned char *allocate_low_image(size_t size) {
     for (uintptr_t address=UINT64_C(0x400000); address+size<UINT64_C(0x80000000); address+=UINT64_C(0x1000000)) {
 #ifdef _WIN32
         void *p=VirtualAlloc((void *)address,size,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
-        if (p) return p;
+        if (p) return (unsigned char *)p;
+#else
+#ifdef __APPLE__
+        /* no MAP_FIXED_NOREPLACE: the address as a hint (the program's page zero ends at 16 KiB, gpu/CMakeLists.txt) */
+        void *p=mmap((void *)address,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+        if (p==(void *)address) return (unsigned char *)p;
+        if (p!=MAP_FAILED) munmap(p,size);
 #else
         void *p=mmap((void *)address,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
-        if (p!=MAP_FAILED) return p;
+        if (p!=MAP_FAILED) return (unsigned char *)p;
+#endif
 #endif
     }
     fail("cannot allocate guest image below 2 GiB");
@@ -126,7 +150,12 @@ static ABI __attribute__((noreturn)) void unresolved(uint32_t id, uintptr_t argu
 #ifndef _WIN32
 /* enter_on_stack(entry, arg0, arg1, stack_top): call entry(arg0,arg1) on a new stack. */
 void enter_on_stack(void *entry, void *arg0, void *arg1, void *top);
-__asm__(".text\n.globl enter_on_stack\nenter_on_stack:\n"
+#ifdef __APPLE__
+#define ENTER_ON_STACK "_enter_on_stack"   /* Mach-O: C names carry a leading underscore */
+#else
+#define ENTER_ON_STACK "enter_on_stack"
+#endif
+__asm__(".text\n.globl " ENTER_ON_STACK "\n" ENTER_ON_STACK ":\n"
         " push %rbp\n mov %rsp,%rbp\n and $-16,%rcx\n mov %rcx,%rsp\n"
         " mov %rdi,%rax\n mov %rsi,%rdi\n mov %rdx,%rsi\n call *%rax\n"
         " mov %rbp,%rsp\n pop %rbp\n ret\n");
@@ -325,8 +354,7 @@ static int parse_exec_watch(const char *text, uint64_t out[4]) {
 }
 /* GOW3_EXEC_WATCH_FILE=<path>: the watch list (same syntax, plus r:<address>) is read from the
  * file every second while the game runs; a changed list re-arms every thread (diagnostics: data
- * watches on heap addresses found at runtime). */
-static const char *exec_watch_file;
+ * watches on heap addresses found at runtime). exec_watch_file is defined above. */
 static char exec_watch_file_text[256];
 static void poll_exec_watch_file(void) {
     if (!exec_watch_file) return;
@@ -548,8 +576,11 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 static LONG WINAPI unhandled_fault(EXCEPTION_POINTERS *info) { return fatal_exception(info); }
+#endif
+#if defined(_WIN32) || defined(__APPLE__)
 /* Guest code reads its TCB with `mov rax, gs:[0]` (link_*.py rewrote fs:[0]); on Windows
- * the displacement becomes the TEB TLS slot that holds the guest TCB (runtime_thread.c). */
+ * the displacement becomes the TEB TLS slot that holds the guest TCB, on macOS the slot of a
+ * pthread key (GS is the thread's key table there; runtime_thread.c). */
 uint32_t runtime_thread_tcb_offset(void);
 static uint64_t patch_tcb_loads(const Segment *segments, uint64_t count) {
     static const unsigned char load[]={0x65,0x48,0x8b,0x04,0x25,0,0,0,0};
@@ -737,7 +768,7 @@ unsigned char *runtime_near_image_alloc(size_t bytes, int executable) {
         if (start + bytes > (uintptr_t)info.BaseAddress + info.RegionSize || start + bytes > hi) continue;
         void *p = VirtualAlloc((void *)start, bytes, MEM_RESERVE | MEM_COMMIT,
                                executable ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE);
-        if (p) return p;
+        if (p) return (unsigned char *)p;
     }
     return NULL;
 #else
@@ -763,7 +794,7 @@ static unsigned char *allocate_near_image(uint64_t size) {
         const uintptr_t start = ((uintptr_t)info.BaseAddress + 0xffff) & ~(uintptr_t)0xffff;
         if (start + page_size > (uintptr_t)info.BaseAddress + info.RegionSize) continue;
         void *p = VirtualAlloc((void *)start, page_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        if (p) return p;
+        if (p) return (unsigned char *)p;
     }
     return NULL;
 #else
@@ -942,8 +973,8 @@ static void install_u1_physics(Segment *segments, uint64_t count) {
     const int64_t dw = find_unique_code(segments, count, "c5fa1065d4 488d35???????? c5da5916");
     const int64_t dv = find_unique_code(segments, count, "488d35???????? c5da5916 c5fa59c2");
     if (sticky && o >= 0 && v >= 0) {
-        u1_sticky_omega = u1_physics_operand(segments, count, o, 7, 11);
-        u1_sticky_speed = u1_physics_operand(segments, count, v, 11, 15);
+        u1_sticky_omega = (float *)u1_physics_operand(segments, count, o, 7, 11);
+        u1_sticky_speed = (float *)u1_physics_operand(segments, count, v, 11, 15);
         if (u1_sticky_omega && u1_sticky_speed) {
             u1_sticky_omega0 = *u1_sticky_omega;
             u1_sticky_speed0 = *u1_sticky_speed;
@@ -953,8 +984,8 @@ static void install_u1_physics(Segment *segments, uint64_t count) {
     }
     if (sticky && !u1_sticky_omega) puts("U1 physics: sticky thresholds not found, not scaled");
     if (settle && c >= 0) {
-        u1_settle_stop = u1_physics_operand(segments, count, c, 10, 14);
-        u1_settle_crawl = u1_physics_operand(segments, count, c, 28, 32);
+        u1_settle_stop = (uint32_t *)u1_physics_operand(segments, count, c, 10, 14);
+        u1_settle_crawl = (uint32_t *)u1_physics_operand(segments, count, c, 28, 32);
         if (u1_settle_stop && u1_settle_crawl) {
             u1_settle_stop0 = *u1_settle_stop;
             u1_settle_crawl0 = *u1_settle_crawl;
@@ -964,8 +995,8 @@ static void install_u1_physics(Segment *segments, uint64_t count) {
     }
     if (settle && !u1_settle_stop) puts("U1 physics: settle step counts not found, not scaled");
     if (damping && dw >= 0 && dv >= 0) {
-        u1_damp_w = u1_physics_operand(segments, count, dw, 8, 12);
-        u1_damp_v = u1_physics_operand(segments, count, dv, 3, 7);
+        u1_damp_w = (float *)u1_physics_operand(segments, count, dw, 8, 12);
+        u1_damp_v = (float *)u1_physics_operand(segments, count, dv, 3, 7);
         if (u1_damp_w && u1_damp_v) {
             u1_damp_w0 = *u1_damp_w;
             u1_damp_v0 = *u1_damp_v;
@@ -1142,18 +1173,32 @@ void runtime_restart(void) {
 #endif
 }
 
+}  // extern "C"
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
 #ifndef _WIN32
     /* Keep host heap objects handed to the guest (thread handles, TLS) in the
        non-PIE brk heap, i.e. below 1 TiB: the guest packs pointers into 40 bits. */
+#ifdef __APPLE__
+    /* macOS: the same through the runtime's own malloc zone (host_macos.cpp), from a heap below 32 GiB; and writes to
+       a closed socket or pipe fail with EPIPE instead of ending the process (MSG_NOSIGNAL, src/linux_compat.h) */
+    host_macos_low_heap();
+    signal(SIGPIPE,SIG_IGN);
+#else
     mallopt(M_ARENA_MAX,1);
     mallopt(M_MMAP_THRESHOLD,32*1024*1024);
+#endif
 #endif
     if (argc == 2 && !strcmp(argv[1], "--vulkan-only")) return vulkan_smoke();
 #ifdef _WIN32
     /* The PS4 user range must stay free of host allocations (GPU driver, heaps), and the guest
      * TCB needs one of the 64 TEB TLS slots before DLLs (Vulkan drivers) take them. */
+    runtime_memory_reserve();
+    runtime_thread_tcb_offset();
+#elif defined(__APPLE__)
+    /* As on Windows: the PS4 user range reserved before the GPU driver (Metal) maps anything, and the thread key
+     * that holds the guest TCB taken early. */
     runtime_memory_reserve();
     runtime_thread_tcb_offset();
 #endif
@@ -1274,8 +1319,8 @@ int main(int argc, char **argv) {
     int native_libc=linked && !strict_imports && (capabilities&1);
     uint64_t main_tls[4]={0};
     uint64_t nb=0,procparam=0;
-    uint64_t *bindings=calloc(import_count ? import_count : 1,sizeof(*bindings));
-    uint64_t *binding_kinds=calloc(import_count ? import_count : 1,sizeof(*binding_kinds));
+    uint64_t *bindings=(uint64_t *)calloc(import_count ? import_count : 1,sizeof(*bindings));
+    uint64_t *binding_kinds=(uint64_t *)calloc(import_count ? import_count : 1,sizeof(*binding_kinds));
     if (!bindings || !binding_kinds) fail("allocation failed");
     if (multi) {
         /* G3PROBE5: procparam, eboot TLS, module table, bindings (link_modules.py). */
@@ -1318,9 +1363,9 @@ int main(int argc, char **argv) {
             bindings[index]=address; binding_kinds[index]=kind;
         }
     }
-    Segment *segments = calloc(ns, sizeof(*segments));
-    Reloc *relocs = calloc(nr ? nr : 1, sizeof(*relocs));
-    names = calloc(import_count ? import_count : 1, sizeof(*names));
+    Segment *segments = (Segment *)calloc(ns, sizeof(*segments));
+    Reloc *relocs = (Reloc *)calloc(nr ? nr : 1, sizeof(*relocs));
+    names = (char (*)[128])calloc(import_count ? import_count : 1, sizeof(*names));
     if (!segments || !relocs || !names) fail("allocation failed");
     for (uint64_t i = 0; i < ns; ++i) {
         segments[i].address = read64(f);
@@ -1405,7 +1450,7 @@ int main(int argc, char **argv) {
     if (check_imports) {
         /* Lists every import the game would stop at, without running it (needs the GPU
          * library: without --cpu-only its symbols are registered above). */
-        unsigned char *checked=calloc(import_count ? import_count : 1,1);
+        unsigned char *checked=(unsigned char *)calloc(import_count ? import_count : 1,1);
         if (!checked) fail("allocation failed");
         uint64_t missing=0;
         for (uint64_t i=0;i<nr;++i) {
@@ -1437,7 +1482,7 @@ int main(int argc, char **argv) {
     /* u2mp (Uncharted 2 multiplayer, src/u2mp, C++): off unless UNCHARTED_U2MP=1 and the image is
      * the Uncharted 2 1.02 build it checks for. */
     if (gpu_enabled) {
-        uint64_t *triples = calloc(ns ? ns * 3 : 3, sizeof(*triples));
+        uint64_t *triples = (uint64_t *)calloc(ns ? ns * 3 : 3, sizeof(*triples));
         if (!triples) fail("allocation failed");
         for (uint64_t i = 0; i < ns; ++i) {
             triples[3 * i] = segments[i].address;
@@ -1449,13 +1494,15 @@ int main(int argc, char **argv) {
     }
 #ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));
+#elif defined(__APPLE__)
+    printf("Guest TCB loads redirected to the thread key slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));
 #endif
     /* gow3 25 Oct 2026: accesses that can fault in functions keeping data below rsp run with rsp
      * 128 lower (runtime_redzone.cpp; GitHub #205). After every other code change: it skips code
      * our hooks and the eboot patches changed. GOW3_RED_ZONE=0: off. Linux needs no red-zone pass;
      * there it only prepares the old-CPU instructions (runtime_isa.cpp), when that is on. */
     {
-        uint64_t *triples = calloc(ns ? ns * 3 : 3, sizeof(*triples));
+        uint64_t *triples = (uint64_t *)calloc(ns ? ns * 3 : 3, sizeof(*triples));
         if (!triples) fail("allocation failed");
         for (uint64_t i = 0; i < ns; ++i) {
             triples[3 * i] = segments[i].address;
@@ -1527,13 +1574,12 @@ int main(int argc, char **argv) {
     }
 #ifdef _WIN32
     typedef void (ABI *Entry)(void *, void (ABI *)(void));
-    extern void runtime_thread_widen_stack_limit(void);
     runtime_thread_widen_stack_limit();   /* the guest main thread runs fibers too */
     ((Entry)(image + entry))(&params, guest_exit);
 #else
     /* The guest main thread runs on a stack below 1 TiB like PS4 stacks; 16 MiB, as the Windows process stack. */
     enum { MAIN_STACK=16*1024*1024 };
-    unsigned char *stack=runtime_low_map(MAIN_STACK,PROT_READ|PROT_WRITE);
+    unsigned char *stack=(unsigned char *)runtime_low_map(MAIN_STACK,PROT_READ|PROT_WRITE);
     if (!stack) fail("cannot allocate guest main stack");
     enter_on_stack(image+entry,&params,(void *)guest_exit,stack+MAIN_STACK-64);
 #endif

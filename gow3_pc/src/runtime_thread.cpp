@@ -4,8 +4,12 @@
  * keeps FS. Priorities/affinity are recorded, not enforced by a PS4 scheduler.
  * Windows: GS is the TEB and cannot be moved. The guest TCB lives in a TLS slot of the TEB
  * instead, and the loader rewrites the load to `mov rax, gs:[0x1480+8*slot]` (TlsSlots),
- * the same 9-byte instruction with another displacement. */
+ * the same 9-byte instruction with another displacement.
+ * macOS: GS is the thread's pthread key table, and cannot be moved either: the guest TCB is
+ * the value of one key, and the load becomes `mov rax, gs:[8*key]`. C++ with C names (runtime.h). */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "runtime.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,11 +21,14 @@
 #include <unistd.h>
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <sys/mman.h>
 #else
 #include <sys/syscall.h>
 #include <sys/mman.h>
 #include <asm/prctl.h>
 #endif
+extern "C" {
 #define ERR(n) ((int32_t)(UINT32_C(0x80020000)|(n)))
 #define ATTR_MAGIC UINT32_C(0x41545452)
 #define STACK_MARGIN (256*1024)
@@ -64,7 +71,7 @@ static uint64_t tls_filesz, tls_memsz, tls_align=16;
 static size_t created, joined_count, exited;
 
 void runtime_set_main_tls(const void *data,uint64_t filesz,uint64_t memsz,uint64_t align) {
-    tls_template=data; tls_filesz=filesz; tls_memsz=memsz; tls_align=align ? align : 16;
+    tls_template=(const unsigned char *)data; tls_filesz=filesz; tls_memsz=memsz; tls_align=align ? align : 16;
 }
 static uint64_t tls_offset(void) { return (tls_memsz+tls_align-1)&~(tls_align-1); }
 #ifdef _WIN32
@@ -122,6 +129,23 @@ static void set_gs(void *base) {
     if (!TlsSetValue(tls_slot,base)) { fprintf(stderr,"STOP: TlsSetValue failed (%lu)\n",GetLastError()); exit(21); }
 }
 #define tls_block_alloc(size) _aligned_malloc(size,64)
+#elif defined(__APPLE__)
+/* macOS: gs:[8*key] is the value of pthread key `key` (Rosetta 2 keeps the layout). Keys below 512 live in the
+ * thread's own table, so the displacement fits the instruction the loader rewrites (probe.cpp patch_tcb_loads). */
+static pthread_key_t tcb_key;
+static pthread_once_t tcb_key_once=PTHREAD_ONCE_INIT;
+static void make_tcb_key(void) {
+    if (pthread_key_create(&tcb_key,NULL) || tcb_key>=512) { fputs("STOP: no thread key for the guest TCB\n",stderr); exit(21); }
+}
+uint32_t runtime_thread_tcb_offset(void) {
+    pthread_once(&tcb_key_once,make_tcb_key);
+    return 8*(uint32_t)tcb_key;
+}
+static void set_gs(void *base) {
+    runtime_thread_tcb_offset();
+    if (pthread_setspecific(tcb_key,base)) { fputs("STOP: pthread_setspecific failed\n",stderr); exit(21); }
+}
+#define tls_block_alloc(size) aligned_alloc(64,size)
 #else
 static void set_gs(void *base) {
     if (syscall(SYS_arch_prctl,ARCH_SET_GS,(unsigned long)base)) { perror("STOP: arch_prctl(ARCH_SET_GS)"); exit(21); }
@@ -132,7 +156,7 @@ static void set_gs(void *base) {
 static void attach(GuestThread *t) {
     uint64_t offset=tls_offset();
     size_t total=offset+256;
-    unsigned char *block=tls_block_alloc((total+63)&~(size_t)63);
+    unsigned char *block=(unsigned char *)tls_block_alloc((total+63)&~(size_t)63);
     if (!block) { fputs("Cannot allocate guest TLS\n",stderr); exit(1); }
     memset(block,0,total);
     if (tls_filesz) memcpy(block,tls_template,tls_filesz);
@@ -153,7 +177,7 @@ static void guest_fpu(void) {
     __asm__ volatile("ldmxcsr %0\n\tfldcw %1"::"m"(mxcsr),"m"(x87));
 }
 static GuestThread *new_thread(void) {
-    GuestThread *t=calloc(1,sizeof(*t));
+    GuestThread *t=(GuestThread *)calloc(1,sizeof(*t));
     if (!t) return NULL;
     t->attr=(ThreadAttr){.magic=ATTR_MAGIC,.policy=1,.prio=DEFAULT_PRIO,.stack=DEFAULT_STACK,.affinity=0x7f};
     return t;
@@ -231,7 +255,7 @@ int32_t *runtime_errno(void) { return &guest_errno; }
 
 static ABI int32_t attr_init(ThreadAttr **out) {
     if (!out) return ERR(22);
-    ThreadAttr *a=calloc(1,sizeof(*a));
+    ThreadAttr *a=(ThreadAttr *)calloc(1,sizeof(*a));
     if (!a) return ERR(12);
     *a=(ThreadAttr){.magic=ATTR_MAGIC,.policy=1,.prio=DEFAULT_PRIO,.inherit=4,.stack=DEFAULT_STACK,.guard=4096,.affinity=0x7f};
     pthread_mutex_lock(&lock); a->next=attributes; attributes=a; pthread_mutex_unlock(&lock);
@@ -317,7 +341,11 @@ static ABI int32_t attr_set_guard(ThreadAttr **slot,uint64_t size) {
 static void set_host_name(const char *name) {
     char host[16]={0};
     memcpy(host,name,strnlen(name,sizeof(host)-1));
+#ifdef __APPLE__
+    pthread_setname_np(host);   /* macOS names the calling thread only */
+#else
     pthread_setname_np(pthread_self(),host);
+#endif
 #ifdef _WIN32
     /* gow3: the Windows thread description too (Task Manager, profilers, debuggers). */
     wchar_t wide[64]={0};
@@ -375,7 +403,7 @@ static void apply_guest_scheduling(GuestThread *t,HANDLE h,const char *why) {
 }
 #endif
 static void *host_start(void *p) {
-    GuestThread *t=p;
+    GuestThread *t=(GuestThread *)p;
     attach(t);
     guest_fpu();
     set_host_name(t->name);
@@ -504,7 +532,7 @@ static ABI int32_t posix_create_name(GuestThread **t,ThreadAttr **a,GuestEntry e
 static ABI int32_t posix_join(GuestThread *t,void **r) { return posix(thread_join(t,r)); }
 
 uintptr_t runtime_thread_resolve(const char *name) {
-    static const struct { const char *nid; void *fn; } table[]={
+    static const RuntimeExport table[]={
         {"aI+OeCz8xrQ#libkernel",thread_self}, {"EotR8a3ASf4#libkernel",thread_self},
         {"9BcDykPmo1I#libkernel",guest_error},
         {"nsYoNRywwNg#libkernel",attr_init}, {"62KCwEMmzcM#libkernel",attr_destroy},
@@ -526,7 +554,7 @@ uintptr_t runtime_thread_resolve(const char *name) {
         {"FJrT5LuUBAU#libkernel",thread_exit},
     };
     for (size_t i=0;i<sizeof(table)/sizeof(*table);++i)
-        if (!strcmp(name,table[i].nid)) return (uintptr_t)table[i].fn;
+        if (!strcmp(name,table[i].name)) return (uintptr_t)table[i].function;
     return 0;
 }
 void runtime_thread_report(void) {
@@ -534,4 +562,4 @@ void runtime_thread_report(void) {
     printf("Runtime: guest threads created=%zu, exited=%zu, joined=%zu\n",created,exited,joined_count);
     pthread_mutex_unlock(&lock);
 }
-
+}  // extern "C"

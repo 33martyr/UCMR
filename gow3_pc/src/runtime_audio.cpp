@@ -6,7 +6,9 @@
  * each window is steered to two buffers (silence prefill on underrun, ±3%
  * cadence corrections), which also absorbs device clock drift. Without an audio device (headless runs, GOW3_AUDIO=none)
  * ports only follow the clock. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "runtime.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +16,7 @@
 #include <pthread.h>
 #include <time.h>
 #include <SDL3/SDL.h>
+extern "C" {
 
 #define PORTS 25
 #define ERR_NOT_OPENED ((int32_t)0x80260001)
@@ -56,6 +59,13 @@ static void sleep_until(uint64_t deadline) {
 #ifdef _WIN32
     /* winpthreads' clock_nanosleep only takes CLOCK_REALTIME (EINVAL otherwise). */
     for (uint64_t now=now_ns(); now<deadline; now=now_ns()) compat_sleep_ns(deadline-now);
+#elif defined(__APPLE__)
+    /* macOS has no clock_nanosleep: the time left, slept relatively until the deadline has passed */
+    for (uint64_t now=now_ns(); now<deadline; now=now_ns()) {
+        const uint64_t left=deadline-now;
+        struct timespec t={(time_t)(left/1000000000u),(long)(left%1000000000u)};
+        nanosleep(&t,NULL);
+    }
 #else
     struct timespec t={(time_t)(deadline/1000000000u),(long)(deadline%1000000000u)};
     while (clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&t,NULL)) {}
@@ -240,7 +250,7 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             }
             int low=queue_buffers*(int)bytes, queued=SDL_GetAudioStreamQueued(p->stream);
             if (queued<(int)bytes) {
-                static const unsigned char silence[2048*8*4];
+                static const unsigned char silence[2048*8*4]={};
                 SDL_PutAudioStreamData(p->stream,silence,low-queued<(int)bytes ? low-queued : (int)bytes);
                 queued=low;
             }
@@ -344,3 +354,4 @@ static const RuntimeExport exports[]={
 };
 uintptr_t runtime_audio_resolve(const char *name) { return RUNTIME_LOOKUP(exports,name); }
 void runtime_audio_report(void) { printf("Runtime: audio ports opened=%zu, buffers output=%zu\n",ports_opened,buffers_out); }
+}  // extern "C"

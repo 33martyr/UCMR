@@ -3,7 +3,9 @@
  *   /temp0, /download0, /data, and mounts added by SaveData -> user directory
  * Guest descriptors are small integers in our own table; stdio 0-2 pass through.
  * Paths containing ".." components are rejected rather than normalized. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <time.h>
 #include "runtime.h"
 #include "uncharted_host.h"   /* UNCHARTED_HOST_PATH: the U3 helper's host function table */
@@ -56,6 +58,7 @@ typedef struct stat HostStat;
 #define host_fstat(fd,s) fstat(fd,s)
 #define host_lseek lseek
 #endif
+extern "C" {
 #define ERR(n) ((int32_t)(UINT32_C(0x80020000)|(n)))
 #define MAX_FILES 1024
 #define MAX_MOUNTS 32 /* 5 fixed + 16 save slots, with room */
@@ -149,7 +152,7 @@ static int overlay_key(const char *rest,char *key,size_t size) {
 static int overlay_compare(const void *a,const void *b) { return strcmp(((const OverlayEntry *)a)->key,((const OverlayEntry *)b)->key); }
 static const OverlayEntry *overlay_find(const Overlay *o,const char *key) {
     OverlayEntry probe={(char *)key,NULL,0};
-    return bsearch(&probe,o->entries,o->count,sizeof(*o->entries),overlay_compare);
+    return (const OverlayEntry *)bsearch(&probe,o->entries,o->count,sizeof(*o->entries),overlay_compare);
 }
 static void overlay_index(Overlay *o,const char *rel) {
     char path[1100];
@@ -166,7 +169,7 @@ static void overlay_index(Overlay *o,const char *rel) {
         if (host_stat(host,&s) || overlay_key(child,key,sizeof(key))<=0) continue;
         if (o->count==o->capacity) {
             o->capacity=o->capacity ? o->capacity*2 : 256;
-            o->entries=realloc(o->entries,o->capacity*sizeof(*o->entries));
+            o->entries=(OverlayEntry *)realloc(o->entries,o->capacity*sizeof(*o->entries));
             if (!o->entries) { fputs("Out of memory indexing an /app0 overlay\n",stderr); exit(1); }
         }
         int dir=S_ISDIR(s.st_mode);
@@ -258,17 +261,17 @@ static void free_listing(Listing *l) { if (l) { free(l->names); free(l->offsets)
 static Listing *list_directory(const char *path) {
     DIR *d=opendir(path);
     if (!d) return NULL;
-    Listing *l=calloc(1,sizeof(*l));
+    Listing *l=(Listing *)calloc(1,sizeof(*l));
     size_t capacity=0,bytes=0,cap_names=0;
     struct dirent *e;
     while (l && (e=readdir(d))) {
         size_t n=strlen(e->d_name)+1;
         if (l->count==capacity) {
             capacity=capacity ? capacity*2 : 64;
-            l->offsets=realloc(l->offsets,capacity*sizeof(size_t));
-            l->types=realloc(l->types,capacity);
+            l->offsets=(size_t *)realloc(l->offsets,capacity*sizeof(size_t));
+            l->types=(unsigned char *)realloc(l->types,capacity);
         }
-        if (bytes+n>cap_names) { cap_names=(bytes+n)*2; l->names=realloc(l->names,cap_names); }
+        if (bytes+n>cap_names) { cap_names=(bytes+n)*2; l->names=(char *)realloc(l->names,cap_names); }
         if (!l->offsets || !l->types || !l->names) { fputs("Out of memory listing directory\n",stderr); exit(1); }
         memcpy(l->names+bytes,e->d_name,n);
         l->offsets[l->count]=bytes;
@@ -303,9 +306,9 @@ static void merge_listing(Listing *l,const char *path) {
         while (j<l->count && strcasecmp(l->names+l->offsets[j],name)) ++j;
         if (j<l->count) continue;
         size_t n=strlen(name)+1;
-        l->offsets=realloc(l->offsets,(l->count+1)*sizeof(size_t));
-        l->types=realloc(l->types,l->count+1);
-        l->names=realloc(l->names,bytes+n);
+        l->offsets=(size_t *)realloc(l->offsets,(l->count+1)*sizeof(size_t));
+        l->types=(unsigned char *)realloc(l->types,l->count+1);
+        l->names=(char *)realloc(l->names,bytes+n);
         if (!l->offsets || !l->types || !l->names) { fputs("Out of memory listing directory\n",stderr); exit(1); }
         memcpy(l->names+bytes,name,n);
         l->offsets[l->count]=bytes; l->types[l->count]=other->types[i];
@@ -348,9 +351,15 @@ static void convert_stat(const HostStat *s,GuestStat *g) {
 #else
     g->mode=(uint16_t)s->st_mode;
     g->blocks=s->st_blocks; g->blksize=(uint32_t)s->st_blksize;
+#ifdef __APPLE__   /* macOS's names for them */
+    g->atime=(GuestTimespec){s->st_atimespec.tv_sec,s->st_atimespec.tv_nsec};
+    g->mtime=(GuestTimespec){s->st_mtimespec.tv_sec,s->st_mtimespec.tv_nsec};
+    g->ctime=(GuestTimespec){s->st_ctimespec.tv_sec,s->st_ctimespec.tv_nsec};
+#else
     g->atime=(GuestTimespec){s->st_atim.tv_sec,s->st_atim.tv_nsec};
     g->mtime=(GuestTimespec){s->st_mtim.tv_sec,s->st_mtim.tv_nsec};
     g->ctime=(GuestTimespec){s->st_ctim.tv_sec,s->st_ctim.tv_nsec};
+#endif
 #endif
     g->birthtime=g->ctime;
 }
@@ -446,8 +455,8 @@ static int64_t do_open(const char *guest,int flags,int mode) {
         printf("Runtime: open(%s) failed: guest file table full\n",guest);
         return -EMFILE;
     }
-    files[fd]=(File){.used=1,.host=host,.dir=dir,
-                     .traced=file_trace_match() && strstr(guest,file_trace_match())};
+    files[fd]=(File){.used=1,.host=host,
+                     .traced=file_trace_match() && strstr(guest,file_trace_match()),.dir=dir};
     snprintf(files[fd].path,sizeof(files[fd].path),"%s",guest);
     ++opens;
     pthread_mutex_unlock(&lock);
@@ -730,12 +739,12 @@ int64_t runtime_file_read(int fd,void *b,uint64_t n) { return do_read(fd,b,n); }
 int64_t runtime_file_pread(int fd,void *b,uint64_t n,int64_t o) { return do_pread(fd,b,n,o); }
 int64_t runtime_file_write(int fd,const void *b,uint64_t n) { return do_write(fd,b,n); }
 int64_t runtime_file_lseek(int fd,int64_t o,int w) { return do_lseek(fd,o,w); }
-int64_t runtime_file_stat(const char *p,void *s) { return do_stat(p,s); }
-int64_t runtime_file_fstat(int fd,void *s) { return do_fstat(fd,s); }
+int64_t runtime_file_stat(const char *p,void *s) { return do_stat(p,(GuestStat *)s); }
+int64_t runtime_file_fstat(int fd,void *s) { return do_fstat(fd,(GuestStat *)s); }
 int64_t runtime_file_getdents(int fd,char *b,uint64_t n,int64_t *base) { return do_getdents(fd,b,n,base); }
 int runtime_file_translate(const char *guest,char *out,size_t size) { return translate(guest,out,size); }
 void runtime_file_report(void) {
     printf("Runtime: files opened=%zu, reads=%zu (%llu bytes), writes=%zu, not found=%zu\n",
            opens,reads,(unsigned long long)bytes_read,writes,missing);
 }
-
+}  // extern "C"

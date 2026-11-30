@@ -217,7 +217,11 @@ int64_t mtime_ns(const fs::path &p) {
 #else
     struct stat st;
     if (::stat(p.c_str(), &st) != 0) return 0;
+#ifdef __APPLE__
+    return int64_t(st.st_mtimespec.tv_sec) * 1000000000LL + st.st_mtimespec.tv_nsec;   // macOS's name for it
+#else
     return int64_t(st.st_mtim.tv_sec) * 1000000000LL + st.st_mtim.tv_nsec;
+#endif
 #endif
 }
 

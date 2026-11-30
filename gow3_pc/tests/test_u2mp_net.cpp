@@ -10,6 +10,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <chrono>
+#include <thread>
 
 using namespace u2mp::net;
 
@@ -57,6 +59,11 @@ static void lossy_link() {
     std::printf("lossy link: %zu/%zu reliable in order, %d unreliable\n", got_b.size(), got_a.size(), unreliable_b);
 }
 
+// A moment of real time after each step, so every datagram sent in it has arrived: Linux and Windows put a loopback
+// datagram into the receiver's buffer before sendto returns, macOS hands it on through a kernel thread a little later
+// (the steps here run back to back, far faster than any network).
+static void settle() { std::this_thread::sleep_for(std::chrono::microseconds(200)); }
+
 static void loopback() {
     Transport host, client;
     CHECK(host.host(0));
@@ -72,6 +79,7 @@ static void loopback() {
         client.pump(now);
         host.pump(now);
         now += 0.016;
+        settle();
     }
     CHECK(client.connected());
     CHECK(client.local_slot() == 1);
@@ -84,6 +92,7 @@ static void loopback() {
         client.pump(now);
         host.pump(now);
         now += 0.016;
+        settle();
     }
     CHECK(host_got == 20);
     CHECK(client_got == 20);
@@ -91,6 +100,7 @@ static void loopback() {
     for (int i = 0; i < 20 && !left; ++i) {
         host.pump(now);
         now += 0.016;
+        settle();
     }
     CHECK(left == 1);
     std::printf("loopback: joined %d, host got %d, client got %d, left %d\n", joined, host_got, client_got, left);
@@ -116,6 +126,7 @@ static void rejoin_same_address() {
             first.pump(now);
             host.pump(now);
             now += 0.016;
+            settle();
         }
         CHECK(first.connected());
         for (int i = 0; i < 10; ++i) first.send(0, true, reinterpret_cast<const uint8_t *>("cli"), 3);
@@ -123,10 +134,12 @@ static void rejoin_same_address() {
             first.pump(now);
             host.pump(now);
             now += 0.016;
+            settle();
         }
         // The host goes quiet for the client (only the client pumps): it times out without a Bye.
         for (int i = 0; i < 22 && first.connected(); ++i) {   // kTimeoutSeconds is 20 s
             now += 1.0;
+            settle();
             first.pump(now);
         }
         CHECK(!first.connected());
@@ -140,6 +153,7 @@ static void rejoin_same_address() {
         second.pump(now);
         host.pump(now);
         now += 0.016;
+        settle();
     }
     CHECK(second.connected());
     CHECK(left == 1);
@@ -149,6 +163,7 @@ static void rejoin_same_address() {
         second.pump(now);
         host.pump(now);
         now += 0.016;
+        settle();
     }
     CHECK(client_got == 5);
     std::printf("rejoin: joined %d, left %d, client got %d after the rejoin\n", joined, left, client_got);
@@ -171,6 +186,7 @@ static void refused_join() {
         client.pump(now);
         host.pump(now);
         now += 0.016;
+        settle();
     }
     CHECK(!client.connected() && joined == 0 && asked >= 2);
     allow = true;
@@ -178,6 +194,7 @@ static void refused_join() {
         client.pump(now);
         host.pump(now);
         now += 0.016;
+        settle();
     }
     CHECK(client.connected() && joined == 1);
     std::printf("refused join: %d Hellos refused, then joined %d\n", asked - 1, joined);
@@ -206,23 +223,27 @@ static void silent_peer_and_ping() {
         client.pump(now);
         host.pump(now);
         now += 0.016;
+        settle();
     }
     CHECK(client.connected());
     for (int i = 0; i < 20; ++i) {   // both sides pump: pings go out at once and come back
         client.pump(now);
         host.pump(now);
         now += 0.016;
+        settle();
     }
     CHECK(host.rtt_ms(1) >= 0 && client.rtt_ms(0) >= 0);
     const double silent_from = now;
     while (now < silent_from + 19.0) {   // the client goes quiet
         host.pump(now);
         now += 0.25;
+        settle();
     }
     CHECK(left == 0 && timed_out == 0);
     while (now < silent_from + 21.0) {
         host.pump(now);
         now += 0.25;
+        settle();
     }
     CHECK(left == 1 && timed_out == 1 && order_ok);
     CHECK(host.rtt_ms(1) == -1);
@@ -273,6 +294,7 @@ static void foreign_and_held_slot() {
         client.pump(now);
         host.pump(now);
         now += 0.016;
+        settle();
     }
     CHECK(foreign.size() == 1 && foreign[0].size() == 5 && foreign[0][0] == 4 && foreign_from == ps3);
     CHECK(client.connected() && client.local_slot() == 2);   // slot 1 is held
@@ -283,6 +305,7 @@ static void foreign_and_held_slot() {
         client.pump(now);
         host.pump(now);
         now += 0.05;
+        settle();
     }
     CHECK(foreign.size() == 1);
     // The raw path: the bytes arrive unchanged (the client sees them as foreign too).

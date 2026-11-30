@@ -23,6 +23,14 @@ if (WIN32)
     # version information, manifest and icon (Qt's window icon is the resource named IDI_ICON1)
     include(../tools/winres/ucmr.cmake)
     ucmr_winres(UCMRLauncher "UCMR launcher window" ICON IDI_ICON1 assets/UCMR.ico)
+elseif (APPLE)
+    # macOS: the window is the app (UCMR.app, tools/package_macos.sh): its Info.plist names it, its icon and the oldest
+    # macOS; the package's files go into its Contents/Resources/UCMR (src/main.cpp bundleEnvironment)
+    file(READ ../tools/VERSION UCMR_VERSION)
+    string(STRIP "${UCMR_VERSION}" UCMR_VERSION)
+    set_target_properties(UCMRLauncher PROPERTIES MACOSX_BUNDLE ON
+        MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist.in
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${UCMR_VERSION}" MACOSX_BUNDLE_BUNDLE_VERSION "${UCMR_VERSION}")
 else()
     # the package's own Qt libraries first (launcher-qt/lib, tools/package_linux.sh), so no LD_LIBRARY_PATH is needed;
     # the menu entry is written by the launcher core at its first start (launcher/native/shortcuts.cpp menu_entry)
@@ -73,4 +81,4 @@ qt_add_qml_module(UCMRLauncher
 target_link_libraries(UCMRLauncher PRIVATE
     Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Widgets)
 
-install(TARGETS UCMRLauncher RUNTIME DESTINATION .)
+install(TARGETS UCMRLauncher RUNTIME DESTINATION . BUNDLE DESTINATION .)   # (BUNDLE: the macOS app)

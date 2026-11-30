@@ -27,6 +27,9 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#ifdef __APPLE__
+#include <crt_externs.h>   // _NSGetArgc / _NSGetArgv
+#endif
 
 namespace u3fix {
 
@@ -145,6 +148,12 @@ bool user_switch(const char *word) {
 #ifdef _WIN32
         for (int i = 1; i + 1 < __argc; i++)
             if (__argv[i] && std::strcmp(__argv[i], "--user") == 0) user = __argv[i + 1];
+#elif defined(__APPLE__)
+        // macOS: the program's arguments from the C runtime (no /proc)
+        const int argc = *_NSGetArgc();
+        char **const argv = *_NSGetArgv();
+        for (int i = 1; i + 1 < argc; i++)
+            if (argv[i] && std::strcmp(argv[i], "--user") == 0) user = argv[i + 1];
 #else
         if (FILE *f = std::fopen("/proc/self/cmdline", "rb")) {
             std::string all, prev;

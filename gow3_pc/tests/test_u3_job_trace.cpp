@@ -130,7 +130,11 @@ int main() {
 #ifdef _WIN32
     g_img = static_cast<unsigned char *>(VirtualAlloc(nullptr, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
 #else
+#ifdef __APPLE__   // (a test program's first 4 GiB are its page zero)
+    void *m = mmap(nullptr, 0x10000, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#else
     void *m = mmap(nullptr, 0x10000, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+#endif
     g_img = m == MAP_FAILED ? nullptr : static_cast<unsigned char *>(m);
 #endif
     assert(g_img);

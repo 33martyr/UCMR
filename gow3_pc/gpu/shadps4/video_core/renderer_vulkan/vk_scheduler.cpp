@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2025 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "common/polyfill_thread.h"
 #include "gow3_profiler.h"
 #include <thread>
 #include <algorithm>
@@ -422,7 +423,7 @@ void Scheduler::RecorderThread(std::stop_token stoken) {
         {
             std::unique_lock lk{recorder_mutex};
             recorder_sleeping = true;
-            recorder_cv.wait(lk, stoken, [this] { return !recorder_queue.empty(); });
+            Common::CondvarWaitStoppable(recorder_cv, lk, stoken, [this] { return !recorder_queue.empty(); });
             recorder_sleeping = false;
             if (recorder_queue.empty()) {
                 return; // stop requested
@@ -938,7 +939,7 @@ void Scheduler::PriorityPendingOpsThread(std::stop_token stoken) {
         PendingOp op;
         {
             std::unique_lock lk(priority_pending_ops_mutex);
-            priority_pending_ops_cv.wait(lk, stoken,
+            Common::CondvarWaitStoppable(priority_pending_ops_cv, lk, stoken,
                                          [this] { return !priority_pending_ops.empty(); });
             if (stoken.stop_requested()) {
                 break;

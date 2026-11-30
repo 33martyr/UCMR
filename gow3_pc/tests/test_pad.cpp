@@ -1,7 +1,9 @@
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <assert.h>
 #include <unistd.h>
-#include "../src/runtime_pad.c"
+#include "../src/runtime_pad.cpp"
 #ifdef _WIN32
 #define setenv(name, value, overwrite) _putenv_s(name, value)
 #endif

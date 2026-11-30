@@ -1,5 +1,5 @@
 /* Exercise actual guest file operations on a linked overlay and writable saves. */
-#include "../src/runtime_file.c"
+#include "../src/runtime_file.cpp"
 #include <assert.h>
 static int32_t guest_errno;
 int32_t *runtime_errno(void) { return &guest_errno; }
