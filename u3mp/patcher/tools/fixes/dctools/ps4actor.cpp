@@ -893,6 +893,18 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
         std::string mat;
         size_t first;
         std::vector<bg::FgBlock> blocks;
+        bool shadow = false;   // a shadow-only shell (see zero_uv below)
+    };
+    // A PS3 block whose texture coordinates are all zero is a shadow-only shell drawn with the part's own material (the
+    // retail PS4 paks of the same parts, e.g. mp-hero-eddie-hair, mp-hero-pirate-legs, keep each such block as its own
+    // shadow-blocker submesh). Merged into the visible submesh, the shell is drawn and shows the texture's corner texel
+    // through the surface (the brown blotches on the lion mask).
+    auto zero_uv = [](const bg::FgBlock &b) {
+        const Mat *uv = b.get("uv0");
+        if (!uv || uv->v.empty()) return false;
+        for (double x : uv->v)
+            if (x != 0.0) return false;
+        return true;
     };
     std::vector<std::vector<Sub>> proto_out;
     std::vector<std::string> used_mats;
@@ -910,8 +922,9 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
             for (bg::FgBlock &b : blocks) rebuild_basis(b, opt.basis_targets, basis_seen);
         std::vector<Sub> subs;
         for (size_t bi = 0; bi < std::min(blocks.size(), mnames.size()); bi++) {   // consecutive blocks of one material merge
-            if (!subs.empty() && subs.back().mat == mnames[bi]) subs.back().blocks.push_back(std::move(blocks[bi]));
-            else subs.push_back({mnames[bi], bi, {}}), subs.back().blocks.push_back(std::move(blocks[bi]));
+            const bool sh = zero_uv(blocks[bi]);                                    // (shadow-only shells only with each other)
+            if (!subs.empty() && subs.back().mat == mnames[bi] && subs.back().shadow == sh) subs.back().blocks.push_back(std::move(blocks[bi]));
+            else subs.push_back({mnames[bi], bi, {}, sh}), subs.back().blocks.push_back(std::move(blocks[bi]));
         }
         if (!opt.drop_mat.empty()) {
             bool any = false;
@@ -1039,12 +1052,26 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
         return b.lazy->real;
     };
     std::map<std::string, TexP> flat_cache;
+    // A PS3 material without a tint mask whose fragment program reads the per-instance colour
+    // (g_optionalInstanceParameters) takes the player's colour over the whole material, so a template's tint-mask slot gets
+    // a white stand-in there (black: the colour would never show, the part stays untinted and ignores the colour choice).
+    // Teeth / tongue / mouth materials keep the black one.
+    const bool ps3_instance_colour = [&] {
+        static const std::string key = "g_optionalInstanceParameters";
+        return std::search(src.d.begin(), src.d.end(), key.begin(), key.end()) != src.d.end();
+    }();
+    auto flat_kind = [&](const std::string &kind, const std::optional<std::string> &mn) {
+        if (kind != "-tint-mask" || !ps3_instance_colour || !mn) return kind;
+        static const std::regex MOUTH("mouth|teeth|tongue");
+        return std::regex_search(lower(*mn), MOUTH) ? kind : std::string("-tint-mask-whole");
+    };
     auto flat_texture = [&](const std::string &kind) -> TexP {
         if (auto it = flat_cache.find(kind); it != flat_cache.end()) return it->second;
         // the neutral values: cut-out (-trans) and occlusion (-white) opaque / none, -black and -clear (transparent black:
         // an overlay texture whose alpha masks it) off, -grey and -shift mid
         static const std::map<std::string, std::array<uint32_t, 3>> RGB = {
-            {"-spec-mask", {40, 40, 40}}, {"-normal", {128, 128, 255}}, {"-color", {128, 128, 128}}, {"-tint-mask", {0, 0, 0}}, {"-detail-normal", {128, 128, 255}},
+            {"-spec-mask", {40, 40, 40}}, {"-normal", {128, 128, 255}}, {"-color", {128, 128, 128}}, {"-tint-mask", {0, 0, 0}},
+            {"-tint-mask-whole", {255, 255, 255}}, {"-detail-normal", {128, 128, 255}},
             {"-trans", {255, 255, 255}}, {"-white", {255, 255, 255}}, {"-black", {0, 0, 0}}, {"-clear", {0, 0, 0}}, {"-grey", {128, 128, 128}}, {"-shift", {128, 128, 128}}};
         auto rgb = RGB.find(kind);
         if (rgb == RGB.end()) throw Stop("KeyError: '" + kind + "'");
@@ -1411,9 +1438,9 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
                 else if (own4) e.e = own4;
                 else {
                     // am: a material with known PS3 textures does not borrow another character's map for a kind it lacks
-                    e.e = opt.am && mn && has_mattex(*mn) ? flat_texture(want[0]) : de;
+                    e.e = opt.am && mn && has_mattex(*mn) ? flat_texture(flat_kind(want[0], mn)) : de;
                     if (!e.e && keep_tmpl) e.e = tmpl_texture(b.full, nullptr, nullptr, false);
-                    if (!e.e) e.e = flat_texture(want[0]);
+                    if (!e.e) e.e = flat_texture(flat_kind(want[0], mn));
                 }
             } else if (keep_tmpl)   // environment maps / cornea etc.: the template's texture
                 e.e = tmpl_texture(b.full, nullptr, nullptr, true);
@@ -1594,7 +1621,7 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
                 Bytes data;
             };
             std::vector<St> streams = {{0, 12, posb}};
-            const bool sbm = has(s.mat, "shadowblocker");
+            const bool sbm = has(s.mat, "shadowblocker") || s.shadow;
             auto tile = [&](std::initializer_list<double> v) {
                 Bytes o;
                 for (size_t i = 0; i < nv; i++)
