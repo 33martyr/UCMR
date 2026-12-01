@@ -900,6 +900,8 @@ __attribute__((visibility("hidden"))) void u3x_fi_mark_seen(uintptr_t base,void 
 __attribute__((visibility("hidden"))) void u3x_fi_tick(uintptr_t base,void *s);
 __attribute__((visibility("hidden"))) void u3x_fi_send(uintptr_t base);
 __attribute__((visibility("hidden"))) void u3x_retag_mm_vote(uint8_t *page);
+__attribute__((visibility("hidden"))) void u3x_retag_load_box(uint8_t *page);   /* v7.276: match loading page start box */
+__attribute__((visibility("hidden"))) int u3x_load_box_source(uintptr_t base,int32_t *ev,void *s);   /* v7.276 */
 __attribute__((visibility("hidden"))) uint8_t *u3x_mmv_netgame(void *s,int16_t i);
 __attribute__((visibility("hidden"))) uint8_t *u3x_mmv_playlist(void *s,uint32_t id);
 __attribute__((visibility("hidden"))) const uint8_t *u3x_mmv_rule(void *s,int32_t i);
@@ -1724,6 +1726,7 @@ static int prepare_lobby_menu(int32_t *header,int keep_box){
   retag_dead_buttons(page);   /* agent A a011 */
   retag_friends(page);   /* agent A a018 */
   retag_mm_vote(page);   /* agent B b017: LIST_MATCHMAKING_VOTE (PS4 0x50 stub) */
+  u3x_retag_load_box(page);   /* v7.276 C++: the match loading page start box (own load %) */
   m05_retag(page);   /* agent M m005: matchmaking-page natives with the tab lookup */
   n03_retag(page);   /* fixer L n003: PAGE_FRIENDS TAB_FRIENDS (tab lookup with the LAN byte as online in offline mode) */
   n32_retag(page);   /* fixer L n032: PAGE_PLAYER_PROFILE tab bar + body (tab lookup with the LAN byte as online) */
@@ -8029,6 +8032,7 @@ int u3_profile_event(uintptr_t base,int32_t *event,int kind,ProfileState *s,uint
   if(netprofile_source(base,event,s))return 1;   /* agent A a007 */
   if(records_source(base,event,s))return 1;   /* agent A a009 */
   if(profile_box_source(base,event,s))return 1;
+  if(u3x_load_box_source(base,event,s))return 1;   /* v7.276 C++: match loading page start box */
   if(custom_load_source(base,event,s))return 1;
   if(r2_team_source(base,event,s))return 1;      /* v5.43 R2 Change Team */
   if(m04_source(base,event,s))return 1;   /* agent M m004: Find Game playlists (PS4 0x752630, LAN byte as online) */

@@ -3869,6 +3869,127 @@ extern "C" U3X_FN void u3x_guest_load_pages(uintptr_t base, void *s) {
     u3h_show(base, s, PAGE_LOADING, 0);
 }
 
+// ---- The match loading page's start box: this PC's own load in percent (v7.276) ----
+// PS3 1.19 (0x3525dc) and PS4 (datasource enum 0x53 = 0x75ba00, the box of the match loading page 0x69e10dad) answer
+// the box text while the box state (PS4 0x17d6060) is 1, that is in net states 0x2c..0x2f: "LOADING N%" (text
+// 0xcd71823a, "%s %i%%") with N from the levels of the selected net game's map row, and "Waiting for players..." (text
+// 0xf1d14e49) from N = 99 on. On the PC those levels are in after about a second, the rest of 0x2e is the kit and actor
+// levels and 0x2f waits for the other players, so the box said "Waiting for players..." almost from the start (and a
+// custom game's map comes from the custom game table, not from the net game's own map row).
+// Here (owner's choice, 2026-12-01) N is this PC's whole own load: every level the level manager (0x1afcf10) waits for
+// before it lets 0x2e end (0x10ee0e0: the wanted lists +0x28 / +0x30 and +0x38 / +0x40, 0x18-byte items with the level
+// name id at +8, looked up with 0x10eb1d0 / 0x10eb380), each counted as the game counts a level (loaded parts 0x10f6530
+// over +0x100 + +0x78, or the three counts of +0x110, plus 1; a missing level 0 of 0x1e; state 8 or 0xc = all in).
+// Levels already in when 0x2e begins are left out by scaling from the value at its start. 0x2c / 0x2d (the match levels
+// are not asked for yet) show 0 %, 0x2e at most 99 %, 0x2f "Waiting for players..."; every other answer and every other
+// box state (countdown, play) stays the game's own. The widget is retagged to the helper (enum 0xcf, tag "LAN" 0x53)
+// when the menu loads; the answer runs the game's source first and keeps the dispatcher's gate (u3h_gate_closed).
+namespace loadbox {
+constexpr uintptr_t NET_STATE = 0x1b68810, BOX_STATE = 0x17d6060, LEVELS = 0x1afcf10, EMPTY_TEXT = 0x13ac250;
+constexpr uintptr_t TEXT_BUFFER = 0x1b676f0;   // the game's formatter writes here
+constexpr uintptr_t FN_SOURCE = 0x75ba00, FN_FIND = 0x10eb1d0, FN_FIND_OTHER = 0x10eb380, FN_LOADED = 0x10f6530;
+constexpr uintptr_t FN_PRINTF = 0x62aa60;
+constexpr uint32_t PAGE_LOADING = 0x69e10dad, ENUM_BOX = 0x53, ENUM_HELPER = 0xcf, TAG = 0x4c414e53u;
+constexpr uint32_t TEXT_LOADING = 0xcd71823au, TEXT_WAITING = 0xf1d14e49u;
+constexpr uint32_t TYPE_SOURCE = 21, WIDGET_SIZE = 0x68, MAX_WIDGETS = 64, MAX_LEVELS = 1024;
+U3X_RO const char fmt[] = {'%', 's', ' ', '%', 'i', '%', '%', 0};
+U3X_RO const char t_start[] = "load box: own load at the start of net state 0x2e ", t_pct[] = " % (shown as 0)";
+U3X_RO const char t_done[] = "load box: own load done (net state 0x2f), box answers ", t_none[] = "";
+U3X_BSS int32_t start_pct;
+U3X_BSS uint32_t last_ns, answers;
+
+using Find = uint8_t *(*)(uintptr_t, uint32_t);
+using Loaded = int32_t (*)(uint8_t *);
+
+// one wanted list of the level manager: adds the loaded parts and all parts of its levels
+U3X_FN void count_list(uintptr_t base, uintptr_t count_at, uintptr_t items_at, uintptr_t find, int64_t &in, int64_t &all) {
+    const uintptr_t lm = base + LEVELS;
+    const uint32_t n = at<uint32_t>(lm + count_at);
+    const uint8_t *items = at<const uint8_t *>(lm + items_at);
+    if (!items || n > MAX_LEVELS) return;
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t *level = reinterpret_cast<Find>(base + find)(lm, rd<uint32_t>(items, uintptr_t(i) * 0x18 + 8));
+        if (!level) {
+            all += 0x1e;
+            continue;
+        }
+        const uint8_t *sub = rd<const uint8_t *>(level, 0x110);
+        int64_t parts = sub ? int64_t(rd<uint16_t>(sub, 0x16)) + rd<uint16_t>(sub, 0xe) + rd<uint16_t>(sub, 0x10)
+                            : int64_t(rd<int32_t>(level, 0x100)) + rd<int32_t>(level, 0x78);
+        parts += 1;
+        const int32_t state = rd<int32_t>(level, 0x30);
+        int64_t got = (state == 8 || state == 0xc) ? parts : int64_t(reinterpret_cast<Loaded>(base + FN_LOADED)(level));
+        if (got < 0) got = 0;
+        if (got > parts) got = parts;
+        in += got;
+        all += parts;
+    }
+}
+
+// this PC's own load over both wanted lists, 0..100
+U3X_FN int32_t own_percent(uintptr_t base) {
+    int64_t in = 0, all = 0;
+    count_list(base, 0x28, 0x30, FN_FIND, in, all);
+    count_list(base, 0x38, 0x40, FN_FIND_OTHER, in, all);
+    return all > 0 ? int32_t(in * 100 / all) : 100;
+}
+
+[[gnu::always_inline]] inline void set_text(int32_t *ev, const char *text) {
+    *reinterpret_cast<const char **>(reinterpret_cast<uint8_t *>(ev) + 0x40) = text;
+}
+}  // namespace loadbox
+
+// When a menu loads: the match loading page's box (type 21, enum 0x53, no tag yet) gets the helper's source and tag.
+extern "C" U3X_FN void u3x_retag_load_box(uint8_t *page) {
+    using namespace loadbox;
+    if (rd<uint32_t>(page, 8) != PAGE_LOADING) return;
+    const uint8_t *c = rd<const uint8_t *>(page, 0x48);
+    if (!c) return;
+    const uint32_t n = rd<uint32_t>(c, 0);
+    uint8_t *w = rd<uint8_t *>(c, 8);
+    if (!w || n > MAX_WIDGETS) return;
+    for (uint32_t i = 0; i < n; i++, w += WIDGET_SIZE) {
+        if (rd<uint32_t>(w, 0x30) != TYPE_SOURCE || rd<uint32_t>(w, 0x34) != ENUM_BOX || rd<uint32_t>(w, 0x40) != 0) continue;
+        *reinterpret_cast<uint32_t *>(w + 0x34) = ENUM_HELPER;
+        *reinterpret_cast<uint32_t *>(w + 0x40) = TAG;
+    }
+}
+
+// The box's answers (the helper's datasource chain). 0 = not the box.
+extern "C" U3X_FN int u3x_load_box_source(uintptr_t base, int32_t *ev, void *s) {
+    using namespace loadbox;
+    const uint8_t *descriptor = rd<const uint8_t *>(ev, 0x98);
+    if (!descriptor || rd<uint32_t>(descriptor, 0x1c) != TAG) return 0;
+    if (u3h_gate_closed(base, ev)) return 1;
+    reinterpret_cast<void (*)(int32_t *)>(base + FN_SOURCE)(ev);
+    const uint32_t ns = at<uint32_t>(base + NET_STATE);
+    const uint32_t before = last_ns;
+    last_ns = ns;
+    // only the text, only while the box shows the load, and not when the game answered "nothing here" (its tab test)
+    if (ev[0] != 1 || at<int32_t>(base + BOX_STATE) != 1 || ns < 0x2c || ns > 0x2f) return 1;
+    if (rd<uintptr_t>(ev, 0x40) == base + EMPTY_TEXT) return 1;
+    answers++;
+    if (ns == 0x2f) {
+        if (before != 0x2f) u3h_so_note(t_done, nullptr, int32_t(answers), t_none);
+        set_text(ev, u3h_text(base, s, TEXT_WAITING));
+        return 1;
+    }
+    int32_t pct = 0;
+    if (ns == 0x2e) {
+        const int32_t now = own_percent(base);
+        if (before != 0x2e) {
+            start_pct = now > 99 ? 99 : now;
+            u3h_so_note(t_start, nullptr, now, t_pct);
+        }
+        pct = start_pct >= 99 ? 99 : (now - start_pct) * 100 / (100 - start_pct);
+        if (pct < 0) pct = 0;
+        if (pct > 99) pct = 99;
+    }
+    reinterpret_cast<int (*)(const char *, ...)>(base + FN_PRINTF)(fmt, u3h_text(base, s, TEXT_LOADING), pct);
+    set_text(ev, reinterpret_cast<const char *>(base + TEXT_BUFFER));
+    return 1;
+}
+
 // Does the guest already have a net player record for the match host (the handshake's "made one before ConnectionDone"
 // test, v7.259)? The game's find-or-make (0x72eca0) keys a record on the member id (member +0x2c, written to record
 // +0x1e4) and the sub index (record +0x1e8, 0 for a remote primary player). The records are NGM +0x390 + i * 0x9c0
@@ -31636,6 +31757,7 @@ constexpr uint32_t FN_JIP_SETUP = 0x74ba60, FN_MATCH_SETUP = 0x72b570, FN_SHOW_P
 constexpr uint32_t FN_ROUND_LIMIT = 0x726b00, FN_LEADING_TEAM = 0x737eb0, FN_TEXT = 0xf32ae0, FN_STRNCPY = 0x139c740;
 // ids
 constexpr uint32_t PAGE_TIMED = 0x453470dd, PAGE_LATE_JOIN = 0x69e10dad;
+extern "C" void u3x_pmsg_ps3(uintptr_t base, uint32_t type, const void *d, uint32_t n);   // v7.276: 0x114 to PS3 members
 constexpr uint32_t TEXT_COUNTDOWN = 0x73a73dd8, ACT_COUNTDOWN_DONE = 0xe2707dbe, ACT_COUNTDOWN_CANCEL = 0xbf6ce4d5;
 constexpr uint32_t DIALOG_TITLE = 0xc6467f2d, DIALOG_CLOSE = 0xe1e040aa, TEXT_ELIM_WAIT = 0x02277bd7;
 constexpr uint32_t MAP_LIST_SYMBOL = 0x0dec97a4;
@@ -31905,6 +32027,12 @@ extern "C" U3X_FN void u3x_start_game(uintptr_t base, void *s) {
             }
         }
     }
+
+    // v7.276: PS3 1.19 (0x2986c0 / 0x354f2c) tells the party with message 0x114 (no data) as its countdown begins; a
+    // PS3 member shows the Custom Game page and its own "Starting in [A]..." from it (0x2846e8). PS4 lost both sides,
+    // so only PS3 members get it (over the game link); PC members follow by the member data as before.
+    const uint8_t no_data = 0;   // on the stack: no constant outside the helper sections
+    u3x_pmsg_ps3(base, 0x114, &no_data, 0);
 
     fld<uint8_t>(menu, 0x269a) = 0;
     const uint32_t again = at<uint32_t>(base + GAME_CLOCK);
@@ -46353,6 +46481,12 @@ XP_RO const char xt_xp[] = "U3MP xp: ";
 XP_RO const char xt_58w[] = "type 58 to a PS3 player: its 8-byte fields (match session, +0x60) sent in PS3 byte order: ";
 XP_RO const char xt_58r[] = "type 58 from a PS3 player: its 8-byte fields turned to PC byte order: ";
 XP_RO const char xt_58miss[] = "type 58 to a PS3 player: its 8-byte fields are not where expected (left as they are)";
+XP_RO const char xt_58dw[] = "type 58 to a PS3 player: character description index words turned to PS3 byte order";
+XP_RO const char xt_58dr[] = "type 58 from a PS3 player: character description index words turned to PC byte order";
+XP_RO const char xt_58dhero[] = ", hero ", xt_58dvillain[] = ", villain ";
+XP_RO const char xt_58dmiss[] = ": not where expected (left as they are)";
+XP_RO const char xt_24dw[] = "type 24 (team characters) to a PS3 player: character description index words sent in PS3 byte order";
+XP_RO const char xt_24dr[] = "type 24 (team characters) from a PS3 player: character description index words turned to PC byte order";
 XP_RO const char xt_58tail[] = "; the PS3 tail by ";
 XP_RO const char xt_16w[] = "type 16 to a PS3 player: its animation stream sent in PS3 word order, bits ";
 XP_RO const char xt_16r[] = "type 16 from a PS3 player: its animation stream turned to PC word order, bits ";
@@ -47834,6 +47968,79 @@ XP_FN void turn58_out(uintptr_t base, xp::Bits *t, const uint8_t *ev, bool g53) 
         st.log(base, l.z());
     }
 }
+// v7.276: type 58 also carries the player's two character descriptions (hero +0x70, villain +0x98; PS3 1.19 +0x68 /
+// +0x90), 0x28 bytes each, as the custom-character manager fills them (PS4 0x997a40, PS3 0x437f20, the same layout):
+// byte 0 the character row (net.bin 0xbd3bb3b9, the same 79 rows in the same order on both), byte 1 the head, bytes
+// 2..6 the parts, byte 7 one more choice, then 32-bit words (two zeros, five ARGB colours, one more). Write sends all
+// ten words as 32-bit values, so the colours cross right, but the first two words hold bytes in memory order and
+// crossed reversed: a PS3's Marlowe arrived as some other row (a plain custom character) and a PC's character went
+// wrong on the PS3 the same way, in the lobby and in the match, and each side then played animations of a character
+// the other did not have. Those four words (+0x70, +0x74, +0x98, +0x9c) are turned for a PS3 player: in the stream
+// before they leave (Write writes the twenty description words, then 433 bits: the emblem 256, +0x2d 8, +0x2e 1, +0x50
+// 32, the two 8-byte fields 128 and +0x68 8, so they are the 32-bit values at end - 1073, - 1041, - 1009, - 977,
+// checked against the event first), and in the event once read.
+XP_RO const uint32_t DESC_WORDS[4] = {0x70, 0x74, 0x98, 0x9c};
+constexpr uint32_t DESC_FROM_END = 1073;
+XP_FN bool turn58_desc_out(xp::Bits *t, const uint8_t *ev) {
+    using namespace xp;
+    const uint32_t end = t->pos;
+    if (end < DESC_FROM_END || end > t->max) return false;
+    bool found = true;
+    t->pos = end - DESC_FROM_END;
+    for (int i = 0; i < 4 && found; i++) found = get_bits(t, 32) == rd<uint32_t>(ev, DESC_WORDS[i]);
+    if (found) {
+        t->pos = end - DESC_FROM_END;
+        for (int i = 0; i < 4; i++) put_bits(t, __builtin_bswap32(rd<uint32_t>(ev, DESC_WORDS[i])), 32);
+    }
+    t->pos = end;
+    return found;
+}
+XP_FN void turn58_desc_in(uint8_t *ev) {
+    for (int i = 0; i < 4; i++) {
+        uint32_t *w = reinterpret_cast<uint32_t *>(ev + DESC_WORDS[i]);
+        *w = __builtin_bswap32(*w);
+    }
+}
+// one line per run and direction: the character words as this PC reads them (after the turn on the way in)
+XP_FN void log58_desc(uintptr_t base, const uint8_t *ev, bool out, bool found) {
+    using namespace xp;
+    const uint32_t once = out ? 64u : 128u;
+    if (!st.log || (st.group_logged & once)) return;
+    st.group_logged |= once;
+    Line l;
+    l.s(xt_xp).s(out ? xt_58dw : xt_58dr);
+    if (out && !found) {
+        l.s(xt_58dmiss);
+    } else {
+        l.s(xt_58dhero).x(rd<uint32_t>(ev, 0x70), 8).s(xt_slash).x(rd<uint32_t>(ev, 0x74), 8);
+        l.s(xt_58dvillain).x(rd<uint32_t>(ev, 0x98), 8).s(xt_slash).x(rd<uint32_t>(ev, 0x9c), 8);
+    }
+    st.log(base, l.z());
+}
+// v7.276: AssignTeamDesc (24), which the host sends at the start with each player's character for the match, holds the
+// same two descriptions at +0x18 and +0x40 (Write 0x710af0: +0x14, then the twenty words 18 1c 40 44 20 48 .. 3c 60 as
+// 32-bit values, then 0x100 raw bits at +0x68). Its index words crossed reversed too: RPCS3 showed every player as a
+// plain custom character once the match started (its own player included), and its character then did not match the
+// animations the PC sent. Its Write / Read run inside the hook (subs 16 / 17), so the four words are turned in the
+// event around the game's Write (and back) and after its Read.
+XP_RO const uint32_t DESC24_WORDS[4] = {0x18, 0x1c, 0x40, 0x44};
+XP_FN void turn24_desc(uint8_t *ev) {
+    for (int i = 0; i < 4; i++) {
+        uint32_t *w = reinterpret_cast<uint32_t *>(ev + DESC24_WORDS[i]);
+        *w = __builtin_bswap32(*w);
+    }
+}
+XP_FN void log24_desc(uintptr_t base, const uint8_t *ev, bool out) {
+    using namespace xp;
+    const uint32_t once = out ? 256u : 512u;
+    if (!st.log || (st.group_logged & once)) return;
+    st.group_logged |= once;
+    Line l;
+    l.s(xt_xp).s(out ? xt_24dw : xt_24dr);
+    l.s(xt_58dhero).x(rd<uint32_t>(ev, 0x18), 8).s(xt_slash).x(rd<uint32_t>(ev, 0x1c), 8);
+    l.s(xt_58dvillain).x(rd<uint32_t>(ev, 0x40), 8).s(xt_slash).x(rd<uint32_t>(ev, 0x44), 8);
+    st.log(base, l.z());
+}
 XP_FN void turn58_in(uintptr_t base, uint8_t *ev, bool g53) {
     using namespace xp;
     turn8(ev + 0x58);
@@ -47939,6 +48146,7 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
         }
         if (sub == 24) {
             turn58_out(base, t, ev, g53);
+            log58_desc(base, ev, true, turn58_desc_out(t, ev));   // v7.276: the character index words
             if (!g53) {   // the PS3 tail: u8 0, flag 0, u32 0
                 put_bits(t, 0, 8);
                 put_bits(t, 0, 1);
@@ -47948,6 +48156,8 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
         } else {
             if (!g53) t->pos += 41;   // dropped
             turn58_in(base, ev, g53);
+            turn58_desc_in(ev);   // v7.276: the character index words
+            log58_desc(base, ev, false, true);
             st.ps3_r[7]++;
         }
         return 0;
@@ -47982,7 +48192,12 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
         st.ps3_r[sub == 13 ? 1 : 2]++;
         return 1;
     case 16: case 18:   // AssignTeamDesc / Message Write: u8 0, flag 0, u32 0
+        if (sub == 16) turn24_desc(ev);   // v7.276: the character index words in PS3 byte order while written
         reinterpret_cast<Fn>(own)(ev, b);
+        if (sub == 16) {
+            turn24_desc(ev);
+            log24_desc(base, ev, true);
+        }
         if (room(b, 41)) {
             put_bits(b, 0, 8);
             put_bits(b, 0, 1);
@@ -47997,7 +48212,11 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
         get_bits(b, 8);
         get_bits(b, 1);
         get_bits(b, 32);
-        if (sub == 17) st.ps3_r[3]++;
+        if (sub == 17) {
+            turn24_desc(ev);   // v7.276: the character index words to PC byte order
+            log24_desc(base, ev, false);
+            st.ps3_r[3]++;
+        }
         return 1;
     case 20: {   // Event (59) Write: a converted copy of the data is written, the object keeps its own
         const uint32_t type = rd<uint32_t>(ev, 0x14), n = rd<uint32_t>(ev, 0x20);
