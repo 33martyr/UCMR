@@ -195,8 +195,9 @@ jobs:
           retention-days: 7
 
       # A release: the tag has to equal tools/VERSION (the launcher's updates compare the two). GitHub records the
-      # zip's SHA-256, which the launcher checks before installing. The zip goes up as UCMR_windows_x64.zip and, for
-      # launchers installed before (they look only for that name), as UCMR_windows.zip too: the same file.
+      # zip's SHA-256, which the launcher checks before installing. The zip goes up as UCMR_windows_x64.zip only.
+      # Launchers before 0.10.182 look only for UCMR_windows.zip and skip releases without it, so they update to
+      # 0.10.182 (the bridge: it carries both names, keep it), whose launcher takes the x64 name.
       - name: Release
         if: env.IS_RELEASE == 'true'
         shell: pwsh
@@ -212,7 +213,7 @@ jobs:
           if (-not $text.Trim()) { throw "The tag $env:TAG has no release notes (an annotated tag made by tools/release.sh)" }
           Set-Content -Path $notes -Value $text -Encoding utf8
           Copy-Item dist/UCMR_windows.zip dist/UCMR_windows_x64.zip
-          gh release create $env:TAG dist/UCMR_windows_x64.zip dist/UCMR_windows.zip --verify-tag --title "UCMR $version" --notes-file $notes --latest
+          gh release create $env:TAG dist/UCMR_windows_x64.zip --verify-tag --title "UCMR $version" --notes-file $notes --latest
 
       - name: Keep the runtime's build log
         if: failure()

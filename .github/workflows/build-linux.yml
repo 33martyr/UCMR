@@ -394,8 +394,6 @@ jobs:
           info=$("$app" --appimage-updateinformation)
           [[ $info == 'gh-releases-zsync|UC-Resurrected|UCMR|latest|UCMR_linux_x64.AppImage.zsync' ]] ||
             { echo "::error title=AppImage::the update information is '$info'"; exit 1; }
-          grep -qxF 'Filename: UCMR_linux.AppImage' dist/UCMR_linux.AppImage.zsync ||
-            { head -n 12 dist/UCMR_linux.AppImage.zsync || true; echo "::error title=AppImage::no .zsync for the AppImage"; exit 1; }
           grep -qxF 'Filename: UCMR_linux_x64.AppImage' dist/UCMR_linux_x64.AppImage.zsync ||
             { head -n 12 dist/UCMR_linux_x64.AppImage.zsync || true; echo "::error title=AppImage::no .zsync for the x64 name"; exit 1; }
           (cd check && "$app" --appimage-extract 'usr/share/metainfo/*' > /dev/null)
@@ -404,8 +402,8 @@ jobs:
 
       # The AppImage's own update (updater.cpp), end to end against a local releases list (UNCHARTED_UPDATE_API): a
       # "new" release (this package with VERSION 99.0.0) carries a tarball and the AppImage under its x64 name, and
-      # a broken file under the name before (as releases carry both): the update must take the x64 AppImage, check
-      # it, put it in place of the running one and start it once the old launcher has ended.
+      # a broken file under the name before (as the 0.10.182 bridge carries both): the update must take the x64
+      # AppImage, check it, put it in place of the running one and start it once the old launcher has ended.
       - name: Update of the AppImage
         run: |
           t=$RUNNER_TEMP/update-test
@@ -488,7 +486,6 @@ jobs:
           path: |
             dist/UCMR_linux.tar.gz
             dist/UCMR_linux.AppImage
-            dist/UCMR_linux.AppImage.zsync
             dist/UCMR_linux_x64.AppImage.zsync
           compression-level: 0   # already compressed
 
@@ -514,11 +511,10 @@ jobs:
             sleep 60
           done
           gh release view "$TAG" > /dev/null 2>&1 || { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
-          # the x64 names, and the names launchers and AppImages made before look for (the same files; each AppImage
-          # name has its own .zsync, tools/package_appimage.sh)
+          # the x64 names only. Launchers before 0.10.182 look for the old names and skip releases without them, so
+          # they update to 0.10.182 (the bridge: it carries both names, keep it), whose launcher takes the x64 names
           cp dist/UCMR_linux.tar.gz dist/UCMR_linux_x64.tar.gz && cp dist/UCMR_linux.AppImage dist/UCMR_linux_x64.AppImage
-          gh release upload "$TAG" dist/UCMR_linux_x64.tar.gz dist/UCMR_linux_x64.AppImage dist/UCMR_linux_x64.AppImage.zsync \
-            dist/UCMR_linux.tar.gz dist/UCMR_linux.AppImage dist/UCMR_linux.AppImage.zsync
+          gh release upload "$TAG" dist/UCMR_linux_x64.tar.gz dist/UCMR_linux_x64.AppImage dist/UCMR_linux_x64.AppImage.zsync
 
   # The package on other distributions: each container gets only what a desktop install of that system has for sure
   # (its GL / EGL stack with Mesa, X11 / xcb, xkbcommon, fontconfig / freetype, GLib, D-Bus), not the rarer libraries

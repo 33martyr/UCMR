@@ -8,7 +8,10 @@ changed.
 
 1. **UPDATE** (launcher-qt/native/updater.cpp, installed by tools/apply_update.exe) installs the newest release of
    `UC-Resurrected/UCMR` (or the old `fidalgojoao/UCMR`) that has a `UCMR_windows_x64.zip` (or the names before it, `UCMR_windows.zip` and `Uncharted-windows.zip`) asset with a
-   GitHub SHA-256 digest. Saves, settings and the shader cache (`analysis\`) are kept, and so is the multiplayer
+   GitHub SHA-256 digest, among the 100 newest releases. Releases since 0.10.183 carry only the x64 names; launchers
+   before 0.10.182 look only for the names before (among the 20 newest releases) and skip the others, so they reach
+   them through 0.10.182, which carries both names: never delete that release, and keep it among the 20 newest
+   while players may still be on 0.10.181 or older. Saves, settings and the shader cache (`analysis\`) are kept, and so is the multiplayer
    data folder (it lives outside the program folder).
 2. On start, and again when Play is pressed with multiplayer on, `u3mp_pending()` compares the import's
    `state.json` with the installed files:

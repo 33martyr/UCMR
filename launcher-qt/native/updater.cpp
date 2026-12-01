@@ -443,7 +443,7 @@ std::vector<std::wstring> api_urls() {
     if (!custom.empty()) return {custom};
     std::vector<std::wstring> urls;
     for (const char *repository : REPOSITORIES)
-        urls.push_back(widen(std::string("https://api.github.com/repos/") + repository + "/releases?per_page=20"));
+        urls.push_back(widen(std::string("https://api.github.com/repos/") + repository + "/releases?per_page=100"));
     return urls;
 }
 

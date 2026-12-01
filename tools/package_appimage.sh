@@ -14,7 +14,7 @@
 # The runtime is a pinned release of https://github.com/AppImage/type2-runtime (MIT), checked by its SHA-256. Its
 # .upd_info section gets the update information of the AppImage specification (UPDATE_INFO: this project's releases),
 # so AppImageUpdate and the tools built on it (Gear Lever, AppImageLauncher) can update the file too, by the
-# .zsync files made beside it (zsyncmake; left out when zsync isn't installed). The launcher updates
+# .zsync file made beside it (zsyncmake; left out when zsync isn't installed). The launcher updates
 # itself without these (launcher-qt/native/updater.cpp).
 #
 # Run on Linux from the repository root after tools/package_linux.sh. Needs mksquashfs (squashfs-tools 4.4 or newer,
@@ -28,8 +28,7 @@ runtime=downloads/appimage-runtime-$RUNTIME_RELEASE-x86_64
 pkg=${PKG:-dist/UCMR_linux}          # PKG / IMAGE: another package folder and AppImage (the CI's update test)
 appdir=$pkg.AppDir
 image=${IMAGE:-dist/UCMR_linux.AppImage}
-# the x64 name: a release carries the AppImage as UCMR_linux_x64.AppImage and, for AppImages made before, also as
-# UCMR_linux.AppImage, each with its own .zsync (below)
+# the x64 name: a release carries the AppImage as UCMR_linux_x64.AppImage, with its .zsync (below)
 UPDATE_INFO=${UPDATE_INFO-gh-releases-zsync|UC-Resurrected|UCMR|latest|UCMR_linux_x64.AppImage.zsync}
 
 [[ -x $pkg/UCMR_Launcher ]] || { echo "Missing $pkg: run tools/package_linux.sh first" >&2; exit 1; }
@@ -75,12 +74,11 @@ rm -f "$image.squashfs" "$image.runtime"
 chmod 755 "$image"
 rm -rf "$appdir"
 if command -v zsyncmake > /dev/null; then
-    # the .zsync names the AppImage by its file name: AppImageUpdate finds it beside the .zsync in the release. One for
-    # each name the release carries it under: the x64 one (this AppImage's update information) and the one AppImages
-    # made before look for
-    (cd "$(dirname -- "$image")" && zsyncmake -u "$(basename -- "$image")" -o "$(basename -- "$image").zsync" "$(basename -- "$image")" > /dev/null &&
+    # the .zsync names the AppImage by its file name: AppImageUpdate finds it beside the .zsync in the release, under
+    # the x64 name (this AppImage's update information)
+    (cd "$(dirname -- "$image")" &&
         zsyncmake -u "$(basename -- "$x64")" -f "$(basename -- "$x64")" -o "$(basename -- "$x64").zsync" "$(basename -- "$image")" > /dev/null)
 else
-    echo "zsyncmake is missing (zsync): no $image.zsync" >&2
+    echo "zsyncmake is missing (zsync): no $x64.zsync" >&2
 fi
 du -sh "$image"

@@ -37,7 +37,7 @@ Started any other way, nothing changes.
 elsewhere (`~/Library/Application Support/UCMR`, `~/.local/share/UCMR`), and the macOS zip carries the file inside
 `UCMR.app`, so RecompLauncher's setup and settings currently reach the Windows and tar.gz packages.
 
-Releases carry each package under its x64 name (`UCMR_windows_x64.zip`, `UCMR_linux_x64.tar.gz`, `UCMR_linux_x64.AppImage`,
-`UCMR_macos_x64.dmg` / `.zip`, which also gives RecompLauncher the processor word) and, for launchers installed before,
-under the name before it too (`UCMR_windows.zip`, ...: the same file), because those look only for that name when they
-update.
+Releases carry each package under its x64 name only (`UCMR_windows_x64.zip`, `UCMR_linux_x64.tar.gz`,
+`UCMR_linux_x64.AppImage`, `UCMR_macos_x64.dmg` / `.zip`, which also gives RecompLauncher the processor word).
+Launchers before 0.10.182 look only for the names before (`UCMR_windows.zip`, ...) and skip releases without them:
+they update to 0.10.182, the bridge release that carries both names, and its launcher then takes the x64 names.

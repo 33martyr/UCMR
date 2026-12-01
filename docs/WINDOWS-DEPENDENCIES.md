@@ -565,7 +565,7 @@ The launcher writes into its own install folder (`analysis/` with `uncharted-use
     `~/Applications/UCMR_linux.AppImage` and starts it from there (asked once); with a tarball install already there
     (the folder its menu entry starts in), the AppImage can use that folder as its data root (`uses-install.txt`, read by the start script), so its imports stay.
   - **AppImage tools:** the runtime's `.upd_info` names this project's releases and each release carries
-    `UCMR_linux.AppImage.zsync`, for AppImageUpdate, Gear Lever and AppImageLauncher; AppStream metadata in
+    `UCMR_linux_x64.AppImage.zsync`, for AppImageUpdate, Gear Lever and AppImageLauncher; AppStream metadata in
     `usr/share/metainfo`. The menu entry's `TryExec` hides it once the AppImage is deleted.
   - **Other packages:** they leave the variable unset, so their data root is their own folder.
   - **RecompLauncher** unpacks AppImages into a plain folder (its schema says so), where the folder layout is
