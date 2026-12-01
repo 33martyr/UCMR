@@ -6,6 +6,7 @@
 // --self-check: the window and the launcher core load, the core says it is ready, then the launcher closes as it does
 // for the player; exit code 0 (the package checks in CI start it with QT_QPA_PLATFORM=offscreen).
 // --screenshots <folder>: a maintainer check (shots.cpp): the window saved as PNG files for every game and tab.
+// Linux: the Qt platform under gamescope (SteamOS's Gaming Mode), the renderer and the start log are startup.cpp's.
 #include <QApplication>
 #include <QDir>
 #include <QFont>
@@ -28,6 +29,7 @@
 #include "backend.h"
 #include "navigator.h"
 #include "shots.h"
+#include "startup.h"
 #include "window.h"
 
 #ifdef __APPLE__
@@ -78,7 +80,9 @@ int main(int argc, char *argv[])
 #ifdef __APPLE__
     bundleEnvironment();   // before Qt and the launcher core read their paths
 #endif
+    startup::beforeApplication(argc, argv);   // Linux: the start log, the platform under gamescope (startup.cpp)
     QApplication app(argc, argv);   // QApplication (not QGuiApplication): the native file dialogs
+    startup::afterApplication();
     app.setApplicationName("Uncharted Launcher");
     app.setOrganizationName("Uncharted Launcher");
     app.setWindowIcon(QIcon(":/assets/UCMR.ico"));
@@ -106,6 +110,17 @@ int main(int argc, char *argv[])
     Backend backend(direct);
     Navigator navigator(&backend);   // controller and keyboard navigation (navigator.cpp)
     ui::LauncherWindow window(&backend, &navigator);
+    startup::windowMade(&window);
+    const auto coreState = [&backend] {   // the core's state into the start log
+        static QString last;
+        const QString state = !backend.error().isEmpty() ? "launcher core: " + backend.error()
+                              : backend.ready()          ? QString("launcher core ready")
+                                                         : QString();
+        if (!state.isEmpty() && state != last)
+            startup::note(last = state);
+    };
+    QObject::connect(&backend, &Backend::readyChanged, &app, coreState);
+    coreState();   // (ready already)
     QObject::connect(&backend, &Backend::finished, &app, &QCoreApplication::quit);
     // at the last size and place; with --play no window unless a question needs one
     window.restoreGeometry(direct.isEmpty() && shots.isEmpty());
@@ -136,5 +151,7 @@ int main(int argc, char *argv[])
             QCoreApplication::exit(1);
         });
     }
-    return app.exec();
+    const int code = app.exec();
+    startup::finished(code);
+    return code;
 }

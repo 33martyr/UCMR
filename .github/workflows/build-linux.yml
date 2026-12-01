@@ -186,7 +186,8 @@ jobs:
             libcurl4-openssl-dev libvulkan-dev libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libfontconfig1 \
             libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
             libxcb-xinerama0 libxcb-xkb1 libxcb-shape0 libxcb-randr0 libxcb-sync1 libxcb-xfixes0 libxcb-shm0 \
-            libxcb-glx0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libdbus-1-3 desktop-file-utils squashfs-tools busybox zsync appstream
+            libxcb-glx0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libdbus-1-3 desktop-file-utils squashfs-tools busybox zsync appstream \
+            xvfb libgl1-mesa-dri
           "clang++-$LLVM_VERSION" --version | head -1
 
       - name: Reuse Qt
@@ -345,6 +346,35 @@ jobs:
       # The AppImage (tools/package_appimage.sh): mounted with FUSE as on a desktop, its image is read-only, so the
       # launcher must write only to its data folder (~/.local/share/UCMR, or UCMR_data beside the AppImage); it also
       # starts without FUSE (unpacked), and the update reads its VERSION as updater.cpp stage_appimage does.
+      # Issue #129: in SteamOS's Gaming Mode (everything under gamescope) the window closed at once. The same session
+      # here: an X server (Xvfb for gamescope's Xwayland), a Wayland socket named but not there, gamescope's and Steam's
+      # variables (a Steam runtime folder on the library path). The window must start on X11 (xcb) and close cleanly,
+      # and the start log (launcher-start.log, tools/linux_starter) must say so.
+      - name: Start as in Steam's Gaming Mode
+        run: |
+          pkg=$RUNNER_TEMP/unpacked/UCMR_linux
+          Xvfb :97 -screen 0 1280x800x24 > xvfb.log 2>&1 & xvfb=$!
+          mv "$HOME/Qt" "$HOME/Qt.hidden"   # only the package's own Qt may be found
+          trap 'mv "$HOME/Qt.hidden" "$HOME/Qt"; kill $xvfb 2>/dev/null' EXIT
+          for i in $(seq 100); do [[ -e /tmp/.X11-unix/X97 ]] && break; sleep 0.1; done
+          rm -f "$pkg"/launcher-start*.log
+          if ! env -u QT_QPA_PLATFORM DISPLAY=:97 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=gamescope \
+              WAYLAND_DISPLAY=gamescope-0 GAMESCOPE_WAYLAND_DISPLAY=gamescope-0 SteamDeck=1 SteamGamepadUI=1 SteamAppId=0 \
+              QT_IM_MODULE=steam LD_LIBRARY_PATH=/nonexistent/ubuntu12_32/steam-runtime/pinned_libs_64 \
+              timeout 120 "$pkg/UCMR_Launcher" --self-check > gamescope.log 2>&1; then
+            cat gamescope.log xvfb.log; cat "$pkg/launcher-start.log" || true
+            echo "::error title=Gaming Mode start::$(tail -n 4 gamescope.log | tr '\n' ' ')"; exit 1
+          fi
+          cat "$pkg/launcher-start.log"
+          grep -q 'self-check: window and launcher core ready' gamescope.log
+          for want in 'starter: starting the launcher window' 'QT_QPA_PLATFORM=xcb;wayland' ', platform xcb' \
+              'launcher core ready' 'closed with exit code 0'; do
+            grep -qF "$want" "$pkg/launcher-start.log" ||
+              { echo "::error title=Gaming Mode start::the start log lacks \"$want\""; exit 1; }
+          done
+          rm -f "$pkg"/launcher-start*.log
+          echo "Gaming Mode session: the window started on X11 and the start log says so"
+
       - name: Check the AppImage
         run: |
           app=$PWD/dist/UCMR_linux.AppImage

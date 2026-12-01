@@ -34,6 +34,8 @@ qt_add_executable(UCMRLauncher
     src/window.h
     src/shots.cpp
     src/shots.h
+    src/startup.cpp
+    src/startup.h
 )
 target_include_directories(UCMRLauncher PRIVATE native)   # native.h: the core's API types
 if (WIN32)

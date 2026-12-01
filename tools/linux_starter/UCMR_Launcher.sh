@@ -5,8 +5,9 @@
 # libraries through its own run path ($ORIGIN/lib) and its plugins through launcher-qt/qt.conf.
 # Libraries a desktop does not always have (libOpenGL.so.0 is a package of its own on Debian and Ubuntu) ship as
 # fallbacks in launcher-qt/fallback/<name>/ (tools/package_linux.sh fallback_libs): only those this system lacks go on
-# LD_LIBRARY_PATH, so the system's own copy (and its graphics stack) always wins; on a system that has them all, no
-# environment variable is set and nothing the launcher opens (a file manager, a browser) inherits anything.
+# LD_LIBRARY_PATH, so the system's own copy (and its graphics stack) always wins; on a system that has them all, that
+# variable is not set and nothing the launcher opens (a file manager, a browser) inherits it. Each start writes a start
+# log (below; UCMR_START_LOG names it to the window).
 # Shipped as UCMR_Launcher by tools/package_linux.sh.
 here=$(dirname -- "$(readlink -f -- "$0")")
 window=$here/launcher-qt/UCMRLauncher
@@ -72,4 +73,65 @@ else   # the tarball: everything in its folder, even when started from a program
     unset UNCHARTED_DATA_ROOT APPIMAGE APPDIR
     cd -- "$here" || exit 1
 fi
+
+# The start log, launcher-start.log in the data folder (the package's folder; the AppImage's data folder): what this
+# start found, the libraries the window lacks, then the window's own lines (launcher-qt/src/startup.cpp: the Qt platform
+# it took, Qt's warnings and errors, its first frame, how it ended). A start that fails (issue #129: Steam's Gaming Mode)
+# can be read there afterwards. Earlier starts' logs stay 15 days as launcher-start.<YYYYMMDD-HHMMSS>.log, as the
+# launcher's other logs (launcher-qt/native/log_history.h). Nothing stops the start when the folder can't be written.
+log=$PWD/launcher-start.log
+if [ -f "$log" ] && stamp=$(date -r "$log" +%Y%m%d-%H%M%S 2>/dev/null); then
+    mv -f -- "$log" "$PWD/launcher-start.$stamp.log" 2>/dev/null
+fi
+find "$PWD" -maxdepth 1 -name 'launcher-start.*.log' -mtime +14 -exec rm -f -- {} + 2>/dev/null
+note() {
+    printf '%s starter: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$log" 2>/dev/null
+}
+version=
+[ -f "$here/VERSION" ] && IFS= read -r version < "$here/VERSION"
+note "UCMR ${version:-(no VERSION file)} from $here, arguments: $*"
+# the session (gamescope: Steam's Gaming Mode) and what Steam hands its games
+for v in XDG_SESSION_TYPE XDG_CURRENT_DESKTOP DISPLAY WAYLAND_DISPLAY GAMESCOPE_WAYLAND_DISPLAY SteamDeck SteamGamepadUI \
+         SteamAppId QT_QPA_PLATFORM QT_QUICK_BACKEND SDL_VIDEO_DRIVER LD_PRELOAD LD_LIBRARY_PATH; do
+    eval "value=\${$v-} isset=\${$v+yes}"
+    [ -n "$isset" ] && note "  $v=$value"
+done
+[ -n "$extra" ] && note "  this system lacks, taken from the package: $extra"
+
+# The libraries the window loads, listed by the dynamic linker without starting it (what ldd does): one that is missing
+# or too old ends the start before the window can write anything, so it is written here. Steam starts games with its
+# runtime's libraries first on the library path; when an older copy there is what fails, the window starts without them.
+steamless() {   # steamless <library path>: without Steam's runtime folders
+    rest=$1 kept=
+    while [ -n "$rest" ]; do
+        part=${rest%%:*}
+        case $rest in *:*) rest=${rest#*:} ;; *) rest= ;; esac
+        case $part in ''|*/steam-runtime*|*/ubuntu12_32*|*/ubuntu12_64*) ;; *) kept=${kept:+$kept:}$part ;; esac
+    done
+    printf '%s' "$kept"
+}
+not_found() {   # not_found <ldd-style listing>: its "not found" lines into the log; false when there are none
+    case $1 in *"not found"*) ;; *) return 1 ;; esac
+    printf '%s\n' "$1" | while IFS= read -r line; do
+        case $line in *"not found"*) note "  $line" ;; esac
+    done
+}
+listing=$(LD_TRACE_LOADED_OBJECTS=1 "$window" 2>&1)
+if not_found "$listing"; then
+    note "the launcher window lacks the libraries above"
+    path=$(steamless "${LD_LIBRARY_PATH-}")
+    if [ -n "${LD_LIBRARY_PATH-}" ] && [ "$path" != "$LD_LIBRARY_PATH" ]; then
+        if [ -n "$path" ]; then listing=$(LD_LIBRARY_PATH=$path LD_TRACE_LOADED_OBJECTS=1 "$window" 2>&1)
+        else listing=$(env -u LD_LIBRARY_PATH LD_TRACE_LOADED_OBJECTS=1 "$window" 2>&1); fi
+        case $listing in
+            *"not found"*) note "the same without Steam's runtime libraries" ;;
+            *) note "starting without Steam's runtime libraries on the library path"
+               if [ -n "$path" ]; then LD_LIBRARY_PATH=$path; export LD_LIBRARY_PATH; else unset LD_LIBRARY_PATH; fi ;;
+        esac
+    fi
+fi
+
+UCMR_START_LOG=$log
+export UCMR_START_LOG
+note "starting the launcher window"
 exec "$window" "$@"

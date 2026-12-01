@@ -72,6 +72,12 @@ What works in this preview
 
 Good to know
 - Settings, saves and logs live in the analysis/ folder beside the launcher, as on Windows.
+- Steam Deck / SteamOS Gaming Mode: the launcher, its shortcuts and Add to Steam entries start
+  there too (the window uses X11 through gamescope's Xwayland).
+- If the launcher closes right after you start it, read launcher-start.log: it is beside
+  UCMR_Launcher (tarball), or in ~/.local/share/UCMR or UCMR_data (AppImage). It names the
+  session, missing libraries and Qt's errors; attach it to a bug report. Logs of earlier starts
+  stay there for 15 days as launcher-start.<date>.log.
 - What changed in each version: the release notes on the project's GitHub Releases page.
 
 License
