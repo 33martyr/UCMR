@@ -6,16 +6,17 @@ new helper version.
 
 | File | What it is |
 |---|---|
-| `u3_lan_profiles.c` | the C part; it ends with a note where the maintainer's build adds a generated block (see below) |
-| `u3x_fixes.cpp` | the C++ part: where ported code goes |
-| `agc_port.inc`, `kr_port.inc` | C parts included by `u3_lan_profiles.c` |
-| `plat.h`, `plat_*.inc`, `u3_bearssl.inc` | the platform layer and TLS |
+| `u3_lan_profiles.cpp` | the main file (C++ since helper v7.278, C before); it ends with a note where the maintainer's build adds a generated block (see below) |
+| `u3x_fixes.cpp` | the reimplemented functions: where ported code goes |
+| `agc_port.inc`, `kr_port.inc` | parts included by `u3_lan_profiles.cpp` |
+| `plat.h`, `plat_*.inc` | the platform layer and TLS |
+| `u3_bearssl.inc`, `u3_bearssl.h` | BearSSL 0.6 (MIT), third-party C kept as it is: compiled on its own; the C++ code includes only its public headers (`u3_bearssl.h`) |
 | `spec/`, `reimpl2/` | the descriptions of the function groups and their new code as it was tested |
 
 **The generated block.** The maintainer's build compiles `u3x_fixes.cpp`, together with private parts that are not
-in this repository, to assembly and puts it at the end of `u3_lan_profiles.c` as one block (from the line
+in this repository, to assembly and puts it at the end of `u3_lan_profiles.cpp` as one block (from the line
 `/* ===== u3x (C++): generated from u3x_fixes.cpp ... do not edit by hand ===== */` to the end of the file). That
-block is not published: the `u3_lan_profiles.c` here ends with a short note where it goes. Never add or commit such a
+block is not published: the `u3_lan_profiles.cpp` here ends with a short note where it goes. Never add or commit such a
 block.
 
 **Tests.** The old-versus-new tests that used to be in `tests/` are retired: the code they compared against has been

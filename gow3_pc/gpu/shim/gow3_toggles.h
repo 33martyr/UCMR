@@ -8,7 +8,7 @@
 #include <cstdlib>
 #ifdef _WIN32
 // gow3 (Windows): no signals. The loader's exception handler resumes the faulting thread
-// in gow3_longjmp (src/compat_win.c: no unwinding through the faulting frames).
+// in gow3_longjmp (src/compat_win.cpp: no unwinding through the faulting frames).
 typedef unsigned long long sigjmp_buf[32];
 extern "C" __attribute__((returns_twice)) int gow3_setjmp(sigjmp_buf buffer);
 #define sigsetjmp(buffer, save) gow3_setjmp(buffer)

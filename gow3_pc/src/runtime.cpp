@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdatomic.h>
+#include <atomic>
 #include <sched.h>
 #include <pthread.h>
 
@@ -17,9 +17,9 @@ typedef struct {
 static ExitHandler *handlers;
 static size_t handler_count, handler_capacity, calls_init, calls_atexit, calls_cxa;
 static uint64_t capabilities;
-static _Atomic size_t guards_acquired, guards_released;
+static std::atomic<size_t> guards_acquired, guards_released;
 static uint64_t stack_canary;
-static _Atomic size_t memory_calls;
+static std::atomic<size_t> memory_calls;
 /* Dynamic TLS of linked modules: module IDs 2..7 (1 is the eboot's static TLS). */
 #define TLS_MODULES 8
 static struct { const void *data; uint64_t filesz, memsz; } tls_modules[TLS_MODULES];
@@ -44,7 +44,7 @@ static ABI void *guest_tls_get_addr(const uint64_t *index) {
     }
     unsigned char **block=&tls_blocks[index[0]];
     if (!*block) {
-        *block=calloc(1,tls_modules[index[0]].memsz);
+        *block=(unsigned char *)calloc(1,tls_modules[index[0]].memsz);
         if (!*block) { fputs("Cannot allocate module TLS\n",stderr); exit(1); }
         memcpy(*block,tls_modules[index[0]].data,tls_modules[index[0]].filesz);
     }
@@ -94,7 +94,7 @@ static int register_handler(ExitHandler value) {
     pthread_mutex_lock(&handler_lock);
     if (handler_count == handler_capacity) {
         size_t capacity = handler_capacity ? handler_capacity * 2 : 64;
-        ExitHandler *next = capacity > 1024 * 1024 ? NULL : realloc(handlers, capacity * sizeof(*handlers));
+        ExitHandler *next = capacity > 1024 * 1024 ? NULL : (ExitHandler *)realloc(handlers, capacity * sizeof(*handlers));
         if (!next) { pthread_mutex_unlock(&handler_lock); return -1; }
         handlers = next; handler_capacity = capacity;
     }
@@ -105,12 +105,16 @@ static int register_handler(ExitHandler value) {
 static ABI int guest_atexit(GuestCallback callback) {
     if (!callback) return -1;
     ++calls_atexit;
-    return register_handler((ExitHandler){.callback.plain=callback});
+    ExitHandler handler = {};
+    handler.callback.plain = callback;
+    return register_handler(handler);
 }
 static ABI int guest_cxa_atexit(void (ABI *callback)(void *), void *argument, void *dso) {
     if (!callback) return -1;
     ++calls_cxa;
-    return register_handler((ExitHandler){.callback.with_arg=callback, .argument=argument, .dso=dso, .with_arg=1});
+    ExitHandler handler = {};
+    handler.callback.with_arg = callback; handler.argument = argument; handler.dso = dso; handler.with_arg = 1;
+    return register_handler(handler);
 }
 void runtime_finalize(void *dso) {
     /* Mark before invoking: repeated or recursive finalization cannot run twice.
@@ -127,18 +131,17 @@ void runtime_finalize(void *dso) {
     }
 }
 static ABI void guest_finalize(void *dso) { runtime_finalize(dso); }
-static _Atomic uint32_t next_guard_owner=1;
+static std::atomic<uint32_t> next_guard_owner{1};
 static _Thread_local uint32_t guard_owner;
 static ABI int guard_acquire(uint64_t *guard) {
-    _Atomic uint64_t *state = (_Atomic uint64_t *)guard;
     /* Dump libc uses the low byte for completion and the dword at +4 as lock.
        The lock word holds a per-thread owner tag so recursion is detectable. */
-    if (!guard_owner) guard_owner = atomic_fetch_add(&next_guard_owner, 1);
+    if (!guard_owner) guard_owner = next_guard_owner.fetch_add(1);
     for (;;) {
         uint64_t expected = 0;
-        if (atomic_load_explicit(state, memory_order_acquire) & 1) return 0;
-        if (atomic_compare_exchange_strong_explicit(state, &expected, (uint64_t)guard_owner << 32,
-                                                    memory_order_acq_rel, memory_order_acquire)) break;
+        if (__atomic_load_n(guard, __ATOMIC_ACQUIRE) & 1) return 0;
+        if (__atomic_compare_exchange_n(guard, &expected, (uint64_t)guard_owner << 32, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) break;
         if (expected & 1) return 0;
         if ((uint32_t)(expected >> 32) == guard_owner) {
             fputs("STOP: recursive/concurrent static initialization is not supported yet\n", stderr);
@@ -146,31 +149,31 @@ static ABI int guard_acquire(uint64_t *guard) {
         }
         sched_yield(); /* another thread is running the initializer */
     }
-    atomic_fetch_add(&guards_acquired, 1);
+    guards_acquired.fetch_add(1);
     return 1;
 }
 static ABI void guard_release(uint64_t *guard) {
-    atomic_store_explicit((_Atomic uint64_t *)guard, 1, memory_order_release);
-    atomic_fetch_add(&guards_released, 1);
+    __atomic_store_n(guard, 1, __ATOMIC_RELEASE);
+    guards_released.fetch_add(1);
 }
 static ABI void guard_abort(uint64_t *guard) {
-    atomic_fetch_and_explicit((_Atomic uint64_t *)guard, UINT64_C(0xffffffff), memory_order_release);
+    __atomic_fetch_and(guard, UINT64_C(0xffffffff), __ATOMIC_RELEASE);
 }
 static ABI __attribute__((noreturn)) void stack_fail(void) {
     fputs("STOP: guest stack protector detected corruption\n", stderr);
     exit(22);
 }
 static ABI void *guest_memset(void *dst, int value, size_t size) {
-    atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memset(dst, value, size);
+    memory_calls.fetch_add(1,std::memory_order_relaxed); return memset(dst, value, size);
 }
 static ABI void *guest_memcpy(void *dst, const void *src, size_t size) {
-    atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memcpy(dst, src, size);
+    memory_calls.fetch_add(1,std::memory_order_relaxed); return memcpy(dst, src, size);
 }
 static ABI void *guest_memmove(void *dst, const void *src, size_t size) {
-    atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memmove(dst, src, size);
+    memory_calls.fetch_add(1,std::memory_order_relaxed); return memmove(dst, src, size);
 }
 static ABI int guest_memcmp(const void *a, const void *b, size_t size) {
-    atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memcmp(a, b, size);
+    memory_calls.fetch_add(1,std::memory_order_relaxed); return memcmp(a, b, size);
 }
 static ABI size_t guest_strlen(const char *text) { return strlen(text); }
 static ABI __attribute__((noreturn)) void guest_libc_exit(int status) {

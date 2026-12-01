@@ -21,9 +21,7 @@
 #endif
 #include "runtime.h"
 #include "gpu/gow3gpu.h"
-extern "C" {   /* a C file's header without a C++ guard: its functions keep C names */
 #include "runtime_gamesettings.h"
-}
 #include "runtime_split.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -555,7 +553,7 @@ static int mouse_look_debug(void) {
     return debug;
 }
 int runtime_pad_aim_held(void) { return __atomic_load_n(&pad_aim_held,__ATOMIC_RELAXED); }
-/* gow3 1 Nov 2026: GOW3_MOUSE_TRACE pad lines (runtime_mouselook.c). */
+/* gow3 1 Nov 2026: GOW3_MOUSE_TRACE pad lines (runtime_mouselook.cpp). */
 void runtime_mouselook_trace_pad(int direct,float stick_x,float stick_y);
 /* stick_only: the mouse is the second player's (runtime_split.h): only its stick, never player 1's camera. */
 static int sample_mouse(PadData *d, int stick_only) {
@@ -583,7 +581,7 @@ static int sample_mouse(PadData *d, int stick_only) {
     vx+=(dx/dt-vx)*blend;
     vy+=(dy/dt-vy)*blend;
     if (!captured || now-last_motion>60000) { vx=vy=0; return used; }
-    /* Mouse look drives the game's camera directly (src/runtime_mouselook.c): no stick. While
+    /* Mouse look drives the game's camera directly (src/runtime_mouselook.cpp): no stick. While
      * aiming the games turn their aim cameras by the right stick, so the mouse is the stick then
      * (20 Oct 2026: the follow camera's hook kept being called while aiming, which switched this
      * path off most of the time: aiming with the mouse was choppy). */
@@ -598,7 +596,7 @@ static int sample_mouse(PadData *d, int stick_only) {
     history=((history<<1)|(calls!=seen_calls ? 1u : 0u))&15u;
     seen_calls=calls;
     /* gow3 24 Oct 2026: while aiming only the aim cameras' hooks count (Uncharted 2 and 3, see
-     * runtime_mouselook.c; the follow hooks neither take nor count then), so direct while aiming
+     * runtime_mouselook.cpp; the follow hooks neither take nor count then), so direct while aiming
      * means an aim hook took the mouse at every pad read. Without one (Uncharted 1, the hook off, the
      * game putting the direction back while it zooms in) the mouse is the stick, as before. */
     const int direct=history==15u && !stick_only;

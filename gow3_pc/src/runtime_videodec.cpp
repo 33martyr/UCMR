@@ -5,8 +5,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+extern "C" {   /* FFmpeg's headers are C */
 #include <libavcodec/avcodec.h>
 #include <libswscale/swscale.h>
+}
 
 #define ERR_API_FAIL ((int32_t)0x80C10000)
 #define ERR_STRUCT_SIZE ((int32_t)0x80C10002)
@@ -55,7 +57,9 @@ typedef struct { AVCodecContext *codec; AVPacket *packet; AVFrame *frame, *nv12;
 static uint32_t align(uint32_t value, uint32_t to) { return (value+to-1)&~(to-1); }
 
 /* The last decoded frame buffer (texture cache diagnostics: images the game reads from it). */
+extern "C" {   /* the GPU library's movie decoder declares them with C names */
 volatile unsigned long long runtime_video_frame_lo, runtime_video_frame_hi;
+}
 
 static ABI int32_t videodec_query(const ConfigInfo *config, ResourceInfo *out) {
     if (!config || !out) return ERR_ARGUMENT_POINTER;
@@ -76,7 +80,7 @@ static ABI int32_t videodec_create(const ConfigInfo *config, const ResourceInfo 
     if (!config || !resource || !out) return ERR_ARGUMENT_POINTER;
     if (config->this_size!=sizeof(*config) || resource->this_size!=sizeof(*resource)) return ERR_STRUCT_SIZE;
     const AVCodec *codec=avcodec_find_decoder(AV_CODEC_ID_H264);
-    Decoder *d=calloc(1,sizeof(*d));
+    Decoder *d=(Decoder *)calloc(1,sizeof(*d));
     if (!codec || !d) { free(d); return ERR_API_FAIL; }
     d->codec=avcodec_alloc_context3(codec);
     d->packet=av_packet_alloc();
@@ -110,7 +114,7 @@ static int32_t picture(Decoder *d, FrameBuffer *buffer, PictureInfo *info) {
     uint32_t width=(uint32_t)f->width, height=(uint32_t)f->height;
     uint32_t pitch=align(width,64), rows=align(height,16);
     if ((uint64_t)pitch*rows*3/2>buffer->frame_buffer_size) return ERR_FRAME_BUFFER_SIZE;
-    unsigned char *luma=buffer->frame_buffer, *chroma=luma+(size_t)pitch*rows;
+    unsigned char *luma=(unsigned char *)buffer->frame_buffer, *chroma=luma+(size_t)pitch*rows;
     for (uint32_t y=0;y<rows;++y) {
         uint32_t from=y<height ? y : height-1;
         memcpy(luma+(size_t)y*pitch,f->data[0]+(size_t)from*(size_t)f->linesize[0],width);
@@ -158,8 +162,8 @@ static ABI int32_t videodec_decode(Ctrl *ctrl, const InputData *input, FrameBuff
     if (r) return r;
     if (!input->au_data) return ERR_AU_POINTER;
     if (!input->au_size || input->au_size>INT32_MAX) return ERR_AU_SIZE;
-    Decoder *d=ctrl->handle;
-    d->packet->data=input->au_data; d->packet->size=(int)input->au_size;
+    Decoder *d=(Decoder *)ctrl->handle;
+    d->packet->data=(uint8_t *)input->au_data; d->packet->size=(int)input->au_size;
     d->packet->pts=(int64_t)input->pts_data; d->packet->dts=(int64_t)input->dts_data;
     d->packet->opaque=(void *)(uintptr_t)input->attached_data;
     int sent=avcodec_send_packet(d->codec,d->packet);
@@ -171,7 +175,7 @@ static ABI int32_t videodec_decode(Ctrl *ctrl, const InputData *input, FrameBuff
 static ABI int32_t videodec_flush(Ctrl *ctrl, FrameBuffer *buffer, PictureInfo *info) {
     int32_t r=check(ctrl,buffer,info);
     if (r) return r;
-    Decoder *d=ctrl->handle;
+    Decoder *d=(Decoder *)ctrl->handle;
     avcodec_send_packet(d->codec,NULL); /* AVERROR_EOF once draining: the rest still comes out */
     return receive(d,buffer,info);
 }
@@ -183,7 +187,7 @@ static ABI int32_t videodec_reset(Ctrl *ctrl) {
 }
 static ABI int32_t videodec_delete(Ctrl *ctrl) {
     if (!ctrl) return ERR_ARGUMENT_POINTER;
-    Decoder *d=ctrl->handle;
+    Decoder *d=(Decoder *)ctrl->handle;
     if (!d) return ERR_HANDLE;
     avcodec_free_context(&d->codec); av_packet_free(&d->packet); av_frame_free(&d->frame); av_frame_free(&d->nv12);
     sws_freeContext(d->sws);

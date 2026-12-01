@@ -2,16 +2,15 @@
 
 Online play for the PC port, built on the PS3 map in `PORT-MATCHMAKING.md` (section 6 is the plan this
 follows). The player signs in to RPCN in the launcher; the game reuses that session through a local
-relay. Rooms (party, custom game, join list) go through the room service of `u2_online.exe`, a separate
-program the runtime starts and calls over pipes (`online_link.cpp`, protocol `u2_online_rpc.h`); match
-traffic goes peer to peer through the program's NAT-punched UDP socket (each datagram crosses the pipe
-once each way; the program pushes received ones at once, about 25 us there and back on one PC).
+relay. Rooms (party, custom game, join list) go through the room service of the online library `u2_online.dll`
+(`u2_online.so` on Linux, `u2_online.dylib` on macOS), which the runtime loads and calls directly
+(`online_link.cpp`); match traffic goes peer to peer through the library's NAT-punched UDP socket. (From
+2026-11-12 until 0.10.182 the service was a separate program, `u2_online.exe`, called over pipes.)
 
 Code: `gow3_pc/src/u2mp/online.cpp` (+ `online.h`, `online_link.cpp`), with small hooks in `session.cpp`, `net.h/.cpp`,
 `menus.cpp`, `remaining.cpp`, `frontend2.cpp`, `progression.cpp`. The only interface to the room service
-is `u2_online_abi.h` (carried by `u2_online_rpc.h`). Nothing about the service's wire protocol is in this
-repository, and no code of the service runs in the runtime's process: if the program is missing, fails to start
-or ends, Uncharted 2 plays over LAN (or reports the link lost).
+is `u2_online_abi.h`. Nothing about the service's wire protocol is in this repository: if the library is missing
+or does not load, Uncharted 2 plays over LAN.
 
 Status: **built, not run on two PCs yet**. Friends / presence / invites / matchmaking / migration: section 5a. See "Untested / open" at the end.
 
@@ -21,7 +20,7 @@ Status: **built, not run on two PCs yet**. Friends / presence / invites / matchm
 
 | Variable | Set by | Meaning |
 |---|---|---|
-| `UNCHARTED_U2MP_ONLINE_EXE` | launcher, when the online extension is installed | full path of `u2_online.exe` |
+| `UNCHARTED_U2MP_ONLINE_LIB` | launcher, when the online extension is installed | full path of `u2_online.dll` (`.so`, `.dylib`) |
 | `UNCHARTED_U2MP_RELAY` | launcher, when its account has a saved login (signed in or not) | the local relay handed to `u2o_open` (never logged) |
 | `UNCHARTED_U2MP_NAME` | launcher | the online name (player name, room name, roster) |
 | `UNCHARTED_U2MP_NPID` | launcher | this player's NpId (skips ourselves in member lists, logs) |
@@ -129,7 +128,7 @@ All online lines start with `u2mp: online:`. In order of a test:
 
 | Step | Line(s) |
 |---|---|
-| program | `online: u2_online.exe started (ABI 2)` (or `online: off (...)` with the reason) |
+| program | `online: u2_online library loaded (ABI 2)` (or `online: off (...)` with the reason) |
 | link | `online: opening the link (communication id NPWR00462_00): u2o_open N`, `online: link connecting -> ready (<name>)` |
 | world | `online: looking for a world (request N)`, `online: world W on server S` |
 | entry | `online: Multiplayer entered online as <name> (NpId ...)`, `online: hosting a party on the online link as <name>` |
@@ -153,7 +152,7 @@ friend news it forwards), presence and messages. The launcher relay also replays
 game that links later. Friends added, accepted or removed in the launcher while the game runs arrive the same way
 (RPCN tells the launcher's session, the relay forwards it), so the list is current without a restart.
 
-Sign-out in the launcher: `u2_online.exe` reports `U2O_EV_SIGNED_OUT` (then `U2O_EV_LINK_LOST`). In multiplayer,
+Sign-out in the launcher: the `u2_online` library reports `U2O_EV_SIGNED_OUT` (then `U2O_EV_LINK_LOST`). In multiplayer,
 `session::online_signed_out()` takes the game's own network-error path (net info `+0x1c` = 1: the error box and
 leaving, the transport closes on the next frame, host or not). The link opens again on the next Multiplayer entry
 and works once the player has signed in again in the launcher (no restart).

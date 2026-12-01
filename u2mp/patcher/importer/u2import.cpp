@@ -14,7 +14,7 @@
 //              (--no-dlc-ruins keeps the PS4 base Ruins). Its title updates (dlc-patch*) are read only for group F.
 //   --ps3-data the PS3 game-data folder (RPCS3 dev_hdd0/game or a <id>DATA2 folder): net-patch9.bin and the server's
 //              map spawn paks
-//   --dns      the Uncharted 2 community server DNS: the online program (u3mp/patcher/online/uncharted_online.exe
+//   --dns      the Uncharted 2 community server DNS: the online library (u3mp/patcher/online/u3_online.dll,
 //              --fetch-game-data-u2) downloads that game data into <out>/ps3-data2/NPUA80698DATA2, read before --ps3-data
 //   --out     the "U2 Multiplayer" folder, laid out like Uncharted 3's "U3 Multiplayer":
 //                <out>/state.json, <out>/import.log
@@ -37,6 +37,7 @@
 // Nothing is written outside --out.
 #include "u2conv.hpp"
 #include "log_history.h"   // launcher-qt/native/log_history.h
+#include "port.h"          // launcher-qt/native/port.h: library names
 
 #ifdef _WIN32
 #include <windows.h>
@@ -1159,24 +1160,25 @@ bool data2_usable(const fs::path &usrdir) {
 }
 }  // namespace
 
-// The online program's game-data download: `uncharted_online.exe --fetch-game-data-u2 <dns> <target> <EBOOT.elf>
-// [--same-as <USRDIR>]` writes <target>/USRDIR/... as Uncharted 2 would when it goes online (net-patch9.bin and the
-// maps' spawn packages; where the files come from is the online program's business). Its stdout lines: start, get
+// The online library's game-data download (online/u3_online.dll: `--fetch-game-data-u2 <dns> <target> <EBOOT.elf>
+// [--same-as <USRDIR>]`) writes <target>/USRDIR/... as Uncharted 2 would when it goes online (net-patch9.bin and the
+// maps' spawn packages; where the files come from is the online library's business). Its progress lines: start, get
 // <path> <got> <total>, file <path> <bytes>, note <path> <text>, fail <path> <text>, error <text>, same net-patch9.bin
 // (the --same-as copy is the server's: nothing else fetched), done <files> <bytes> <failed>; exit 0 = complete. Returns
 // "" or what went wrong (no addresses: the program prints none, and the DNS value is not logged).
 std::string Importer::fetch_data2(const std::string &elf, const fs::path &target, const fs::path &same_as, bool &same) {
-    const fs::path exe = launcher_root() / "u3mp" / "patcher" / "online" / "uncharted_online.exe";
-    if (!isfile(exe)) return "the online program is missing (" + S(exe) + ")";
-    std::vector<std::string> fails, cmd = {S(exe), "--fetch-game-data-u2", strip(a.dns), S(target), elf};
+    const fs::path lib = launcher_root() / "u3mp" / "patcher" / "online" / port::library_name("u3_online");
+    if (!isfile(lib)) return "the online library is missing (" + S(lib) + ")";
+    std::vector<std::string> fails, cmd = {"--fetch-game-data-u2", strip(a.dns), S(target), elf};
     if (!same_as.empty()) {
         cmd.push_back("--same-as");
         cmd.push_back(S(same_as));
     }
     long long files = 0, done = 0;
     int rc;
+    std::string why;
     try {
-        rc = u3imp::run(cmd, fs::path(), {}, [&](const std::string &raw) {
+        rc = u3imp::online_fetch(lib, cmd, [&](const std::string &raw) {
             const std::string line = strip(raw);
             const size_t sp = line.find(' ');
             const std::string kind = line.substr(0, sp), rest = sp == std::string::npos ? "" : line.substr(sp + 1);
@@ -1196,18 +1198,19 @@ std::string Importer::fetch_data2(const std::string &elf, const fs::path &target
             } else if (kind == "note" || kind == "start" || kind == "done") {
                 lg("game data: " + line);
             }
-        });
+        }, why);
     } catch (const std::exception &e) {
-        return std::string("the online program could not start (") + e.what() + ")";
+        return std::string("the game-data download failed (") + e.what() + ")";
     }
     if (rc == 0) return "";
+    if (rc < 0) return why;
     std::string f;
     for (const std::string &x : fails) f += (f.empty() ? "" : "; ") + x;
-    return f.empty() ? fmt("the online program ended with code %d", rc) : cut(f, 400);
+    return f.empty() ? fmt("the game-data download ended with code %d", rc) : cut(f, 400);
 }
 
 // The game data the net steps read (net-patch9.bin and the maps' spawn packages: what Uncharted 2 GOTY writes to
-// dev_hdd0/game/NPUA80698DATA2 when it goes online). With the Uncharted 2 community server DNS (--dns) the online program
+// dev_hdd0/game/NPUA80698DATA2 when it goes online). With the Uncharted 2 community server DNS (--dns) the online library
 // downloads the server's current copy at every import and update into <out>/ps3-data2, as the game does each time it
 // goes online: first only net-patch9.bin, compared with the copy the import would read; the rest only when it differs.
 // The download goes to a new folder that replaces the old copy only when it is usable. Without a DNS, or when the

@@ -1,7 +1,9 @@
 /* libSceRtc: calendar time. A tick is one microsecond since 0001-01-01 00:00
  * (proleptic Gregorian), the PS4 convention; the host clock supplies "now"
  * and the host time zone supplies local time. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "runtime.h"
 #include <stdio.h>
 #include <string.h>

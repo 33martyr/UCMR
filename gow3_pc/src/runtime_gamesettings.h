@@ -5,9 +5,13 @@
 #pragma once
 #include <stdint.h>
 
+/* C names, as the rest of the runtime (runtime.h): runtime_pad.cpp and the GPU library's overlay declare them so */
+extern "C" {
+
 void runtime_gamesettings_set_image(unsigned char *image, uint64_t size);
 /* Called often (the pad's sampling, on the game's thread): applies the menu's values, at most
  * twice a second. */
 void runtime_gamesettings_tick(void);
 /* 1 once this game's settings were found. */
 int runtime_gamesettings_active(void);
+}

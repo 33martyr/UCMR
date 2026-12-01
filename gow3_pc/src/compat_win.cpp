@@ -64,12 +64,12 @@ static ssize_t positioned(int fd, void *buffer, size_t size, int64_t offset, int
     HANDLE h = (HANDLE)_get_osfhandle(fd);
     if (h == INVALID_HANDLE_VALUE) { errno = EBADF; return -1; }
     if (offset < 0) { errno = EINVAL; return -1; }
-    LARGE_INTEGER zero = {0}, saved;
+    LARGE_INTEGER zero = {}, saved;
     if (!SetFilePointerEx(h, zero, &saved, FILE_CURRENT)) { errno = compat_errno_from_win32(GetLastError()); return -1; }
     size_t done = 0;
     while (done < size) {
         DWORD chunk = size - done > 0x40000000u ? 0x40000000u : (DWORD)(size - done), n = 0;
-        OVERLAPPED at = {0};
+        OVERLAPPED at = {};
         uint64_t position = (uint64_t)offset + done;
         at.Offset = (DWORD)position; at.OffsetHigh = (DWORD)(position >> 32);
         BOOL ok = write ? WriteFile(h, (const char *)buffer + done, chunk, &n, &at)
@@ -103,7 +103,7 @@ long compat_utc_offset(time_t t) {
 int compat_random(void *buffer, size_t size) {
     while (size) {
         ULONG chunk = size > 0x10000000u ? 0x10000000u : (ULONG)size;
-        if (BCryptGenRandom(NULL, buffer, chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG)) return -1;
+        if (BCryptGenRandom(NULL, (PUCHAR)buffer, chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG)) return -1;
         buffer = (char *)buffer + chunk; size -= chunk;
     }
     return 0;
@@ -131,7 +131,7 @@ void runtime_host_scheduling_init(void) {
                r == TIMERR_NOERROR ? "" : " REFUSED");
     }
     if (!env_switch("GOW3_POWER_THROTTLE", 0)) {
-        PROCESS_POWER_THROTTLING_STATE state = {0};
+        PROCESS_POWER_THROTTLING_STATE state = {};
         state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
         state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED |
                             PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
@@ -180,7 +180,7 @@ void compat_sleep_ns(uint64_t ns) {
     if (!ns) { SwitchToThread(); return; }
     timer_sleep_ns(ns);
 }
-/* The guest's usleep/nanosleep (runtime_kernel.c); host threads keep compat_sleep_ns. */
+/* The guest's usleep/nanosleep (runtime_kernel.cpp); host threads keep compat_sleep_ns. */
 void compat_guest_sleep_ns(uint64_t ns) {
     if (!ns) { SwitchToThread(); return; }
     static int precise = -1, slack_us = 600;

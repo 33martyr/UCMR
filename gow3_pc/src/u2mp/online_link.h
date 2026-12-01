@@ -1,11 +1,8 @@
-// u2mp online link: the client of u2_online.exe, the separate program that holds Uncharted 2's online link
-// (rooms, signaling, peer datagrams). online.cpp calls these functions; they have the signatures of
-// u2_online_abi.h and carry each call over the program's pipes (u2_online_rpc.h). The program is not part of
-// this runtime: it runs in its own process and only this protocol connects the two.
-//
-// Datagrams and events are pushed by the program as they arrive and queued here, so recv and poll never wait;
-// send does not wait either. Room, friend and score calls wait for the program's answer (a pipe round trip).
-// If the program ends, every call fails (0), state reports U2O_FAILED and poll reports U2O_EV_LINK_LOST once.
+// u2mp online link: the online library (u2_online.dll on Windows, u2_online.so on Linux, u2_online.dylib on macOS)
+// holds Uncharted 2's online link (rooms, signaling, peer datagrams); it ships separately and only u2_online_abi.h
+// connects it to this runtime. online.cpp calls these functions; they have the signatures of u2_online_abi.h and call
+// the library's, one at a time. Datagrams and events are queued in the library, so recv and poll never wait.
+// Without the library every call fails (0) and state reports U2O_FAILED.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -14,7 +11,7 @@
 
 namespace u2mp::online_link {
 
-// A program path in the OS's own form: UTF-16 on Windows (as CreateProcessW takes it), bytes elsewhere.
+// A library path in the OS's own form: UTF-16 on Windows (as LoadLibraryW takes it), bytes elsewhere.
 #ifdef _WIN32
 using Path = std::wstring;
 #else
@@ -23,9 +20,9 @@ using Path = std::string;
 // The value of the environment variable `name` (ASCII) as a path. False when it is unset, empty, or 1024
 // characters or longer.
 bool env_path(const char *name, Path &path);
-// Starts the program at `exe` (once per process) and checks its ABI. False: `why` says what failed.
-bool start(const Path &exe, std::string &why);
-// The program runs and answers (false after it ended).
+// Loads the library at `library` (once per process) and checks its ABI. False: `why` says what failed.
+bool start(const Path &library, std::string &why);
+// The library is loaded.
 bool alive();
 
 int abi();

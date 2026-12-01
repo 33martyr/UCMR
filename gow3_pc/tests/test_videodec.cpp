@@ -1,7 +1,7 @@
 /* libSceVideodec: H.264 access units to NV12 pictures (tests/data/tiny.h264: 6 frames of
  * 64x48 testsrc, made with ffmpeg -c:v libx264 -profile:v main -f h264). */
 #undef NDEBUG /* the checks are asserts; release builds define NDEBUG */
-#include "../src/runtime_videodec.c"
+#include "../src/runtime_videodec.cpp"
 #include <assert.h>
 #include <stdio.h>
 
@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
     assert(videodec_query(&config,&resource)==ERR_STRUCT_SIZE);
     config.this_size=sizeof(ConfigInfo);
 
-    Ctrl ctrl={0};
+    Ctrl ctrl={};
     assert(videodec_create(&config,&resource,&ctrl)==0 && ctrl.handle && ctrl.this_size==sizeof(Ctrl));
     FrameBuffer buffer={sizeof(FrameBuffer),frame_buffer,sizeof(frame_buffer)};
     PictureInfo picture; memset(&picture,0,sizeof(picture)); picture.this_size=sizeof(picture);

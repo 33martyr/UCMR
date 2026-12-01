@@ -91,8 +91,8 @@ _Static_assert(sizeof(ProfileFile)==528,"profile storage ABI");
 static const char path[]="/data/u3-lan-profiles.v1";
 static const char temporary[]="/data/u3-lan-profiles.v1.tmp";
 static const uint16_t prompt[]={ 'L','A','N',' ','P','r','o','f','i','l','e',' ','N','a','m','e',0 };
-static void clear(void *p,size_t n){uint8_t *b=p;while(n--)*b++=0;}
-static void copy(void *d,const void *s,size_t n){uint8_t *a=d;const uint8_t*b=s;while(n--)*a++=*b++;}
+static void clear(void *p,size_t n){uint8_t *b=(uint8_t*)p;while(n--)*b++=0;}
+static void copy(void *d,const void *s,size_t n){uint8_t *a=(uint8_t*)d;const uint8_t*b=(const uint8_t*)s;while(n--)*a++=*b++;}
 int u3_profiles_valid(const ProfileFile *p){
  if(p->magic!=MAGIC||p->version!=VERSION||p->count>LIMIT||p->selected>p->count)return 0;
  for(uint32_t i=0;i<p->count;i++){
@@ -362,13 +362,15 @@ static Probe *probe_of(ProfileState *s){return (Probe*)((uint8_t*)s+1280);}
 /* Slot call history for the runner's net trace: state+1900 count, state+1904 last 32 slots. */
 static void be_note(ProfileState *s,int slot){uint32_t *h=(uint32_t*)((uint8_t*)s+1900);uint8_t *r=(uint8_t*)s+1904;r[h[0]%32]=(uint8_t)slot;h[0]++;}
 static int64_t be_slot(LanBackend *b,int slot){Probe *p=probe_of(b->state);p->backend_calls++;p->last_slot=(uint32_t)slot;be_note(b->state,slot);return 0;}
-#define BE_STUB(n) __attribute__((used,noinline)) static int64_t be_##n(LanBackend *b){return be_slot(b,n);}
+/* the be_* functions keep their C names (asm labels): lan_backend's SET reaches them by name from assembly */
+#define BE_STUB(n) static int64_t be_##n(LanBackend *b) __asm__("be_" #n); __attribute__((used,noinline)) static int64_t be_##n(LanBackend *b){return be_slot(b,n);}
 BE_STUB(0) BE_STUB(1) BE_STUB(2) BE_STUB(3) BE_STUB(5) BE_STUB(6) BE_STUB(7) BE_STUB(8) BE_STUB(9) BE_STUB(10) BE_STUB(12) BE_STUB(13) BE_STUB(15)
 BE_STUB(16) BE_STUB(17) BE_STUB(18) BE_STUB(19) BE_STUB(20) BE_STUB(21) BE_STUB(22) BE_STUB(23) BE_STUB(24) BE_STUB(25) BE_STUB(26) BE_STUB(27) BE_STUB(28) BE_STUB(29) BE_STUB(30) BE_STUB(31)
 /* Slot 11 (PS3 +0x2c), called with (session, 1) when net state 0x11 starts the match: lock the room.
  * PS3 state 0x11 (0x2b4444) then creates a net player for every session member (f_304948 ==
  * PS4 0x72eca0, +0x21c = -1, ready +0x365 cleared); PS4 kept only the debug bot-fill branch, so the
  * member loop is restored here, right after the lock and before the players event is built. */
+static int64_t be_11(LanBackend *b,uint8_t *session,int32_t lock) __asm__("be_11");
 __attribute__((used,noinline)) static int64_t be_11(LanBackend *b,uint8_t *session,int32_t lock){
  be_slot(b,11);
  uintptr_t base=b->base;ProfileState *s=b->state;
@@ -386,12 +388,14 @@ __attribute__((used,noinline)) static int64_t be_11(LanBackend *b,uint8_t *sessi
  * member id list: the host announces the match settings to the room. Every machine (host included)
  * reacts by raising the session's start-load flag (+0x1338, normally from the settings event
  * 0x71c780), which moves EstablishConnection to LoadLevels. Solo host: raise it locally. */
+static int64_t be_14(LanBackend *b,uint8_t *session) __asm__("be_14");
 __attribute__((used,noinline)) static int64_t be_14(LanBackend *b,uint8_t *session){
  be_slot(b,14);
  if(session&&*(uint32_t*)(session+0x12e4)==*(uint32_t*)(session+0x12e8))session[0x1338]=1;
  return 0;
 }
 /* Slot 4 (PS3 +0x10): Create/Host(session, max players, ...). */
+static int64_t be_create(LanBackend *b,uint8_t *session,uint32_t max_players) __asm__("be_create");
 __attribute__((used,noinline)) static int64_t be_create(LanBackend *b,uint8_t *session,uint32_t max_players){
  ProfileState *s=b->state;Probe *p=probe_of(s);p->create_calls++;p->last_slot=4;be_note(s,4);
  *(LanBackend**)(session+8)=b;                     /* session backend, as PS3 AttachSession */

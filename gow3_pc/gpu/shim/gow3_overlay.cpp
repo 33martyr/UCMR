@@ -26,7 +26,7 @@
 #include "gow3_perf_stats.h"
 
 extern "C" void runtime_restart(void); // src/probe.c: starts run.py again, ends this process
-extern "C" int runtime_gamesettings_active(void); // src/runtime_gamesettings.c
+extern "C" int runtime_gamesettings_active(void); // src/runtime_gamesettings.cpp
 // src/runtime_pad.c: the complete maps (every button listed) the given maps give on the defaults.
 extern "C" void runtime_pad_effective_maps(const char* pad_spec, const char* key_spec, const char* mouse_spec,
                                            char* pad_out, char* key_out, char* mouse_out, size_t size);

@@ -4,7 +4,9 @@
 #include "runtime.h"
 #include <stdlib.h>
 #include <string.h>
+extern "C" {   /* FFmpeg's headers are C */
 #include <libavcodec/avcodec.h>
+}
 
 /* [version][index]: version 0=MPEG 2.5, 1 reserved, 2=MPEG 2, 3=MPEG 1. */
 static const int32_t sample_rates[4][4]={{11025,12000,8000,0},{0,0,0,0},{22050,24000,16000,0},{44100,48000,32000,0}};
@@ -98,7 +100,7 @@ struct Mp3Decoder { AVCodecContext *codec; AVPacket *packet; AVFrame *frame; };
 
 Mp3Decoder *runtime_mp3_open(void) {
     const AVCodec *codec=avcodec_find_decoder(AV_CODEC_ID_MP3);
-    Mp3Decoder *d=calloc(1,sizeof(*d));
+    Mp3Decoder *d=(Mp3Decoder *)calloc(1,sizeof(*d));
     if (!codec || !d) { free(d); return NULL; }
     d->codec=avcodec_alloc_context3(codec);
     d->packet=av_packet_alloc();

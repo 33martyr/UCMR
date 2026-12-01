@@ -1,8 +1,8 @@
-/* Host CPU check against the PS4 Jaguar instruction set (src/cpu_check.c). */
+/* Host CPU check against the PS4 Jaguar instruction set (src/cpu_check.cpp). */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../src/cpu_check.c"
+#include "../src/cpu_check.cpp"
 
 enum {
     L1_SSE42 = 1u << 20, L1_MOVBE = 1u << 22, L1_POPCNT = 1u << 23, L1_AVX = 1u << 28,

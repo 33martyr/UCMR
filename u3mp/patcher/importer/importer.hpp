@@ -88,6 +88,11 @@ int run(const std::vector<std::string> &argv, const fs::path &cwd, const std::ve
 // the same with stdout and stderr captured apart (subprocess.run(capture_output=True))
 int run_split(const std::vector<std::string> &argv, const fs::path &cwd, const std::vector<std::pair<std::string, std::string>> &env, std::string &out,
               std::string &err);
+// The online library's game-data download (u3mp/patcher/online/u3_online.dll, .so, .dylib: u3_online_fetch): args as
+// the download takes them ("--fetch-game-data" or "--fetch-game-data-u2", then its own), every progress line to
+// on_line; returns its exit code (0 complete), or -1 with `why` when the library is missing or has no download
+int online_fetch(const fs::path &library, const std::vector<std::string> &args,
+                 const std::function<void(const std::string &)> &on_line, std::string &why);
 fs::path exe_dir();                 // the folder of u3import.exe
 std::string find_program(const std::vector<fs::path> &dirs, const std::string &name, const std::vector<std::string> &extra = {});
 

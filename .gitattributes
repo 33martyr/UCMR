@@ -12,3 +12,9 @@
 
 # Pages deploys the website; omit it from generated source archives.
 /docs/website/** export-ignore
+
+# GitHub's language count: the code is C++ only, so every .h here is a C++ header (GitHub guesses C for headers
+# without C++ keywords). BearSSL (third-party C, kept as it is, compiled on its own) counts as vendored code.
+*.h linguist-language=C++
+u3mp/helper-source/u3_bearssl.inc linguist-vendored
+u3mp/helper-source/u3_bearssl.h linguist-vendored

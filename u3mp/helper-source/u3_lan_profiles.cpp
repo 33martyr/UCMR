@@ -3,6 +3,7 @@
  */
 #include <stdint.h>
 #include <stddef.h>
+extern "C" {   /* every name keeps its C spelling: the generated block, the builder and BearSSL call them by name */
 #define MAGIC 0x504c3355u
 #define VERSION 1u
 #define LIMIT 8u
@@ -1548,8 +1549,8 @@ _Static_assert(sizeof(ProfileFile)==528,"profile storage ABI");
 static const char path[]=PLAT_DATA_DIR "/u3-lan-profiles.v1";
 static const char temporary[]=PLAT_DATA_DIR "/u3-lan-profiles.v1.tmp";
 static const uint16_t prompt[]={ 'L','A','N',' ','P','r','o','f','i','l','e',' ','N','a','m','e',0 };
-static void clear(void *p,size_t n){uint8_t *b=p;while(n--)*b++=0;}
-static void copy(void *d,const void *s,size_t n){uint8_t *a=d;const uint8_t*b=s;while(n--)*a++=*b++;}
+static void clear(void *p,size_t n){uint8_t *b=(uint8_t*)p;while(n--)*b++=0;}
+static void copy(void *d,const void *s,size_t n){uint8_t *a=(uint8_t*)d;const uint8_t*b=(const uint8_t*)s;while(n--)*a++=*b++;}
 int u3_profiles_valid(const ProfileFile *p){
  if(p->magic!=MAGIC||p->version!=VERSION||p->count>LIMIT||p->selected>p->count)return 0;
  for(uint32_t i=0;i<p->count;i++){
@@ -5964,7 +5965,7 @@ PLAT_THREAD_ATTR PLA static PLAT_THREAD_RET pl_upnp_thread(void *arg){
 static const char SO_COMID[13]="NPWR01216_00";   /* PS3 1.19 f_32579c: retail 0x11cfdb1 (NPWR00795 0x11cfedd: beta / demo title ids, f_449a8) */
 enum{SC_INV_TX,SC_INV_SRV,SC_INV_MSG,SC_INV_RX,SC_INV_ROWS,SC_MSG_TX,SC_MSG_ERR,SC_MSG_RX,SC_MSG_OTHER,SC_FRQ_RX,SC_FRQ_TX,SC_FRQ_ERR,SC_PRES_TX,SC_PRES_RX,
  SC_MSG_NOTIF,SC_LIST_SRV};   /* v7.61 so02: MessageReceived notifications seen, rows of the last invite-list that came from the invite-server */
-PLX static int so_memcmp(const void *a,const void *b,uint32_t n){const uint8_t *x=a,*y=b;for(uint32_t i=0;i<n;i++)if(x[i]!=y[i])return 1;return 0;}
+PLX static int so_memcmp(const void *a,const void *b,uint32_t n){const uint8_t *x=(const uint8_t*)a,*y=(const uint8_t*)b;for(uint32_t i=0;i<n;i++)if(x[i]!=y[i])return 1;return 0;}
 PLX static uint32_t so_slen(const char *s,uint32_t max){uint32_t n=0;while(n<max&&s[n])n++;return n;}
 /* ---- v7.61 so02: boot.log lines. Any thread builds a line and queues it (so_lput); so_log (game thread) prints them. A category
  * line is queued only when it differs from the last one of that category (each category has one writer thread). Texts are arrays
@@ -11544,6 +11545,7 @@ U3H int64_t u3h_ps3_values_read(void *s_,const uint8_t **data){
  int64_t fd=plat_open(s,pv_path,0,0);if(fd<0)return -1;
  int64_t n=0;for(int64_t got;n<0x4000&&(got=plat_read(s,(int)fd,b+n,(uint64_t)(0x4000-n)))>0;)n+=got;
  plat_close(s,(int)fd);*data=b;return n;}
+}  /* extern "C" */
 /* ===== u3x (C++): the generated assembly block is not published =====
  * The maintainer's build compiles u3x_fixes.cpp, together with private parts that are not in this repository,
  * to assembly and adds it here as one block (see README.md). Never add or commit such a block. */

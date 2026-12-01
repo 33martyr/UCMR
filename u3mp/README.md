@@ -56,7 +56,7 @@ Note: older notes call map 4 (`san-upper-multi`) "Sanctuary". It is **City of Br
    - `UNCHARTED_PC_DIR`: the port install. Defaults to the repository root (`gow3_pc/out/Uncharted.exe`,
      `python/python.exe`, `analysis/big3-ps4_Shipping`).
    - The `re/` scripts also read `U3MP_PROJECT_DIR`, `U3_PS3_GAME_DIR` and `U3MP_WORK_DIR` for their inputs.
-3. Helper blobs: `python helper/build_u3_pool_blob.py --source helper/<name>.c --out work/<name>.bin`
+3. Helper blobs: `python helper/build_u3_pool_blob.py --source helper/<name>.cpp --out work/<name>.bin`
    for `u3_pool_init`, `u3_menu_entry` and `u3_menu_flow` (see docs/MULTIPLAYER-MENU.md and
    docs/POOL-BOOTSTRAP.md).
 4. Base image: run a `--mode menu-flow` test with `runner/run_u3_probe.py` and freeze it with

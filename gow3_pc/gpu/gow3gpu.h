@@ -92,7 +92,7 @@ typedef struct {
 } Gow3Controls;
 unsigned gow3gpu_controls_generation(void);
 void gow3gpu_controls_get(Gow3Controls *out);
-/* Live values for the camera hooks (src/runtime_mouselook.c). */
+/* Live values for the camera hooks (src/runtime_mouselook.cpp). */
 float gow3gpu_controls_mouse_sens(void);
 /* gow3 20 Oct 2026: while aiming (times mouse_sens), up/down compared with left/right, invert left/right. */
 float gow3gpu_controls_mouse_aim_sens(void);
@@ -102,7 +102,7 @@ int gow3gpu_controls_vibration(void);
 int gow3gpu_controls_mouse_invert(void);
 float gow3gpu_controls_stick_speed(void);
 /* The games' draw and shadow distances (menu Image tab, percent of the game's own;
- * src/runtime_gamesettings.c). */
+ * src/runtime_gamesettings.cpp). */
 int gow3gpu_settings_fade_distance(void);
 int gow3gpu_settings_sun_shadow_distance(void);
 int gow3gpu_settings_light_shadow_distance(void);

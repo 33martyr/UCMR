@@ -93,6 +93,7 @@ int u3_initialize_manager_pools(uintptr_t image) {
     int result=0;
     void *allocator=*(void **)(stack+(size_t)depth*0x28);
     if(!allocator) goto pop;
+    {   /* (a block: the goto above does not jump over its declarations) */
     NativeAllocate allocate=*(NativeAllocate *)(*(uintptr_t *)allocator+0x48);
     for(unsigned i=0;i<2;i++) {
         U3Map *m=maps[i];
@@ -106,6 +107,7 @@ int u3_initialize_manager_pools(uintptr_t image) {
         if(!u3_pool_initialize(m,block,bytes,capacities[i],strides[i])) goto pop;
     }
     result=1;
+    }
 pop:
     /* Same five-qword clear and depth decrement as native PopAllocator. */
     if(*(uint32_t *)(stack+0x730)!=depth+1) return 0;

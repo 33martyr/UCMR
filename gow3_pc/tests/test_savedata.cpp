@@ -1,4 +1,4 @@
-/* runtime_savedata.c backup and repair (GitHub #311): a written save is copied at unmount; a file
+/* runtime_savedata.cpp backup and repair (GitHub #311): a written save is copied at unmount; a file
  * left empty or all zeros (a power cut) comes back from that copy at the next mount; a deleted
  * save loses its copy; GOW3_SAVE_BACKUP=0 does neither. Stubs stand in for the file layer. */
 #include "runtime.h"
@@ -14,14 +14,16 @@ const char *runtime_file_user_dir(void) { return user_dir; }
 int runtime_file_mount(const char *guest, const char *host) { (void)guest; (void)host; return 0; }
 void runtime_file_unmount(const char *guest) { (void)guest; }
 /* No renderer in this test, so every thumbnail write reports success. */
-int gow3gpu_thumbnail_save(const char *png_path) { (void)png_path; return 0; }
+extern "C" int gow3gpu_thumbnail_save(const char *png_path) { (void)png_path; return 0; }   /* gpu/gow3gpu.h */
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *nid) {
     for (size_t i=0;i<count;++i) if (!strcmp(nid,table[i].name)) return (uintptr_t)table[i].function;
     return 0;
 }
 
-typedef int32_t (ABI *Fn)();
-static Fn get(const char *name) { Fn f=(Fn)runtime_savedata_resolve(name); assert(f); return f; }
+// the export's address; each call casts it to the function's own type (a cast between function types would be one
+// C++ warns about)
+typedef uintptr_t Fn;
+static Fn get(const char *name) { Fn f=runtime_savedata_resolve(name); assert(f); return f; }
 
 typedef struct { char data[32]; } DirName;
 typedef struct { int32_t user; int32_t pad; const void *dir; uint64_t blocks; uint32_t mode;
@@ -41,7 +43,7 @@ static int first_byte(const char *path) {
 }
 static void mount_rw(const char *dir, uint32_t mode, MountResult *r) {
     DirName name={{0}}; snprintf(name.data,sizeof(name.data),"%s",dir);
-    Mount2 m={0}; m.user=1; m.dir=&name; m.mode=mode;
+    Mount2 m={}; m.user=1; m.dir=&name; m.mode=mode;
     memset(r,0,sizeof(*r));
     int32_t rc=((int32_t (ABI *)(const Mount2 *, MountResult *))get("sceSaveDataMount2"))(&m,r);
     assert(rc==0);
@@ -98,7 +100,7 @@ int main(void) {
 
     /* Delete removes the copy too; a save made again in that slot is not filled from it. */
     DirName name={{0}}; snprintf(name.data,sizeof(name.data),"SAVE0");
-    Delete d={0}; d.user=1; d.dir=&name;
+    Delete d={}; d.user=1; d.dir=&name;
     assert(((int32_t (ABI *)(const Delete *))get("sceSaveDataDelete"))(&d)==0);
     assert(file_size(backup)==-1);
 

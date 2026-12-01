@@ -1,4 +1,6 @@
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "runtime.h"
 #include <stdlib.h>
 
@@ -9,7 +11,7 @@ void runtime_restart(void) { abort(); }
 #include <string.h>
 #include <stdlib.h>
 #include <pthread.h>
-#include <stdatomic.h>
+#include <atomic>
 #include <time.h>
 
 typedef int (ABI *Register)(GuestCallback);
@@ -33,7 +35,7 @@ static void *main_identity;
 static void *tls_worker(void *unused) {
     (void)unused;
     const uint64_t index[]={2,0};
-    unsigned char *p=GET(TlsAddress,"vNe1w4diLCs#libkernel")(index);
+    unsigned char *p=(unsigned char *)GET(TlsAddress,"vNe1w4diLCs#libkernel")(index);
     assert(p[0]==42 && p[1]==17 && p[31]==0);
     p[0]=99;
     assert(GET(ThreadSelf,"aI+OeCz8xrQ#libkernel")()!=main_identity);
@@ -44,7 +46,7 @@ static void libc_support(void) {
     runtime_set_libc_tls(initial,sizeof(initial),32);
     const uint64_t index[]={2,0}, last[]={2,31};
     TlsAddress tls=GET(TlsAddress,"vNe1w4diLCs#libkernel");
-    unsigned char *p=tls(index);
+    unsigned char *p=(unsigned char *)tls(index);
     assert(p[0]==42 && p[1]==17 && p[2]==0 && p[31]==0);
     assert(tls(last)==p+31 && tls(index)==p);
     p[0]=23;
@@ -255,20 +257,20 @@ static void rw_lifecycle(void) {
 typedef struct {
     void *lock;
     pthread_barrier_t ready, release, writer_ready;
-    _Atomic int value;
+    std::atomic<int> value;
 } RwFixture;
 static void barrier(pthread_barrier_t *b) {
     int e=pthread_barrier_wait(b); assert(e==0 || e==PTHREAD_BARRIER_SERIAL_THREAD);
 }
 static void *reader_worker(void *context) {
-    RwFixture *f=context;
+    RwFixture *f=(RwFixture *)context;
     assert(rw_read(&f->lock)==0);
     barrier(&f->ready); barrier(&f->release);
     assert(atomic_load(&f->value)==0);
     assert(rw_unlock(&f->lock)==0); return NULL;
 }
 static void *writer_worker(void *context) {
-    RwFixture *f=context;
+    RwFixture *f=(RwFixture *)context;
     assert((uint32_t)rw_trywrite(&f->lock)==0x80020010);
     barrier(&f->writer_ready);
     assert(rw_write(&f->lock)==0);
@@ -276,7 +278,7 @@ static void *writer_worker(void *context) {
     assert(rw_unlock(&f->lock)==0); return NULL;
 }
 static void *holding_writer(void *context) {
-    RwFixture *f=context;
+    RwFixture *f=(RwFixture *)context;
     assert(rw_write(&f->lock)==0);
     barrier(&f->ready); barrier(&f->release);
     assert(rw_unlock(&f->lock)==0); return NULL;
@@ -294,7 +296,7 @@ static void fixture_destroy(RwFixture *f) {
 }
 static void rw_concurrency(void) {
     rw_setup();
-    RwFixture f={0}; fixture_init(&f);
+    RwFixture f={}; fixture_init(&f);
     pthread_t reader,writer;
     assert(rw_read(&f.lock)==0);
     assert(pthread_create(&reader,NULL,reader_worker,&f)==0);
@@ -312,7 +314,7 @@ static void rw_concurrency(void) {
 static void rw_timeouts(void) {
     rw_setup();
     TimedLock read_timed=GET(TimedLock,"iPtZRWICjrM#libkernel"), write_timed=GET(TimedLock,"adh--6nIqTk#libkernel");
-    RwFixture f={0}; fixture_init(&f);
+    RwFixture f={}; fixture_init(&f);
     pthread_t writer; assert(pthread_create(&writer,NULL,holding_writer,&f)==0);
     barrier(&f.ready);
     TestTime expired={0,0},invalid={0,1000000000};

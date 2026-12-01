@@ -1,6 +1,6 @@
 // host_linux_shared.cpp - the Linux platform functions (host_linux.h) that the runtime and its unit tests share: the
-// tests link this file as they link compat_win.c on Windows, without the signal handlers of host_linux.cpp. Windows
-// keeps its own bodies (runtime_kernel.c, compat_win.c) and does not build this file.
+// tests link this file as they link compat_win.cpp on Windows, without the signal handlers of host_linux.cpp. Windows
+// keeps its own bodies (runtime_kernel.c, compat_win.cpp) and does not build this file.
 #include "host_linux.h"
 
 #include <cerrno>

@@ -5,7 +5,7 @@
 Launch with `Run-U3-Multiplayer-Menu.cmd`. Press Cross at the title screen normally. The script builds a private prepared image, copies saves/settings into its private test directory, and runs until closed. Installed game/runtime files remain unmodified. The prebuilt helper is `work/u3_menu_entry.bin`; rebuild it with:
 
 ```
-"D:/1. PC Games/Uncharted-windows/python/python.exe" outputs/build_u3_pool_blob.py --source outputs/u3_menu_entry.c --out work/u3_menu_entry.bin
+"D:/1. PC Games/Uncharted-windows/python/python.exe" outputs/build_u3_pool_blob.py --source outputs/u3_menu_entry.cpp --out work/u3_menu_entry.bin
 ```
 
 The native PS4 `menu.bin` retains `BUTTON_MULTIPLAYER` in PAGE_DEMOPROFILE. The helper copies its complete relocated 0x68-byte definition into spacer slot 2 of PAGE_PROFILE, preserving collection counts and the other entries. It checks the expected page counts, IDs, source event/title/condition and destination spacer before writing. Repeated calls accept only an identical prior copy.
@@ -22,7 +22,7 @@ Fresh PS3 evidence identifies the original button registration at 0x27ca24, OPD 
 
 A second isolated run (`menu-entry-1792937587023495700`) repeated the visible button, selected it with Down at 21 seconds, and pressed Cross at 25 seconds. The native Multiplayer callback breakpoint at 0x66e500 hit, then the menu remained visible. This verifies selection and real event dispatch. Screenshot and logs are retained in `outputs/evidence/multiplayer-button-selected.png` and `multiplayer-menu-click.log`.
 
-Validation: the helper host test checks full pointer-preserving copy, untouched neighboring entries, idempotence, and rejection without mutation. Run `work/test_u3_menu_entry.exe` after compiling `outputs/tests/test_u3_menu_entry.c`. The working runtime run is `work/runtime-tests/menu-entry-1792937541524804700`: construction lookup and return breakpoints both hit; captured normal menu contains Multiplayer; runtime stayed alive until the 35-second test limit.
+Validation: the helper host test checks full pointer-preserving copy, untouched neighboring entries, idempotence, and rejection without mutation. Run `work/test_u3_menu_entry.exe` after compiling `outputs/tests/test_u3_menu_entry.cpp`. The working runtime run is `work/runtime-tests/menu-entry-1792937541524804700`: construction lookup and return breakpoints both hit; captured normal menu contains Multiplayer; runtime stayed alive until the 35-second test limit.
 
 ## Custom Game option rows as PS3 drop-down boxes (28 Nov 2026)
 

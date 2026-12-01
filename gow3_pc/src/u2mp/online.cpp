@@ -2,14 +2,13 @@
 // build (NPUA80698 1.10) did with NP Matching2, NP Signaling and NP Basic (u2mp/docs/PORT-MATCHMAKING.md;
 // this port: u2mp/docs/PORT-ONLINE.md).
 //
-// The room service is u2_online.exe, a separate program (it ships separately) that this runtime starts and
-// talks to over pipes: online_link.cpp, with the calls of u2_online_abi.h. The launcher signs the player in
-// and hands the session to the game through UNCHARTED_U2MP_RELAY; the program's path is
-// UNCHARTED_U2MP_ONLINE_EXE. Without either, every function here is a no-op and the session layer plays over
+// The room service is the online library u2_online.dll (it ships separately) that this runtime loads:
+// online_link.cpp, with the calls of u2_online_abi.h. The launcher signs the player in and hands the session to
+// the game through UNCHARTED_U2MP_RELAY; the library's path is UNCHARTED_U2MP_ONLINE_LIB. Without either, every function here is a no-op and the session layer plays over
 // LAN as before.
 //
 // Model (the LAN session layer, session.cpp, stays the core): the transport (net::Transport, a star with
-// the party leader / match host in the middle) runs over the program's peer-to-peer socket instead of a UDP
+// the party leader / match host in the middle) runs over the library's peer-to-peer socket instead of a UDP
 // socket of its own (net::Link below). The room owner hosts the transport, the other members are its
 // clients. So everything that already works over LAN (roster, follow, matchmaking vote, game events,
 // voice) works unchanged online; this file only decides who hosts and connects the players:
@@ -133,9 +132,9 @@ double now() {
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
 
-// ---- the online program (online_link.cpp) -----------------------------------------------------
+// ---- the online library (online_link.cpp) -----------------------------------------------------
 struct Api {
-    bool on = false;   // the program runs
+    bool on = false;   // the library is loaded
     u2o_abi_fn abi = nullptr;
     u2o_open_fn open = nullptr;
     u2o_state_fn state = nullptr;
@@ -178,8 +177,8 @@ bool load() {
         return false;
     }
     online_link::Path path;
-    if (!online_link::env_path("UNCHARTED_U2MP_ONLINE_EXE", path)) {
-        log("online: off (UNCHARTED_U2MP_ONLINE_EXE not set: no online extension): LAN only");
+    if (!online_link::env_path("UNCHARTED_U2MP_ONLINE_LIB", path)) {
+        log("online: off (UNCHARTED_U2MP_ONLINE_LIB not set: no online extension): LAN only");
         return false;
     }
     if (const char *relay = std::getenv("UNCHARTED_U2MP_RELAY"); !relay || !*relay) {
@@ -203,7 +202,7 @@ bool load() {
     api.set_owner_rank = L::set_owner_rank; api.friend_requests = L::friend_requests; api.add_friend = L::add_friend;
     api.remove_friend = L::remove_friend; api.record_score = L::record_score; api.get_scores = L::get_scores;
     api.on = true;
-    log("online: u2_online.exe started (ABI %d)", int(U2O_ABI));
+    log("online: u2_online library loaded (ABI %d)", int(U2O_ABI));
     return true;
 }
 
@@ -294,7 +293,7 @@ struct Peer {
     int32_t state = -1;
     uint32_t rtt_us = 0;
     bool was_active = false;    // this link was up at some point (a dead link that never was: "unreachable", I4)
-    bool ended_by_us = false;   // we asked the online program to end the link (its death is not "unreachable")
+    bool ended_by_us = false;   // we asked the online library to end the link (its death is not "unreachable")
     // PC or PS3 (crossplay-ps3.md L1): from its datagrams, or the silence rule while we lead the party
     peer_rules::PeerKind kind;
     double up_at = 0;           // when the link last became active (0: not active)
@@ -580,7 +579,7 @@ public:
 } link;
 
 // A new link state of a peer (event or poll). PS3 0x4e9618 lists a peer whose link died "unreachable" (spec
-// parity-i-connection.md I4); the online program gives no reason, so a link that died before it was ever active and
+// parity-i-connection.md I4); the online library gives no reason, so a link that died before it was ever active and
 // that we did not end stands for it (spec question 2).
 void note_peer_state(Peer &p, int32_t s, uint32_t rtt_us) {
     const int32_t old = p.state;
@@ -594,7 +593,7 @@ void note_peer_state(Peer &p, int32_t s, uint32_t rtt_us) {
     if (!peer_rules::dead_means_unreachable(p.was_active, p.ended_by_us)) return;
     unreachable.add(p.npid);
     log("online: peer %s: the link died before it was ever up: unreachable, not tried again until Multiplayer is entered "
-        "again (%zu of %zu listed; the online program gives no reason, so this is the PC stand-in for PS3's unreachable)",
+        "again (%zu of %zu listed; the online library gives no reason, so this is the PC stand-in for PS3's unreachable)",
         p.npid.c_str(), unreachable.size(), peer_rules::UnreachableList::kSlots);
 }
 
@@ -1967,7 +1966,7 @@ void on_event(const U2oEvent &e) {
             }
         }
         log("online: world %u on server %u%s", world, unsigned(world_server), kWorldOverride ? " (override)" : "");
-        // the whole list when the online program names it (crossplay-ps3.md R1 / Q1: a PS3 takes the first world)
+        // the whole list when the online library names it (crossplay-ps3.md R1 / Q1: a PS3 takes the first world)
         if (e.text && *e.text) log("online: %s", e.text);
         break;
     case U2O_EV_ROOM_CREATED: {
@@ -2220,7 +2219,7 @@ void on_event(const U2oEvent &e) {
         const std::string npid = npid_text(e.npid);
         log("online: peer %s: %s, rtt %u ms", npid.c_str(), peer_state_name(e.state), e.rtt_us / 1000);
         // Run-time check (spec parity-i-connection.md question 2): the ABI names no reason for a dead link; if the
-        // program ever fills one in, it shows here (the unreachable rule does not use it).
+        // library ever fills one in, it shows here (the unreachable rule does not use it).
         if (e.state == U2O_PEER_DEAD && (e.error || e.cause))
             log("online: peer %s: dead with error %d, cause %u (not described by the ABI)", npid.c_str(), e.error, e.cause);
         const int i = peer_index(npid, true);
@@ -2479,7 +2478,7 @@ net::Link *start() {
 bool active() { return started; }
 
 void frame() {
-    clan_tag_check_frame();   // runs online and on LAN alike (NET_SM > 1), with or without the online program
+    clan_tag_check_frame();   // runs online and on LAN alike (NET_SM > 1), with or without the online library
     if (!api.on || !link_opened) return;
     const double t = now();
     char text[128] = {};
@@ -3456,7 +3455,7 @@ bool send_cinema(const std::string &npid) {
     m.blob = blob.data();
     m.blob_len = uint32_t(blob.size());
     const char *to[] = {npid.c_str()};
-    const uint64_t id = api.send_message(to, 1, &m);   // the program copies the attachment
+    const uint64_t id = api.send_message(to, 1, &m);   // the library copies the attachment
     log("online: cinema %s (%zu bytes) to %s (request %llu)", name.c_str(), file.size(), npid.c_str(), (unsigned long long)id);
     request(id, Pending{Req::Message, 0, 0, false, "cinema file"});
     notice(id ? "Cinema file sent to " + npid + "." : "The cinema file could not be sent.");

@@ -18,7 +18,7 @@
 #include "core/memory.h"
 #include "gow3_movie.h"
 
-// The last decoded frame's guest range (runtime_videodec.c): the texture cache reports the
+// The last decoded frame's guest range (runtime_videodec.cpp): the texture cache reports the
 // images the game reads from it (diagnostics for garbled or green movies).
 extern "C" volatile unsigned long long runtime_video_frame_lo, runtime_video_frame_hi;
 

@@ -4,8 +4,8 @@
 //   u3import --ps4 <PS4 Collection folder> --ps3-u3 <folder> [--ps3-u3 <folder> ...] [--ps3-u2 <folder>]
 //            --data <multiplayer data folder> --port <port root> [--ps3-elf <EBOOT.elf>] [--image-only] [--dns <IPv4>]
 //
-//   0. PS3 game data (BCES01670DATA2): the player's own, or with --dns downloaded by the online program
-//      (online/uncharted_online.exe --fetch-game-data)                  -> <data>/ps3-data2/BCES01670DATA2/USRDIR
+//   0. PS3 game data (BCES01670DATA2): the player's own, or with --dns downloaded by the online library
+//      (online/u3_online.dll, --fetch-game-data)                        -> <data>/ps3-data2/BCES01670DATA2/USRDIR
 //   1. multiplayer image (mpimage.cpp; every stage checked by sha256)   -> <data>/image/boot-linked.bin
 //   2. overlays: the overlay recipe (recipe.cpp, steps in recipe/steps/ORDER.txt) on the PS3 / PS4 copies, continuing
 //      after a failing step                                             -> <data>/recipe/work/overlay-{r3,r2,port,mp}
@@ -33,9 +33,9 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include "port.h"   // launcher-qt/native/port.h: replace, program names
 #include <csignal>
 #endif
+#include "port.h"   // launcher-qt/native/port.h: replace, program and library names
 
 #include <chrono>
 #include <cstdio>
@@ -167,31 +167,28 @@ fs::path usable_data2(const std::vector<std::string> &folders) {
     return it->second;
 }
 
-// The online program's game-data download: `uncharted_online.exe --fetch-game-data <dns> <target> <EBOOT.elf>` writes
-// <target>/USRDIR/... as Uncharted 3 would when it goes online (where the files come from is the online program's
-// business). Its stdout lines: start, get <path> <got> <total>, file <path> <bytes>, note <path> <text>, fail <path>
+// The online library's game-data download (online/u3_online.dll: `--fetch-game-data <dns> <target> <EBOOT.elf>`) writes
+// <target>/USRDIR/... as Uncharted 3 would when it goes online (where the files come from is the online library's
+// business). Its progress lines: start, get <path> <got> <total>, file <path> <bytes>, note <path> <text>, fail <path>
 // <text>, error <text>, done <files> <bytes> <failed>; exit 0 = complete. With same_as (a USRDIR) the program first
 // compares that copy's net18.bin with the server's and, when they are the same, fetches nothing else and prints "same
 // net18.bin" (*same set; issue 50: one small request instead of ~26 MB per import). Returns "" or what went wrong (no
 // addresses: the program prints none, and the DNS value is not logged).
 std::string fetch_data2(const std::string &dns, const std::string &ps3_elf, const fs::path &target, const fs::path &same_as = {},
                         bool *same = nullptr) {
-#ifdef _WIN32
-    const fs::path exe = patcher_dir() / "online" / "uncharted_online.exe";
-#else
-    const fs::path exe = patcher_dir() / "online" / port::exe_name("uncharted_online");
-#endif
-    if (!is_file(exe)) return "the online program is missing (" + S(exe) + ")";
+    const fs::path lib = patcher_dir() / "online" / port::library_name("u3_online");
+    if (!is_file(lib)) return "the online library is missing (" + S(lib) + ")";
     std::vector<std::string> fails;
     long long files = 0, done = 0;
     int rc;
+    std::string why;
     try {
-        std::vector<std::string> cmd = {S(exe), "--fetch-game-data", dns, S(target), ps3_elf};
+        std::vector<std::string> cmd = {"--fetch-game-data", dns, S(target), ps3_elf};
         if (!same_as.empty()) {
             cmd.push_back("--same-as");
             cmd.push_back(S(same_as));
         }
-        rc = run(cmd, fs::path(), {}, [&](const std::string &raw) {
+        rc = online_fetch(lib, cmd, [&](const std::string &raw) {
             const std::string line = strip(raw);
             const size_t sp = line.find(' ');
             const std::string kind = line.substr(0, sp), rest = sp == std::string::npos ? "" : line.substr(sp + 1);
@@ -220,18 +217,19 @@ std::string fetch_data2(const std::string &dns, const std::string &ps3_elf, cons
                 if (same) *same = true;
             } else if (kind == "note" || kind == "start" || kind == "done")
                 log("game data: " + line);
-        });
+        }, why);
     } catch (const std::exception &e) {
-        return std::string("the online program could not start (") + e.what() + ")";
+        return std::string("the game-data download failed (") + e.what() + ")";
     }
     if (rc == 0) return "";
+    if (rc < 0) return why;
     const std::string f = cut(join(fails, "; "), 400);
-    return f.empty() ? fmt("the online program ended with code %d", rc) : f;
+    return f.empty() ? fmt("the game-data download ended with code %d", rc) : f;
 }
 
 // The game-data folder (net18.bin, the Lab maps, text, EULA pages: what Uncharted 3 writes to
 // dev_hdd0/game/BCES01670DATA2 when it goes online in RPCS3). With a community server DNS (--dns: the "Set up
-// multiplayer" DNS field, shared with the RPCN section) the online program downloads the server's current one at every
+// multiplayer" DNS field, shared with the RPCN section) the online library downloads the server's current one at every
 // import and update, as the game reads it each time it goes online, into <data>/ps3-data2: every PC then converts the
 // same version and gets the same net game order (an RPCS3 folder or an earlier download may hold an older one: issue
 // 92). It goes to a new folder that replaces the old copy only when it is usable. Without a DNS, or when the download

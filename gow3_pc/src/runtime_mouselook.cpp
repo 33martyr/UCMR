@@ -285,7 +285,7 @@ static FrameTurn u3_frame, u2_frame;
  * The vertical step per count matches the horizontal one through the stick rates' ratio. */
 typedef ABI float (*U3PitchStep)(void *limits, float pitch, float delta);
 static ABI void *u3_camera_input(unsigned char *camera, float *look, void *stick) {
-    if (look_debug()) stick_debug("U3", look, stick);
+    if (look_debug()) stick_debug("U3", look, (const float *)stick);
     float dx = 0, dy = 0;
     char mode = '-';
     const int took = frame_take(&u3_frame, camera, &dx, &dy, &mode);
@@ -302,7 +302,7 @@ static ABI void *u3_camera_input(unsigned char *camera, float *look, void *stick
     void *const steered = steer_camera(&u3_steer_fields, &u3_steer, camera, stick);
     mouse_steering = steering_now(&u3_steer);
     if (!took || (dx == 0.0f && dy == 0.0f) || !camera || !look) {
-        return steered ? steered : scale_stick(stick);
+        return steered ? steered : scale_stick((const float *)stick);
     }
     game_invert(u3_invert_flags(camera), &dx, &dy);
     const float per_count = look_scale();
@@ -327,7 +327,7 @@ static ABI void *u3_camera_input(unsigned char *camera, float *look, void *stick
             }
         }
     }
-    return steered ? steered : scale_stick(stick);
+    return steered ? steered : scale_stick((const float *)stick);
 }
 
 /* Yaw about +Y, shared by Uncharted 2 and 3: the same angle convention as their stick path
@@ -346,7 +346,7 @@ static void rotate_look(float *look, float dx, float per_count) {
  * which returns the new pitch. */
 typedef ABI float (*U2PitchStep)(void *camera, float delta);
 static ABI void *u2_camera_input(unsigned char *camera, float *look, void *stick) {
-    if (look_debug()) stick_debug("U2", look, stick);
+    if (look_debug()) stick_debug("U2", look, (const float *)stick);
     float dx = 0, dy = 0;
     char mode = '-';
     const int took = frame_take(&u2_frame, camera, &dx, &dy, &mode);
@@ -363,7 +363,7 @@ static ABI void *u2_camera_input(unsigned char *camera, float *look, void *stick
     void *const steered = steer_camera(&u2_steer_fields, &u2_steer, camera, stick);
     mouse_steering = steering_now(&u2_steer);
     if (!took || (dx == 0.0f && dy == 0.0f) || !camera || !look) {
-        return steered ? steered : scale_stick(stick);
+        return steered ? steered : scale_stick((const float *)stick);
     }
     game_invert((const int *)(image + 0x105de9c), &dx, &dy);
     const float per_count = look_scale();
@@ -383,7 +383,7 @@ static ABI void *u2_camera_input(unsigned char *camera, float *look, void *stick
             }
         }
     }
-    return steered ? steered : scale_stick(stick);
+    return steered ? steered : scale_stick((const float *)stick);
 }
 
 /* Uncharted 1 (1.02): the cameras' input step is a virtual (vtable +0x98) called from 0xb62a5
@@ -872,7 +872,7 @@ static unsigned build_call_stub(unsigned char *p, void *handler) {
     p[n++] = 0xc3; /* ret */
     return n;
 }
-unsigned char *runtime_near_image_alloc(size_t bytes, int executable); /* probe.c */
+extern "C" unsigned char *runtime_near_image_alloc(size_t bytes, int executable); /* probe.cpp */
 static int u1_steer_enabled(void) {
     static int enabled = -1;
     if (enabled < 0) enabled = u1_enabled() && steer_enabled();

@@ -11,7 +11,7 @@
 //                                        {"ev": "closed"})
 //   un_core_tick(out, cap)               about every 50 ms: the events the timers caused (the game's output, the
 //                                        imports, the update, the online section)
-//   un_core_close()                      the window is gone: the online program is told to close
+//   un_core_close()                      the window is gone: the online library ends (after a linked game)
 // Dialogs: an {"ev": "dialog", "dialog": id, "kind", "title", "message", ...} event; the window answers with
 // {"op": "answer", "dialog": id, "value"} and the action goes on from there. Slow work (the Uncharted 2 menu overlay, the
 // recipe fingerprints, the graphics card) runs in threads and goes on at the next tick. The multiplayer importers are C++
@@ -574,11 +574,11 @@ struct Core {
     bool u3_shipped_known = false, u2_shipped_known = false;
     Value release;
     bool release_read = false;
-    // the online program (online\uncharted_online.exe, when the package has it): a separate process, started hidden,
-    // that the launcher talks to over its stdin/stdout, one JSON object per line each way
+    // the online library (online/u3_online.dll, when the package has it), loaded into this process
     bool online = false;
-    ProcessHandle online_process = nullptr, online_in = nullptr, online_out = nullptr;
-    std::string online_pending;   // what the program wrote past the last full line
+    char *(*online_call)(const char *) = nullptr;
+    void (*online_free)(char *) = nullptr;
+    void (*online_end)(void) = nullptr;
     long long online_next = 0;
     // dialogs, timers, background work
     int next_dialog = 1;
@@ -1660,212 +1660,28 @@ void online_apply(const Value &r) {
             if (!g.config.get(f.first) || json::dump(*g.config.get(f.first), false) != json::dump(f.second, false))
                 change_config(f.first, f.second);
 }
-// The online program is a separate process. It gets its requests on stdin and answers each with one line on stdout:
-// a JSON object written as one line (json.h lays objects out over several lines, but strings never hold a raw line
-// break, so turning the layout's breaks into spaces keeps it valid). Replies to a hand-off carry secrets, so every
-// buffer that held a line is wiped.
-#ifdef _WIN32
-void wipe(std::string &s) {
-    if (!s.empty()) SecureZeroMemory(&s[0], s.size());
-    s.clear();
-}
-
-// Ending the conversation: closing its input tells the program to wind down. It may stay alive a while for a game
-// still using its session (it exits by itself), so it is not waited for.
-void online_stop() {
-    for (HANDLE *h : {&g.online_in, &g.online_out, &g.online_process})
-        if (*h) { CloseHandle(*h); *h = nullptr; }
-    wipe(g.online_pending);
-    g.online = false;
-}
-
-bool online_spawn(const std::string &exe) {
-    SECURITY_ATTRIBUTES pass_on{sizeof pass_on, nullptr, TRUE};
-    HANDLE its_in = nullptr, our_in = nullptr, our_out = nullptr, its_out = nullptr;
-    if (!CreatePipe(&its_in, &our_in, &pass_on, 0)) return false;
-    if (!CreatePipe(&our_out, &its_out, &pass_on, 0)) {
-        CloseHandle(its_in);
-        CloseHandle(our_in);
-        return false;
-    }
-    SetHandleInformation(our_in, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(our_out, HANDLE_FLAG_INHERIT, 0);
-    // only the two pipe ends go to the program, not every inheritable handle the launcher happens to hold
-    HANDLE handed[2] = {its_in, its_out};
-    SIZE_T size = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
-    std::vector<char> room(size);
-    auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(room.data());
-    const bool listed = InitializeProcThreadAttributeList(attributes, 1, 0, &size);
-    bool started = listed && UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handed,
-                                                       sizeof handed, nullptr, nullptr);
-    STARTUPINFOEXW start{};
-    start.StartupInfo.cb = sizeof start;
-    start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    start.StartupInfo.hStdInput = its_in;
-    start.StartupInfo.hStdOutput = its_out;
-    start.lpAttributeList = attributes;
-    PROCESS_INFORMATION child{};
-    std::wstring command = L"\"" + wide(exe) + L"\"";
-    const std::wstring folder = wide(join(g.u3mp_dir, "online"));
-    started = started && CreateProcessW(nullptr, &command[0], nullptr, nullptr, TRUE,
-                                        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, folder.c_str(),
-                                        &start.StartupInfo, &child);
-    if (listed) DeleteProcThreadAttributeList(attributes);
-    CloseHandle(its_in);
-    CloseHandle(its_out);
-    if (!started) {
-        CloseHandle(our_in);
-        CloseHandle(our_out);
-        return false;
-    }
-    CloseHandle(child.hThread);
-    g.online_process = child.hProcess;
-    g.online_in = our_in;
-    g.online_out = our_out;
-    return true;
-}
-
-// The next full line from the program, within wait_ms. The program answers in well under a millisecond, so this
-// first yields the thread for a moment before it starts sleeping between looks.
-bool online_line(std::string &line, DWORD wait_ms) {
-    const ULONGLONG start = GetTickCount64();
-    for (;;) {
-        const size_t end = g.online_pending.find('\n');
-        if (end != std::string::npos) {
-            line.assign(g.online_pending, 0, end);
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            SecureZeroMemory(&g.online_pending[0], end + 1);
-            g.online_pending.erase(0, end + 1);
-            return true;
-        }
-        DWORD waiting = 0;
-        if (!PeekNamedPipe(g.online_out, nullptr, 0, nullptr, &waiting, nullptr)) return false;   // it has ended
-        if (waiting) {
-            std::string chunk(waiting, '\0');
-            DWORD got = 0;
-            const bool read = ReadFile(g.online_out, &chunk[0], waiting, &got, nullptr) && got;
-            g.online_pending.append(chunk, 0, got);
-            wipe(chunk);
-            if (!read) return false;
-            continue;
-        }
-        const ULONGLONG spent = GetTickCount64() - start;
-        if (spent >= wait_ms) return false;
-        if (spent < 5) SwitchToThread();
-        else Sleep(1);
-    }
-}
-
-// One request and its reply. A program that stops answering (or has ended) is let go, and the online section is
-// simply gone for the rest of this launcher run.
-Value online_request(const Value &request, DWORD wait_ms = 15000) {
-    if (!g.online_in) return Value::null();
-    std::string out = json::dump(request);
-    for (char &c : out) if (c == '\n') c = ' ';
-    out += '\n';
-    DWORD put = 0;
-    const bool sent = WriteFile(g.online_in, out.data(), (DWORD)out.size(), &put, nullptr) && put == out.size();
-    wipe(out);
-    std::string line;
-    if (!sent || !online_line(line, wait_ms)) {
-        wipe(line);
-        online_stop();
-        return Value::null();
-    }
-    Value reply;
-    json::parse(line, reply);
-    wipe(line);
-    return reply;
-}
-#else
-// Linux: the same conversation over two pipes. g.online_process holds the port::Child (with both pipe ends);
-// online_in and online_out stay null. The online program itself (its BSD sockets and 0600 token file) is phase 5
-// (docs/WINDOWS-DEPENDENCIES.md §13): without it the online section stays away, as on Windows.
+// The online library (online/u3_online.dll, .so on Linux, .dylib on macOS; private, it ships separately) runs in the
+// launcher's own process. One function takes a request (a JSON object, {"op": ...}) and returns its reply; replies to
+// a hand-off carry secrets, so every buffer that held one is wiped (the library wipes its own when it frees them).
 void wipe(std::string &s) {
     if (!s.empty()) port::zero(&s[0], s.size());
     s.clear();
 }
 
-// Ending the conversation: closing its input tells the program to wind down; it is not waited for (it may stay a
-// while for a game still using its session). A process that has ended is reaped here.
-void online_stop() {
-    if (g.online_process) {
-        auto *child = (port::Child *)g.online_process;
-        port::running(*child);
-        port::close(*child);
-        delete child;
-    }
-    g.online_process = g.online_in = g.online_out = nullptr;
-    wipe(g.online_pending);
-    g.online = false;
-}
-
-bool online_spawn(const std::string &exe) {
-    // a program that has ended must not take the launcher with it when a request is written to its pipe (SIGPIPE);
-    // the write fails instead, as WriteFile does on Windows
-    std::signal(SIGPIPE, SIG_IGN);
-    port::Spawn s;
-    s.argv = {exe};
-    s.cwd = join(g.u3mp_dir, "online");
-    s.in_pipe = true;
-    s.out = port::Spawn::pipe;
-    auto *child = new port::Child;
-    std::string error;
-    if (!port::spawn(s, *child, error)) {
-        delete child;
-        return false;
-    }
-    g.online_process = child;
-    return true;
-}
-
-// The next full line from the program, within wait_ms (see the Windows body)
-bool online_line(std::string &line, unsigned long wait_ms) {
-    auto *child = (port::Child *)g.online_process;
-    const long long start = port::now_ms();
-    for (;;) {
-        const size_t end = g.online_pending.find('\n');
-        if (end != std::string::npos) {
-            line.assign(g.online_pending, 0, end);
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            port::zero(&g.online_pending[0], end + 1);
-            g.online_pending.erase(0, end + 1);
-            return true;
-        }
-        const long long spent = port::now_ms() - start;
-        if (spent >= (long long)wait_ms) return false;
-        char chunk[4096];
-        const long got = port::read_some(child->out, chunk, sizeof chunk, (int)((long long)wait_ms - spent));
-        if (got < 0) {   // it has ended
-            port::zero(chunk, sizeof chunk);
-            return false;
-        }
-        g.online_pending.append(chunk, (size_t)got);
-        port::zero(chunk, sizeof chunk);
-    }
-}
-
-// One request and its reply (see the Windows body)
-Value online_request(const Value &request, unsigned long wait_ms = 15000) {
-    if (!g.online_process) return Value::null();
-    std::string out = json::dump(request);
-    for (char &c : out) if (c == '\n') c = ' ';
-    out += '\n';
-    const bool sent = port::write_all(((port::Child *)g.online_process)->in, out.data(), out.size());
-    wipe(out);
-    std::string line;
-    if (!sent || !online_line(line, wait_ms)) {
-        wipe(line);
-        online_stop();
-        return Value::null();
-    }
+// One request and its reply (null when the library is not loaded or the reply is no JSON)
+Value online_request(const Value &request) {
+    if (!g.online_call) return Value::null();
+    std::string in = json::dump(request, false);
+    char *raw = g.online_call(in.c_str());
+    wipe(in);
+    if (!raw) return Value::null();
+    std::string line(raw);
+    g.online_free(raw);
     Value reply;
     json::parse(line, reply);
     wipe(line);
     return reply;
 }
-#endif
 Value online_op(const char *op, const std::string &game = std::string()) {
     Value r = Value::object();
     r.set("op", Value::text(op));
@@ -1879,21 +1695,30 @@ Value online_out(const Value &reply) {
 }
 
 void online_open() {
-    const std::string exe = join(join(g.u3mp_dir, "online"), port::program_name("uncharted_online.exe"));
-    if (!is_file(exe) || !online_spawn(exe)) return;
-    if (num(online_request(online_op("hello"), 5000).get("abi")) < 1) { online_stop(); return; }
+    const std::string path = join(join(g.u3mp_dir, "online"), port::library_name("u3_online"));
+    if (!is_file(path)) return;
+    void *lib = port::load_library(port::path_utf8(path));
+    if (!lib) return;
+    g.online_call = (char *(*)(const char *))port::symbol(lib, "u3_online_call");
+    g.online_free = (void (*)(char *))port::symbol(lib, "u3_online_free");
+    g.online_end = (void (*)(void))port::symbol(lib, "u3_online_end");
+    if (!g.online_call || !g.online_free || !g.online_end) { g.online_call = nullptr; return; }
+    if (num(online_request(online_op("hello")).get("abi")) < 1) { g.online_call = nullptr; return; }
     Value open = online_op("open"), state = Value::object();
     open.set("user_dir", Value::text(g.user_dir));
     state.set("dns", Value::text(text(g.config, "u3mp_dns")));
     state.set("direct", Value::boolean(!g.direct.empty()));
     open.set("state", state);
-    if (!truthy(online_request(open, 5000).get("ok"))) { online_stop(); return; }
+    if (!truthy(online_request(open).get("ok"))) { g.online_call = nullptr; return; }
     g.online = true;
 }
+// The end of the launcher (its window is gone): a game still linked through a session's relay keeps it, so the
+// library ticks on until no link is left (the launcher's process stays, without a window), then ends every session.
 void online_close() {
     if (!g.online) return;
-    online_request(online_op("close"), 3000);
-    online_stop();
+    g.online = false;
+    g.online_end();
+    g.online_call = nullptr;
 }
 void online_tick() {
     if (!g.online) return;
@@ -2205,14 +2030,15 @@ void u3_env(std::vector<std::pair<std::string, Value>> &env) {
 // in the background before ("" none).
 void u2_env(std::vector<std::pair<std::string, Value>> &env, const std::string &overlay) {
     for (const char *k : {"UNCHARTED_U2MP_OVERLAY", "UNCHARTED_U2MP", "UNCHARTED_U2MP_NAME", "UNCHARTED_U2MP_JOIN",
-                          "UNCHARTED_U2MP_RELAY", "UNCHARTED_U2MP_ONLINE_DLL", "UNCHARTED_U2MP_ONLINE_EXE"})
+                          "UNCHARTED_U2MP_RELAY", "UNCHARTED_U2MP_ONLINE_DLL", "UNCHARTED_U2MP_ONLINE_EXE", "UNCHARTED_U2MP_ONLINE_LIB"})
         env.push_back({k, Value::null()});
     if (overlay.empty()) return;
     env.push_back({"UNCHARTED_U2MP_OVERLAY", Value::text(overlay + ";" + u2_files())});
     env.push_back({"UNCHARTED_U2MP", Value::text("1")});
     env.push_back({"UNCHARTED_U2MP_NAME", Value::text("Drake")});
-    const std::string online_exe = join(join(g.u3mp_dir, "online"), port::program_name("u2_online.exe"));   // Uncharted 2 online, a separate program
-    if (is_file(online_exe)) env.push_back({"UNCHARTED_U2MP_ONLINE_EXE", Value::text(online_exe)});
+    // Uncharted 2 online: the library the game loads (online/u2_online.dll)
+    const std::string online_lib = join(join(g.u3mp_dir, "online"), port::library_name("u2_online"));
+    if (is_file(online_lib)) env.push_back({"UNCHARTED_U2MP_ONLINE_LIB", Value::text(online_lib)});
     online_env(env, "u2");
 }
 
@@ -2584,7 +2410,6 @@ Value model() {
 void close_launcher() {
     if (g.closing) return;
     g.closing = true;
-    online_close();
     Value e = Value::object();
     e.set("ev", Value::text("closed"));
     emit(std::move(e));
@@ -3062,8 +2887,8 @@ UN_API int un_core_tick(char *out, int cap) {
 }
 
 UN_API void un_core_close(void) {
-    if (!g.closing) online_close();
     g.closing = true;
+    online_close();   // may wait while a game still uses its online session (no window then)
 }
 
 }  // extern "C"

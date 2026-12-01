@@ -12,7 +12,7 @@ typedef gow3_jmp_buf sigjmp_buf;
 #include <setjmp.h>
 #include "host_linux.h"
 #endif
-/* The runtime's functions keep C names in its C++ files too, so its C and C++ files call each other as before. */
+/* The runtime's functions keep C names, as when part of it was C: its files and the GPU library declare them so. */
 #ifdef __cplusplus
 extern "C" {
 #endif

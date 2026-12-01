@@ -1,4 +1,4 @@
-// u2mp online: Uncharted 2 online play over the room service of u2_online.exe (u2_online_abi.h, through
+// u2mp online: Uncharted 2 online play over the room service of the u2_online library (u2_online_abi.h, through
 // online_link.cpp), the way the PS3 game used NP Matching2 rooms and NP Signaling. online.cpp implements it;
 // u2mp/docs/PORT-ONLINE.md describes the flow. Every function here is a no-op (false / 0) while online is
 // off: no online program (UNCHARTED_U2MP_ONLINE_EXE), no relay (UNCHARTED_U2MP_RELAY), or a LAN join address (UNCHARTED_U2MP_JOIN).

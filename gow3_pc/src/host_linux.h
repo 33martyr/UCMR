@@ -45,7 +45,7 @@ int host_linux_fold_case(char *path, size_t fixed_length);
  * fit its 40-bit pointers as on Linux and Windows. 1 when it is in place. Called first thing in main. */
 int host_macos_low_heap(void);
 /* (host_macos.cpp) Apple silicon: Rosetta 2 runs AVX (macOS 15 and newer) but names it in CPUID only to a process
- * started with ROSETTA_ADVERTISE_AVX=1, and the games need AVX (cpu_check.c). Under Rosetta without that variable the
+ * started with ROSETTA_ADVERTISE_AVX=1, and the games need AVX (cpu_check.cpp). Under Rosetta without that variable the
  * runtime starts itself again with it (execv: the same process id, arguments and files); elsewhere nothing happens.
  * Called first thing in main. */
 void host_macos_rosetta_avx(char **argv);
@@ -59,12 +59,12 @@ int host_macos_timed(int (*attempt)(void *), void *lock, const struct timespec *
 #endif
 #endif
 
-/* In host_linux_shared.cpp, which the runtime's tests link (as they link compat_win.c on Windows) without the signal
+/* In host_linux_shared.cpp, which the runtime's tests link (as they link compat_win.cpp on Windows) without the signal
  * handlers of host_linux.cpp: */
 /* The CPU's time stamp counter frequency in Hz, measured across a 100 ms sleep (GOW3_NATIVE_TSC, runtime_kernel.c). */
 uint64_t host_linux_tsc_hz(void);
 /* Deletes path and everything below it (symbolic links themselves, not what they point to); 0 when it is gone or was
- * never there, -1 when something could not be deleted. The Windows body is in compat_win.c. */
+ * never there, -1 when something could not be deleted. The Windows body is in compat_win.cpp. */
 int compat_remove_tree(const char *path);
 
 #ifdef __cplusplus

@@ -4,7 +4,9 @@
  *   <user>/savedata/<user id>/<title id>.memory/memory.dat  SaveDataMemory
  * A mounted directory appears to the guest as /savedata0../savedata15.
  * Metadata lives beside the directory so the guest's own files are untouched. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "runtime.h"
 #include "gpu/gow3gpu.h" /* gow3gpu_thumbnail_save: the save list pictures */
 #include <stdio.h>
@@ -105,7 +107,7 @@ static int read_param(const char *meta, Param *p) {
     if (!stat(path,&st)) p->mtime=st.st_mtime;
     return n==1 ? 0 : -1;
 }
-/* compat_win.c on Windows, host_linux_shared.cpp on Linux */
+/* compat_win.cpp on Windows, host_linux_shared.cpp on Linux */
 static void remove_tree(const char *path) { compat_remove_tree(path); }
 
 /* 1 Nov 2026 (GitHub #311, a power cut while playing Uncharted 2, the save was gone): on the
@@ -129,7 +131,7 @@ static unsigned char *read_all(const char *path, size_t *size) {
     for (;;) {
         if (n==capacity) {
             capacity=capacity ? capacity*2 : 1<<16;
-            unsigned char *grown=realloc(data,capacity);
+            unsigned char *grown=(unsigned char *)realloc(data,capacity);
             if (!grown) { free(data); fclose(f); return NULL; }
             data=grown;
         }
@@ -312,7 +314,7 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint32
     }
     if (slot<0) { pthread_mutex_unlock(&lock); return ERR_MOUNT_FULL; }
     if (!exists && (make_dirs(host) || make_dirs(meta))) { pthread_mutex_unlock(&lock); return ERR_INTERNAL; }
-    if (!exists) { Param empty={0}; write_param(meta,&empty); }
+    if (!exists) { Param empty={}; write_param(meta,&empty); }
     char backup[700];
     snprintf(backup,sizeof(backup),"%s/.backup/%s",base,dir->data);
     if (exists && backup_enabled()) repair(host,backup,dir->data);
@@ -437,7 +439,7 @@ static int like(const char *s, const char *p) {
 typedef struct { char name[32]; Param param; } Entry;
 static uint32_t sort_key, sort_order;
 static int compare(const void *a, const void *b) {
-    const Entry *x=a, *y=b;
+    const Entry *x=(const Entry *)a, *y=(const Entry *)b;
     int c = sort_key==1 ? (x->param.user_param>y->param.user_param)-(x->param.user_param<y->param.user_param)
           : sort_key==3 ? (x->param.mtime>y->param.mtime)-(x->param.mtime<y->param.mtime)
           : strcmp(x->name,y->name);
@@ -454,7 +456,7 @@ static ABI int32_t save_search(const SearchCond *cond, SearchResult *result) {
         size_t n=strlen(e->d_name);
         if (e->d_name[0]=='.' || n>=32 || (n>8 && !strcmp(e->d_name+n-8,".sce_sys"))) continue;
         if (cond->dir && cond->dir->data[0] && !like(e->d_name,cond->dir->data)) continue;
-        if (count==capacity) { capacity=capacity ? capacity*2 : 16; entries=realloc(entries,capacity*sizeof(*entries)); }
+        if (count==capacity) { capacity=capacity ? capacity*2 : 16; entries=(Entry *)realloc(entries,capacity*sizeof(*entries)); }
         snprintf(entries[count].name,32,"%s",e->d_name);
         char meta[680]; snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,e->d_name);
         read_param(meta,&entries[count].param);

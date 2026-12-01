@@ -505,6 +505,17 @@ inline std::string exe_name(const std::string &base) {
 #endif
 }
 
+// a library file name: "u3_online" -> "u3_online.dll" on Windows, "u3_online.so" on Linux, "u3_online.dylib" on macOS
+inline std::string library_name(const std::string &base) {
+#if defined(_WIN32)
+    return base + ".dll";
+#elif defined(__APPLE__)
+    return base + ".dylib";
+#else
+    return base + ".so";
+#endif
+}
+
 // a name the Windows build and the recipe write with ".exe" ("u3fix.exe") as this system's program name: unchanged on
 // Windows, without the ".exe" on Linux (any case)
 inline std::string program_name(const std::string &name) {

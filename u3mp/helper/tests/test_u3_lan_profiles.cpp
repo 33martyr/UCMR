@@ -1,4 +1,4 @@
-#include "../u3_lan_profiles.c"
+#include "../u3_lan_profiles.cpp"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
@@ -26,7 +26,7 @@ static int mock_pool(uintptr_t base){assert(base);pool_calls++;return 1;}
 static void startup_tests(void){
  ProfileState s=state();s.initialized=1;s.profiles.magic=MAGIC;s.profiles.version=1;s.profiles.count=1;s.profiles.selected=1;strcpy(s.profiles.names[0],"Johnny");s.phase=2;
  s.show_page=(uintptr_t)mock_show;s.lookup=(uintptr_t)mock_lookup;s.loader=(uintptr_t)mock_loader;s.pool_init=(uintptr_t)mock_pool;
- uint8_t *image=calloc(1,0x17c0000);assert(image);uintptr_t base=(uintptr_t)image;
+ uint8_t *image=(uint8_t*)calloc(1,0x17c0000);assert(image);uintptr_t base=(uintptr_t)image;
  _Alignas(8) int32_t event[48]={6};
  u3_profile_event(base,event,1,&s);assert(s.startup_phase==1&&pages_seen_count==1&&pages_seen[0]==0x9e1863b1);
  *(uint32_t*)(image+0x17bd080+8)=7;u3_profile_event(base,event,3,&s);assert(loader_calls==0);

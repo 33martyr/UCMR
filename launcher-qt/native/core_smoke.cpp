@@ -1,6 +1,7 @@
 // core_smoke.cpp - a first check of a built launcher core, for the CI: loads the library and calls functions that
 // answer the same on every system (no game, no window, no network).
 //   core_smoke <libuncharted_native.so | uncharted_native.dll> <the launcher's folder>
+//   core_smoke --online <u3_online.so | .dylib | .dll>: the online library (private files) loads and answers "hello"
 // Prints one line per check; the exit code is the number of checks that failed.
 #include "native.h"
 #include "json.h"
@@ -33,6 +34,18 @@ template <typename Call> std::string text(Call call, int &status) {
 }  // namespace
 
 int main(int argc, char **argv) {
+    if (argc == 3 && std::string(argv[1]) == "--online") {
+        void *online = port::load_library(port::path_utf8(argv[2]));
+        auto call = online ? (char *(*)(const char *))port::symbol(online, "u3_online_call") : nullptr;
+        auto give_back = online ? (void (*)(char *))port::symbol(online, "u3_online_free") : nullptr;
+        check(online && call && give_back && port::symbol(online, "u3_online_end"), "online library: loads, exports");
+        if (failed) return failed;
+        char *reply = call("{\"op\":\"hello\"}");
+        const std::string r = reply ? reply : "";
+        give_back(reply);
+        check(r.find("\"abi\"") != std::string::npos, "online library: hello", r);
+        return failed;
+    }
     if (argc != 3) {
         std::fprintf(stderr, "usage: core_smoke <library> <launcher folder>\n");
         return 2;

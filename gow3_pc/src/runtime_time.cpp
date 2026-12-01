@@ -1,5 +1,7 @@
 /* Explicit guest timeval layout; host pointers never escape this boundary. */
+#ifndef _DEFAULT_SOURCE   /* glibc defines it already when the compiler asks for _GNU_SOURCE (C++) */
 #define _DEFAULT_SOURCE
+#endif
 #include "runtime.h"
 #include <stdio.h>
 #include <stdlib.h>

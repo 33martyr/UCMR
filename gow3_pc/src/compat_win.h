@@ -44,7 +44,7 @@
 #define PROT_WRITE 2
 #define PROT_EXEC 4
 #endif
-/* C names for the C++ files of the runtime too (compat_win.c is C) */
+/* C names: the runtime, the GPU library and the tests call these, and gow3_setjmp/gow3_longjmp are assembly */
 #ifdef __cplusplus
 extern "C" {
 #endif

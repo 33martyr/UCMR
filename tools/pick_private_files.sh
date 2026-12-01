@@ -3,8 +3,8 @@
 # package files (with their history) and before applying them. The package step needs the helper link of the build
 # this checkout names (u3mp/patcher/build/v<X>/build.json, its "link.json" SHA-256). The private files' main holds only
 # the newest helper, so a pull request a helper version behind (or the public main before the public helper PR is
-# merged) found nothing and failed. This takes the newest private commit that holds exactly that link; with main
-# already holding it, main stays. A release (IS_RELEASE=true) takes main only, as before: its helper must be merged.
+# merged) found nothing and failed. This takes the newest private commit, on any of their branches, that holds exactly
+# that link; with main already holding it, main stays. A release (IS_RELEASE=true) takes main only, as before: its helper must be merged.
 set -euo pipefail
 files=${1:?the private files checkout}
 build=$(git ls-files u3mp/patcher/build | cut -d/ -f4 | sort -u | tail -1)   # one build folder (the newest helper only)
@@ -21,7 +21,9 @@ if [[ ${IS_RELEASE:-} == true ]]; then
     echo "::error::a release needs helper $build in the private files' main: merge its private pull request first"
     exit 1
 fi
-for c in $(git -C "$files" log --format=%H -- "$link"); do
+# every branch of the private files (their PR branch too: a pull request whose private part is not merged yet), the
+# newest commit first
+for c in $(git -C "$files" log --all --format=%H -- "$link"); do
     if [[ $(git -C "$files" show "$c:$link" 2> /dev/null | sha) == "$want" ]]; then
         git -C "$files" checkout -q "$c"
         echo "private files: commit ${c:0:8}, which holds helper $build (their main holds another)"

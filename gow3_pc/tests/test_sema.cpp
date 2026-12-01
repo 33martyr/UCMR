@@ -1,4 +1,6 @@
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "runtime.h"
 #include <stdlib.h>
 
@@ -63,7 +65,7 @@ static void lifecycle(void) {
     assert(delete_sem(s.handle)==0);
 }
 typedef struct { uint32_t id; int32_t need,result; uint32_t timeout; } Task;
-static void *waiter(void *p) { Task *t=p; t->result=wait_sem(t->id,t->need,&t->timeout); return NULL; }
+static void *waiter(void *p) { Task *t=(Task *)p; t->result=wait_sem(t->id,t->need,&t->timeout); return NULL; }
 static void enrolled(uint32_t id,unsigned count) {
     const struct timespec nap={0,1000000};
     for (int i=0;i<2000;++i) {

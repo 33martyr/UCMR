@@ -10,9 +10,9 @@ reasons.
 
 - **Write all new code in C++** (C++20, built with clang through the existing `build.sh` / CMake setups). This includes
   tools, tests, build and import steps, one-off helpers and fixes.
-- **All existing C is ported to C++.** That covers the Uncharted 3 helper's `u3_lan_profiles.c` and its `.inc` files,
-  the PC runtime `gow3_pc/src/*.c` and every other `.c` / `.h`. Porting them is a goal in itself, not only "when you
-  change a function". Do not add C files or C functions.
+- **All existing C is ported to C++.** That covered the Uncharted 3 helper (`u3_lan_profiles.cpp` and its `.inc`
+  files, C++ since helper v7.278), the PC runtime `gow3_pc/src` and every other `.c` / `.h`: no C of our own is left
+  (BearSSL is third-party and stays as it is). Do not add C files or C functions.
 - **"Done" means the code is C++.** Reimplementing game code from descriptions and moving our own C to C++ are both
   part of the job; a component still written in C is not finished.
 - **Report progress as the share of C++ in the repository** (GitHub's language bar), not only as functions or groups.
@@ -117,12 +117,12 @@ When you work for a contributor:
 
 - **Never make a helper version.** No new or renamed `u3mp/patcher/build/v*` folder, no `build.json` change, no
   version number. Only the maintainer ships helper versions, once per batch, after merging the helper PRs.
-- **Never edit or commit the generated block** at the end of `u3_lan_profiles.c` (from the line
+- **Never edit or commit the generated block** at the end of `u3_lan_profiles.cpp` (from the line
   `u3x (C++): generated from u3x_fixes.cpp` to the end; it is not published, the file ends with a note there) or any
   built file.
 - **Write only between the contributor markers:** C++ in `u3x_fixes.cpp` above `===== end of contributor section
-  =====`; `u3x_` prototypes and `U3H` exports in their contributor blocks in `u3_lan_profiles.c`. Outside them, only
-  turn the C function you ported into a one-line wrapper that calls your `u3x_` function. Never change the three
+  =====`; `u3x_` prototypes and `U3H` exports in their contributor blocks in `u3_lan_profiles.cpp`. Outside them,
+  only turn the function you ported into a one-line wrapper that calls your `u3x_` function. Never change the three
   lines after an end marker. The maintainer's agent appends only at the very end of `u3x_fixes.cpp`.
 - **Port only the rows assigned to your contributor.** The old-versus-new tests (`tests/`) are retired; the group
   tests are maintainer-only.

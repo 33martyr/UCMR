@@ -86,8 +86,8 @@ versions, check that the change does not regress existing supported behavior.
 clearly not practical. Pull requests that add Python, add C, or grow existing Python or C are not accepted.
 
 - **New code:** C++ (C++20), for features, fixes, tools, tests and build or import steps.
-- **Existing C** (for example the helper's `u3_lan_profiles.c`) and **existing Python** are being replaced: if your
-  change touches them, port the part you need to C++ and remove the old code.
+- **Existing Python** is being replaced (the C is gone: the helper and the runtime are C++): if your change touches
+  it, port the part you need to C++ and remove the old code.
 - **The only exceptions:** third-party libraries kept as they are (BearSSL), a few lines of assembly inside C++ where
   the game's calling convention needs it, and short shell / PowerShell / CMake glue for CI, packaging and builds.
 - If you think something really needs another language, ask the maintainer first.
@@ -137,7 +137,7 @@ The details:
 **Only the maintainer makes helper versions.**
 - Never change a helper version: no new or renamed `u3mp/patcher/build/v*` folder, no `build.json`, no version
   number anywhere. The maintainer merges the open helper PRs, then makes **one** new helper version per batch.
-- Never commit a built helper or anything generated: not `profile-helper.bin`, and no generated block at the end of `u3_lan_profiles.c` (from the line `u3x (C++): generated from
+- Never commit a built helper or anything generated: not `profile-helper.bin`, and no generated block at the end of `u3_lan_profiles.cpp` (from the line `u3x (C++): generated from
   u3x_fixes.cpp` to the end of the file). The maintainer's build adds that block locally; it is not published, and
   the file here ends with a note where it goes.
 
@@ -145,7 +145,7 @@ The details:
 - New C++ goes into `u3x_fixes.cpp` between `===== contributor section =====` and
   `===== end of contributor section =====`, just above the end line. The maintainer adds code only at the end of
   the file, so the two never touch the same lines.
-- New `u3x_` prototypes go into `u3_lan_profiles.c` between `contributor prototypes` and
+- New `u3x_` prototypes go into `u3_lan_profiles.cpp` between `contributor prototypes` and
   `end of contributor prototypes`; new `U3H` exports and `_Static_assert` checks go between `contributor exports`
   and `end of contributor exports`.
 - The C function you port keeps its name and place and becomes a one-line wrapper that calls your `u3x_` function,

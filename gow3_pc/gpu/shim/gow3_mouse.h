@@ -22,7 +22,7 @@ bool OnEvent(const SDL_Event& event);
 // 2 right, 3 X1, 4 X2, 5 wheel up, 6 wheel down (a wheel step holds its bit for 100 ms).
 extern "C" int gow3gpu_mouse_take(float* dx, float* dy, unsigned* buttons);
 
-// Mouse look (src/runtime_mouselook.c, on the game's camera thread): movement since the last call
+// Mouse look (src/runtime_mouselook.cpp, on the game's camera thread): movement since the last call
 // (raw pixels, unscaled); 0 while the mouse is not captured. Movement older than 250 ms (no
 // camera update took it: menus, cutscenes) is dropped. Each call marks mouse look active.
 extern "C" int gow3gpu_mouse_take_look(float* dx, float* dy);

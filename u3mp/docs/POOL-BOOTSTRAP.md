@@ -12,7 +12,7 @@ Native PS4 pool fields are: bucket array +0, free head +8, node stride +0x10, ca
 
 The native bucket prefix is rounded up to 16 bytes. With PS4 pointer/node sizes, allocations are **3544 bytes** for 16 NPC nodes (stride 200) and **18512 bytes** for 256 pickup nodes (stride 64). Both include the extra self-linked sentinel node and sentinel bucket slot. These correct the earlier PS3-only size estimate, which did not include native alignment padding.
 
-`u3_pool_init.c` reconstructs this setup. It pushes native allocation scope 5 through `0xda1590`, uses the allocator's virtual Allocate method at +0x48, and performs the same paired stack pop as native code. The first diagnostic version used the factory's temporary allocator and hit the engine's SpawnProcess ownership assertion. The scoped version resolves that assertion; no assertion bypass is used.
+`u3_pool_init.cpp` reconstructs this setup. It pushes native allocation scope 5 through `0xda1590`, uses the allocator's virtual Allocate method at +0x48, and performs the same paired stack pop as native code. The first diagnostic version used the factory's temporary allocator and hit the engine's SpawnProcess ownership assertion. The scoped version resolves that assertion; no assertion bypass is used.
 
 The helper uses the game's System V x86-64 ABI. `build_u3_pool_blob.py` compiles only this new source and links its checked internal PC-relative relocations. `build_u3_bootstrap_probe.py` places it in a new RX segment and calls it from the guarded resource-bootstrap wrapper. Original binaries remain unchanged, verified by SHA-256 after the tests.
 
@@ -28,9 +28,9 @@ The next work is restoring proper frontend/NetInit orchestration and network-ser
 
 ## Files
 
-- `u3_pool_init.c`: new native initializer.
+- `u3_pool_init.cpp`: new native initializer.
 - `build_u3_pool_blob.py`: compiler and checked internal linker.
-- `tests/test_u3_pool_init.c`: reproducible invariants tests.
+- `tests/test_u3_pool_init.cpp`: reproducible invariants tests.
 - `Run-U3-Pool-Bootstrap-Probe.cmd`: builds and runs the current bounded experiment; no input needed. It is expected to reach the later service-interface failure.
 - `evidence/pool-helper-tests.txt`, `pool-helper-build.json`: validation/build identity.
 - `evidence/pool-bootstrap-confirmed.log`, `.json`, `pool-bootstrap-manifest.json`: runtime evidence and exact image changes.

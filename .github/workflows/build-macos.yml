@@ -463,8 +463,8 @@ jobs:
             exit 0
           fi
           CC=clang CXX=clang++ bash "$files/online-source/build.sh" > /dev/null 2>&1 ||
-            { echo "::error::the online programs did not build"; exit 1; }
-          install -m 755 "$files/online-source/build/uncharted_online" "$files/online-source/build/u2_online" \
+            { echo "::error::the online libraries did not build"; exit 1; }
+          install -m 755 "$files/online-source/build/u3_online.dylib" "$files/online-source/build/u2_online.dylib" \
             "$files/launcher-files/u3mp/patcher/online/"
           clang++ -std=c++20 -O2 "$files/apply.cpp" -o "$files/apply" > /dev/null 2>&1 ||
             { echo "::error::the private package files' apply program did not build"; exit 1; }

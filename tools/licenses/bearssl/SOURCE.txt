@@ -1,1 +1,1 @@
-BearSSL (https://bearssl.org), MIT license: the TLS code inside uncharted_online.exe and the multiplayer helper (profile-helper.bin).
+BearSSL (https://bearssl.org), MIT license: the TLS code inside the online library (u3_online.dll / .so / .dylib) and the multiplayer helper (profile-helper.bin).

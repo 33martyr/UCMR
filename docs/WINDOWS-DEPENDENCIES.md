@@ -96,7 +96,7 @@ often exist already).
 | `gow3_pc/gpu` own code (`shim/`, `dlss_bridge/`, `tools/`) | 67 | 12 812 | 10 | 52 | 22 | 23 | Mostly both bodies; DLSS bridge Windows/MSVC-only | M |
 | `gow3_pc/gpu/shadps4` (vendored, with `gow3:` changes) | 376 | 124 815 | 25 | 99 | 37 | 137 | Upstream is Linux-first; our `gow3:` Windows additions need Linux bodies in ~8 files | M |
 | `gow3_pc/tests` | 104 | 34 017 | 24 | 127 | 6 | 32 | ~36 of the CMake test targets sit inside `if (WIN32)` | M |
-| `gow3_pc/tools`, `gow3_pc/packaging` | 5 | 795 | 4 | 18 | 13 | 4 | Windows tools by design (`play.c`, `bridge_helper`) | S |
+| `gow3_pc/tools`, `gow3_pc/packaging` | 5 | 795 | 4 | 18 | 13 | 4 | Windows tools by design (`play.cpp`, `bridge_helper`) | S |
 | `u3mp/patcher/importer` (`u3import.exe`) | 11 | 5 475 | 4 | 73 | 85 | 0 | Process runner, hard links (kept PS3 files), `wmain` | M |
 | `u3mp/patcher/tools/fixes` (`u3fix.exe`) | 78 | 31 425 | 5 | 96 | 67 | 0 | 73 files already pure std C++; `proc.cpp` is the hot spot | M |
 | `u3mp/patcher/recipe` | 1 | 602 | 1 | 6 | 0 | 4 | `CommandLineToArgvW` | S |
@@ -132,10 +132,10 @@ files, `U3VOICE_ABI` 19 uses, plain `__attribute__((sysv_abi))` 41 uses in `u3fi
    `u2mp/`, `game/`, `launcher.json`) and updates itself with `apply_update.exe` (a Win32 window). An AppImage is a
    read-only image: either ship the Linux build as a folder/tarball with the same layout (same updater flow), or make
    the AppImage keep its data root outside the image. See §7.6.
-7. **Online programs** (`uncharted_online.exe`, `u2_online.exe`, built outside this repository) use Winsock, BCrypt
-   and DPAPI (`CryptProtectData`) for the stored sign-in token. **Done** (phase 5): the same sources build
-   `uncharted_online` and `u2_online` on Linux (BSD sockets with Winsock error numbers, own hashes, the token in the
-   `0600` settings file as decided); the Linux package job builds them on Ubuntu 22.04.
+7. **Online libraries** (`u3_online.dll`, `u2_online.dll`, built outside this repository; programs of their own until
+   0.10.182) use Winsock, BCrypt and DPAPI (`CryptProtectData`) for the stored sign-in token. **Done** (phase 5): the
+   same sources build `u3_online.so` / `u2_online.so` on Linux (BSD sockets with Winsock error numbers, own hashes, the
+   token in the `0600` settings file as decided) and `.dylib` on macOS; the Linux package job builds them on Ubuntu 22.04.
 8. **Windows-only runtime features with Linux stubs:** old-CPU instruction emulation, the freeze report and the guest
    profiler have Linux bodies now (phase 6); minidumps (dbghelp) have no Linux counterpart without a debugger, and DLSS
    (MSVC bridge) stays Windows-only.
@@ -143,7 +143,7 @@ files, `U3VOICE_ABI` 19 uses, plain `__attribute__((sysv_abi))` 41 uses in `u3fi
 ## 3. Already portable: do not redo
 
 - **Runtime C core** (`gow3_pc/src/runtime_*.c`, `probe.c`): written against POSIX (pthreads, `mmap`, `sigaction`,
-  `clock_gettime`, BSD sockets, `opendir`); Windows is a layer on top (`compat_win.h`/`compat_win.c`, winpthreads,
+  `clock_gettime`, BSD sockets, `opendir`); Windows is a layer on top (`compat_win.h`/`compat_win.cpp`, winpthreads,
   `#ifdef _WIN32` bodies: 79 conditionals). POSIX bodies exist for memory, threads/TLS (`arch_prctl(ARCH_SET_GS)`),
   fault handling (`probe.c` `fault()`), files, time, sockets, savedata. Check them for staleness (§13 phase 4) but do
   not rewrite them.
@@ -223,12 +223,12 @@ own `CreateProcessW` body unchanged beside the Linux one. `launcher-qt/native/po
 | `src/main.cpp` | — | `--self-check` for CI (QML and core load, core ready, normal close, exit 0); `setDesktopFileName` on Linux | S — **done** |
 | `CMakeLists.txt` | `qt_add_executable(UCMRLauncher WIN32 ...)`, `ucmr_winres(...)` | `WIN32` and winres only `if (WIN32)`; Linux: `.desktop` + PNG icon | S — **done**: `WIN32_EXECUTABLE` and winres inside `if (WIN32)`; Linux run path `$ORIGIN/lib`; `linux/UCMR_Launcher.desktop`, icon = the existing `launcher-qt/assets/icon.png` (256x256). Fonts: the QML asks for Segoe UI, which Linux lacks (fontconfig picks its sans font); the layout is unchanged |
 
-### 4.3 `gow3_pc/src` runtime (C)
+### 4.3 `gow3_pc/src` runtime (C++)
 
 | File | Lines | Sites | Windows constructs | Linux body | Effort |
 |---|---:|---:|---|---|---|
 | `probe.c` (loader, fault handler) | 1 643 | 125 | VEH (`AddVectoredExceptionHandler`, `EXCEPTION_*`, `CONTEXT`), `SetUnhandledExceptionFilter`, `RtlLookupFunctionEntry`/`RtlVirtualUnwind`, TEB (`NtCurrentTeb`, stack bounds), `VirtualAlloc`/`VirtualQuery`/`FlushInstructionCache`, toolhelp thread suspend for the exec watch, `GetModuleFileNameA`, `CreateProcessA` restart (`GOW3_RESTART_COMMAND`), TEB TLS slot patch (`patch_tcb_loads`) | **done**: the Linux signal handlers, the watchdog (off unless `--timeout`, as Windows has none), the restart and the near-image stub memory are C++ in `host_linux.cpp`; they step over the `int 0x41` assertion trap and a lone `int3` as the Windows handler does, and a crash on a pipeline cache warm-up thread leaves the cache mark. The exec watch (`GOW3_EXEC_WATCH`, `GOW3_EXEC_WATCH_FILE`) is in `host_linux.cpp` too (phase 6): one hardware breakpoint per watch and thread through `perf_event_open` with a synchronous `SIGTRAP` (`TRAP_PERF`; Linux 5.13 or newer, `perf_event_paranoid` 2 or less), logged in the Windows format. Still Windows-only: guest affinity/scheduling | M — **done** |
-| `compat_win.c` / `compat_win.h` | 253 / 88 | 44 | Windows-only by design: `pread`/`pwrite`/`fsync`/`realpath`/`mkdir` shims, `timeBeginPeriod`, high-resolution waitable timers, `BCryptGenRandom`, `GetProcessTimes`, `gow3_setjmp`/`gow3_longjmp` (asm), `compat_remove_tree` | Not compiled on Linux (the POSIX calls are native); `compat_remove_tree` has its Linux body in `host_linux_shared.cpp` (`std::filesystem::remove_all`), which the Linux tests link as the Windows tests link `compat_win.c` | none |
+| `compat_win.cpp` / `compat_win.h` | 253 / 88 | 44 | Windows-only by design: `pread`/`pwrite`/`fsync`/`realpath`/`mkdir` shims, `timeBeginPeriod`, high-resolution waitable timers, `BCryptGenRandom`, `GetProcessTimes`, `gow3_setjmp`/`gow3_longjmp` (asm), `compat_remove_tree` | Not compiled on Linux (the POSIX calls are native); `compat_remove_tree` has its Linux body in `host_linux_shared.cpp` (`std::filesystem::remove_all`), which the Linux tests link as the Windows tests link `compat_win.cpp` | none |
 | `runtime_memory.c` | 1 192 | 32 | `VirtualAlloc2` placeholders for the PS4 range, `VirtualProtect`/`VirtualQuery`/`VirtualFree` | `mmap`/`mprotect` bodies exist (`#else` at 405–430); build and tests checked on Linux | S — **done** (no game run yet) |
 | `runtime_thread.c` | 538 | 29 | TEB TLS slot for the guest TCB (`TlsAlloc`, `gs:[0x1480+8*slot]`), `__chkstk`/`StackLimit` widening, `SetThreadDescription`, affinity, priorities | `arch_prctl(ARCH_SET_GS)` exists; `pthread_setname_np`, `pthread_setaffinity_np`; build and tests checked on Linux | S — **done** (no game run yet) |
 | `runtime_redzone.cpp` (was `.c`) | 727 | 29 | Rewrites guest leaf functions because Windows exception frames overwrite the red zone; the same pass prepares the old-CPU instructions | **done** (phase 6, C++): signal frames skip the 128-byte red zone, so on Linux only the old-CPU part runs (the functions from `.eh_frame_hdr`, LZCNT/TZCNT to their faulting form) when `runtime_isa` is on | S — **done** |
@@ -236,10 +236,10 @@ own `CreateProcessW` body unchanged beside the Linux one. `launcher-qt/native/po
 | `runtime_file.c` | 718 | 10 | `_stat64` + reparse-point fix (UCRT symlink stat), `GetDiskFreeSpaceExA`, `MoveFileExA`, `_chsize_s`, drive-root handling | `statvfs`, `rename`, `ftruncate` bodies exist; **done**: a name the game asks for in another case is looked up in the game folder (`host_linux_fold_case`, only when the path does not exist as written, §8.4) | M — **done** |
 | `runtime_kernel.c` | 426 | 5 | `QueryPerformanceCounter`, `Sleep`, `__rdtsc` native TSC | `clock_gettime`/`nanosleep` exist; **done**: `GOW3_NATIVE_TSC` (which the launcher turns on for every game) measures the TSC against the monotonic clock on Linux (`host_linux_tsc_hz`), so the guest's inline `rdtsc` and the reported frequency agree on both systems | S — **done** |
 | `runtime_services.c` | 925 | 4 | Winsock headers | BSD sockets exist | S — **done** |
-| `runtime_savedata.c`, `runtime_mutex.c`, `runtime.c`, `runtime_audio.c`, `runtime_pad.c`, `runtime_sema.c`, `runtime_rtc.c`, `runtime_time.c` | | 1–2 each | `MoveFileExA`, `rand_s`, small `#ifdef` bodies | both bodies present; `runtime_savedata.c` removes folders with `compat_remove_tree` on both systems | S — **done** |
+| `runtime_savedata.cpp`, `runtime_mutex.cpp`, `runtime.cpp`, `runtime_audio.cpp`, `runtime_pad.cpp`, `runtime_sema.cpp`, `runtime_rtc.cpp`, `runtime_time.cpp` | | 1–2 each | `MoveFileExA`, `rand_s`, small `#ifdef` bodies | both bodies present; `runtime_savedata.cpp` removes folders with `compat_remove_tree` on both systems | S — **done** |
 
-These C files are also on the "port to C++" list (AGENTS.md); doing the C++ port and the Linux check in the same pass
-avoids touching each file twice.
+All of these files are C++ now; the last C ones (`compat_win`, `runtime`, `runtime_savedata`, `runtime_rtc`, `runtime_time`
+and the other runtime files) were ported in December 2026.
 
 ### 4.4 `gow3_pc/src` C++ (`u2mp`, `u3fix`, `u3voice`, top level)
 
@@ -296,11 +296,11 @@ synchronization winmm pdh`; Linux: X11, `z`, `m`, `dl`, pthreads).
 | `tests/test_isa.c`, `test_tsc_clock.c`, `test_cheat_hook(s).cpp`, `test_actor_hook.cpp`, `test_orb_multiplier.cpp`, `test_stat_multipliers.cpp`, `test_debug_menus.cpp`, `test_u3_job_trace.cpp` | `VirtualAlloc`/`VirtualProtect`/`FlushInstructionCache`, VEH, affinity | **done**: the hook tests share `tests/test_memory.h` (`mmap`/`mprotect` on Linux); `test_tsc_clock.c`'s core-hopping part stays Windows-only; `test_isa` stays Windows-only until §4.3 `runtime_isa` has a Linux body | S–M — **done** |
 | `tests/tool_checks.cpp` | `CreateProcessA`, `CreateFileW` | `posix_spawn` branch | S |
 | `tests/test_environment.h`, `test_pad.c`, others | `_putenv_s` | both bodies present (`setenv`/`unsetenv`) | none |
-| CMake test targets | ~36 tests inside `if (WIN32)`; 31 GPU/unit tests outside (already built on any OS) | **done**: every unit test except `isa-test` is defined for both systems; `tests/run_unit_tests.sh` builds and runs the 63 that need no game (the Linux CI job, with lavapipe; on Windows run them from PowerShell, MSYS2 bash gives the temp-writing tests a POSIX TMP). Linux tests link `host_linux_shared.cpp` where Windows tests link `compat_win.c` | M — **done** |
+| CMake test targets | ~36 tests inside `if (WIN32)`; 31 GPU/unit tests outside (already built on any OS) | **done**: every unit test except `isa-test` is defined for both systems; `tests/run_unit_tests.sh` builds and runs the 63 that need no game (the Linux CI job, with lavapipe; on Windows run them from PowerShell, MSYS2 bash gives the temp-writing tests a POSIX TMP). Linux tests link `host_linux_shared.cpp` where Windows tests link `compat_win.cpp` | M — **done** |
 | `tools/got_import.cpp`, `tools/fsr4_rewrite.cpp` | `GetModuleFileNameW`, `_setmode` (guarded) | both bodies | S |
-| `tools/bridge_helper/bridge_helper.c` | Proton/Wine test helper (`wine_server_fd_to_handle`) | Windows-only by design (runs under Wine) | none |
+| `tools/bridge_helper/bridge_helper.cpp` | Proton/Wine test helper (`wine_server_fd_to_handle`) | Windows-only by design (runs under Wine) | none |
 | `tools/{ab,press,restart,soak}.sh` | POSIX (`pkill`, `pgrep`), from the Linux era; `restart.sh` calls a `run.sh` that no longer exists | refresh when the Linux runtime runs | S |
-| `packaging/windows/play.c` (`gow3-play.exe`), `*.rc`, `gow3-probe.manifest`, `UCMR.ico` | `wWinMain`, `MessageBoxW`, manifest selects the **UTF-8 code page** for the runtime's narrow paths | Windows-only by design; Linux needs no manifest (UTF-8 native) | none |
+| `packaging/windows/play.cpp` (`gow3-play.exe`), `*.rc`, `gow3-probe.manifest`, `UCMR.ico` | `wWinMain`, `MessageBoxW`, manifest selects the **UTF-8 code page** for the runtime's narrow paths | Windows-only by design; Linux needs no manifest (UTF-8 native) | none |
 
 ### 4.7 `u3mp/patcher` (importer `u3import.exe`, steps `u3fix.exe`, recipe)
 
@@ -346,7 +346,7 @@ game; it is not a Windows program. Two parts depend on the **host** OS:
 | `helper-source/plat_pc.inc` (277 lines) | PC backend of `plat.h`: PEB walk + PE export lookup of `ws2_32.dll`, `kernel32.dll`, `kernelbase.dll`, `user32.dll`, `gdi32.dll`, `advapi32.dll`, `ucrtbase.dll`; `ms_abi` thunks (`WSF`); Winsock sockets, `VirtualAlloc`, `CreateThread`, `Sleep`, `GetSystemTime`, `RtlGenRandom`, a Win32 one-line text box, `Get/SetEnvironmentVariableA` hand-off (`U3MP_HANDOFF`, `U3MP_RELAY`) | Either a third backend (`plat_linux.inc`) that finds libc through the runtime, or **one PC backend for both systems**: the runtime exports a small table of host functions in the SysV ABI (sockets, alloc, thread, sleep, time, random, env, text box via SDL3), found the way `uncharted_u3_voice` is found today. The second keeps one backend and removes the PEB walk; it is a normal helper version. **Done** that way (v7.267, below) | L — **done** |
 | `helper-source/plat.h` | `PLAT_THREAD_ATTR __attribute__((ms_abi,force_align_arg_pointer))` for threads on PC | **done** (v7.267): System V threads started by the host table; `PLAT_BIND` reads the table at kind 44 | S — **done** |
 | `helper-source/u3_bearssl.inc` | BearSSL's own `_WIN32` autodetection (third-party) | unchanged | none |
-| `helper/u3_pool_init.c` | `movq %gs:0` (guest TCB through the runtime's GS setup) | same on Linux (GS base = guest TCB there) | none |
+| `helper/u3_pool_init.cpp` | `movq %gs:0` (guest TCB through the runtime's GS setup) | same on Linux (GS base = guest TCB there) | none |
 
 The runtime makes `sceNetSocket` answer `ENETUNREACH` on PC so the helper uses host sockets (`plat_net_pick`); on
 Linux the same switch applies with the new backend.
@@ -376,25 +376,25 @@ the Windows code paths stay as they are.
 | Guest main stack | Runs on the process stack: `--stack 16777216,16777216` linker flag, committed; `__chkstk` probes vs TEB `StackLimit` (`runtime_thread_widen_stack_limit`); TEB stack bounds patched so `RtlGuardRestoreContext` accepts resumed contexts (`probe.c:361`) | `pthread_attr_setstacksize` / `enter_on_stack` (exists, `probe.c:126`); no TEB | none (verify) |
 | Red zone | Windows builds exception frames below `rsp` without the 128-byte red zone: `runtime_redzone.cpp` rewrites guest leaf functions | kernel signal frames skip the red zone: only the old-CPU part of the pass runs | none |
 | Faults | VEH on `CONTEXT` (`probe.c`), `SetUnhandledExceptionFilter`, `crashlog.cpp`, `page_manager.cpp` | `sigaction(SA_SIGINFO|SA_ONSTACK)` + `sigaltstack` on `ucontext_t` (exists in `probe.c fault()`) | none (verify) |
-| Fault recovery | `gow3_setjmp`/`gow3_longjmp` (asm in `compat_win.c`: no SEH unwinding through guest frames, saves xmm6–15) | `sigsetjmp`/`siglongjmp` (`runtime.h` already maps) | none |
+| Fault recovery | `gow3_setjmp`/`gow3_longjmp` (asm in `compat_win.cpp`: no SEH unwinding through guest frames, saves xmm6–15) | `sigsetjmp`/`siglongjmp` (`runtime.h` already maps) | none |
 | Old-CPU instruction emulation | `runtime_isa.cpp` on `CONTEXT` | **done**: the same code on a `ucontext_t` (register view, XSAVE area) | M — **done** |
 | Unwinding for diagnostics | `RtlLookupFunctionEntry`/`RtlVirtualUnwind` (`probe.c`, `crashlog.cpp`, `gow3_profiler.cpp`), `RtlCaptureStackBackTrace` | frame-pointer walk / `_Unwind_Backtrace` / `backtrace()`; guest frames have no unwind data on either OS | M (later) |
 | PS4 address range 64 GiB–1 TiB | `-Wl,--disable-high-entropy-va`, `VirtualAlloc2` placeholders reserved early (`probe.c:1251`) | `mmap(MAP_FIXED_NOREPLACE)` reservation early; `-no-pie` already in `build.sh`; glibc maps near `0x7f...`, so the range is normally free | S (verify) |
 | Hooks near the image | `VirtualAlloc` search within ±2 GiB (`u3fix/hook.cpp`, `probe.c:842`) | `mmap` with hint / `MAP_32BIT` (exists) | none |
-| Inline assembly | `compat_win.c` (setjmp), `probe.c`, `runtime_thread.c` | POSIX `enter_on_stack` exists | none |
+| Inline assembly | `compat_win.cpp` (setjmp), `probe.c`, `runtime_thread.c` | POSIX `enter_on_stack` exists | none |
 
 ## 6. Libraries and system DLLs
 
 | Windows library / DLL | Used by | Linux equivalent | Notes |
 |---|---|---|---|
 | `ws2_32` | runtime (`u2mp/net.cpp`, `runtime_services.c`), `gow3gpu`, `u2mp-net-test`, online programs | libc BSD sockets | both bodies exist in the runtime |
-| `winmm` (`timeBeginPeriod`) | `compat_win.c`, `gow3gpu`, several tests | none (`clock_nanosleep` is precise) | |
-| `bcrypt` (SHA-256/SHA-1/random) | launcher (`updater`, `starter`, `self_reader.h`, `prepare`), `u3import`, `u2import`, `code_ids`, runtime `compat_win.c`, CI's private-files `apply.cpp` | **one shared SHA-256** + `getrandom()` | 4 portable SHA-256 copies already exist (`session_value.cpp`, `updater.cpp`, `importer/importer.hpp`, `recipe/recipe_tools.cpp`): keep one |
+| `winmm` (`timeBeginPeriod`) | `compat_win.cpp`, `gow3gpu`, several tests | none (`clock_nanosleep` is precise) | |
+| `bcrypt` (SHA-256/SHA-1/random) | launcher (`updater`, `starter`, `self_reader.h`, `prepare`), `u3import`, `u2import`, `code_ids`, runtime `compat_win.cpp`, CI's private-files `apply.cpp` | **one shared SHA-256** + `getrandom()` | 4 portable SHA-256 copies already exist (`session_value.cpp`, `updater.cpp`, `importer/importer.hpp`, `recipe/recipe_tools.cpp`): keep one |
 | `dbghelp`, `psapi` | `hang.cpp`, `memstat.cpp`, `crashlog.cpp`, `gow3_perf_stats.cpp`, `gow3_profiler.cpp` | `/proc`, `ptrace` | |
 | `shell32` | `ShellExecuteW`, `SHGetKnownFolderPath`, `CommandLineToArgvW` | `xdg-open`, XDG dirs, `argv` | |
 | `ole32`, `uuid`, `windowscodecs` | `.lnk` shortcuts, WIC icon decode/PNG encode | `.desktop` files; PNG via zlib (already linked) or Qt | |
 | `advapi32` | registry (`steam.cpp`), helper `RtlGenRandom` | files / `getrandom` | |
-| `user32`, `gdi32` | `apply.cpp` progress window, `MessageBoxW` (starter, `play.c`), helper text box | Qt in the launcher; SDL3 in the game | |
+| `user32`, `gdi32` | `apply.cpp` progress window, `MessageBoxW` (starter, `play.cpp`), helper text box | Qt in the launcher; SDL3 in the game | |
 | `dxgi` | `display.cpp` | SDL3 + Vulkan | |
 | `winhttp` | `updater.cpp` | libcurl (or Qt Network in the window) | libcurl is in every distro; bundle in the AppImage |
 | `onecore` (`VirtualAlloc2`) | `gow3-probe`, tests | `mmap` | |
@@ -439,7 +439,7 @@ never bundle `libvulkan`, `libGL`, `libc`, X11/Wayland client libraries.
 - Linux: `build.sh` runs CMake only for `gow3gpu.so`, then `cc -std=c11 -Werror ... src/probe.c src/runtime*.c` and
   the C tests: **no `u2mp`/`u3fix`/`u3voice`/C++ files, no Opus**, so the current Linux probe lacks every multiplayer
   feature.
-- Target: one `gow3-probe` CMake target for both systems (Windows extras: `compat_win.c`, winres, `onecore`,
+- Target: one `gow3-probe` CMake target for both systems (Windows extras: `compat_win.cpp`, winres, `onecore`,
   linker flags; Linux extras: `-ldl -rdynamic -no-pie`), `build.sh` uses CMake on both, tests out of `if (WIN32)`.
   Decide whether `gow3gpu` stays shared on Linux (current) or becomes static like Windows (one link model, simpler
   packaging): static is simpler and matches Windows.
@@ -659,7 +659,7 @@ on it:
 | Launcher → `u3import.exe`, `u2import.exe`, online program, `game_starter.exe`, runtime (`Uncharted.exe`/`gow3-probe.exe`) | `core.cpp`, `play.cpp`, `start.cpp` | `CreateProcessW`, anonymous pipes, `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, `CREATE_NO_WINDOW`, `CREATE_UNICODE_ENVIRONMENT`, suspended start + `ResumeThread` | `posix_spawn` (or `fork`+`exec` when a working directory is needed), `pipe2(O_CLOEXEC)`, argv vector, `poll` |
 | Importer → `u3fix.exe` steps, `ffmpeg.exe`, `objdump.exe` (`u3mp/bin` put on `PATH`) | `dctools/proc.cpp`, `importer/common.cpp`, `recipe.cpp` | same, with `list2cmdline` quoting | same `port::spawn` |
 | Launcher → `apply_update.exe` then exit | `updater.cpp`, `apply.cpp` | separate program because a running `.exe` cannot be replaced | tarball: replace by `rename`, restart; AppImage: swap the image |
-| Runtime → online program (`u2_online.exe`) | `u2mp/online_link.cpp` | job object `KILL_ON_JOB_CLOSE` | `prctl(PR_SET_PDEATHSIG)` (branch exists) |
+| Runtime → online library (`u2_online.dll`, a program until 0.10.182) | `u2mp/online_link.cpp` | `LoadLibraryExW` | `dlopen` |
 | Runtime restart with new patches | `probe.c` `GOW3_RESTART_COMMAND` | `CreateProcessA` with the same output handles | `execl("/bin/sh", "-c", command)` exists; its fallback still runs the old `run.sh`: update |
 | Kill / wait / liveness | many | `TerminateProcess`, `WaitForSingleObject`, `OpenProcess(SYNCHRONIZE)` | `kill`, `waitpid`, `kill(pid, 0)` / `pidfd` |
 | Process lists (Steam running, game running, memory, freeze) | `steam.cpp`, `memstat.cpp`, `hang.cpp`, `dctools/fixlib.cpp`, `probe.c` | toolhelp | `/proc` scan (`port::list_processes`) |
@@ -667,7 +667,7 @@ on it:
 | Single instance | none in the public launcher ("already running" is in-process state) | | |
 | Steam detection / Add to Steam | `steam.cpp` | registry, `steam.exe`, `ProgramFiles` | `~/.steam`, Flatpak path, `/proc`; same VDF writer |
 | GPU / display queries | `display.cpp` (DXGI), `gow3_perf_stats.cpp` (NVML), `gow3-gpu-capabilities` (Vulkan) | DXGI, `nvml.dll` | SDL3/Vulkan, `libnvidia-ml.so.1` |
-| Timers | `compat_win.c` (`timeBeginPeriod`, high-resolution waitable timer, power throttling, `GOW3_TIMER_RES`), QPC, `GetTickCount64` | as is | `clock_nanosleep`/`CLOCK_MONOTONIC` (exists) |
+| Timers | `compat_win.cpp` (`timeBeginPeriod`, high-resolution waitable timer, power throttling, `GOW3_TIMER_RES`), QPC, `GetTickCount64` | as is | `clock_nanosleep`/`CLOCK_MONOTONIC` (exists) |
 | Threads | runtime: winpthreads (pthread API on Windows too); launcher: `CreateThread` (`hang`, `memstat`, `runtime_env`), `pokes.cpp` | | `std::thread` in shared code; `pthread_setname_np`, `pthread_setaffinity_np`, priorities via `setpriority`/`sched` |
 | Wine/Proton support of the Windows build | `system.cpp` (`wine_get_version`), `config.cpp`/`actions.cpp` (`wine_get_unix_file_name`, `game_dir_unix`), Steam Deck hints | keep: the Windows build under Proton stays supported | not compiled into the native Linux build |
 
@@ -737,8 +737,8 @@ side by side:
 | `port::wtext(arg)`, `port::arg(text)`, `port::arg_string` | exported path argument ↔ the core's wide text (`wchar_t` as before) | UTF-8 `char` |
 | `port::not_yet(what)`, `port::not_yet_answer` | not used | the stubs of later phases: one stderr line, "not on Linux yet" |
 
-The runtime keeps its own split (C today: `compat_win.{c,h}` + POSIX bodies; `u2mp/host_memory.h` style for C++).
-When its C files move to C++, they can use the same `port.h` where it fits.
+The runtime keeps its own split (`compat_win.{cpp,h}` + POSIX bodies; `u2mp/host_memory.h` style for the newer C++).
+Its files (all C++ since December 2026) can use the same `port.h` where it fits.
 
 ## 13. Transition order
 

@@ -2,9 +2,7 @@
 // PS4's instruction sets that the CPU reports run once with a known answer. CI runs it on the Intel Mac runner and on
 // Apple silicon under Rosetta 2, where the "CPU" is Rosetta's translation: a set it reports must also compute right.
 // The ones the CPU lacks and the runtime emulates (runtime_isa.cpp) are named; their emulation is tested by isa-test.
-extern "C" {
-#include "cpu_check.h"   // (a C file's header: its functions keep C names)
-}
+#include "cpu_check.h"
 
 #include <immintrin.h>
 
@@ -62,7 +60,7 @@ struct Set {
     uint32_t bit;
     bool (*right)();
 };
-const Set sets[] = {   // the bits cpu_check.c checks
+const Set sets[] = {   // the bits cpu_check.cpp checks
     {"SSE4.2", &CpuFeatureWords::leaf1_ecx, 1u << 20, sse42_right}, {"POPCNT", &CpuFeatureWords::leaf1_ecx, 1u << 23, popcnt_right},
     {"MOVBE", &CpuFeatureWords::leaf1_ecx, 1u << 22, movbe_right},  {"AVX", &CpuFeatureWords::leaf1_ecx, 1u << 28, avx_right},
     {"F16C", &CpuFeatureWords::leaf1_ecx, 1u << 29, f16c_right},    {"BMI1", &CpuFeatureWords::leaf7_ebx, 1u << 3, bmi1_right},

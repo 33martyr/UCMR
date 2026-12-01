@@ -248,8 +248,8 @@ jobs:
             { echo "::error::the private package files could not be fetched"; exit 1; }
           bash tools/pick_private_files.sh "$files"
           CC="clang-$LLVM_VERSION" CXX="clang++-$LLVM_VERSION" bash "$files/online-source/build.sh" > /dev/null 2>&1 ||
-            { echo "::error::the online programs did not build"; exit 1; }
-          install -m 755 "$files/online-source/build/uncharted_online" "$files/online-source/build/u2_online" \
+            { echo "::error::the online libraries did not build"; exit 1; }
+          install -m 755 "$files/online-source/build/u3_online.so" "$files/online-source/build/u2_online.so" \
             "$files/launcher-files/u3mp/patcher/online/"
           "clang++-$LLVM_VERSION" -std=c++20 -O2 "$files/apply.cpp" -o "$files/apply" > /dev/null 2>&1 ||
             { echo "::error::the private package files' apply program did not build"; exit 1; }
@@ -320,15 +320,15 @@ jobs:
           # the launcher update's installer, which an update of this package needs (updater.cpp REQUIRED)
           "$pkg/tools/apply_update" --help | grep -q '^usage: apply_update' ||
             { echo "::error title=package::tools/apply_update is missing or does not start"; exit 1; }
-          # the online programs (private files): only the Linux ones, their libraries found, the account client's hello
+          # the online libraries (private files): only the Linux ones, their libraries found, the account client's hello
           if [[ ${PACKAGE_WITHOUT_HELPER:-} != 1 ]]; then
             online=$pkg/u3mp/patcher/online
-            if ls "$online"/*.exe > /dev/null 2>&1; then echo "::error title=package::Windows online programs in the Linux package"; exit 1; fi
-            missing=$(ldd "$online/uncharted_online" "$online/u2_online" 2>&1 | grep 'not found\|not a dynamic' || true)
-            if [[ -n $missing ]]; then echo "::error title=package::online programs: $missing"; exit 1; fi
-            reply=$(echo '{"op":"hello"}' | timeout 30 "$online/uncharted_online" || true)
-            grep -q '"abi"' <<< "$reply" || { echo "::error title=package::the online program does not answer"; exit 1; }
-            echo "online programs: libraries found, the account client answers"
+            if ls "$online"/*.exe "$online"/*.dll > /dev/null 2>&1; then echo "::error title=package::Windows online files in the Linux package"; exit 1; fi
+            missing=$(ldd "$online/u3_online.so" "$online/u2_online.so" 2>&1 | grep 'not found\|not a dynamic' || true)
+            if [[ -n $missing ]]; then echo "::error title=package::online libraries: $missing"; exit 1; fi
+            "clang++-$LLVM_VERSION" -std=c++17 -O2 -Ilauncher-qt/native launcher-qt/native/core_smoke.cpp -o core_smoke -ldl
+            ./core_smoke --online "$online/u3_online.so" || { echo "::error title=package::the online library does not answer"; exit 1; }
+            echo "online libraries: their libraries found, the account client answers"
           fi
           OUT=$pkg bash tools/importer_smoke.sh
           # the game runtime (built on Ubuntu 22.04 by the runtime job, as this package): its libraries and the newest C

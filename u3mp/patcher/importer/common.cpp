@@ -6,8 +6,9 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
-#else
-#include "port.h"     // launcher-qt/native/port.h: spawn, the program's path
+#endif
+#include "port.h"     // launcher-qt/native/port.h: spawn, the program's path, libraries
+#ifndef _WIN32
 #include "sha256.h"   // launcher-qt/native/sha256.h (Windows keeps bcrypt)
 #endif
 
@@ -729,5 +730,25 @@ std::string find_program(const std::vector<fs::path> &dirs, const std::string &n
     return "";
 }
 #endif
+
+int online_fetch(const fs::path &library, const std::vector<std::string> &args,
+                 const std::function<void(const std::string &)> &on_line, std::string &why) {
+    void *lib = port::load_library(library);
+    if (!lib) {
+        why = "the online library did not load (" + S(library) + ")";
+        return -1;
+    }
+    using Line = void (*)(const char *, void *);
+    using Fetch = int (*)(int, const char *const *, Line, void *);
+    const auto fetch = (Fetch)port::symbol(lib, "u3_online_fetch");
+    if (!fetch) {
+        why = "the online library has no game-data download";
+        return -1;
+    }
+    std::vector<const char *> argv;
+    for (const std::string &a : args) argv.push_back(a.c_str());
+    const Line line = [](const char *text, void *ctx) { (*(const std::function<void(const std::string &)> *)ctx)(text); };
+    return fetch((int)argv.size(), argv.data(), line, (void *)&on_line);
+}
 
 }  // namespace u3imp

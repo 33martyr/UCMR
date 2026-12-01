@@ -1,5 +1,5 @@
 #define U3_MENU_HOST_TEST
-#include "../u3_menu_entry.c"
+#include "../u3_menu_entry.cpp"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

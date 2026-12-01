@@ -33,7 +33,9 @@ static void plat_tls_reset(PlatTls *t){t->ready=0;}
 static void plat_tls_close(PlatTls *t){t->ready=0;}
 #else
 #pragma clang attribute push (__attribute__((minsize)), apply_to = function)   /* v7.106: size first (sign-in only) */
-#include "u3_bearssl.inc"
+#pragma GCC visibility push(hidden)   /* BearSSL (u3_bearssl.inc, its own C unit) is local to the helper */
+#include "u3_bearssl.h"
+#pragma GCC visibility pop
 #pragma clang attribute pop
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 /* ---- plat_x509: public key of the end-entity certificate, no validation (see the header comment) ---- */
