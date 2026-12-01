@@ -1236,6 +1236,10 @@ const std::vector<ToolSection> &tool_sections() {
          {{"desktop_shortcut", "Desktop shortcut"}, {"game_shortcuts", "Game shortcuts"}}},
         {"Steam", "Lists the Collection, or each game separately, as a non-Steam game in your Steam library.",
          {{"add_to_steam", "Add to Steam"}, {"add_games_to_steam", "Add games to Steam"}}},
+        // GitHub #111: a save from the player's own PS4 or PS5, decrypted there, for the selected game (actions.cpp)
+        {"PS4 saves", "Continue on PC where you left off on your PS4 or PS5: pick a save of the selected game that you "
+                      "decrypted with your own console. A save it replaces is kept as a backup.",
+         {{"import_ps4_save", "Import PS4 save"}}},
         // the game folder and the game update moved to SETUP's steps (their buttons still run these actions)
         {"Troubleshooting", "Logs for a bug report, your saves, a fresh shader cache or a clean start.",
          {{"open_logs", "Open log folder"}, {"open_saves", "Open save folder"}, {"check_updates", "Check for updates"},

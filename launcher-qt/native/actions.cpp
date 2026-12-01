@@ -4,7 +4,8 @@
 // steam.cpp and system.cpp.
 //
 //   un_action(request_json, out, cap)
-//     request: {"name": open_logs | open_saves | open_folder (value: the path) | clear_cache | choose_game_dir | choose_update_folder |
+//     request: {"name": open_logs | open_saves | open_folder (value: the path) | clear_cache | import_ps4_save (value: {"game", "profile"}) |
+//               choose_game_dir | choose_update_folder |
 //               check_game_files | add_to_steam, "value": the action's
 //               argument (add_to_steam: one entry per game), "step": 0 to start, else the step the last answer said,
 //               "data": what the last answer said to keep, "answer": the dialog's answer (true / false, a path, "" for
@@ -38,6 +39,7 @@ extern "C" {
 UN_API int un_game_update(const char *what, const un_path_char *root, const char *args_json, char *out, int cap);
 UN_API int un_game_update_step(char *out, int cap);
 UN_API int un_check_game_files(const un_path_char *root, const un_path_char *game_dir, char *out, int cap);
+UN_API int un_ps4_save(const char *request_json, char *out, int cap);   // ps4save.cpp
 #ifndef _WIN32
 UN_API int un_launcher_icon(const un_path_char *root, char *out, int cap);   // shortcuts.cpp
 #endif
@@ -293,6 +295,112 @@ Value open_saves(const Request &q) {
     return done();
 }
 
+// Import PS4 save (GitHub #111; the work is in ps4save.cpp): a save the player decrypted with their own console, for
+// the selected game ("value": {"game": u1 | u2 | u3, "profile": its save profile})
+std::string game_name(const Request &q, const std::string &number_or_key) {
+    const std::string key = number_or_key.size() == 1 ? "u" + number_or_key : number_or_key;
+    for (auto &g : q.games.items)
+        if (field(g, "key") == key) return field(g, "name");
+    return key == "u1" ? "Uncharted: Drake's Fortune" : key == "u2" ? "Uncharted 2: Among Thieves"
+         : key == "u3" ? "Uncharted 3: Drake's Deception" : "this game";
+}
+
+Value ps4_save(const Request &q, const char *op, const std::string &folder) {
+    Value r = Value::object();
+    r.set("op", Value::text(op));
+    r.set("folder", Value::text(folder));
+    r.set("user_dir", Value::text(q.user_dir));
+    r.set("game_dir", Value::text(q.game_dir));
+    r.set("game", Value::text(field(q.value, "game")));
+    r.set("profile", Value::text(field(q.value, "profile")));
+    const std::string j = json::dump(r, false);
+    Value out;
+    json::parse(text_call([&](char *o, int c) { return un_ps4_save(j.c_str(), o, c); }).second, out);
+    return out;
+}
+
+std::string joined(const Value *list, const char *separator) {
+    std::string s;
+    if (list)
+        for (auto &i : list->items) s += (s.empty() ? "" : separator) + i.s;
+    return s;
+}
+
+std::string save_lines(const Value &found) {
+    std::string lines;
+    if (const Value *saves = found.get("saves"))
+        for (auto &s : saves->items) {
+            const std::string title = field(s, "title"), sub = field(s, "subtitle");
+            lines += "\n" + field(s, "dir") + (title.empty() ? "" : ": " + title) + (sub.empty() ? "" : " - " + sub);
+        }
+    return lines;
+}
+
+const char *const DECRYPT_FIRST = "PS4 saves are encrypted by the console they were made on, and the launcher can't "
+                                  "read them as they are. Decrypt the save on your own PS4 or PS5 first (with a save "
+                                  "tool that exports decrypted saves), then pick the decrypted folder: it holds the "
+                                  "save's files and sce_sys/param.sfo.";
+
+Value import_ps4_save(const Request &q) {
+    const std::string game = field(q.value, "game"), name = game_name(q, game);
+    if (q.step == 0) {
+        if (game != "u1" && game != "u2" && game != "u3") return finally("info", "Pick a game first.");
+        if (q.game_running) return finally("warning", "Please close the game first.");
+        return file_dialog("directory", "Pick the decrypted PS4 save of " + name + " (the folder with sce_sys/param.sfo)",
+                           "", 1);
+    }
+    const std::string folder = q.step == 1 ? answered_path(q) : field(q.data, "folder");
+    if (folder.empty()) return done();
+    if (q.step == 1) {
+        const Value found = ps4_save(q, "check", folder);
+        const std::string kind = field(found, "kind");
+        if (kind == "encrypted") return finally("error", std::string("This save is still encrypted.\n\n") + DECRYPT_FIRST);
+        if (kind == "game_folder")
+            return finally("error", "That is a game folder, not a save. Pick the folder of a save: it holds the save's "
+                                    "files and sce_sys/param.sfo.");
+        if (kind == "other_game") {
+            std::string names;
+            if (const Value *g = found.get("games"))
+                for (auto &n : g->items) names += (names.empty() ? "" : " and ") + game_name(q, n.s);
+            return finally("error", "This folder holds saves of " + names + ", not of " + name + ". Select " + names +
+                                        " in the launcher first, then import again.");
+        }
+        if (kind == "other_title")
+            return finally("error", "This save belongs to another game (" + joined(found.get("titles"), ", ") +
+                                        "), not to Uncharted: The Nathan Drake Collection.");
+        if (kind == "bad_name")
+            return finally("error", "The save's name (" + joined(found.get("names"), ", ") + ") can't be used as a save "
+                                    "folder.");
+        if (kind == "twice")
+            return finally("error", "The folder holds more than one save named " + joined(found.get("names"), ", ") +
+                                        ". Pick the folder of the one you want.");
+        if (kind == "no_game_dir")
+            return finally("warning", "Set the game folder first (SETUP): the saves go where your copy of the game "
+                                      "looks for them.");
+        if (kind != "found")
+            return finally("error", "No PS4 save was found in that folder. Pick the folder of a decrypted save: it "
+                                    "holds the save's files and sce_sys/param.sfo.\n\n" + std::string(DECRYPT_FIRST));
+        Value data = Value::object();
+        data.set("folder", Value::text(folder));
+        return dialog("yesno", "Import these saves into " + name + " (save profile " +
+                                   (field(q.value, "profile").empty() ? "1" : field(q.value, "profile")) + ")?\n" +
+                                   save_lines(found) + "\n\nA save on this PC with the same name is not lost: it is "
+                                   "moved to a backup folder first.", 2, data);
+    }
+    if (q.step != 2 || !answered_yes(q)) return done();
+    if (q.game_running) return finally("warning", "Please close the game first.");
+    const Value result = ps4_save(q, "import", folder);
+    const std::string kind = field(result, "kind");
+    if (kind == "failed")
+        return finally("error", "The save could not be imported; your saves on this PC are unchanged:\n" +
+                                    field(result, "error"));
+    if (kind != "imported") return finally("error", "The save could not be imported. Pick it again.");
+    const std::string backup = field(result, "backup");
+    return finally("info", "Imported into " + name + ":" + save_lines(result) + "\n\nThey are in " +
+                               field(result, "target") + "." +
+                               (backup.empty() ? "" : "\n\nThe saves they replaced are in " + backup + "."));
+}
+
 Value clear_cache(const Request &q) {
     const std::string cache = q.user_dir + "\\cache";
     if (q.step == 0) {
@@ -491,6 +599,7 @@ Value run(const Request &q) {
     if (q.name == "open_saves") return open_saves(q);
     if (q.name == "open_folder") return open_folder(q);
     if (q.name == "clear_cache") return clear_cache(q);
+    if (q.name == "import_ps4_save") return import_ps4_save(q);
     if (q.name == "choose_game_dir") return choose_game_dir(q);
     if (q.name == "choose_update_folder") return choose_update_folder(q);
     if (q.name == "check_game_files") return check_game_files(q);

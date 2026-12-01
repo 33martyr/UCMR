@@ -77,6 +77,12 @@ jobs:
           ./core_smoke launcher-qt/native/libuncharted_native.dylib . | tee smoke.log
           grep FAIL smoke.log | while IFS= read -r l; do echo "::error::core_smoke: $l"; done
           ! grep -q FAIL smoke.log
+          # TOOLS' Import PS4 save (ps4save.cpp): made-up saves in a temporary folder
+          clang++ -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Ilauncher-qt/native launcher-qt/native/ps4save_smoke.cpp \
+            -o ps4save_smoke
+          ./ps4save_smoke "$PWD/launcher-qt/native/libuncharted_native.dylib" | tee ps4save.log
+          grep FAIL ps4save.log | while IFS= read -r l; do echo "::error::ps4save_smoke: $l"; done
+          ! grep -q FAIL ps4save.log
 
       - name: Check the process layer
         run: |

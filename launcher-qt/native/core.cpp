@@ -2601,6 +2601,13 @@ void call(const std::string &name, const Value *value) {
              name == "check_game_files" || name == "choose_update_folder" ||
              name == "clear_cache")
         action(name);
+    else if (name == "import_ps4_save") {   // for the selected game, into its save profile (ADVANCED)
+        Value which = Value::object();
+        which.set("game", Value::text(game_key()));
+        const std::string profile = text(game_settings(), "save_profile");
+        which.set("profile", Value::text(profile.empty() ? "1" : profile));
+        action(name, which);
+    }
     else if (name == "check_updates") { Value f = Value::object(); f.set("manual", Value::boolean(true)); update_op("check", f); }
     else if (name == "reset") reset_settings();
     else if (name == "update_mode") { change_config("update_mode", v); update_op("mode"); }
