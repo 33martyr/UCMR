@@ -135,6 +135,27 @@ if not_found "$listing"; then
     fi
 fi
 
+# Steam preloads its overlay (gameoverlayrenderer.so) into every program it starts. It is made for games: it hooks the
+# display and graphics calls, and in SteamOS's Gaming Mode the window crashed (signal 11) as Qt opened its display. The
+# window starts without it; the original LD_PRELOAD is kept in UCMR_STEAM_LD_PRELOAD, which the window puts back for the
+# programs it starts (launcher-qt/src/startup.cpp), so the game still has the overlay.
+case ${LD_PRELOAD-} in
+    *gameoverlayrenderer*)
+        UCMR_STEAM_LD_PRELOAD=$LD_PRELOAD
+        export UCMR_STEAM_LD_PRELOAD
+        kept=
+        set -f   # the list split at ':' and ' ' (as the dynamic linker reads it), without file name expansion
+        IFS=': '
+        for part in $LD_PRELOAD; do
+            case $part in *gameoverlayrenderer*) ;; *) kept=${kept:+$kept:}$part ;; esac
+        done
+        unset IFS
+        set +f
+        if [ -n "$kept" ]; then LD_PRELOAD=$kept; export LD_PRELOAD; else unset LD_PRELOAD; fi
+        note "starting the window without Steam's overlay (the game gets it)"
+        ;;
+esac
+
 UCMR_START_LOG=$log
 export UCMR_START_LOG
 note "starting the launcher window"

@@ -354,7 +354,9 @@ jobs:
       # starts without FUSE (unpacked), and the update reads its VERSION as updater.cpp stage_appimage does.
       # Issue #129: in SteamOS's Gaming Mode (everything under gamescope) the window closed at once. The same session
       # here: an X server (Xvfb for gamescope's Xwayland), a Wayland socket named but not there, gamescope's and Steam's
-      # variables (a Steam runtime folder on the library path). The window must start on X11 (xcb) and close cleanly,
+      # variables (a Steam runtime folder on the library path, Steam's overlay preloaded: a path that is not there, the
+      # dynamic linker skips it with a warning). The overlay must be out of the window (it crashed it on a Steam Deck) and
+      # kept for the game. The window must start on X11 (xcb) and close cleanly,
       # and the start log (launcher-start.log, tools/linux_starter) must say so.
       - name: Start as in Steam's Gaming Mode
         run: |
@@ -367,6 +369,7 @@ jobs:
           if ! env -u QT_QPA_PLATFORM DISPLAY=:97 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=gamescope \
               WAYLAND_DISPLAY=gamescope-0 GAMESCOPE_WAYLAND_DISPLAY=gamescope-0 SteamDeck=1 SteamGamepadUI=1 SteamAppId=0 \
               QT_IM_MODULE=steam LD_LIBRARY_PATH=/nonexistent/ubuntu12_32/steam-runtime/pinned_libs_64 \
+              LD_PRELOAD=/nonexistent/steamrt64/gameoverlayrenderer.so:/nonexistent/steamrt32/gameoverlayrenderer.so \
               timeout 120 "$pkg/UCMR_Launcher" --self-check > gamescope.log 2>&1; then
             cat gamescope.log xvfb.log; cat "$pkg/launcher-start.log" || true
             echo "::error title=Gaming Mode start::$(tail -n 4 gamescope.log | tr '\n' ' ')"; exit 1
@@ -374,7 +377,8 @@ jobs:
           cat "$pkg/launcher-start.log"
           grep -q 'self-check: window and launcher core ready' gamescope.log
           for want in 'starter: starting the launcher window' 'QT_QPA_PLATFORM=xcb;wayland' ', platform xcb' \
-              'launcher core ready' 'closed with exit code 0'; do
+              'launcher core ready' 'closed with exit code 0' "starting the window without Steam's overlay" \
+              "Steam's overlay is not in this window"; do
             grep -qF "$want" "$pkg/launcher-start.log" ||
               { echo "::error title=Gaming Mode start::the start log lacks \"$want\""; exit 1; }
           done

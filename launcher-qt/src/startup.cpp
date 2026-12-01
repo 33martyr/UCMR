@@ -30,6 +30,9 @@
 #ifdef __linux__
 #include <fcntl.h>
 #include <unistd.h>
+#ifdef __GLIBC__
+#include <execinfo.h>
+#endif
 #endif
 
 namespace {
@@ -64,14 +67,29 @@ std::vector<std::string> g_args;   // the program's arguments, for the second tr
 bool g_making = false;             // QApplication is being made: its platform plugin loads
 int g_fd = -1;
 
-// the program ended by a signal (a crash, or the abort after a fatal Qt error): one line, with what a signal handler may use
+void writeOut(const char *text)
+{
+    if (g_fd >= 0 && ::write(g_fd, text, std::strlen(text)) < 0) {}
+}
+
+// the program ended by a signal (a crash, or the abort after a fatal Qt error): what a signal handler may use. The signal,
+// whether Qt was still starting (QApplication being made: its platform plugin, the display connection, the graphics
+// driver), and the stack as the C library lists it (each frame's library and offset), so a crash names its library.
 void ended(int signal)
 {
-    char text[] = "window: ended by signal 00\n";
-    const std::size_t at = sizeof text - 4;
+    char text[] = "window: ended by signal 00";
+    const std::size_t at = sizeof text - 3;
     text[at] = char('0' + signal / 10 % 10);
     text[at + 1] = char('0' + signal % 10);
-    if (g_fd >= 0 && ::write(g_fd, text, sizeof text - 1) < 0) {}
+    writeOut(text);
+    writeOut(g_making ? " while Qt was starting (platform plugin, display, graphics driver)\n" : "\n");
+#ifdef __GLIBC__
+    void *frames[48];
+    const int count = backtrace(frames, 48);
+    writeOut("window: stack:\n");
+    if (g_fd >= 0)
+        backtrace_symbols_fd(frames, count, g_fd);
+#endif
     std::signal(signal, SIG_DFL);
     std::raise(signal);
 }
@@ -115,6 +133,9 @@ void tryAgain()
     setenv("UCMR_SAFE_START", "1", 1);
     setenv("QT_DEBUG_PLUGINS", "1", 1);
     setOrUnset("LD_LIBRARY_PATH", withoutSteam(std::getenv("LD_LIBRARY_PATH"), ":"));
+    const char *preload = std::getenv("LD_PRELOAD");
+    if (preload && std::strstr(preload, "gameoverlayrenderer"))   // kept for the game, as the starter does
+        setenv("UCMR_STEAM_LD_PRELOAD", preload, 1);
     setOrUnset("LD_PRELOAD", withoutSteam(std::getenv("LD_PRELOAD"), ": "));
     logLine("starting once more: without Steam's runtime libraries and overlay, with Qt's plugin messages");
     std::vector<char *> argv;
@@ -191,6 +212,21 @@ void beforeApplication(int argc, char **argv)
         fcntl(g_fd, F_SETFD, FD_CLOEXEC);   // not handed on to the programs the launcher starts
         for (int signal : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT})
             std::signal(signal, ended);
+#ifdef __GLIBC__
+        void *frame[1];
+        backtrace(frame, 1);   // its first call loads the unwinder: done here, not inside the signal handler
+#endif
+    }
+    // The starter started this window without Steam's overlay (tools/linux_starter/UCMR_Launcher.sh: it is made for
+    // games, and in Gaming Mode it crashed the window as Qt started) and kept Steam's LD_PRELOAD in
+    // UCMR_STEAM_LD_PRELOAD. It goes back into this process's environment, which every program the launcher starts
+    // takes (the game, its tools, an update's restart, which goes through the starter again); this window already has
+    // its libraries loaded, so the overlay does not load into it.
+    if (const char *steam = std::getenv("UCMR_STEAM_LD_PRELOAD")) {
+        if (*steam)
+            setenv("LD_PRELOAD", steam, 1);
+        unsetenv("UCMR_STEAM_LD_PRELOAD");
+        logLine("Steam's overlay is not in this window; the game gets it");
     }
     // Under gamescope X11 (Xwayland) first, Wayland only when X11 does not load; a platform the player set stays. The
     // game runtime (SDL) the same way: X11 first. Both only when the variable is not set already.
