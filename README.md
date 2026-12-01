@@ -9,17 +9,17 @@
   </a>
 </p>
 <p align="center">
-  <a href="../../releases/latest/download/UCMR_windows_x64.zip"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20Windows (x64)-2ea44f?style=for-the-badge"></a>
+  <a href="../../releases/latest/download/UCMR_windows_x64.zip"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20Windows (x64)-118a06?style=for-the-badge"></a>
   &nbsp;
-  <a href="../../releases/latest/download/UCMR_linux_x64.tar.gz"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20Linux (x64)-2ea44f?style=for-the-badge"></a>
+  <a href="../../releases/latest/download/UCMR_linux_x64.tar.gz"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20Linux (x64)-118a06?style=for-the-badge"></a>
   &nbsp;
-  <a href="../../releases/latest/download/UCMR_macos_x64.dmg"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20macOS (x64)%20-2ea44f?style=for-the-badge"></a>
+  <a href="../../releases/latest/download/UCMR_macos_x64.dmg"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20macOS (x64)%20-118a06?style=for-the-badge"></a>
   <br>
-  <a href="../../releases/latest/download/UCMR_windows_arm64.zip"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20Windows (arm64)-2ea44f?style=for-the-badge"></a>
+  <a href="../../releases/latest/download/UCMR_windows_arm64.zip"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20Windows (arm64)-771ca6?style=for-the-badge"></a>
   &nbsp;
-  <a href="../../releases/latest/download/UCMR_linux_arm64.tar.gz"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20Linux (arm64)-2ea44f?style=for-the-badge"></a>
+  <a href="../../releases/latest/download/UCMR_linux_arm64.tar.gz"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20Linux (arm64)-771ca6?style=for-the-badge"></a>
   &nbsp;
-  <a href="../../releases/latest/download/UCMR_macos_arm64.dmg"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20macOS (Apple silicon)%20-2ea44f?style=for-the-badge"></a>
+  <a href="../../releases/latest/download/UCMR_macos_arm64.dmg"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20macOS (arm64)%20-771ca6?style=for-the-badge"></a>
   <br>
   &nbsp;
   <a href="https://discord.com/invite/T545xWcpSw"><img src="https://img.shields.io/badge/JOIN-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white"></a>
