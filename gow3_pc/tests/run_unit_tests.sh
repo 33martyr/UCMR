@@ -44,6 +44,11 @@ args_of() {
     esac
 }
 annotate() { [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::error title=$1::$(tr '\n' ' ' < "$2" | cut -c1-900)"; }
+# Every test program first, in one parallel build that goes on past a failing one (ninja -k 0); the loop below then
+# finds them built (its own build of each test is only an up-to-date check) and still names, logs and annotates any
+# test that does not build, as before.
+cmake --build "$build" --target "${tests[@]}" -- -k 0 > "$build/tests-build.log" 2>&1 ||
+    echo "not every test program built (each is named below); the parallel build's log: $build/tests-build.log"
 failed=()
 # GOW3_NOT_RUN: tests this machine cannot run, named by whoever starts the script, with GOW3_NOT_RUN_WHY (the macOS
 # CI's virtual Mac has no Vulkan device with the renderer's features). They are built, named as not run, and the
