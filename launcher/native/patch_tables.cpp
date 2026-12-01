@@ -330,6 +330,46 @@ Patch dropdown_value_column() {
                       B("eb3e") + cc(6))});
 }
 
+// Uncharted 3 multiplayer tab boxes, 1 Dec 2026: PS3 draws the box behind each tab (menu item 0x2d: the Stats,
+// Profile, Loadouts, Missions, Emblem, ... tab bars) as its gradient-bar texture in the tab's colour (0x80808080
+// selected, 0xa0000000 others; PS3 f_25d740 case 0x2d). That texture is white, its alpha 16 rows: the top two almost
+// clear (8 / 255), then 21 rising to 213 at the bottom. PS4 has no 0x2d draw. The helper (v7.275, G61 tab_box) makes the
+// item PS4's flat box (0x1b), which every page lays out and draws at once, and puts in its words +0x14 / +0x18 the share
+// of the colour's alpha taken off at the top and at the bottom corners and in +0x20 the share of the height that is
+// clear at the top (fitted to the texture and to PS3 1.19 captures).
+// The flat box draw (0x645519) builds its four corners with one colour. Its step x + w (0x64557d) now jumps to a stub in
+// the zero padding at the end of the code segment (0x1647000; the exposure patch uses 0x1648800). For a tab box (the
+// helper tags the low bytes of its factors: 0x5a in +0x14, 0xa5 in +0x18) the stub moves the top down by the share
+// +0x20 of the height (the bottom stays) and makes xmm4 / xmm5 = the colour with its alpha times 1 - factor (+0x14 top,
+// +0x18 bottom); any other flat box gets its own colour in both. The top corners' colour stores (0x6455ac, 0x6455e9)
+// take xmm4, the bottom ones (0x64562e, 0x64565f) xmm5. The helper reads the stub's first bytes to know it is there.
+// UNCHARTED_TAB_GRADIENT=0 skips it.
+constexpr long long MENU_BOX_ANCHOR = 0x645579;   // the flat box draw's colour step (tab box offsets count from here)
+
+Patch tab_gradient_box() {
+    const long long stub_at = 0x1647000 - MENU_BOX_ANCHOR, site = 0x64557d - MENU_BOX_ANCHOR;
+    const long long back = 0x645582 - MENU_BOX_ANCHOR;   // y + h (the bottom stays)
+    const std::string body = B("c4c12a597a20 c53258cf c52a5cd7")                // xmm7 = h * [r10+0x20]; y += xmm7; h -= xmm7
+                           + B("c4c279187214 c5c859f0 c5f85cf6 c4e3790ce608")   // xmm4 = colour, alpha * (1 - [r10+0x14])
+                           + B("c4c279187218 c5c859f0 c5f85cf6 c4e3790cee08");  // xmm5 = colour, alpha * (1 - [r10+0x18])
+    std::string stub = B("c4c13a58cb");                                         // vaddss xmm1, xmm8, xmm11 (taken over)
+    const long long plain = (long long)stub.size() + 14 + (long long)body.size() + 5;
+    stub += B("41807a145a 75") + std::string(1, char(plain - ((long long)stub.size() + 7)));   // tag 0x5a in +0x14?
+    stub += B("41807a18a5 75") + std::string(1, char(plain - ((long long)stub.size() + 7)));   // tag 0xa5 in +0x18?
+    stub += body;
+    stub += B("e9") + i32(back - (stub_at + (long long)stub.size() + 5));
+    stub += B("c5f828e0 c5f828e8");                                             // any other box: xmm4 = xmm5 = colour
+    stub += B("e9") + i32(back - (stub_at + (long long)stub.size() + 5));
+    return patch("Uncharted 3 multiplayer tab boxes: PS3's size and gradient (helper factors in a flat box)",
+                 {several("c5f015c0 c4c13a58cb c4c13258d2 c57a1185c0ebffff c57a118dc4ebffff",
+                          {{site, B("c4c13a58cb"), B("e9") + i32(stub_at - (site + 5))},
+                           {stub_at, std::string(stub.size(), '\0'), stub},
+                           {0x6455ac - MENU_BOX_ANCHOR, B("c5f82985e0ebffff"), B("c5f829a5e0ebffff")},
+                           {0x6455e9 - MENU_BOX_ANCHOR, B("c5f8298520ecffff"), B("c5f829a520ecffff")},
+                           {0x64562e - MENU_BOX_ANCHOR, B("c5f8298560ecffff"), B("c5f829ad60ecffff")},
+                           {0x64565f - MENU_BOX_ANCHOR, B("c5f82985a0ecffff"), B("c5f829ada0ecffff")}})});
+}
+
 // Uncharted 2, chapter 21 (the convoy) above 60 FPS, 28 Nov 2026: a vehicle's speed controller counts its frame time in
 // ticks of the game clock (1/300 s) and divides by that count. A frame shorter than one tick (8 ms at 120 FPS) counts 0
 // ticks, the target speed comes out infinite or NaN, and SetTargetSpeed_mps stops the game on its
@@ -905,6 +945,7 @@ Patches mp_image_patches(const std::string &exe) {
     if (exe != "big3-ps4_Shipping.elf") return patches;
     if (env("UNCHARTED_DROPDOWN_HIDDEN_ROWS", "1") != "0") patches.push_back(dropdown_hidden_rows());
     if (env("UNCHARTED_DROPDOWN_VALUE_COLUMN", "1") != "0") patches.push_back(dropdown_value_column());
+    if (env("UNCHARTED_TAB_GRADIENT", "1") != "0") patches.push_back(tab_gradient_box());
     return patches;
 }
 

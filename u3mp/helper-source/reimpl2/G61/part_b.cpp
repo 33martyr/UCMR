@@ -29,6 +29,13 @@ constexpr uint32_t T_MAP = 0x24, T_RANK = 0x29, T_TAB = 0x2d, T_NEW = 0x2f, T_PR
 
 constexpr uint32_t NONE = 0xffffffffu;
 constexpr uint32_t GRADIENT_ICON = 0x6e9d9193u;   // gradient bar texture, the tab box art
+// tab box factors for the launcher's stub: share of the colour's alpha taken off at the top / bottom corners, the low
+// byte of each a tag the stub checks (0x5a top, 0xa5 bottom), and the share of the height clear at the top
+constexpr uint32_t TAB_FADE_TOP = 0x3f551e5au;          // 0.8325: selected tab (PS3 gradient-bar alpha, fitted)
+constexpr uint32_t TAB_FADE_BOTTOM = 0x3e11eba5u;       // 0.1425
+constexpr uint32_t TAB_FADE_TOP_DARK = 0x3f26665au;     // 0.65: unselected (black) tab, measured on PS3 1.19
+constexpr uint32_t TAB_FADE_BOTTOM_DARK = 0x3e4ccca5u;  // 0.20
+constexpr uint32_t TAB_SHRINK = 0x3e2147aeu;            // 0.1575: the texture's clear top rows
 constexpr uint32_t TAB_COLOUR = 0xa09ca4aeu;      // own colour of a flat tab box
 constexpr uint32_t TRACK_COLOUR = 0xff000000u;    // opaque black
 constexpr uint32_t EMBLEM_PAGE = 0x85d761b5u;
@@ -62,17 +69,33 @@ using TextureByName = void *(*)(uintptr_t dictionary, const char *name);
     item[10] = F_ONE;
 }
 
-// tab box (type 0x2d)
+// the launcher's multiplayer image patch "tab boxes" (patch_tables.cpp tab_gradient_box) is in the image: its stub in
+// the code segment's zero padding at 0x1647000 starts with the instruction it took over (vaddss xmm1, xmm8, xmm11) and
+// its first tag check
+U3X_FN bool gradient_stub(uintptr_t base) {
+    return at<uint32_t>(base + 0x1647000) == 0x583ac1c4u && at<uint32_t>(base + 0x1647004) == 0x7a8041cbu;
+}
+
+// tab box (type 0x2d), drawn as PS4's flat box item (0x1b), which every page lays out and draws at once. v7.275, with
+// the launcher's stub: PS3's look, its gradient-bar box (PS3 f_25d740 case 0x2d) strongest at the bottom, in the
+// tab's own colour (0x80808080 selected, 0xa0000000 others): the item keeps its colour, words +0x14 / +0x18 give the
+// stub the tagged share of the colour's alpha taken off at the top and at the bottom corners, +0x20 the share of the
+// height clear at the top. Without the stub, or with eb[3] bit 30 for the colour, PS4's flat box in one colour as
+// before.
 U3X_FN void tab_box(uintptr_t base, uint32_t *item, const uint64_t *r) {
+    (void)r;
     const uint32_t mode = u3h_h13_mode();   // always called: it records the mode
     if (mode != 2 || !(ext_ea()[240] & 4)) return;
     uint32_t *ec = ext_ec();
-    if (ec[1] & (1u << 12)) {
-        u3x_tab_icon_item(base, item, reinterpret_cast<const uint32_t *>(r[7]));
-        return;
-    }
     item[0] = T_BOX;
     ec[199] += 1;
+    if (gradient_stub(base)) {
+        const bool dark = (item[9] & 0xffffffu) == 0;   // black: the unselected tabs
+        item[5] = dark ? TAB_FADE_TOP_DARK : TAB_FADE_TOP;
+        item[6] = dark ? TAB_FADE_BOTTOM_DARK : TAB_FADE_BOTTOM;
+        item[8] = TAB_SHRINK;   // +0x20
+        return;
+    }
     if (!(ext_eb()[3] & (1u << 30)) && item[9] == NONE) item[9] = TAB_COLOUR;
 }
 

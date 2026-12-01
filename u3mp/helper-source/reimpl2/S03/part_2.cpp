@@ -126,7 +126,60 @@ U3X_FN uint8_t *map_entries(void *s, int32_t &count) {
     return map_entries(s, count, v);
 }
 
+// v7.275: the competitive lobby stages are the map table's "...multi-stage" names (the co-op maps have their own)
+U3X_FN bool multi_stage(const char *name) {
+    static constexpr char tail[] = "multi-stage";
+    uint32_t n = 0;
+    while (n < 32 && name[n]) n++;
+    if (n >= 32 || n < sizeof tail - 1) return false;   // the stage name buffer holds 31 characters
+    for (uint32_t i = 0; i < sizeof tail - 1; i++)
+        if (name[n - (sizeof tail - 1) + i] != tail[i]) return false;
+    return true;
+}
+
+U3X_BSS uint32_t last_random_stage;   // the id of the stage picked at the last multiplayer start
+
 }  // namespace s03_part2
+
+// v7.275: PS3 shows a different map behind the lobby at every multiplayer start. A random one of the map table's
+// competitive lobby stages, leaving out the ones that failed this session (the stage guard's list) and, when there is
+// another one, the one picked last time; null when there is none (the caller keeps its default).
+extern "C" U3X_FN const char *u3x_random_stage(uintptr_t base, void *s) {
+    using namespace s03_part2;
+    int32_t count = 0;
+    uint8_t *e = map_entries(s, count);
+    if (!e) return nullptr;
+    const char *names[64];
+    uint32_t ids[64];
+    int n = 0;
+    const uint32_t *b = bad();
+    for (int32_t i = 0; i < count && n < 64; ++i) {
+        const char *name = rd<const char *>(e + static_cast<uintptr_t>(i) * MAP_ENTRY, 0x80);
+        if (!ptr_ok(name) || !multi_stage(name)) continue;
+        const uint32_t sid = u3h_crc_sid(name);
+        bool skip = false;
+        for (int k = 0; k < 16; ++k) if (b[k] == sid) skip = true;
+        for (int k = 0; k < n; ++k) if (ids[k] == sid) skip = true;
+        if (skip) continue;
+        names[n] = name;
+        ids[n] = sid;
+        n++;
+    }
+    if (n == 0) return nullptr;
+    if (n > 1) {   // not the same stage twice in a row
+        for (int k = 0; k < n; ++k) {
+            if (ids[k] != last_random_stage) continue;
+            names[k] = names[n - 1];
+            ids[k] = ids[n - 1];
+            n--;
+            break;
+        }
+    }
+    const uint32_t mix = static_cast<uint32_t>(u3x_loc_now(base)) * 0x9e3779b1u;
+    const int k = static_cast<int>((mix >> 16) % static_cast<uint32_t>(n));
+    last_random_stage = ids[k];
+    return names[k];
+}
 
 // 4.13
 extern "C" U3X_FN int u3x_stage_unwant(uintptr_t base, uint32_t sid) {

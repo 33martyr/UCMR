@@ -18,6 +18,7 @@ void u3x_emblem_shutdown(uintptr_t base);
 void u3x_lan_shutdown(uintptr_t base);
 void u3x_friend_shutdown(uintptr_t base, void *s);
 void u3x_lobby_scene_shutdown(uintptr_t base);
+const char *u3x_random_stage(uintptr_t base, void *s);
 // this part
 void u3x_stage_tick(uintptr_t base, void *s);
 void u3x_net_shutdown_parts(uintptr_t base, void *s);
@@ -155,9 +156,14 @@ U3X_FN void stage_keep(uintptr_t base, void *s, void *find) {
     }
     u3x_title_unwant(base, s);
 
-    // no stage named: the helper's default
+    // no stage named (a new multiplayer start): a random map's lobby stage as on PS3 (v7.275), else the helper's default
     if (stage[0] == 0) {
-        for (unsigned i = 0; i < sizeof default_stage; i++) stage[i] = default_stage[i];
+        const char *pick = u3x_random_stage(base, s);
+        if (!pick) pick = default_stage;
+        for (unsigned i = 0; i < 32; i++) {
+            stage[i] = pick[i];
+            if (pick[i] == 0) break;
+        }
         st[0] |= ST_DEFAULT_NAMED;
     }
 
