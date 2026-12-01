@@ -65,5 +65,52 @@ int main(int argc, char **argv) {
     const std::string got = text([&](char *o, int c) { return system("launcher_version", root.c_str(), o, c); }, status);
     check(status == 0 && !expected.empty() && got == expected, "un_system launcher_version", got);
     check(steam() == 0 || steam() == 1, "un_steam_running");
+
+    // Multiplayer -> Voice chat of both games: the page rows, what a change saves, what PLAY passes to the game
+    auto page = (int (*)(const char *, const char *, char *, int))port::symbol(lib, "un_page");
+    auto page_act = (int (*)(const char *, const char *, const char *, const char *, const char *, char *, int))
+        port::symbol(lib, "un_page_act");
+    auto play_env = (int (*)(const char *, const un_path_char *, char *, int))port::symbol(lib, "un_play_env");
+    check(page && page_act && play_env, "voice exports");
+    if (failed) return failed;
+    const std::string state = "{\"config\": {\"u2mp_voice\": \"ptt\"}, \"ini\": {}}";
+    const std::string u2_page = text([&](char *o, int c) { return page("multiplayer", state.c_str(), o, c); }, status);
+    check(status == 0 && u2_page.find("native:multiplayer:voice") != std::string::npos &&
+              u2_page.find("native:multiplayer:field:voice_key") != std::string::npos,
+          "un_page multiplayer: Voice chat rows");
+    for (const char *game : {"multiplayer", "u3mp"}) {
+        const std::string id = std::string("native:") + game + ":voice";
+        const std::string r =
+            text([&](char *o, int c) { return page_act(game, id.c_str(), "choice", "\"off\"", state.c_str(), o, c); }, status);
+        const std::string key = std::string(game) == "u3mp" ? "u3mp_voice" : "u2mp_voice";
+        json::Value v;
+        const bool saved = status == 0 && json::parse(r, v) && v.get("config") && v.get("config")->get(key) &&
+                           v.get("config")->get(key)->s == "off";
+        check(saved, ("un_page_act " + key).c_str(), saved ? "" : r);
+    }
+    const std::string config = "{\"u2mp_voice\": \"ptt\", \"u2mp_voice_key\": \"V\", \"u2mp_voice_volume\": \"1.5\", "
+                               "\"games\": {\"u1\": {\"resolution\": \"1920x1080\", \"multithreaded\": false}, "
+                               "\"u2\": {\"resolution\": \"1920x1080\", \"multithreaded\": false}, "
+                               "\"u3\": {\"resolution\": \"1920x1080\", \"multithreaded\": false}}}";
+    const std::string env = text([&](char *o, int c) { return play_env(config.c_str(), root.c_str(), o, c); }, status);
+    json::Value pairs;
+    std::string u2_mode, u2_key, u2_volume, u3_mode, settings_file;
+    if (status == 0 && json::parse(env, pairs))
+        for (const json::Value &p : pairs.items)
+            if (p.items.size() == 2 && p.items[1].kind == json::Value::String) {
+                const std::string &name = p.items[0].s, &value = p.items[1].s;
+                if (name == "UNCHARTED_U2MP_VOICE") u2_mode = value;
+                if (name == "UNCHARTED_U2MP_VOICE_PTT_KEY") u2_key = value;
+                if (name == "UNCHARTED_U2MP_VOICE_VOLUME") u2_volume = value;
+                if (name == "UNCHARTED_VOICE") u3_mode = value;
+                if (name == "UNCHARTED_VOICE_SETTINGS") settings_file = value;
+            }
+    const bool passed = u2_mode == "ptt" && u2_key == "V" && u2_volume == "1.5" && u3_mode == "open";
+    check(passed, "un_play_env voice chat", passed ? "" : env.substr(0, 300));
+    const std::string name = "voice-settings.txt";
+    const size_t n = settings_file.size();
+    check(n > name.size() && settings_file.compare(n - name.size(), name.size(), name) == 0 &&
+              (settings_file[n - name.size() - 1] == '/' || settings_file[n - name.size() - 1] == '\\'),
+          "un_play_env voice settings file", settings_file);
     return failed;
 }

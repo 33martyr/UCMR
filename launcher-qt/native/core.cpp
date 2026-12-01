@@ -667,9 +667,32 @@ std::string appdata_file() {
 #endif
 }
 
+bool write_text_file(const std::string &path, const std::string &text);
+
+// Multiplayer -> Voice chat of both games, also for a game that already runs: play.cpp passes the file's path as
+// UNCHARTED_VOICE_SETTINGS and the start values as environment variables; the game reads the file again whenever it
+// changes (gow3_pc u2mp/voice.h SettingsFile). Written when a voice setting changed or the file is missing.
+std::string voice_settings_file() { return join(g.user_dir, "voice-settings.txt"); }
+void write_voice_settings() {
+    static std::string written;
+    if (g.user_dir.empty()) return;
+    std::string text = "# Multiplayer voice chat settings from the launcher; the running game reads them again when they change.\n";
+    for (const char *game : {"u2mp_", "u3mp_"})
+        for (const auto &[key, fallback] : {std::pair<const char *, const char *>{"voice", "open"}, {"voice_key", "T"},
+                                            {"voice_volume", "1"}}) {
+            const Value *v = g.config.get(std::string(game) + key);
+            text += std::string(game) + key + "=" + (v && v->kind == Value::String ? v->s : std::string(fallback)) + "\n";
+        }
+    text += "end\n";
+    const std::string file = voice_settings_file();
+    if (text == written && is_file(file)) return;
+    if (write_text_file(file, text)) written = text;
+}
+
 void write_config() {
     const std::string j = json::dump(g.config, false);
     un_config_write(port::arg(g.config_file).c_str(), j.c_str());
+    write_voice_settings();
 }
 
 Value read_ini(const std::string &game) {
@@ -2947,7 +2970,7 @@ void start(const std::string &root, const Value &args) {
     every(150, []() { poll_game(); if (++g.poll_count % 7 == 0) follow_ini(); });
     every(200, []() { update_op("tick"); });
     every(200, []() { online_tick(); });
-    every(1000, []() { u3_poll(); u2_poll(); });
+    every(1000, []() { u3_poll(); u2_poll(); write_voice_settings(); });   // voice: a missing or unwritten file again
     every(2000, record_settings);   // the game's in-game menu and the online section change their own files
     after(4000, auto_updates_after_launcher);
     after(3000, []() { un_update_cleanup(port::arg(g.data).c_str()); });

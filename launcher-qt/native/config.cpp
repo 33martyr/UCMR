@@ -294,6 +294,9 @@ Value launcher_defaults() {
     d.set("u3mp_voice", Value::text("open"));
     d.set("u3mp_voice_key", Value::text("T"));
     d.set("u3mp_voice_volume", Value::text("1"));
+    d.set("u2mp_voice", Value::text("open"));
+    d.set("u2mp_voice_key", Value::text("T"));
+    d.set("u2mp_voice_volume", Value::text("1"));
     d.set("u3mp_keep_ps3", Value::boolean(false));
     return d;
 }

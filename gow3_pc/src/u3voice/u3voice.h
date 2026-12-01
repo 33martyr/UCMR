@@ -20,6 +20,8 @@
 //   UNCHARTED_VOICE_OPTION     the PS3 voice volume option, 0..20 in steps of 0.05 (default 20 = full, 0 = silent);
 //                              multiplies the gain above. Open mic (the default mode) is the PS3 behaviour: PS3 has
 //                              no push to talk, ptt and off are PC extras.
+//   UNCHARTED_VOICE_SETTINGS   the launcher's voice settings file: its u3mp_voice / u3mp_voice_key / u3mp_voice_volume
+//                              lines replace the three values above while the game runs (u2mp/voice.h)
 //   UNCHARTED_VOICE_LOOPBACK   1: your own frames play back to you as peer 31 (a one-PC test)
 //   UNCHARTED_VOICE_TEST       1: a test thread calls take() every 20 ms (with LOOPBACK: hear yourself, no helper)
 #pragma once

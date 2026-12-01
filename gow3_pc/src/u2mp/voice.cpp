@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 
 #include <opus/opus.h>
 
@@ -218,6 +220,88 @@ int talk_table_slots(const bool *present, const float *levels, int count, uint32
     return used;
 }
 
+// ---- launcher settings (both games) -----------------------------------------------------------------------------
+bool parse_mode(const std::string &text, Mode &mode) {
+    if (text == "off" || text == "0") mode = Mode::Off;
+    else if (text == "open") mode = Mode::Open;
+    else if (text == "ptt") mode = Mode::PushToTalk;
+    else return false;
+    return true;
+}
+
+namespace {
+std::string trimmed(const std::string &s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == ' ' || s[a] == '\t')) ++a;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r')) --b;
+    return s.substr(a, b - a);
+}
+// "1", "0.5", "1.50": digits with an optional fraction (no locale involved); false for anything else
+bool parse_volume(const std::string &s, float &out) {
+    double v = 0.0, scale = 1.0;
+    bool digits = false, point = false;
+    for (const char c : s) {
+        if (c == '.' && !point) {
+            point = true;
+        } else if (c >= '0' && c <= '9') {
+            digits = true;
+            if (point) v += (scale *= 0.1) * (c - '0');
+            else v = v * 10.0 + (c - '0');
+        } else {
+            return false;
+        }
+    }
+    if (!digits) return false;
+    out = std::clamp(float(v), 0.0f, 4.0f);
+    return true;
+}
+}  // namespace
+
+bool parse_settings(const std::string &text, const char *prefix, Settings &out) {
+    out = Settings{};
+    const std::string p(prefix ? prefix : "");
+    bool end = false;
+    for (size_t at = 0; at < text.size();) {
+        size_t nl = text.find('\n', at);
+        if (nl == std::string::npos) nl = text.size();
+        const std::string line = trimmed(text.substr(at, nl - at));
+        at = nl + 1;
+        if (line == "end") {
+            end = true;
+            break;
+        }
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos || line.compare(0, p.size(), p) != 0) continue;
+        const std::string key = trimmed(line.substr(p.size(), eq - p.size())), value = trimmed(line.substr(eq + 1));
+        if (key == "voice") out.has_mode = parse_mode(value, out.mode);
+        else if (key == "voice_key") out.ptt_key = value;
+        else if (key == "voice_volume") out.has_volume = parse_volume(value, out.volume);
+    }
+    return end;
+}
+
+bool SettingsFile::poll(int64_t now_ms, std::string &text) {
+    if (path_.empty() || now_ms < next_ms_) return false;
+    next_ms_ = now_ms + interval_ms_;
+    std::error_code ec;
+    const auto time = std::filesystem::last_write_time(path_, ec);
+    if (ec) return false;
+    const uintmax_t size = std::filesystem::file_size(path_, ec);
+    if (ec || (stamped_ && time == time_ && size == size_)) return false;
+    std::ifstream in(path_, std::ios::binary);
+    if (!in) return false;
+    std::string read((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    Settings complete;
+    if (!parse_settings(read, "", complete)) return false;   // being written: look again next time
+    stamped_ = true;
+    time_ = time;
+    size_ = size;
+    if (read == last_) return false;
+    last_ = read;
+    text = std::move(read);
+    return true;
+}
+
 }  // namespace u2mp::voice
 
 #ifndef U2MP_VOICE_CORE_ONLY
@@ -225,6 +309,7 @@ int talk_table_slots(const bool *present, const float *levels, int count, uint32
 #include <SDL3/SDL.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <deque>
 #include <memory>
@@ -239,34 +324,37 @@ int talk_table_slots(const bool *present, const float *levels, int count, uint32
 namespace u2mp::voice {
 namespace {
 
-enum class Mode { Off, Open, PushToTalk };
+const char *const kModeNames[] = {"off", "open (voice-activity gate)", "push to talk"};
 struct Config {
     bool loaded = false;
-    Mode mode = Mode::Open;
+    std::atomic<Mode> mode{Mode::Open};   // also read by the capture thread
     SDL_Scancode ptt = SDL_SCANCODE_T;
-    float volume = 1.0f;
-    float start_volume = 1.0f;   // what reset_volume() goes back to
+    std::atomic<float> volume{1.0f};      // also read by the playback thread
+    float start_volume = 1.0f;            // what reset_volume() goes back to
 } config;
+SettingsFile settings_file;
+
+void set_ptt_key(const std::string &name) {
+    const SDL_Scancode code = SDL_GetScancodeFromName(name.c_str());
+    if (code != SDL_SCANCODE_UNKNOWN) config.ptt = code;
+    else log("voice: push-to-talk key \"%s\" unknown, keeping %s", name.c_str(), SDL_GetScancodeName(config.ptt));
+}
 
 void load_config() {
     if (config.loaded) return;
     config.loaded = true;
     if (const char *m = std::getenv("UNCHARTED_U2MP_VOICE"); m && *m) {
-        const std::string v(m);
-        if (v == "off" || v == "0") config.mode = Mode::Off;
-        else if (v == "ptt") config.mode = Mode::PushToTalk;
-        else if (v != "open") log("voice: UNCHARTED_U2MP_VOICE=%s not understood (off|open|ptt), using open", m);
+        Mode mode = Mode::Open;
+        if (!parse_mode(m, mode)) log("voice: UNCHARTED_U2MP_VOICE=%s not understood (off|open|ptt), using open", m);
+        config.mode = mode;
     }
-    if (const char *k = std::getenv("UNCHARTED_U2MP_VOICE_PTT_KEY"); k && *k) {
-        const SDL_Scancode code = SDL_GetScancodeFromName(k);
-        if (code != SDL_SCANCODE_UNKNOWN) config.ptt = code;
-        else log("voice: push-to-talk key \"%s\" unknown, using T", k);
-    }
+    if (const char *k = std::getenv("UNCHARTED_U2MP_VOICE_PTT_KEY"); k && *k) set_ptt_key(k);
     if (const char *v = std::getenv("UNCHARTED_U2MP_VOICE_VOLUME"); v && *v)
         config.volume = std::clamp(float(std::atof(v)), 0.0f, 4.0f);
     config.start_volume = config.volume;
-    static const char *const names[] = {"off", "open (voice-activity gate)", "push to talk"};
-    log("voice: %s, volume %.2f", names[int(config.mode)], double(config.volume));
+    settings_file.open(settings_path());
+    log("voice: %s, volume %.2f%s", kModeNames[int(config.mode.load())], double(config.volume.load()),
+        settings_file.active() ? " (the launcher's changes apply while the game runs)" : "");
 }
 
 net::Transport *transport = nullptr;
@@ -308,7 +396,8 @@ float *mouth_floor = nullptr;
 bool mouth_logged = false;
 
 // capture thread -> game thread
-std::atomic<bool> ptt_down{false};
+std::atomic<bool> ptt_down{false}, mic_muted{false};   // mic_muted: Ctrl+M, your own microphone
+bool mute_key_was_down = false;
 std::atomic<float> mic_loudness{0.0f};   // N5: L of the last capture frame while we transmit it, else 0
 std::mutex out_mutex;
 std::deque<std::vector<uint8_t>> outgoing;
@@ -329,7 +418,9 @@ void SDLCALL on_capture(void *, SDL_AudioStream *stream, int, int) {
     while (SDL_GetAudioStreamAvailable(stream) >= int(sizeof pcm)) {
         if (SDL_GetAudioStreamData(stream, pcm, sizeof pcm) != int(sizeof pcm)) break;
         const bool voiced = gate.update(pcm, kFrameSamples);   // keeps the noise floor current
-        const bool talk = config.mode == Mode::PushToTalk ? ptt_down.load(std::memory_order_relaxed) : voiced;
+        const Mode mode = config.mode.load(std::memory_order_relaxed);
+        const bool talk = mode != Mode::Off && !mic_muted.load(std::memory_order_relaxed) &&
+                          (mode == Mode::PushToTalk ? ptt_down.load(std::memory_order_relaxed) : voiced);
         mic_loudness.store(mouth_loudness(gate.rms(), talk), std::memory_order_relaxed);
         if (!talk || !encoder || !encoder->encode(pcm, packet)) continue;
         std::lock_guard<std::mutex> lock(out_mutex);
@@ -351,7 +442,7 @@ void SDLCALL on_playback(void *, SDL_AudioStream *stream, int additional, int) {
                 if (out == JitterBuffer::Out::Frame) ok = sp->decoder.decode(frame.data(), frame.size(), pcm);
                 else if (out == JitterBuffer::Out::Lost)
                     ok = next.empty() ? sp->decoder.decode(nullptr, 0, pcm) : sp->decoder.decode(next.data(), next.size(), pcm, true);
-                if (ok) mix_into(mix, pcm, kFrameSamples, config.volume);
+                if (ok) mix_into(mix, pcm, kFrameSamples, config.volume.load(std::memory_order_relaxed));
             }
         }
         to_pcm16(mix, pcm, kFrameSamples);
@@ -636,7 +727,10 @@ void set_transport(net::Transport *t) {
     transport = t;
 }
 
-void stop() {
+namespace {
+
+// The audio streams close (voice off, or the party was left); frame() opens them again when voice is on.
+void close_audio() {
     if (capture) SDL_DestroyAudioStream(capture);   // no callback runs after this returns
     if (playback) SDL_DestroyAudioStream(playback);
     capture = playback = nullptr;
@@ -648,9 +742,63 @@ void stop() {
         std::lock_guard<std::mutex> lock(out_mutex);
         outgoing.clear();
     }
+    for (auto &speaker : speakers) speaker.reset();   // no playback callback is left to race with
+    mic_loudness.store(0.0f, std::memory_order_relaxed);
+    if (mouth_floor) *mouth_floor = 0.0f;
+}
+
+// The launcher's settings changed while the game runs (SettingsFile): mode, push-to-talk key, volume.
+void apply_settings(const std::string &text) {
+    Settings s;
+    if (!parse_settings(text, "u2mp_", s)) return;
+    if (s.has_mode && s.mode != config.mode.load()) {
+        config.mode = s.mode;
+        log("voice: %s (launcher)", kModeNames[int(s.mode)]);
+        if (s.mode == Mode::Off) close_audio();
+    }
+    if (!s.ptt_key.empty() && SDL_GetScancodeFromName(s.ptt_key.c_str()) != config.ptt) {
+        set_ptt_key(s.ptt_key);
+        log("voice: push-to-talk key %s (launcher)", SDL_GetScancodeName(config.ptt));
+    }
+    if (s.has_volume && s.volume != config.start_volume) {
+        config.volume = config.start_volume = s.volume;
+        log("voice: volume %.2f (launcher)", double(s.volume));
+    }
+}
+
+void poll_settings() {
+    std::string text;
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (settings_file.poll(now, text)) apply_settings(text);
+}
+
+// Ctrl+M mutes / unmutes your own microphone (as in Uncharted 3), toggled on the press.
+void read_mute_key(const bool *keys) {
+    const bool down = keys && keys[SDL_SCANCODE_M] && (keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL]);
+    if (down && !mute_key_was_down) {
+        mic_muted = !mic_muted;
+        log("voice: your microphone is %s (Ctrl+M)", mic_muted ? "muted" : "on");
+    }
+    mute_key_was_down = down;
+}
+
+}  // namespace
+
+std::filesystem::path settings_path() {
+#ifdef _WIN32
+    const wchar_t *value = _wgetenv(L"UNCHARTED_VOICE_SETTINGS");   // UTF-16: any folder name
+    return value && *value ? std::filesystem::path(value) : std::filesystem::path();
+#else
+    const char *value = std::getenv("UNCHARTED_VOICE_SETTINGS");
+    return value && *value ? std::filesystem::path(value) : std::filesystem::path();
+#endif
+}
+
+void stop() {
+    close_audio();
     for (uint8_t id = 0; id < kMaxSpeakers; ++id) {
         present[id] = false;
-        speakers[id].reset();   // no playback callback is left to race with
         mutes[id] = false;
         in_party[id] = false;
         levels[id] = 0.0f;
@@ -658,8 +806,6 @@ void stop() {
     }
     gamenet::set_talk_levels(no_level);
     fill_talk_table();   // nobody present: every slot key 0, level 0
-    mic_loudness.store(0.0f, std::memory_order_relaxed);
-    if (mouth_floor) *mouth_floor = 0.0f;
     gating_on = false;
     gate = Gate{};
 }
@@ -670,6 +816,8 @@ void install(int &installed) {
 }
 
 void frame() {
+    load_config();
+    poll_settings();   // the launcher's Voice chat settings, changed while the game runs
     if (!transport) return;
     // members: forget the ones who left, mute the new ones outside our party (J3); is there anyone to talk to?
     bool others = false;
@@ -699,10 +847,9 @@ void frame() {
         }
     }
     update_gating();
-    if (config.mode == Mode::PushToTalk) {
-        const bool *keys = SDL_GetKeyboardState(nullptr);
-        ptt_down.store(keys && keys[config.ptt], std::memory_order_relaxed);
-    }
+    const bool *keys = SDL_GetKeyboardState(nullptr);
+    read_mute_key(keys);
+    if (config.mode == Mode::PushToTalk) ptt_down.store(keys && keys[config.ptt], std::memory_order_relaxed);
     std::deque<std::vector<uint8_t>> batch;
     {
         std::lock_guard<std::mutex> lock(out_mutex);

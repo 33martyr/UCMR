@@ -1820,7 +1820,8 @@ bool act_controls(const State &state, const std::string &id, const std::string &
 
 const char *const STOP_RED_MP = "#c4553f";
 
-// Uncharted 3's voice chat (config u3mp_voice / u3mp_voice_volume; the values are those of UNCHARTED_VOICE*)
+// The voice chat of both Multiplayer tabs (config u3mp_voice / u2mp_voice and *_voice_volume; the values are those of
+// UNCHARTED_VOICE* and UNCHARTED_U2MP_VOICE*)
 const std::vector<std::pair<std::string, std::string>> VOICE_MODES = {
     {"off", "Off"}, {"open", "Open mic"}, {"ptt", "Push to talk"}};
 const std::vector<std::pair<std::string, std::string>> VOICE_VOLUMES = {
@@ -1894,6 +1895,23 @@ Value entry_well(const std::string &p, const std::string &key, const std::string
     items.items.push_back(std::move(e));
     return box(p + "well:" + key, "v", std::move(items));
 }
+
+// The Voice chat rows of a Multiplayer tab (prefix "u3mp_" or "u2mp_": config <prefix>voice, <prefix>voice_key,
+// <prefix>voice_volume). The core also writes them to the voice settings file the running game reads (core.cpp).
+std::vector<Value> voice_rows(const State &state, const std::string &p, const std::string &prefix, const std::string &about) {
+    std::vector<Value> voice;
+    voice.push_back(row(p + "row:voice", "Voice chat", about,
+                        choice(p + "voice", Value::text(config_str(state, prefix + "voice", "open")), VOICE_MODES, "open")));
+    voice.push_back(row(p + "row:voice_key", "Push-to-talk key",
+                        "The key you hold to talk when Voice chat is Push to talk (a key name such as T, V, Left Alt "
+                        "or CapsLock).",
+                        entry_well(p, "voice_key", config_str(state, prefix + "voice_key", "T"))));
+    voice.push_back(row(p + "row:voice_volume", "Voice volume", "How loud the other players are.",
+                        choice(p + "voice_volume", Value::text(config_str(state, prefix + "voice_volume", "1")),
+                               VOICE_VOLUMES, "1")));
+    return voice;
+}
+
 std::string strip_spaces(const std::string &s) {
     const size_t a = s.find_first_not_of(" \t\r\n");
     if (a == std::string::npos) return "";
@@ -2083,20 +2101,11 @@ Value page_u3mp(const State &state) {
     storage.push_back(label(p + "line:keep_ps3", keep_text, DIM, CARD, 9));
 
     // voice chat with the other PC players (play.cpp passes it as UNCHARTED_VOICE*, read by u3voice)
-    std::vector<Value> voice;
-    const std::string mode = config_str(state, "u3mp_voice", "open");
-    voice.push_back(row(p + "row:voice", "Voice chat",
-                        "Talk with the other PC players in the party and the match (PS3 and PS4 players can't hear "
-                        "you). Open mic sends whenever you speak; Ctrl+M mutes your microphone. Mute a player from "
-                        "the party or player list.",
-                        choice(p + "voice", Value::text(mode), VOICE_MODES, "open")));
-    voice.push_back(row(p + "row:voice_key", "Push-to-talk key",
-                        "The key you hold to talk when Voice chat is Push to talk (a key name such as T, V, Left Alt "
-                        "or CapsLock).",
-                        entry_well(p, "voice_key", config_str(state, "u3mp_voice_key", "T"))));
-    voice.push_back(row(p + "row:voice_volume", "Voice volume", "How loud the other players are.",
-                        choice(p + "voice_volume", Value::text(config_str(state, "u3mp_voice_volume", "1")),
-                               VOICE_VOLUMES, "1")));
+    std::vector<Value> voice = voice_rows(state, p, "u3mp_",
+                                          "Talk with the other PC players in the party and the match (PS3 and PS4 "
+                                          "players can't hear you). Open mic sends whenever you speak; Ctrl+M mutes your "
+                                          "microphone. Mute a player from the party or player list. Changes apply at "
+                                          "once, also in a running game.");
 
     Value page = array();
     page.items.push_back(checklist(p, {{"PS3 folders", folders && !folders->items.empty()}, {"Decrypted EBOOT", !elf.empty()},
@@ -2200,6 +2209,13 @@ Value page_u2mp(const State &state) {
     setup.push_back(label(p + "note", "Takes a few minutes and keeps running when the launcher is closed. After a launcher "
                                       "update only what changed is redone.", DIM, CARD, 9));
 
+    // voice chat with the other PC players (play.cpp passes it as UNCHARTED_U2MP_VOICE*, read by u2mp/voice.cpp)
+    std::vector<Value> voice = voice_rows(state, p, "u2mp_",
+                                          "Talk with the other PC players in the party and the match (PS3 players can't "
+                                          "hear you). Open mic sends whenever you speak; Ctrl+M mutes your microphone. "
+                                          "Mute a player from their player menu or the pause menu's Mute Players. "
+                                          "Changes apply at once, also in a running game.");
+
     Value page = array();
     page.items.push_back(checklist(p, {{"PS3 folder", !ps3.empty()}, {"Game data", !found.empty() || looks_ipv4(dns_clean)},
                                        {"Imported", imported}},
@@ -2207,6 +2223,7 @@ Value page_u2mp(const State &state) {
     Value set_up = section(p + "setup", "Set up multiplayer", with_separators(std::move(setup)));
     set_up.set("note", Value::text("New here? Do these four steps in order."));
     page.items.push_back(std::move(set_up));
+    page.items.push_back(section(p + "voice", "Voice chat", with_separators(std::move(voice))));
     page.items.push_back(crossplay_section(p, "Uncharted 2"));
     return page;
 }
@@ -2229,17 +2246,17 @@ bool act_mp(const char *page, const std::vector<std::string> &buttons, const std
         if (kind == "entry") changes.config.set(prefix + "dns", Value::text(value.kind == Value::String ? value.s : ""));
         return kind == "entry" || kind == "enter";
     }
-    if (prefix == "u3mp_" && kind == "choice" && (key == "voice" || key == "voice_volume")) {
+    if (kind == "choice" && (key == "voice" || key == "voice_volume")) {   // Voice chat (both games)
         const std::string v = text_of(value);
         for (auto &o : key == "voice" ? VOICE_MODES : VOICE_VOLUMES)
             if (o.first == v) {
-                changes.config.set("u3mp_" + key, Value::text(v));
+                changes.config.set(prefix + key, Value::text(v));
                 return true;
             }
         return false;
     }
-    if (prefix == "u3mp_" && key == "field:voice_key") {
-        if (kind == "entry") changes.config.set("u3mp_voice_key", Value::text(value.kind == Value::String ? strip_spaces(value.s) : ""));
+    if (key == "field:voice_key") {
+        if (kind == "entry") changes.config.set(prefix + "voice_key", Value::text(value.kind == Value::String ? strip_spaces(value.s) : ""));
         return kind == "entry" || kind == "enter";
     }
     if (kind == "toggle" && key == "keep_ps3" && prefix == "u3mp_") {

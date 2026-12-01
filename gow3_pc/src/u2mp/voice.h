@@ -14,13 +14,18 @@
 // callback: jitter buffers, decode, mix) run on SDL's audio threads; frame() and receive() run on
 // the game thread inside the session tick and are the only ones that touch the transport.
 //
-// Environment:
+// Environment (the launcher's Multiplayer -> Voice chat settings at start; see "launcher settings" below for changes
+// while the game runs):
 //   UNCHARTED_U2MP_VOICE          off | open (default: voice-activity gate) | ptt (push to talk)
 //   UNCHARTED_U2MP_VOICE_PTT_KEY  SDL key name for push to talk (default "T")
 //   UNCHARTED_U2MP_VOICE_VOLUME   playback gain, 0..4 (default 1)
+//   UNCHARTED_VOICE_SETTINGS      the launcher's voice settings file (read again whenever it changes)
+// Ctrl+M mutes / unmutes your own microphone.
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <string>
 #include <vector>
 
 namespace u2mp::net { class Transport; }
@@ -106,6 +111,43 @@ private:
     int hold_ = 0;
 };
 
+// ---- launcher settings, also while the game runs (Uncharted 2 and Uncharted 3) -----------------------------------
+// The launcher passes its Voice chat settings at start as environment variables and also keeps them in a small text
+// file (path in UNCHARTED_VOICE_SETTINGS) that it writes again whenever one changes: one "key=value" per line, the keys
+// u2mp_voice / u2mp_voice_key / u2mp_voice_volume (Uncharted 2) and u3mp_voice / ... (Uncharted 3), the last line
+// "end". The running game looks at the file's time and size about twice a second and applies a changed mode,
+// push-to-talk key or volume at once.
+enum class Mode { Off, Open, PushToTalk };
+// "off" (or "0"), "open", "ptt"; false for anything else (mode unchanged).
+bool parse_mode(const std::string &text, Mode &mode);
+struct Settings {
+    bool has_mode = false;
+    Mode mode = Mode::Open;
+    std::string ptt_key;   // an SDL key name; empty: not given
+    bool has_volume = false;
+    float volume = 1.0f;   // 0..4
+};
+// The settings of one game (`prefix` "u2mp_" or "u3mp_") from the file's text. False while the text is not complete
+// (no "end" line); keys that are missing or not understood stay "not given".
+bool parse_settings(const std::string &text, const char *prefix, Settings &out);
+// Watches the settings file: poll() looks at most once every interval_ms (a time-and-size check, the file is read only
+// when that changed) and returns true with the text when it differs from the last complete text returned.
+class SettingsFile {
+public:
+    explicit SettingsFile(int interval_ms = 500) : interval_ms_(interval_ms) {}
+    void open(const std::filesystem::path &path) { path_ = path; }
+    bool active() const { return !path_.empty(); }
+    bool poll(int64_t now_ms, std::string &text);
+private:
+    std::filesystem::path path_;
+    int interval_ms_;
+    int64_t next_ms_ = 0;
+    bool stamped_ = false;
+    std::filesystem::file_time_type time_{};
+    uintmax_t size_ = 0;
+    std::string last_;
+};
+
 // ---- own character's mouth follows the microphone (PS3 parity N5, u2mp/docs/spec/parity-n-remaining.md 6.3) ------
 // The facial talking layer's setter (PS4 0x473010) gets max(voice-line amplitude x 100, M), M our microphone
 // loudness: L = kMouthLoudnessScale x rms / 32768 of the last 20 ms capture frame while we transmit it, else 0.
@@ -149,6 +191,8 @@ enum class MuteEvent { Arrived, JoinedParty, VoteOpened };
 bool next_mute(bool muted, MuteEvent event, bool party_member);
 
 // ---- runtime (game thread) -------------------------------------------------------------------------
+// The launcher's voice settings file from UNCHARTED_VOICE_SETTINGS (empty when unset), in the system's own path form.
+std::filesystem::path settings_path();
 // At image install: the talking indicator readers' table (N6) and the mouth patch (N5), each only when the bytes of
 // every site it changes are as expected.
 void install(int &installed);

@@ -48,23 +48,24 @@ const char *env(const char *name, const char *u2_name) {
     return v && *v ? v : nullptr;
 }
 
-enum class Mode { Off, Open, PushToTalk };
+using Mode = u2mp::voice::Mode;
+const char *const kModeNames[] = {"off", "open microphone (voice-activity gate)", "push to talk"};
 struct Config {
-    Mode mode = Mode::Open;
+    std::atomic<Mode> mode{Mode::Open};   // also read by the capture thread
     SDL_Scancode ptt = SDL_SCANCODE_T, mute_key = SDL_SCANCODE_M;
     std::atomic<float> volume{1.0f};
     float option = 1.0f;   // the PS3 voice volume option: 0..20 steps of 0.05 (UNCHARTED_VOICE_OPTION, default 20)
     bool loopback = false;
+    u2mp::voice::SettingsFile settings;   // the launcher's changes while the game runs (u2mp/voice.h)
 };
 Config &config() {
     static Config c;
     static std::once_flag once;
     std::call_once(once, [] {
         if (const char *m = env("UNCHARTED_VOICE", "UNCHARTED_U2MP_VOICE")) {
-            const std::string v(m);
-            if (v == "off" || v == "0") c.mode = Mode::Off;
-            else if (v == "ptt") c.mode = Mode::PushToTalk;
-            else if (v != "open") say("UNCHARTED_VOICE=%s not understood (off|open|ptt), using open", m);
+            Mode mode = Mode::Open;
+            if (!u2mp::voice::parse_mode(m, mode)) say("UNCHARTED_VOICE=%s not understood (off|open|ptt), using open", m);
+            c.mode = mode;
         }
         auto key = [](const char *name, const char *u2, SDL_Scancode &out, const char *dflt) {
             if (const char *k = env(name, u2)) {
@@ -79,9 +80,10 @@ Config &config() {
             c.volume = std::clamp(float(std::atof(v)), 0.0f, 4.0f);
         if (const char *v = env("UNCHARTED_VOICE_OPTION", nullptr)) c.option = float(std::clamp(std::atoi(v), 0, 20)) * 0.05f;
         c.loopback = env("UNCHARTED_VOICE_LOOPBACK", nullptr) != nullptr;
-        static const char *const names[] = {"off", "open microphone (voice-activity gate)", "push to talk"};
-        say("%s, volume %.2f, option %d%s", names[int(c.mode)], double(c.volume.load()), int(c.option * 20.0f + 0.5f),
-            c.loopback ? ", loopback" : "");
+        c.settings.open(u2mp::voice::settings_path());
+        say("%s, volume %.2f, option %d%s%s", kModeNames[int(c.mode.load())], double(c.volume.load()),
+            int(c.option * 20.0f + 0.5f), c.loopback ? ", loopback" : "",
+            c.settings.active() ? " (the launcher's changes apply while the game runs)" : "");
     });
     return c;
 }
@@ -120,7 +122,8 @@ void SDLCALL on_capture(void *, SDL_AudioStream *stream, int, int) {
     while (SDL_GetAudioStreamAvailable(stream) >= int(sizeof pcm)) {
         if (SDL_GetAudioStreamData(stream, pcm, sizeof pcm) != int(sizeof pcm)) break;
         const bool voiced = gate.update(pcm, kFrameSamples);   // keeps the noise floor current
-        const bool talk = config().mode == Mode::PushToTalk ? ptt_down.load(std::memory_order_relaxed) : voiced;
+        const Mode mode = config().mode.load(std::memory_order_relaxed);
+        const bool talk = mode != Mode::Off && (mode == Mode::PushToTalk ? ptt_down.load(std::memory_order_relaxed) : voiced);
         if (!talk || mic_muted.load(std::memory_order_relaxed) || !encoder || !encoder->encode(pcm, packet)) continue;
         if (packet.empty() || packet.size() > 255) continue;
         std::lock_guard<std::mutex> lock(out_mutex);
@@ -205,11 +208,51 @@ void queue(int peer, uint16_t sequence, const uint8_t *data, int size, int count
     }
 }
 
+// The audio streams close (voice turned off, or the match ended); take() and put() open them again. Under api_mutex.
+void close_audio() {
+    if (capture) SDL_DestroyAudioStream(capture);   // no callback runs after this returns
+    if (playback) SDL_DestroyAudioStream(playback);
+    capture = playback = nullptr;
+    encoder.reset();
+    if (sdl_audio) SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    if (audio_open) say("closed");
+    sdl_audio = audio_open = false;
+    {
+        std::lock_guard<std::mutex> lock(out_mutex);
+        outgoing.clear();
+    }
+    for (auto &speaker : speakers) speaker.reset();
+}
+
+// The launcher's Voice chat settings changed while the game runs (u2mp/voice.h SettingsFile): mode, push-to-talk key,
+// volume. Looked at about twice a second from take() and put(); under api_mutex.
+void poll_settings() {
+    Config &c = config();
+    std::string text;
+    u2mp::voice::Settings s;
+    if (!c.settings.poll(now_ms(), text) || !u2mp::voice::parse_settings(text, "u3mp_", s)) return;
+    if (s.has_mode && s.mode != c.mode.load()) {
+        c.mode = s.mode;
+        say("%s (launcher)", kModeNames[int(s.mode)]);
+        if (s.mode == Mode::Off) close_audio();
+    }
+    if (!s.ptt_key.empty()) {
+        const SDL_Scancode code = SDL_GetScancodeFromName(s.ptt_key.c_str());
+        if (code == SDL_SCANCODE_UNKNOWN) say("key \"%s\" unknown, keeping %s", s.ptt_key.c_str(), SDL_GetScancodeName(c.ptt));
+        else if (code != c.ptt) say("push-to-talk key %s (launcher)", SDL_GetScancodeName(c.ptt = code));
+    }
+    if (s.has_volume && s.volume != c.volume.load()) {
+        c.volume = s.volume;
+        say("volume %.2f (launcher)", double(s.volume));
+    }
+}
+
 // ---- the API
 int U3VOICE_ABI take(uint8_t *out, int cap, uint16_t *first_sequence) {
     Config &c = config();
-    if (c.mode == Mode::Off || !out || cap <= 0) return 0;
     std::lock_guard<std::mutex> api(api_mutex);
+    poll_settings();
+    if (c.mode == Mode::Off || !out || cap <= 0) return 0;
     open_audio();
     const bool *keys = SDL_GetKeyboardState(nullptr);
     if (keys) {
@@ -246,8 +289,9 @@ int U3VOICE_ABI take(uint8_t *out, int cap, uint16_t *first_sequence) {
 }
 
 void U3VOICE_ABI put(int peer, uint16_t first_sequence, const uint8_t *data, int size, int count) {
-    if (config().mode == Mode::Off) return;
     std::lock_guard<std::mutex> api(api_mutex);
+    poll_settings();
+    if (config().mode == Mode::Off) return;
     open_audio();
     queue(peer, first_sequence, data, size, count);
 }
@@ -284,21 +328,10 @@ void U3VOICE_ABI set_volume(float v) {
 
 void U3VOICE_ABI stop() {
     std::lock_guard<std::mutex> api(api_mutex);
-    if (capture) SDL_DestroyAudioStream(capture);   // no callback runs after this returns
-    if (playback) SDL_DestroyAudioStream(playback);
-    capture = playback = nullptr;
-    encoder.reset();
-    if (sdl_audio) SDL_QuitSubSystem(SDL_INIT_AUDIO);
-    if (audio_open) say("closed");
-    sdl_audio = audio_open = false;
-    {
-        std::lock_guard<std::mutex> lock(out_mutex);
-        outgoing.clear();
-    }
+    close_audio();
     for (int p = 0; p < kPeers; p++) {
         peer_muted[p] = false;
         heard_ms[p] = 0;
-        speakers[p].reset();
     }
     gate = Gate{};
 }

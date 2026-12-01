@@ -7,10 +7,14 @@
 // 3. Mixer clamp and the voice-activity gate.
 // 4. PS3 parity J1..J3 (spec parity-j-voice-medals.md): talking level decay, which packets light it, mute flag.
 // 5. PS3 parity N5 / N6 (spec parity-n-remaining.md): mouth loudness scale, the talking indicator table's slots.
+// 6. The launcher's voice settings file: parsing and the live re-read (SettingsFile).
 #include "../src/u2mp/voice.h"
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <vector>
 
 using namespace u2mp::voice;
@@ -261,7 +265,75 @@ static void mouth_and_talk_table() {
     CHECK(slots[0].key == 1 && slots[1].key == 2);
 }
 
+// 6. The launcher's Voice chat settings file (both games): parsing and the live re-read while the game runs.
+static void launcher_settings() {
+    Mode m = Mode::Open;
+    CHECK(parse_mode("off", m) && m == Mode::Off);
+    CHECK(parse_mode("0", m) && m == Mode::Off);
+    CHECK(parse_mode("ptt", m) && m == Mode::PushToTalk);
+    CHECK(parse_mode("open", m) && m == Mode::Open);
+    CHECK(!parse_mode("loud", m) && m == Mode::Open);   // not understood: unchanged
+
+    const std::string text = "# Voice chat (launcher)\r\n"
+                             "u2mp_voice=ptt\r\n"
+                             "u2mp_voice_key=Left Alt\r\n"
+                             "u2mp_voice_volume=1.5\r\n"
+                             "u3mp_voice=off\n"
+                             "u3mp_voice_key=V\n"
+                             "u3mp_voice_volume=0.5\n"
+                             "end\n";
+    Settings u2, u3;
+    CHECK(parse_settings(text, "u2mp_", u2));
+    CHECK(u2.has_mode && u2.mode == Mode::PushToTalk && u2.ptt_key == "Left Alt" && u2.has_volume && u2.volume == 1.5f);
+    CHECK(parse_settings(text, "u3mp_", u3));
+    CHECK(u3.has_mode && u3.mode == Mode::Off && u3.ptt_key == "V" && u3.has_volume && u3.volume == 0.5f);
+    // incomplete (the launcher was writing it): false; what was read so far is kept but not used
+    Settings part;
+    CHECK(!parse_settings("u2mp_voice=off\nu2mp_voice_key=T\n", "u2mp_", part));
+    // missing, bad and out-of-range values: not given, or clamped to 0..4
+    Settings bad;
+    CHECK(parse_settings("u2mp_voice=loud\nu2mp_voice_volume=abc\nend\n", "u2mp_", bad));
+    CHECK(!bad.has_mode && !bad.has_volume && bad.ptt_key.empty());
+    CHECK(parse_settings("u2mp_voice_volume=9\nend\n", "u2mp_", bad) && bad.has_volume && bad.volume == 4.0f);
+    CHECK(parse_settings("u2mp_voice_volume=2\nend\n", "u2mp_", bad) && bad.volume == 2.0f);
+    CHECK(parse_settings("end\n", "u2mp_", bad) && !bad.has_mode && !bad.has_volume);
+
+    // SettingsFile: the first complete read reports, the same text does not, a change does after the interval
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "u2mp-voice-test";
+    fs::create_directories(dir, ec);
+    const fs::path file = dir / "voice-settings.txt";
+    fs::remove(file, ec);
+    auto write = [&](const std::string &s) {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << s;
+    };
+    SettingsFile watch(500);
+    std::string got;
+    CHECK(!watch.active() && !watch.poll(0, got));   // no path: never
+    watch.open(file);
+    CHECK(watch.active());
+    CHECK(!watch.poll(0, got));   // no file yet
+    write("u2mp_voice=open\n");   // being written: not reported
+    CHECK(!watch.poll(500, got));
+    write("u2mp_voice=open\nend\n");
+    CHECK(!watch.poll(900, got));   // within the interval: not looked at
+    CHECK(watch.poll(1000, got) && got == "u2mp_voice=open\nend\n");
+    CHECK(!watch.poll(1500, got));   // unchanged
+    write("u2mp_voice=off\nend\n");   // another size: seen even when the time did not move
+    CHECK(watch.poll(2000, got) && got == "u2mp_voice=off\nend\n");
+    Settings now;
+    CHECK(parse_settings(got, "u2mp_", now) && now.has_mode && now.mode == Mode::Off);
+    write("u2mp_voice=off\nend\n");   // written again, same text: nothing to apply
+    CHECK(!watch.poll(2500, got));
+    fs::remove(file, ec);
+    CHECK(!watch.poll(3000, got));   // the file went away: nothing
+    fs::remove(dir, ec);
+}
+
 int main() {
+    launcher_settings();
     codec_round_trip();
     jitter_ordering();
     jitter_loss();

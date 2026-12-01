@@ -129,6 +129,14 @@ Value play_env(const Value &config, const std::wstring &user_dir) {
     set("UNCHARTED_VOICE", str_of(get("u3mp_voice"), "open"));
     set("UNCHARTED_VOICE_PTT_KEY", str_of(get("u3mp_voice_key"), "T"));
     set("UNCHARTED_VOICE_VOLUME", str_of(get("u3mp_voice_volume"), "1"));
+    // Multiplayer (U2) -> Voice chat, the same three (u2mp/voice.cpp reads them)
+    set("UNCHARTED_U2MP_VOICE", str_of(get("u2mp_voice"), "open"));
+    set("UNCHARTED_U2MP_VOICE_PTT_KEY", str_of(get("u2mp_voice_key"), "T"));
+    set("UNCHARTED_U2MP_VOICE_VOLUME", str_of(get("u2mp_voice_volume"), "1"));
+    // both games read the voice settings again from this file while they run (core.cpp write_voice_settings)
+    std::wstring voice_file = user_dir;
+    if (!voice_file.empty() && voice_file.back() != L'\\' && voice_file.back() != L'/') voice_file += port::sep;
+    set("UNCHARTED_VOICE_SETTINGS", utf8(voice_file + L"voice-settings.txt"));
     // Per-game values go out for all three titles, because a game can switch to another one from the Collection
     // menu without the launcher. GOW3_VBLANK_HZ is cleared: the starter sets it for whichever game it launches,
     // from that game's settings file, when the frame rate is above 60.
