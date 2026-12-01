@@ -151,8 +151,10 @@ jobs:
             exit 0
           fi
           files="$(cygpath -u "$RUNNER_TEMP")/private-files"
-          git clone -q --depth 1 "https://x-access-token:${EXTRA_TOKEN}@github.com/${EXTRA_REPO}.git" "$files" > /dev/null 2>&1 ||
+          # with their history (file contents fetched as needed): the commit holding this build's helper (pick_private_files.sh)
+          git clone -q --filter=blob:none "https://x-access-token:${EXTRA_TOKEN}@github.com/${EXTRA_REPO}.git" "$files" > /dev/null 2>&1 ||
             { echo "::error::the private package files could not be fetched"; exit 1; }
+          bash tools/pick_private_files.sh "$files"
           ccache clang++ -std=c++20 -O2 -municode -static "$files/apply.cpp" -lbcrypt -o "$files/apply.exe" > /dev/null 2>&1 ||
             { echo "::error::the private package files' apply program did not build"; exit 1; }
           "$files/apply.exe" "$(cygpath -w "$GITHUB_WORKSPACE")"

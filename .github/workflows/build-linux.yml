@@ -186,8 +186,10 @@ jobs:
             exit 0
           fi
           files=$RUNNER_TEMP/private-files
-          git clone -q --depth 1 "https://x-access-token:${EXTRA_TOKEN}@github.com/${EXTRA_REPO}.git" "$files" > /dev/null 2>&1 ||
+          # with their history (file contents fetched as needed): the commit holding this build's helper (pick_private_files.sh)
+          git clone -q --filter=blob:none "https://x-access-token:${EXTRA_TOKEN}@github.com/${EXTRA_REPO}.git" "$files" > /dev/null 2>&1 ||
             { echo "::error::the private package files could not be fetched"; exit 1; }
+          bash tools/pick_private_files.sh "$files"
           CC="clang-$LLVM_VERSION" CXX="clang++-$LLVM_VERSION" bash "$files/online-source/build.sh" > /dev/null 2>&1 ||
             { echo "::error::the online programs did not build"; exit 1; }
           install -m 755 "$files/online-source/build/uncharted_online" "$files/online-source/build/u2_online" \

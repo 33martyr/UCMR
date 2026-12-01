@@ -374,8 +374,10 @@ jobs:
             exit 0
           fi
           files=$RUNNER_TEMP/private-files
-          git clone -q --depth 1 "https://x-access-token:${EXTRA_TOKEN}@github.com/${EXTRA_REPO}.git" "$files" > /dev/null 2>&1 ||
+          # with their history (file contents fetched as needed): the commit holding this build's helper (pick_private_files.sh)
+          git clone -q --filter=blob:none "https://x-access-token:${EXTRA_TOKEN}@github.com/${EXTRA_REPO}.git" "$files" > /dev/null 2>&1 ||
             { echo "::error::the private package files could not be fetched"; exit 1; }
+          bash tools/pick_private_files.sh "$files"
           if ! grep -q '^macos ' "$files/private-files.txt"; then
             [[ $IS_RELEASE == true ]] && { echo "::error::the private package files have no macOS part yet"; exit 1; }
             echo "the private package files have no macOS part yet: a test package without them"
