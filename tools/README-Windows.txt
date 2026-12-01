@@ -4,6 +4,11 @@ Source: https://github.com/UC-Resurrected/UCMR
 
 What you need
 - 64-bit Windows 10 or 11.
+- On a Windows on Arm PC (Snapdragon): the arm64 package (UCMR_windows_arm64.zip) and Windows 11
+  24H2 or newer. Its launcher and tools are arm64; the game runtime stays x86-64 (it runs the PS4's
+  own processor code) and Windows runs it with its x64 emulation, which has the AVX instructions
+  the games need from 24H2 on. The graphics driver must offer Vulkan 1.3 to x64 programs as
+  well; no game has been played on Windows on Arm yet.
 - A graphics card with Vulkan 1.3 and a current driver (NVIDIA, AMD or Intel).
 - Your own copy of the game: the CUSA02344 folder that holds eboot.bin and sce_sys. All three
   games run from it. This package contains no game files.

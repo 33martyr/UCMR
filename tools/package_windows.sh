@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# package_windows.sh - assembles the Windows release: dist/UCMR_windows/ and its zip, dist/UCMR_windows.zip.
-# Players need 64-bit Windows 10 or 11 and a Vulkan graphics card; no Python or MSYS2 of their own.
+# package_windows.sh - assembles the Windows release: dist/UCMR_windows/ and its zip, dist/UCMR_windows.zip (x64), or
+# from an MSYS2 CLANGARM64 shell dist/UCMR_windows_arm64/ and dist/UCMR_windows_arm64.zip (Windows on Arm; see setup).
+# Players need 64-bit Windows 10 or 11 (on Arm: Windows 11) and a Vulkan graphics card; no Python or MSYS2 of their own.
 #
 # What the package holds:
 #   UCMR_Launcher.exe        what players start (tools/windows_starter/starter.cpp)
@@ -14,6 +15,7 @@
 #
 # Run from Git Bash or an MSYS2 CLANG64 shell after gow3_pc/build.sh and tools/build_ffmpeg.sh. Settings:
 #   MSYS2_ROOT              the MSYS2 folder (/c/msys64 by default)
+#   X64_PACKAGE             arm64 package only: the unpacked x64 package of the same commit (the game runtime's source)
 #   NVIDIA_DLSS_LICENSE     the DLSS SDK's license file, when the DLSS files were fetched (tools/fetch_aa_files.sh)
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
@@ -22,24 +24,53 @@ cd -- "$(dirname -- "$0")/.."
 
 msys=${MSYS2_ROOT:-/c/msys64}
 msys=${msys%/}   # MSYS2 at "/" (GitHub's runner) would otherwise make "//usr", a network path
-[[ -d $msys/clang64/bin ]] && export PATH="$msys/clang64/bin:$PATH"
+# The processor the package is for: an MSYS2 CLANGARM64 shell makes the arm64 package (Windows on Arm,
+# dist/UCMR_windows_arm64.zip), any other the x64 one. In the arm64 package everything is arm64 except the game runtime
+# (gow3_pc: it runs the PS4's x86-64 code directly, so Windows runs it with its x64 emulation) and the programs whose
+# output the import compares (FFmpeg, GNU objdump); those come from the x64 package, X64_PACKAGE (its unpacked folder).
+if [[ ${MSYSTEM:-} == CLANGARM64 ]]; then arch=arm64 env=clangarm64; else arch=x64 env=clang64; fi
+[[ -d $msys/$env/bin ]] && export PATH="$msys/$env/bin:$PATH"
 small_ffmpeg=downloads/ffmpeg-8.1.1-min/bin   # tools/build_ffmpeg.sh: the decoders the port uses, nothing else
 # ccache is optional: the CI installs it and restores .ccache, a local build without it compiles as before. The C++
-# programs compile one source at a time, so ccache can reuse the objects that did not change.
+# programs compile one object per source (several at once, compile_bg), so ccache can reuse the objects that did not
+# change.
 CXX=(clang++)
 CMAKE_CACHE=()
 if command -v ccache >/dev/null; then
     CXX=(ccache clang++)
     CMAKE_CACHE=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
 fi
+# the importers compute the same bytes on every processor: no fused multiply-add (arm64 would round a*b+c once, x86-64
+# twice) and a signed char, as on x86-64 (Linux on arm64 makes it unsigned); on x86-64 both change nothing
+EXACT=(-ffp-contract=off -fsigned-char)
+# compile_bg <object> <source> <flags...>: compiles in the background, one compile per processor at once;
+# compiled_all waits for them all and stops when any failed. The callers keep their object lists in source order, so
+# each program links exactly as when they compiled one after another.
+compile_max=$(nproc 2> /dev/null || echo 4)
+compile_bg() {
+    local o=$1 s=$2
+    shift 2
+    "${CXX[@]}" "$@" -c "$s" -o "$o" &
+    while (( $(jobs -rp | wc -l) >= compile_max )); do sleep 0.1; done
+}
+compiled_all() {
+    local p failed=0
+    for p in $(jobs -p); do wait "$p" || failed=$((failed + 1)); done
+    (( failed == 0 )) || { echo "$failed sources did not compile" >&2; exit 1; }
+}
 obj=dist/stage/obj
 source tools/winres/winres.sh   # winres: every program and DLL built here gets version information and a manifest
 
 need() {   # need <file> <how to make it>
     [[ -f $1 ]] || { echo "Missing $1: $2" >&2; exit 1; }
 }
-need gow3_pc/out/gow3-probe.exe 'build the runtime first (gow3_pc/build.sh)'
-need "$small_ffmpeg/ffmpeg.exe" 'build the small FFmpeg first (tools/build_ffmpeg.sh)'
+if [[ $arch == arm64 ]]; then
+    need "${X64_PACKAGE:-X64_PACKAGE}/gow3_pc/out/gow3-probe.exe" 'set X64_PACKAGE to the unpacked x64 package (UCMR_windows.zip)'
+    x64=${X64_PACKAGE%/}
+else
+    need gow3_pc/out/gow3-probe.exe 'build the runtime first (gow3_pc/build.sh)'
+    need "$small_ffmpeg/ffmpeg.exe" 'build the small FFmpeg first (tools/build_ffmpeg.sh)'
+fi
 export PATH="$PWD/$small_ffmpeg:$PATH"   # its DLLs carry FFmpeg's usual names: these are found before MSYS2's
 
 # Only the latest helper build may be committed (AGENTS.md): a new build replaces the old folder, it is never copied
@@ -62,7 +93,7 @@ mkdir -p "$out/gow3_pc/out" "$out/tools" "$out/launcher/assets" "$out/launcher/n
 shipped_dlls() {
     local listed name
     # those two first, so ldd also lists what their DLLs load (Windows' API sets have no file: ldd cannot find them)
-    listed=$(PATH="$small_ffmpeg:$msys/clang64/bin:$PATH" ldd "$1") || { echo "ldd failed on $1" >&2; return 1; }
+    listed=$(PATH="$small_ffmpeg:$msys/$env/bin:$PATH" ldd "$1") || { echo "ldd failed on $1" >&2; return 1; }
     if grep 'not found' <<< "$listed" | grep -qv '^\s*\(api\|ext\)-ms-win-'; then
         echo "$1 needs DLLs that are not found:" >&2
         grep 'not found' <<< "$listed" | grep -v '^\s*\(api\|ext\)-ms-win-' >&2
@@ -70,8 +101,8 @@ shipped_dlls() {
     fi
     while read -r name; do
         if [[ -f $small_ffmpeg/$name ]]; then echo "$small_ffmpeg/$name"
-        elif [[ -f $msys/clang64/bin/$name ]]; then echo "$msys/clang64/bin/$name"
-        else echo "$1 needs $name, which is neither in the small FFmpeg nor in CLANG64" >&2; return 1
+        elif [[ -f $msys/$env/bin/$name ]]; then echo "$msys/$env/bin/$name"
+        else echo "$1 needs $name, which is neither in the small FFmpeg nor in MSYS2's $env" >&2; return 1
         fi
     done < <(awk '$2 == "=>" && tolower($3) !~ /^\/c\/windows\// && tolower($3) ~ /\.dll$/ && tolower($1) != "vulkan-1.dll" \
                   {print $1}' <<< "$listed" | sort -u)   # Vulkan's loader is the graphics driver's, never ours
@@ -98,6 +129,10 @@ drop_caches() {
 # ---------------------------------------------------------------------------------------------------------- parts
 
 runtime() {   # the game runtime, without debug information, and what it loads
+    if [[ $arch == arm64 ]]; then   # x86-64 on every machine: the x64 package's, with its DLLs and the DLAA files
+        cp -R "$x64/gow3_pc/." "$out/gow3_pc/"
+        return
+    fi
     llvm-strip --strip-debug -o "$out/gow3_pc/out/gow3-probe.exe" gow3_pc/out/gow3-probe.exe
     local dll
     copy_dlls gow3_pc/out/gow3-probe.exe "$out/gow3_pc/out"
@@ -111,7 +146,7 @@ u2_import() {   # Uncharted 2's importer and its list of what it makes (it reads
     # u2import.exe (u2mp/patcher/importer): the import, the menu overlay and the launcher's version check; it links the
     # Uncharted 3 importer's helpers and converters (from u3mp/patcher: the bank envelope table; u3mp/bin: ffmpeg, objdump)
     local fx=u3mp/patcher/tools/fixes im=u3mp/patcher/importer u2=u2mp/patcher/importer
-    local flags=(-std=c++20 -O2 -municode -I"$u2" -I"$im" -I"$fx/dctools" -Ilauncher-qt/native)
+    local flags=(-std=c++20 -O2 -municode "${EXACT[@]}" -I"$u2" -I"$im" -I"$fx/dctools" -Ilauncher-qt/native)
     local dir=$obj/u2import s o objs=()
     mkdir -p "$dir"
     for s in "$u2/u2import.cpp" "$u2/sources.cpp" "$u2/sound.cpp" "$u2/registry.cpp" "$u2/texts.cpp" "$u2/levels.cpp" "$u2/stage.cpp" \
@@ -122,9 +157,10 @@ u2_import() {   # Uncharted 2's importer and its list of what it makes (it reads
         "$fx/dctools/texcodec.cpp" "$fx/dctools/hkconvert.cpp" "$fx/dctools/ps3fp.cpp" "$fx/dctools/ps4mats.cpp" "$fx/dctools/ps4actor.cpp" \
         "$fx/dctools/anim.cpp" "$fx/dctools/skel.cpp" "$fx/dctools/fgcoll.cpp" "$fx/dctools/dcconv.cpp" "$fx/dctools/normal_blend.cpp"; do
         o=$dir/${s//\//_}.o
-        "${CXX[@]}" "${flags[@]}" -c "$s" -o "$o"
+        compile_bg "$o" "$s" "${flags[@]}"
         objs+=("$o")
     done
+    compiled_all
     winres "$dir/winres.o" u2import.exe "UCMR Uncharted 2 multiplayer import"
     "${CXX[@]}" -municode -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp "${objs[@]}" "$dir/winres.o" \
         -lbcrypt -lshell32 -lole32 -luuid -ladvapi32 -o "$out/u2mp/bin/u2import.exe"
@@ -156,7 +192,7 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
     # u3fix.exe: the recipe steps written in C++ (the list is in tools/fixes/dctools/u3fix.cpp); the steps run it from
     # u3mp/bin, which the importer puts on PATH. Static, no DLL of ours. Without it those steps fail: stop here.
     local fx=u3mp/patcher/tools/fixes
-    local flags=(-std=c++20 -O2 -municode -I"$fx/dctools" -Ilauncher-qt/native)
+    local flags=(-std=c++20 -O2 -municode "${EXACT[@]}" -I"$fx/dctools" -Ilauncher-qt/native)
     local dir=$obj/u3fix s o objs=()
     mkdir -p "$dir"
     : > "$dir/objects.txt"
@@ -176,10 +212,11 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
         "$fx/coop-voice2/apply_coop_vox.cpp" "$fx/dctools/net_edits.cpp" \
         "$fx/eula-batch/make_eula.cpp" "$fx/wall-emblem/make_emblem.cpp" "$fx/dctools/lab_reg.cpp" "$fx/world-levels/world_levels.cpp" "$fx/dctools/normal_blend.cpp"; do
         o=$dir/${s//\//_}.o
-        "${CXX[@]}" "${flags[@]}" -MMD -MF "$o.d" -c "$s" -o "$o"
+        compile_bg "$o" "$s" "${flags[@]}" -MMD -MF "$o.d"
         objs+=("$o")
         echo "$o $s" >> "$dir/objects.txt"
     done
+    compiled_all
     # the code id of every u3fix step (tools/code_ids.cpp: a hash of the compiled code that step runs, written into
     # u3fix.exe): the import reruns a recipe step only when its own code changed, not when any of u3fix.exe changed
     "${CXX[@]}" -std=c++20 -O2 -municode -static -s -o "$obj/code_ids.exe" tools/code_ids.cpp -lbcrypt
@@ -193,22 +230,31 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
     # u3import.exe: the import the launcher runs (u3mp/patcher/importer: the image, the recipe driver, staged updates);
     # it links the launcher's own prepare / module link code for the base image
     local im=u3mp/patcher/importer
-    flags=(-std=c++20 -O2 -municode -I"$im" -I"$fx/dctools" -Ilauncher-qt/native)
+    flags=(-std=c++20 -O2 -municode "${EXACT[@]}" -I"$im" -I"$fx/dctools" -Ilauncher-qt/native)
     dir=$obj/u3import
     objs=()
     mkdir -p "$dir"
     for s in "$im/u3import.cpp" "$im/recipe.cpp" "$im/net18adapt.cpp" "$im/mpimage.cpp" "$im/ps3keep.cpp" "$im/ps3values.cpp" "$im/common.cpp" "$fx/dctools/psarc.cpp" "$fx/dctools/dc.cpp" "$fx/dctools/fixlib.cpp" \
         launcher-qt/native/prepare.cpp launcher-qt/native/link.cpp launcher-qt/native/system.cpp; do
         o=$dir/${s//\//_}.o
-        "${CXX[@]}" "${flags[@]}" -c "$s" -o "$o"
+        compile_bg "$o" "$s" "${flags[@]}"
         objs+=("$o")
     done
+    compiled_all
     winres "$dir/winres.o" u3import.exe "UCMR Uncharted 3 multiplayer import"
     "${CXX[@]}" -municode -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp "${objs[@]}" "$dir/winres.o" \
         -lbcrypt -lshell32 -lole32 -luuid -ladvapi32 -o "$out/u3mp/bin/u3import.exe"
     # ffmpeg (the EULA pages) and, when installed, GNU objdump (the characters' Havok
     # tables; mingw-w64-ucrt-x86_64-binutils: without it the import skips that step)
     local dll
+    if [[ $arch == arm64 ]]; then
+        # the x64 package's FFmpeg and GNU objdump (MSYS2 has no arm64 binutils): FFmpeg is pinned so the import's
+        # pages and sounds stay the same bytes, and its x64 build under Windows' emulation gives exactly those (an arm64
+        # build takes other SIMD code paths)
+        cp "$x64"/u3mp/bin/ffmpeg.exe "$x64"/u3mp/bin/*.dll "$out/u3mp/bin/"
+        [[ -d $x64/u3mp/bin/binutils ]] && cp -R "$x64/u3mp/bin/binutils" "$out/u3mp/bin/"
+        return
+    fi
     cp "$small_ffmpeg/ffmpeg.exe" "$out/u3mp/bin/"
     copy_dlls "$small_ffmpeg/ffmpeg.exe" "$out/u3mp/bin"
     for dll in "$out"/u3mp/bin/*.dll; do note_msys_file clang64 "$dll"; done
@@ -226,8 +272,17 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
 }
 
 launcher_core() {   # the launcher's native code: its core, the game starter, the update installer
-    CLANG64="$msys/clang64" bash launcher-qt/native/build.sh
+    CLANG64="$msys/$env" bash launcher-qt/native/build.sh
     cp launcher-qt/native/uncharted_native.dll launcher-qt/native/game_starter.exe "$out/launcher/native/"
+    if [[ $arch == arm64 ]]; then   # the Controls page's SDL3 (gamepads.cpp): the game runtime's is x86-64
+        need "$msys/$env/bin/SDL3.dll" "install SDL3 in MSYS2's $env (its sdl3 package)"
+        cp "$msys/$env/bin/SDL3.dll" "$out/launcher/native/"
+        copy_dlls "$out/launcher/native/SDL3.dll" "$out/launcher/native"
+        local dll
+        for dll in "$out"/launcher/native/*.dll; do
+            [[ $(basename -- "$dll") == uncharted_native.dll ]] || note_msys_file "$env" "$dll"
+        done
+    fi
     cp launcher-qt/native/apply_update.exe "$out/tools/"
     cp tools/game_files_102.json.gz "$out/tools/"
     cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"
@@ -242,7 +297,7 @@ starter() {   # UCMR_Launcher.exe with the launcher's icon
 
 # the Qt window with what it loads and nothing else
 qt_window() {
-    need "$msys/clang64/bin/windeployqt6.exe" 'install Qt 6 (pacman -S mingw-w64-clang-x86_64-qt6-declarative)'
+    need "$msys/$env/bin/windeployqt6.exe" "install Qt 6 in MSYS2's $env (its qt6-declarative package)"
     local build=dist/stage/qt-build win=$out/launcher-qt
     cmake -S launcher-qt -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang \
         -DCMAKE_CXX_COMPILER=clang++ "${CMAKE_CACHE[@]}" > /dev/null
@@ -250,7 +305,7 @@ qt_window() {
     mkdir -p "$win"
     llvm-strip -o "$win/UCMRLauncher.exe" "$build/UCMRLauncher.exe"
     # the window is C++ only (no QML): Qt's libraries it links and the plugins they load, no QML imports
-    PATH="$msys/clang64/share/qt6/bin:$PATH" windeployqt6 --qtpaths "$msys/clang64/bin/qtpaths6.exe" --release \
+    PATH="$msys/$env/share/qt6/bin:$PATH" windeployqt6 --qtpaths "$msys/$env/bin/qtpaths6.exe" --release \
         --no-quick-import --no-translations --no-system-d3d-compiler --no-opengl-sw --no-compiler-runtime \
         "$win/UCMRLauncher.exe" > "$build-deploy.log" 2>&1 || { tail -40 "$build-deploy.log" >&2; exit 1; }
     # the Windows platform plugin, the widget style of its file dialogs and the .ico reader; the rest goes
@@ -258,10 +313,10 @@ qt_window() {
     rm -f "$win/Qt6QuickEffects.dll"   # the window's blur is its own C++ (launcher-qt/src/effects.cpp)
     find "$win/imageformats" -name '*.dll' ! -name qico.dll -delete
     printf '[Paths]\r\nPrefix = .\r\nPlugins = .\r\n' > "$win/qt.conf"   # never an installed Qt
-    # the CLANG64 DLLs Qt and its plugins load (windeployqt only brings Qt's own)
+    # the MSYS2 DLLs Qt and its plugins load (windeployqt only brings Qt's own)
     local dll
     find "$win" \( -name '*.exe' -o -name '*.dll' \) -print0 | xargs -0 -n 20 ldd 2>/dev/null |
-        awk '/clang64/ {print $3}' | sort -u | while read -r dll; do
+        awk -v env="/$env/" 'index($3, env) {print $3}' | sort -u | while read -r dll; do
         [[ -f $win/$(basename -- "$dll") ]] || cp "$dll" "$win/"
     done
     # keep only the top-level DLLs reachable through the imports of the program and its plugins
@@ -286,7 +341,7 @@ qt_window() {
     for name in "${!have[@]}"; do
         [[ -n ${reached[$name]:-} ]] || rm -f -- "${have[$name]}"
     done
-    for dll in "$win"/*.dll; do from_msys+=("$(cygpath -m "$msys/clang64/bin/$(basename -- "$dll")")"); done
+    for dll in "$win"/*.dll; do from_msys+=("$(cygpath -m "$msys/$env/bin/$(basename -- "$dll")")"); done
     echo "launcher window: $(du -sh "$win" | cut -f1)"
 }
 
@@ -299,6 +354,7 @@ texts() {
 }
 
 aa_files() {   # DLAA, when tools/fetch_aa_files.sh fetched it (else the in-game menu leaves it out); FSR 4 models: never shipped
+    [[ $arch == arm64 ]] && return 0   # the arm64 package has the x64 package's runtime folder, these included
     if [[ -f gow3_pc/out/gow3_dlss.dll && -f gow3_pc/out/nvngx_dlss.dll ]]; then
         cp gow3_pc/out/gow3_dlss.dll gow3_pc/out/nvngx_dlss.dll "$out/gow3_pc/out/"
         local license=${NVIDIA_DLSS_LICENSE:-} f
@@ -314,15 +370,21 @@ aa_files() {   # DLAA, when tools/fetch_aa_files.sh fetched it (else the in-game
 
 licenses() {
     local d f
+    if [[ $arch == arm64 ]]; then
+        # the licenses of what comes from the x64 package (the runtime and its DLLs, FFmpeg, objdump); this build's own
+        # MSYS2 packages are listed after it in THIRD-PARTY.txt
+        cp -R "$x64/licenses/." "$lic/"
+        mv "$lic/THIRD-PARTY.txt" "$lic/THIRD-PARTY-x64.txt"
+    fi
     for d in gow3_pc/gpu/third_party/* gow3_pc/third_party/*; do   # the runtime's bundled sources
         for f in "$d"/LICENSE* "$d"/COPYING* "$d"/COPYRIGHT*; do
             [[ -f $f ]] && { mkdir -p "$lic/${d##*/}"; cp "$f" "$lic/${d##*/}/"; }
         done
     done
     head -n 24 gow3_pc/gpu/third_party/gcn/include/gcn/si_ci_vi_merged_offset.h > "$lic/gcn-headers.txt"   # in its head
-    if [[ -d $msys/clang64/share/licenses/opus ]]; then   # Opus, in the runtime for Uncharted 2's voice chat
+    if [[ -d $msys/$env/share/licenses/opus ]]; then   # Opus, in the runtime for Uncharted 2's voice chat
         mkdir -p "$lic/opus"
-        cp "$msys"/clang64/share/licenses/opus/* "$lic/opus/"
+        cp "$msys/$env"/share/licenses/opus/* "$lic/opus/"
     fi
     # Zydis and Zycore, linked into the runtime (the CI's static build in downloads/, as on Linux and macOS)
     if [[ -d downloads/zydis-4.1.1-static/share/licenses ]]; then
@@ -330,7 +392,7 @@ licenses() {
     fi
     mkdir -p "$lic/bearssl" "$lic/ffmpeg"
     cp tools/licenses/bearssl/LICENSE.txt tools/licenses/bearssl/SOURCE.txt "$lic/bearssl/"   # TLS of the online parts
-    cp "$small_ffmpeg/../COPYING.LGPLv2.1" "$lic/ffmpeg/"
+    [[ $arch == arm64 ]] || cp "$small_ffmpeg/../COPYING.LGPLv2.1" "$lic/ffmpeg/"   # arm64: the x64 package's copy
     printf '%s\n' "FFmpeg 8.1.1 (https://ffmpeg.org/releases/ffmpeg-8.1.1.tar.xz), LGPL 2.1 or later, unchanged; built by" \
         "tools/build_ffmpeg.sh in the port's source with only the decoders, formats and filters the port uses." \
         > "$lic/ffmpeg/SOURCE.txt"
@@ -372,6 +434,23 @@ nothing_from_games() {
     fi
 }
 
+# the arm64 package: what this build made is arm64; only the game runtime's folder, FFmpeg, GNU objdump and u2_online.dll
+# (Uncharted 2's online library, which the x86-64 game runtime loads) are x86-64. u3_online.dll, which the launcher and
+# the importers load, is arm64.
+processors() {
+    local f machine bad=
+    while IFS= read -r -d '' f; do
+        machine=$(llvm-objdump -f "$f" | awk -F': ' '/^architecture/ {print $2}')
+        case ${f#"$out"/} in
+            gow3_pc/*|u3mp/bin/binutils/*|u3mp/bin/ffmpeg.exe|u3mp/bin/*.dll|u3mp/patcher/online/u2_online.dll)
+                [[ $machine == x86_64 ]] || bad+="${f#"$out"/} ($machine, must be x86-64)"$'\n' ;;
+            *) [[ $machine == aarch64 ]] || bad+="${f#"$out"/} ($machine)"$'\n' ;;
+        esac
+    done < <(find "$out" \( -iname '*.exe' -o -iname '*.dll' \) -print0)
+    if [[ -n $bad ]]; then printf 'Not arm64 in the arm64 package:\n%s' "$bad" >&2; exit 1; fi
+    echo "arm64 package: every program and DLL of this build is arm64; the game runtime stays x86-64"
+}
+
 # ---------------------------------------------------------------------------------------------------------- build
 
 runtime
@@ -385,9 +464,13 @@ aa_files
 licenses
 nothing_from_games
 
-rm -rf dist/UCMR_windows dist/UCMR_windows.zip
-# the zip: tools/mkzip.cpp (zlib from CLANG64, linked statically), a build tool only: it does not ship
+[[ $arch == arm64 ]] && processors
+
+name=UCMR_windows   # the x64 package; the release names it UCMR_windows_x64.zip
+[[ $arch == arm64 ]] && name=UCMR_windows_arm64
+rm -rf "dist/$name" "dist/$name.zip"
+# the zip: tools/mkzip.cpp (zlib from MSYS2, linked statically), a build tool only: it does not ship
 "${CXX[@]}" -std=c++17 -O2 -municode -static -s -o dist/stage/mkzip.exe tools/mkzip.cpp -lz
-dist/stage/mkzip.exe dist/UCMR_windows.zip "$out"
-mv "$out" dist/UCMR_windows
-du -sh dist/UCMR_windows dist/UCMR_windows.zip
+dist/stage/mkzip.exe "dist/$name.zip" "$out"
+mv "$out" "dist/$name"
+du -sh "dist/$name" "dist/$name.zip"

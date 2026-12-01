@@ -347,7 +347,11 @@ std::string mini_app(const fs::path &file, const std::string &name, const fs::pa
         "\t<key>CFBundleIdentifier</key>\n\t<string>io.github.uc_resurrected.UCMR.play-" + id + "</string>\n"
         "\t<key>CFBundleName</key>\n\t<string>" + xml(name) + "</string>\n"
         "\t<key>CFBundlePackageType</key>\n\t<string>APPL</string>\n"
+#if defined(__aarch64__)
+        "\t<key>LSArchitecturePriority</key>\n\t<array><string>arm64</string></array>\n"   // as the launcher's app
+#else
         "\t<key>LSArchitecturePriority</key>\n\t<array><string>x86_64</string></array>\n"
+#endif
         "</dict>\n</plist>\n";
     auto quoted = [](const std::string &t) {   // one shell word
         std::string o = "'";

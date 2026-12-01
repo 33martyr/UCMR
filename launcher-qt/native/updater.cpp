@@ -57,10 +57,12 @@ using json::Value;
 const char *const REPOSITORY = "UC-Resurrected/UCMR";   // the project's home (releases page)
 const char *const REPOSITORIES[] = {"UC-Resurrected/UCMR", "fidalgojoao/UCMR"};   // where releases are looked for
 // A release's package for this system, by file name, the preferred first: the x64 names, then the names before them,
-// which every release keeps carrying too (the same file), because launchers installed before look only for those.
+// which every release keeps carrying too (the same file), because launchers installed before look only for those. An
+// arm64 machine asks for the arm64 package (ARM64_ASSET) first, then these: a release without one still updates it.
 #ifdef _WIN32
 // releases before 0.10.156 only have Uncharted-windows.zip
 const char *const ASSETS[] = {"UCMR_windows_x64.zip", "UCMR_windows.zip", "Uncharted-windows.zip"};
+const char *const ARM64_ASSET = "UCMR_windows_arm64.zip";
 // Files a downloaded package needs before it may replace this install: the launcher exe, its native DLL, the runtime
 // and the package's own update installer. None of these is Python, so packages that no longer ship Python qualify.
 const char *const REQUIRED[] = {"UCMR_Launcher.exe", "VERSION", "launcher/native/uncharted_native.dll",
@@ -69,19 +71,30 @@ const char *const REQUIRED[] = {"UCMR_Launcher.exe", "VERSION", "launcher/native
 // macOS: UCMR.app, zipped (tools/package_macos.sh); what it needs inside Contents/Resources/UCMR (the package's files)
 // and its window program before it may replace the running app
 const char *const ASSETS[] = {"UCMR_macos_x64.zip", "UCMR_macos.zip"};
+const char *const ARM64_ASSET = "UCMR_macos_arm64.zip";
 const char *const REQUIRED[] = {"VERSION", "launcher/native/libuncharted_native.dylib", "tools/apply_update",
                                 "gow3_pc/out/gow3-probe", "../../MacOS/UCMRLauncher"};
 #else
 const char *const ASSETS[] = {"UCMR_linux_x64.tar.gz", "UCMR_linux.tar.gz"};   // the Linux package (§7.7)
+const char *const ARM64_ASSET = "UCMR_linux_arm64.tar.gz";
 // what a Linux package needs before it may replace this install (the Windows list's counterparts)
 const char *const REQUIRED[] = {"UCMR_Launcher", "VERSION", "launcher/native/libuncharted_native.so", "tools/apply_update",
                                 "gow3_pc/out/gow3-probe"};
 // The AppImage package (tools/package_appimage.sh): one file, updated by putting the new file in its place
 const char *const APPIMAGE_ASSETS[] = {"UCMR_linux_x64.AppImage", "UCMR_linux.AppImage"};
+const char *const ARM64_APPIMAGE_ASSET = "UCMR_linux_arm64.AppImage";
 #endif
 
+// the names to look for, the preferred first: this machine's processor's package, then the x64 names
+template <size_t N> std::vector<std::string> names_for_machine(const char *const (&x64)[N], const char *arm64) {
+    std::vector<std::string> names;
+    if (port::machine_arm64()) names.push_back(arm64);
+    names.insert(names.end(), std::begin(x64), std::end(x64));
+    return names;
+}
+
 #ifdef _WIN32
-std::vector<std::string> asset_names() { return {std::begin(ASSETS), std::end(ASSETS)}; }
+std::vector<std::string> asset_names() { return names_for_machine(ASSETS, ARM64_ASSET); }
 #else
 std::string running_appimage() { return appimage::running(); }   // appimage.h
 
@@ -91,11 +104,11 @@ std::filesystem::path appimage_part(const std::string &image) {
     return target.parent_path() / ("." + target.filename().string() + ".part");
 }
 #ifdef __APPLE__
-std::vector<std::string> asset_names() { return {std::begin(ASSETS), std::end(ASSETS)}; }
+std::vector<std::string> asset_names() { return names_for_machine(ASSETS, ARM64_ASSET); }
 #else
 std::vector<std::string> asset_names() {   // an AppImage takes only an AppImage, never the tarball
-    if (running_appimage().empty()) return {std::begin(ASSETS), std::end(ASSETS)};
-    return {std::begin(APPIMAGE_ASSETS), std::end(APPIMAGE_ASSETS)};
+    if (running_appimage().empty()) return names_for_machine(ASSETS, ARM64_ASSET);
+    return names_for_machine(APPIMAGE_ASSETS, ARM64_APPIMAGE_ASSET);
 }
 #endif
 #endif

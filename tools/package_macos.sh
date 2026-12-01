@@ -30,8 +30,20 @@ need() {   # need <file> <how to make it>
 be32() {   # be32 <n>: n as 4 big-endian bytes
     printf "$(printf '\\%03o\\%03o\\%03o\\%03o' $(($1 >> 24 & 255)) $(($1 >> 16 & 255)) $(($1 >> 8 & 255)) $(($1 & 255)))"
 }
-need "$ffmpeg/bin/ffmpeg" 'build the small FFmpeg first (tools/build_ffmpeg.sh)'
 deps=${DEPS_PREFIX:-$HOME/deps}
+# The processor: this Mac's. On Apple silicon it makes the arm64 package (dist/UCMR_macos_arm64.zip / .dmg): everything
+# arm64 except the game runtime (gow3_pc: it runs the PS4's x86-64 code directly, so Rosetta 2 runs it) and FFmpeg (pinned,
+# so the import's pages stay the same bytes); both come from the x64 package of the same commit, X64_PACKAGE (the
+# x64 app's Contents/Resources/UCMR). The Vulkan loader beside the runtime becomes universal there (the launcher lists
+# the GPUs through it), from the x64 one and DEPS_PREFIX's arm64 build; DEPS_PREFIX also gives the launcher's SDL3
+# (the Controls page) and GNU objdump, both arm64.
+case $(uname -m) in arm64 | aarch64) arch=arm64 machine=arm64 ;; *) arch=x64 machine=x86_64 ;; esac
+if [[ $arch == arm64 ]]; then
+    need "${X64_PACKAGE:-X64_PACKAGE}/gow3_pc/out/gow3-probe" 'set X64_PACKAGE to the x64 app'"'"'s Contents/Resources/UCMR'
+    x64=${X64_PACKAGE%/}
+else
+    need "$ffmpeg/bin/ffmpeg" 'build the small FFmpeg first (tools/build_ffmpeg.sh)'
+fi
 
 # ---------------------------------------------------------------------------------------------------------- libraries
 
@@ -138,7 +150,7 @@ qt_window() {
     local build=$obj/qt-build launch=()
     command -v ccache >/dev/null && launch=(-DCMAKE_CXX_COMPILER_LAUNCHER=ccache)   # optional, as in the other builds
     cmake -S launcher-qt -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$qt_prefix" \
-        ${launch[@]+"${launch[@]}"} -DCMAKE_OSX_ARCHITECTURES=x86_64 > "$build.log" 2>&1 || { cat "$build.log" >&2; exit 1; }
+        ${launch[@]+"${launch[@]}"} -DCMAKE_OSX_ARCHITECTURES=$machine > "$build.log" 2>&1 || { cat "$build.log" >&2; exit 1; }
     ninja -C "$build" UCMRLauncher >> "$build.log" 2>&1 || { tail -40 "$build.log" >&2; exit 1; }
     cp -R "$build/UCMRLauncher.app" "$app"
     # the app's icon, from the launcher's PNG: an .icns is "icns" + its size, then per entry a type, its size and a
@@ -173,7 +185,8 @@ importers() {   # u2import, u3import and u3fix (tools/build_importers_linux.sh: 
     cp u2mp/docs/import-list.tsv "$out/u2mp/docs/"
     cp "$obj/importers/u2mp/bin/u2import" "$out/u2mp/bin/"
     cp "$obj/importers/u3mp/bin/u3import" "$obj/importers/u3mp/bin/u3fix" "$out/u3mp/bin/"
-    cp "$ffmpeg/bin/ffmpeg" "$out/u3mp/bin/"   # the EULA pages and the sound banks (FFmpeg 8.1.1, as everywhere)
+    if [[ $arch == arm64 ]]; then cp "$x64/u3mp/bin/ffmpeg" "$out/u3mp/bin/"   # x86-64, under Rosetta 2 (see setup)
+    else cp "$ffmpeg/bin/ffmpeg" "$out/u3mp/bin/"; fi   # the EULA pages and the sound banks (FFmpeg 8.1.1, as everywhere)
     # GNU objdump for the Uncharted 3 import's Havok tables (macOS's own objdump is LLVM's, with other output): the
     # CI builds it from binutils into $deps/binutils, as the Windows package ships MSYS2's
     if [[ -x $deps/binutils/objdump ]]; then
@@ -189,6 +202,23 @@ importers() {   # u2import, u3import and u3fix (tools/build_importers_linux.sh: 
 }
 
 runtime() {   # the game runtime and what it loads (staged before, by the CI's runtime job, or now)
+    if [[ $arch == arm64 ]]; then   # x86-64 on every Mac: the x64 package's, with its libraries and their licenses
+        mkdir -p "$out/gow3_pc"
+        cp -R "$x64/gow3_pc/out" "$out/gow3_pc/"
+        rm -f "$out/gow3_pc/out/Uncharted"   # made at the first start from gow3-probe (starter_files.cpp)
+        chmod 755 "$out/gow3_pc/out/gow3-probe"
+        cp -R "$x64/licenses/runtime" "$lic/"
+        # the Vulkan loader for both: the runtime takes its x86-64 half, the launcher's GPU list (display.cpp) the arm64 one
+        local loader=$out/gow3_pc/out/libvulkan.1.dylib
+        need "$deps/lib/libvulkan.1.dylib" "an arm64 Vulkan loader in $deps/lib (DEPS_PREFIX)"
+        lipo -create "$x64/gow3_pc/out/libvulkan.1.dylib" "$deps/lib/libvulkan.1.dylib" -output "$loader.universal"
+        mv "$loader.universal" "$loader"
+        install_name_tool -id @rpath/libvulkan.1.dylib "$loader"
+        lipo -archs "$loader"
+        lipo -archs "$out/gow3_pc/out/libMoltenVK.dylib" | grep -qw arm64 ||
+            { echo "MoltenVK in the x64 package has no arm64 half" >&2; exit 1; }
+        return
+    fi
     [[ -f $runtime_stage/gow3_pc/out/gow3-probe ]] || stage_runtime
     mkdir -p "$out/gow3_pc"
     cp -R "$runtime_stage/gow3_pc/out" "$out/gow3_pc/"
@@ -219,6 +249,14 @@ launcher_core() {   # the launcher's native code: its core and the game starter
     bash launcher-qt/native/build.sh
     mkdir -p "$out/launcher/native" "$out/launcher/assets" "$out/tools" "$out/analysis/uncharted-user"
     cp launcher-qt/native/libuncharted_native.dylib launcher-qt/native/game_starter "$out/launcher/native/"
+    if [[ $arch == arm64 ]]; then   # the Controls page's SDL3 (gamepads.cpp): the game runtime's is x86-64
+        need "$deps/lib/libSDL3.0.dylib" "an arm64 SDL3 in $deps/lib (DEPS_PREFIX)"
+        cp -L "$deps/lib/libSDL3.0.dylib" "$out/launcher/native/libSDL3.0.dylib"
+        chmod 644 "$out/launcher/native/libSDL3.0.dylib"
+        install_name_tool -id @rpath/libSDL3.0.dylib "$out/launcher/native/libSDL3.0.dylib"
+        mkdir -p "$lic/SDL3"
+        [[ -d $deps/share/licenses/SDL3 ]] && cp -R "$deps/share/licenses/SDL3/." "$lic/SDL3/"
+    fi
     cp launcher-qt/native/apply_update "$out/tools/"   # the launcher update's installer
     cp tools/game_files_102.json.gz "$out/tools/"
     cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"
@@ -235,7 +273,8 @@ texts() {
 licenses() {
     mkdir -p "$lic/bearssl" "$lic/ffmpeg" "$lic/qt"
     cp tools/licenses/bearssl/LICENSE.txt tools/licenses/bearssl/SOURCE.txt "$lic/bearssl/"   # TLS of the online parts
-    cp "$ffmpeg/COPYING.LGPLv2.1" "$lic/ffmpeg/"
+    if [[ $arch == arm64 ]]; then cp "$x64/licenses/ffmpeg/COPYING.LGPLv2.1" "$lic/ffmpeg/"
+    else cp "$ffmpeg/COPYING.LGPLv2.1" "$lic/ffmpeg/"; fi
     printf '%s\n' "FFmpeg 8.1.1 (https://ffmpeg.org/releases/ffmpeg-8.1.1.tar.xz), LGPL 2.1 or later, unchanged; built by" \
         "tools/build_ffmpeg.sh in the port's source with only the decoders, formats and filters the port uses." \
         > "$lic/ffmpeg/SOURCE.txt"
@@ -262,21 +301,25 @@ nothing_from_games() {
     fi
 }
 
-# every program and library is x86-64 and none asks for a newer macOS than the app's LSMinimumSystemVersion
+# every program and library is for the package's processor (the arm64 package: the x86-64 game runtime folder and
+# FFmpeg aside) and none asks for a newer macOS than the app's LSMinimumSystemVersion
 baseline() {
-    local want newest=0 f v bad=
+    local want newest=0 f v bad= need_arch
     want=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")
     while IFS= read -r f; do
         file -b "$f" | grep -q 'Mach-O' || continue
-        lipo -archs "$f" 2>/dev/null | grep -qw x86_64 || bad+="$f (not x86-64)"$'\n'
+        need_arch=$machine
+        # x86-64 in every package: the game runtime, FFmpeg and u2_online.dylib (the runtime loads it)
+        case ${f#"$out"/} in gow3_pc/out/*|u3mp/bin/ffmpeg|u3mp/patcher/online/u2_online.dylib) need_arch=x86_64 ;; esac
+        lipo -archs "$f" 2>/dev/null | grep -qw "$need_arch" || bad+="$f (not $need_arch)"$'\n'
         v=$(otool -l "$f" | awk '/LC_BUILD_VERSION/ {b=1} b && $1 == "minos" {print $2; exit} /LC_VERSION_MIN_MACOSX/ {m=1} m && $1 == "version" {print $2; exit}')
         [[ -z $v ]] && continue
         if awk -v a="$v" -v b="$want" 'BEGIN { n = split(a, x, "."); m = split(b, y, ".");
                 for (i = 1; i <= (n > m ? n : m); i++) { if ((x[i] + 0) != (y[i] + 0)) exit !((x[i] + 0) > (y[i] + 0)) }
                 exit 1 }'; then bad+="$f (macOS $v)"$'\n'; fi
     done < <(find "$app" -type f \( -perm -u+x -o -name '*.dylib' -o -path '*.framework/Versions/*' \))
-    if [[ -n $bad ]]; then printf 'Built for another Mac than the app says (x86-64, macOS %s):\n%s' "$want" "$bad" >&2; exit 1; fi
-    echo "every program and library: x86-64, macOS $want or newer"
+    if [[ -n $bad ]]; then printf 'Built for another Mac than the app says (%s, macOS %s):\n%s' "$machine" "$want" "$bad" >&2; exit 1; fi
+    echo "every program and library: $machine (the game runtime, FFmpeg and u2_online: x86-64), macOS $want or newer"
 }
 
 # ---------------------------------------------------------------------------------------------------------- build
@@ -295,8 +338,10 @@ baseline
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 
-rm -rf dist/UCMR.app dist/UCMR_macos.zip dist/UCMR_macos.dmg
+name=UCMR_macos   # the x64 package; the release names it UCMR_macos_x64
+[[ $arch == arm64 ]] && name=UCMR_macos_arm64
+rm -rf dist/UCMR.app "dist/$name.zip" "dist/$name.dmg"
 mv "$app" dist/UCMR.app
-ditto -c -k --sequesterRsrc --keepParent dist/UCMR.app dist/UCMR_macos.zip
-hdiutil create -quiet -volname UCMR -srcfolder dist/UCMR.app -ov -format UDZO dist/UCMR_macos.dmg
-du -sh dist/UCMR.app dist/UCMR_macos.zip dist/UCMR_macos.dmg
+ditto -c -k --sequesterRsrc --keepParent dist/UCMR.app "dist/$name.zip"
+hdiutil create -quiet -volname UCMR -srcfolder dist/UCMR.app -ov -format UDZO "dist/$name.dmg"
+du -sh dist/UCMR.app "dist/$name.zip" "dist/$name.dmg"

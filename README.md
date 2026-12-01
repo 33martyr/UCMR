@@ -14,6 +14,13 @@
   <a href="../../releases/latest/download/UCMR_linux_x64.tar.gz"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20Linux (x64)-2ea44f?style=for-the-badge"></a>
   &nbsp;
   <a href="../../releases/latest/download/UCMR_macos_x64.dmg"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20macOS (x64)%20-2ea44f?style=for-the-badge"></a>
+  <br>
+  <a href="../../releases/latest/download/UCMR_windows_arm64.zip"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20Windows (arm64)-2ea44f?style=for-the-badge"></a>
+  &nbsp;
+  <a href="../../releases/latest/download/UCMR_linux_arm64.tar.gz"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20Linux (arm64)-2ea44f?style=for-the-badge"></a>
+  &nbsp;
+  <a href="../../releases/latest/download/UCMR_macos_arm64.dmg"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20macOS (Apple silicon)%20-2ea44f?style=for-the-badge"></a>
+  <br>
   &nbsp;
   <a href="https://discord.com/invite/T545xWcpSw"><img src="https://img.shields.io/badge/JOIN-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white"></a>
 </p>
@@ -33,6 +40,7 @@ The games' x86-64 code runs directly on your PC, with a runtime for PS4 system l
 ## Requirements
 
 - **OS:** Windows 10 or 11, 64-bit, and Linux. macOS 13.3 or newer as a preview (Intel, or Apple silicon through Rosetta 2 with macOS 15 or newer for the games); no game has been played on a Mac yet.
+- **arm64 (preview):** arm64 packages for Windows on Arm, Linux on arm64 and Apple silicon. The launcher and tools are native arm64; the game runtime stays x86-64 (it runs the PS4's x86-64 code directly) and your system translates it: Windows 11 24H2 or newer, macOS 15 or newer with Rosetta 2, or Linux (glibc 2.39 or newer) with [FEX-Emu](https://fex-emu.com/) or [box64](https://github.com/ptitSeb/box64) installed. No game has been played on arm64 yet.
 - **RAM:** About 6 GB free; 16 GB installed recommended.
 - **CPU:** Intel Core 4th generation (Haswell) or newer, or any AMD Ryzen.
 - **CPU features:** AVX, F16C, BMI1, MOVBE and LZCNT.
@@ -43,7 +51,7 @@ Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000
 
 ## Install and update
 
-1. Download **[Windows](../../releases/latest/download/UCMR_windows_x64.zip)**, **[Linux](../../releases/latest/download/UCMR_linux_x64.tar.gz)** or **[macOS](../../releases/latest/download/UCMR_macos_x64.dmg)** (preview: drag UCMR to Applications) from **[releases](../../releases/)** and extract it.
+1. Download **[Windows](../../releases/latest/download/UCMR_windows_x64.zip)**, **[Linux](../../releases/latest/download/UCMR_linux_x64.tar.gz)** or **[macOS](../../releases/latest/download/UCMR_macos_x64.dmg)** (preview: drag UCMR to Applications) from **[releases](../../releases/)** and extract it. On an arm64 machine, take the arm64 package (`UCMR_windows_arm64.zip`, `UCMR_linux_arm64.tar.gz`, `UCMR_macos_arm64.dmg`).
 2. Open **UCMR_Launcher** and select your dumped game folder.
 3. Add update **1.02** through **SETUP → step 2**.
 4. Choose a game and preset, then press **PLAY**. First launch compiles shaders, so loading and stutter are expected.

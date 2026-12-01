@@ -17,8 +17,12 @@ if [ ! -x "$window" ]; then
     exit 1
 fi
 
-# The dynamic linker's cache, read once ("<tab>name (libc6,x86-64...) => path" lines). Only the shell itself is used
-# here (no awk or grep: a minimal install, openSUSE's for one, has no awk).
+# The dynamic linker's cache, read once ("<tab>name (libc6,x86-64...) => path" lines; "(libc6,AArch64" in the arm64
+# package). Only the shell itself is used here (no awk or grep: a minimal install, openSUSE's for one, has no awk).
+case $(uname -m) in
+    aarch64 | arm64) abi='libc6,AArch64' triplet=aarch64-linux-gnu ;;
+    *) abi='libc6,x86-64' triplet=x86_64-linux-gnu ;;
+esac
 cache=
 for ldc in ldconfig /sbin/ldconfig /usr/sbin/ldconfig; do
     if command -v "$ldc" > /dev/null 2>&1; then cache=$("$ldc" -p 2>/dev/null); break; fi
@@ -27,10 +31,10 @@ tab=$(printf '\t')
 # has_lib <name>: the system's dynamic linker finds a 64-bit library of that name (its cache, else the usual folders)
 has_lib() {
     if [ -n "$cache" ]; then   # the cache knows the 64-bit ones (/usr/lib may hold 32-bit copies: Fedora)
-        case $cache in *"$tab$1 (libc6,x86-64"*) return 0 ;; esac
+        case $cache in *"$tab$1 ($abi"*) return 0 ;; esac
         return 1
     fi
-    for d in /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu /usr/lib64 /lib64 /usr/lib /lib; do
+    for d in /usr/lib/$triplet /lib/$triplet /usr/lib64 /lib64 /usr/lib /lib; do
         [ -e "$d/$1" ] && return 0
     done
     return 1

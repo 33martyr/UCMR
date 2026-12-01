@@ -621,6 +621,12 @@ Process start_process(const std::vector<std::wstring> &command, const std::wstri
                       const std::vector<std::pair<std::wstring, std::wstring>> &vars, const std::wstring &log, bool u3mp) {
     if (u3mp && !is_file(command[0])) throw std::string("runtime executable missing");
     port::Spawn s;
+#if defined(__linux__) && !defined(__x86_64__)
+    // an arm64 Linux: the x86-64 runtime through its translator, when the kernel does not start it by itself
+    std::string why;
+    s.argv = port::x86_64_runner(why);
+    if (!why.empty()) throw Stop{"OSError: " + why};
+#endif
     for (const std::wstring &c : command) s.argv.push_back(utf8(c));
     s.cwd = A(cwd);
     s.set_env = true;

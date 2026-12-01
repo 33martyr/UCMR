@@ -28,8 +28,19 @@ ffmpeg=downloads/ffmpeg-8.1.1-min-linux   # tools/build_ffmpeg.sh: the decoders 
 need() {   # need <file> <how to make it>
     [[ -e $1 ]] || { echo "Missing $1: $2" >&2; exit 1; }
 }
-need "$ffmpeg/bin/ffmpeg" 'build the small FFmpeg first (tools/build_ffmpeg.sh)'
-
+# The processor: this machine's. On arm64 Linux it makes the arm64 package (dist/UCMR_linux_arm64.tar.gz): everything
+# arm64 except the game runtime (gow3_pc: it runs the PS4's x86-64 code directly, so FEX-Emu or box64 runs it) and
+# FFmpeg (pinned, so the import's pages stay the same bytes; x86-64 under the same translator, through the wrapper
+# tools/linux_starter/x86_64_ffmpeg.sh); both come from the x64 package of the same commit, X64_PACKAGE (its unpacked
+# UCMR_linux folder). BINUTILS_DIR: a GNU objdump built here that reads x86-64 files (the CI builds it), shipped as
+# u3mp/bin/objdump (an arm64 system's own objdump usually knows only arm64 files).
+case $(uname -m) in aarch64 | arm64) arch=arm64 ;; *) arch=x64 ;; esac
+if [[ $arch == arm64 ]]; then
+    need "${X64_PACKAGE:-X64_PACKAGE}/gow3_pc/out/gow3-probe" 'set X64_PACKAGE to the unpacked x64 package (UCMR_linux)'
+    x64=${X64_PACKAGE%/}
+else
+    need "$ffmpeg/bin/ffmpeg" 'build the small FFmpeg first (tools/build_ffmpeg.sh)'
+fi
 # The game runtime (gow3_pc/build.sh, linked with the small FFmpeg's static libraries) staged in dist/runtime:
 # gow3_pc/out/gow3-probe without debug information, the libraries it loads that systems often lack (SDL3, fmt, Zydis,
 # xxhash, ...: every one but the C library, the graphics stack, X11/Wayland, sound and zlib) beside it (the runtime
@@ -125,10 +136,36 @@ importers() {   # u2import, u3import and u3fix (tools/build_importers_linux.sh: 
     cp u2mp/docs/import-list.tsv "$out/u2mp/docs/"
     cp "$obj/importers/u2mp/bin/u2import" "$out/u2mp/bin/"
     cp "$obj/importers/u3mp/bin/u3import" "$obj/importers/u3mp/bin/u3fix" "$out/u3mp/bin/"
-    cp "$ffmpeg/bin/ffmpeg" "$out/u3mp/bin/"   # the EULA pages and the sound banks (as on Windows: FFmpeg 8.1.1)
+    if [[ $arch == x64 ]]; then
+        cp "$ffmpeg/bin/ffmpeg" "$out/u3mp/bin/"   # the EULA pages and the sound banks (as on Windows: FFmpeg 8.1.1)
+        return
+    fi
+    # arm64: the x64 package's FFmpeg behind its wrapper (see setup), and GNU objdump for the Havok tables
+    mkdir -p "$out/u3mp/bin/x86_64"
+    cp "$x64/u3mp/bin/ffmpeg" "$out/u3mp/bin/x86_64/ffmpeg"
+    cp tools/linux_starter/x86_64_ffmpeg.sh "$out/u3mp/bin/ffmpeg"
+    chmod 755 "$out/u3mp/bin/ffmpeg" "$out/u3mp/bin/x86_64/ffmpeg"
+    if [[ -n ${BINUTILS_DIR:-} && -x $BINUTILS_DIR/objdump ]]; then
+        cp "$BINUTILS_DIR/objdump" "$out/u3mp/bin/objdump"
+        mkdir -p "$lic/binutils"
+        cp "$BINUTILS_DIR"/COPYING* "$lic/binutils/" 2>/dev/null || true
+        printf '%s\n' "GNU binutils' objdump ($(cat "$BINUTILS_DIR/VERSION" 2>/dev/null || echo binutils)," \
+            "https://ftp.gnu.org/gnu/binutils/), GPL 3 or later, unchanged; the Uncharted 3 import runs it." \
+            > "$lic/binutils/SOURCE.txt"
+    else
+        echo "Note: no BINUTILS_DIR/objdump: the Uncharted 3 import needs a system objdump that reads x86-64 files" >&2
+    fi
 }
 
 runtime() {   # the game runtime and what it loads (stage_runtime: staged before, by the CI on another system, or now)
+    if [[ $arch == arm64 ]]; then   # x86-64 on every machine: the x64 package's, with its libraries and their licenses
+        mkdir -p "$out/gow3_pc"
+        cp -r "$x64/gow3_pc/out" "$out/gow3_pc/"
+        rm -f "$out/gow3_pc/out/Uncharted"   # made at the first start from gow3-probe (starter_files.cpp)
+        chmod 755 "$out/gow3_pc/out/gow3-probe"
+        cp -r "$x64/licenses/runtime" "$lic/"
+        return
+    fi
     [[ -f $runtime_stage/gow3_pc/out/gow3-probe ]] || stage_runtime
     mkdir -p "$out/gow3_pc"
     cp -r "$runtime_stage/gow3_pc/out" "$out/gow3_pc/"
@@ -158,6 +195,16 @@ u3_patcher() {   # the Uncharted 3 recipe and tools, and the newest multiplayer 
 launcher_core() {   # the launcher's native code: its core and the game starter
     bash launcher-qt/native/build.sh
     cp launcher-qt/native/libuncharted_native.so launcher-qt/native/game_starter "$out/launcher/native/"
+    # arm64: the Controls page's SDL3 (gamepads.cpp; the game runtime's is x86-64), SDL3_DIR: an arm64 SDL3 install
+    # (the CI builds the runtime's version); without it the launcher takes the system's libSDL3.so.0 when there is one
+    if [[ $arch == arm64 && -n ${SDL3_DIR:-} ]]; then
+        local sdl
+        sdl=$(find "$SDL3_DIR" -name 'libSDL3.so.0' -print -quit)
+        [[ -n $sdl ]] || { echo "No libSDL3.so.0 in $SDL3_DIR" >&2; exit 1; }
+        cp -L "$sdl" "$out/launcher/native/libSDL3.so.0"
+        mkdir -p "$lic/SDL3"
+        find "$SDL3_DIR" -path '*licenses/SDL3/*' -type f -exec cp {} "$lic/SDL3/" \; 2>/dev/null || true
+    fi
     cp launcher-qt/native/apply_update "$out/tools/"   # the launcher update's installer (as tools\apply_update.exe on Windows)
     cp tools/game_files_102.json.gz "$out/tools/"
     cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"
@@ -258,7 +305,8 @@ texts() {
 licenses() {
     mkdir -p "$lic/bearssl" "$lic/ffmpeg" "$lic/qt"
     cp tools/licenses/bearssl/LICENSE.txt tools/licenses/bearssl/SOURCE.txt "$lic/bearssl/"   # TLS of the online parts
-    cp "$ffmpeg/COPYING.LGPLv2.1" "$lic/ffmpeg/"
+    if [[ $arch == arm64 ]]; then cp "$x64/licenses/ffmpeg/COPYING.LGPLv2.1" "$lic/ffmpeg/"
+    else cp "$ffmpeg/COPYING.LGPLv2.1" "$lic/ffmpeg/"; fi
     printf '%s\n' "FFmpeg 8.1.1 (https://ffmpeg.org/releases/ffmpeg-8.1.1.tar.xz), LGPL 2.1 or later, unchanged; built by" \
         "tools/build_ffmpeg.sh in the port's source with only the decoders, formats and filters the port uses." \
         > "$lic/ffmpeg/SOURCE.txt"
@@ -332,7 +380,10 @@ licenses
 nothing_from_games
 baseline
 
-rm -rf dist/UCMR_linux dist/UCMR_linux.tar.gz
+# the folder is UCMR_linux in both tarballs (the update unpacks either the same way); the arm64 one is named for it
+tarball=dist/UCMR_linux.tar.gz
+[[ $arch == arm64 ]] && tarball=dist/UCMR_linux_arm64.tar.gz
+rm -rf dist/UCMR_linux "$tarball"
 mv "$out" dist/UCMR_linux
-tar -C dist --owner=0 --group=0 --numeric-owner --sort=name -czf dist/UCMR_linux.tar.gz UCMR_linux
-du -sh dist/UCMR_linux dist/UCMR_linux.tar.gz
+tar -C dist --owner=0 --group=0 --numeric-owner --sort=name -czf "$tarball" UCMR_linux
+du -sh dist/UCMR_linux "$tarball"

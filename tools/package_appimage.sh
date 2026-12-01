@@ -23,13 +23,17 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 
 RUNTIME_RELEASE=20251108
-RUNTIME_SHA256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
-runtime=downloads/appimage-runtime-$RUNTIME_RELEASE-x86_64
+# the processor of the package (this machine's: the arm64 package is made on an arm64 Linux), the runtime for it and
+# the release's name for the AppImage: UCMR_linux_x64.AppImage or UCMR_linux_arm64.AppImage, each with its .zsync (below)
+case $(uname -m) in
+    aarch64 | arm64) arch=arm64 machine=aarch64 RUNTIME_SHA256=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+    *) arch=x64 machine=x86_64 RUNTIME_SHA256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
+esac
+runtime=downloads/appimage-runtime-$RUNTIME_RELEASE-$machine
 pkg=${PKG:-dist/UCMR_linux}          # PKG / IMAGE: another package folder and AppImage (the CI's update test)
 appdir=$pkg.AppDir
 image=${IMAGE:-dist/UCMR_linux.AppImage}
-# the x64 name: a release carries the AppImage as UCMR_linux_x64.AppImage, with its .zsync (below)
-UPDATE_INFO=${UPDATE_INFO-gh-releases-zsync|UC-Resurrected|UCMR|latest|UCMR_linux_x64.AppImage.zsync}
+UPDATE_INFO=${UPDATE_INFO-gh-releases-zsync|UC-Resurrected|UCMR|latest|UCMR_linux_$arch.AppImage.zsync}
 
 [[ -x $pkg/UCMR_Launcher ]] || { echo "Missing $pkg: run tools/package_linux.sh first" >&2; exit 1; }
 command -v mksquashfs > /dev/null || { echo "mksquashfs is missing (squashfs-tools)" >&2; exit 1; }
@@ -37,14 +41,14 @@ command -v mksquashfs > /dev/null || { echo "mksquashfs is missing (squashfs-too
 if [[ ! -f $runtime ]] || ! sha256sum "$runtime" | grep -q "^$RUNTIME_SHA256 "; then
     mkdir -p downloads
     curl -fsSL -o "$runtime.part" \
-        "https://github.com/AppImage/type2-runtime/releases/download/$RUNTIME_RELEASE/runtime-x86_64"
+        "https://github.com/AppImage/type2-runtime/releases/download/$RUNTIME_RELEASE/runtime-$machine"
     sha256sum "$runtime.part" | grep -q "^$RUNTIME_SHA256 " ||
         { echo "The AppImage runtime's SHA-256 is not the pinned one" >&2; rm -f "$runtime.part"; exit 1; }
     mv "$runtime.part" "$runtime"
 fi
 
-x64=$(dirname -- "$image")/$(basename -- "$image" .AppImage)_x64.AppImage   # the release's x64 name for it
-rm -rf "$appdir" "$image" "$image.zsync" "$x64.zsync"
+named=$(dirname -- "$image")/$(basename -- "$image" .AppImage)_$arch.AppImage   # the release's name for it
+rm -rf "$appdir" "$image" "$image.zsync" "$named.zsync"
 cp -a "$pkg" "$appdir"
 ln -s UCMR_Launcher "$appdir/AppRun"
 cp launcher-qt/linux/UCMR_Launcher.desktop "$appdir/"
@@ -75,10 +79,10 @@ chmod 755 "$image"
 rm -rf "$appdir"
 if command -v zsyncmake > /dev/null; then
     # the .zsync names the AppImage by its file name: AppImageUpdate finds it beside the .zsync in the release, under
-    # the x64 name (this AppImage's update information)
+    # the release's name for it (this AppImage's update information)
     (cd "$(dirname -- "$image")" &&
-        zsyncmake -u "$(basename -- "$x64")" -f "$(basename -- "$x64")" -o "$(basename -- "$x64").zsync" "$(basename -- "$image")" > /dev/null)
+        zsyncmake -u "$(basename -- "$named")" -f "$(basename -- "$named")" -o "$(basename -- "$named").zsync" "$(basename -- "$image")" > /dev/null)
 else
-    echo "zsyncmake is missing (zsync): no $x64.zsync" >&2
+    echo "zsyncmake is missing (zsync): no $named.zsync" >&2
 fi
 du -sh "$image"

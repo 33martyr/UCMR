@@ -54,19 +54,33 @@ const char *const BUTTONS[] = {"a", "b", "x", "y", "back", "guide", "start", "le
                                "paddle3", "paddle4", "touchpad"};
 
 // The SDL3 build the game uses, in the order it is searched: its own copy in a release package, then the MSYS2 copy
-// when running from source. On Linux the system's own SDL3 is the last try (libSDL3.so.0).
+// when running from source. On Linux the system's own SDL3 is the last try (libSDL3.so.0). An arm64 package's game
+// runtime is x86-64 with an x86-64 SDL3 this launcher can't load, so that package brings an arm64 SDL3 beside the
+// launcher core (launcher/native), searched first.
 std::vector<port::fs::path> sdl_paths(const port::fs::path &root) {
     std::vector<port::fs::path> out;
 #ifdef _WIN32
+#if defined(_M_ARM64) || defined(__aarch64__)
+    const char *const env = "clangarm64";
+    out.push_back(root / "launcher" / "native" / "SDL3.dll");
+#else
+    const char *const env = "clang64";
+#endif
     out.push_back(root / "gow3_pc" / "out" / "SDL3.dll");
     std::string msys;
     if (!port::env("MSYS2_ROOT", msys)) msys = "C:/msys64";
     const port::fs::path msys_dir = port::path_utf8(msys);
-    out.push_back(msys_dir / "clang64" / "bin" / "SDL3.dll");
-    out.push_back(root.parent_path() / "msys64" / "clang64" / "bin" / "SDL3.dll");
+    out.push_back(msys_dir / env / "bin" / "SDL3.dll");
+    out.push_back(root.parent_path() / "msys64" / env / "bin" / "SDL3.dll");
 #elif defined(__APPLE__)
+#if defined(__aarch64__)
+    out.push_back(root / "launcher" / "native" / "libSDL3.0.dylib");
+#endif
     out.push_back(root / "gow3_pc" / "out" / "libSDL3.0.dylib");
 #else
+#if !defined(__x86_64__)
+    out.push_back(root / "launcher" / "native" / "libSDL3.so.0");
+#endif
     out.push_back(root / "gow3_pc" / "out" / "libSDL3.so.0");
 #endif
     return out;

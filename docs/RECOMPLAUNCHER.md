@@ -38,6 +38,9 @@ elsewhere (`~/Library/Application Support/UCMR`, `~/.local/share/UCMR`), and the
 `UCMR.app`, so RecompLauncher's setup and settings currently reach the Windows and tar.gz packages.
 
 Releases carry each package under its x64 name only (`UCMR_windows_x64.zip`, `UCMR_linux_x64.tar.gz`,
-`UCMR_linux_x64.AppImage`, `UCMR_macos_x64.dmg` / `.zip`, which also gives RecompLauncher the processor word).
+`UCMR_linux_x64.AppImage`, `UCMR_macos_x64.dmg` / `.zip`, which also gives RecompLauncher the processor word), and the
+arm64 packages beside them (`UCMR_windows_arm64.zip`, `UCMR_linux_arm64.tar.gz`, `UCMR_linux_arm64.AppImage`,
+`UCMR_macos_arm64.dmg` / `.zip`; their game runtime stays x86-64 and the system translates it). A launcher on an arm64
+machine looks for the arm64 name first, then the x64 names (`updater.cpp`).
 Launchers before 0.10.182 look only for the names before (`UCMR_windows.zip`, ...) and skip releases without them:
 they update to 0.10.182, the bridge release that carries both names, and its launcher then takes the x64 names.

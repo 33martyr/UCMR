@@ -151,10 +151,10 @@ jobs:
   # The Linux package (tools/package_linux.sh, §7.5): UCMR_linux.tar.gz with the Windows zip's layout, from every
   # push and pull request, built on Ubuntu 22.04 (glibc 2.35, the oldest system it is meant for) with a newer clang
   # from apt.llvm.org (the importers' C++20) and Qt from download.qt.io (aqtinstall; 22.04's own Qt 6.2 is too old).
-  # With the private package files (as the Windows build: the helper's link, and the online programs, built here from
+  # With the private package files (as the Windows build: the helper's link, and the online libraries, built here from
   # their source) it is the player package; without them (a pull request from a fork) a test package without the helper.
   # A pushed tag vX.Y.Z adds it to that release (§13 phase 7). The check unpacks it, hides the Qt it was built with,
-  # starts the launcher without a screen until its core is ready, asks the online program for its hello and runs the
+  # starts the launcher without a screen until its core is ready, asks the online library for its hello and runs the
   # importers' checks on the unpacked folder. The game runtime comes from the runtime job (gpu-tests, also Ubuntu 22.04).
   linux-package:
     name: Linux package
@@ -228,7 +228,7 @@ jobs:
           path: dist/runtime
 
       # The private package files (another repository, the Windows build's two secrets): a release needs them, other
-      # builds go on without them. The online programs are built from its source on this system (so they run where the
+      # builds go on without them. The online libraries are built from its source on this system (so they run where the
       # launcher runs); then its apply program (apply.cpp, Linux build) puts its Linux files in. Nothing of that source
       # may reach this public log: the builds print nothing.
       - name: Private package files
@@ -624,6 +624,320 @@ jobs:
           grep -q 'self-check: window and launcher core ready' selfcheck.log ||
             { echo "::error title=$IMAGE::the launcher's self-check did not finish"; exit 1; }
           grep -q '^Usage: ' selfcheck.log || { echo "::error title=$IMAGE::the game runtime did not start"; exit 1; }
+
+  # Linux on arm64 (Apple silicon with Asahi Linux, Snapdragon and Ampere machines): the same sources built for arm64 on
+  # GitHub's Arm runner, UCMR_linux_arm64.tar.gz and UCMR_linux_arm64.AppImage. The game runtime runs the PS4's x86-64
+  # code directly, so it stays x86-64 and runs under the system's x86-64 translator (FEX-Emu or box64; the launcher
+  # finds it, launcher-qt/native/port.h x86_64_runner); it comes from the x64 package, with its FFmpeg (the import needs
+  # its exact bytes; tools/linux_starter/x86_64_ffmpeg.sh). Built on Ubuntu 24.04: Qt's arm64 build is made there, so the
+  # arm64 package needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40, openSUSE Tumbleweed and newer). A GNU
+  # objdump that reads x86-64 files is built here for the import; box64 (built here, pinned) runs the runtime's checks.
+  linux-arm64:
+    name: Linux on arm64 (package)
+    needs: linux-package
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: ${{ startsWith(github.ref, 'refs/tags/v') && 240 || 90 }}
+    permissions:
+      contents: write   # adding the package to a tag's release
+    env:
+      QT_VERSION: 6.8.3
+      BINUTILS_VERSION: '2.43'
+      BOX64_TAG: v0.4.4   # not BOX64_VERSION: box64 takes that variable as "print your version and exit"
+      SDL3_VERSION: release-3.4.10   # the game runtime's (the gpu-tests job), for the launcher's Controls page
+      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: linux-arm64-ccache-v1-${{ github.sha }}
+          restore-keys: linux-arm64-ccache-v1-
+
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ccache clang ninja-build cmake zlib1g-dev \
+            libcurl4-openssl-dev libvulkan-dev libgl1-mesa-dev libegl1-mesa-dev libopengl0 libxkbcommon-dev libfontconfig1 \
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
+            libxcb-xinerama0 libxcb-xkb1 libxcb-shape0 libxcb-randr0 libxcb-sync1 libxcb-xfixes0 libxcb-shm0 \
+            libxcb-glx0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libdbus-1-3 desktop-file-utils squashfs-tools \
+            busybox zsync appstream file libudev-dev
+          clang++ --version | head -1
+
+      - name: Reuse Qt
+        id: qt
+        uses: actions/cache@v4
+        with:
+          path: ~/Qt
+          key: qt-${{ env.QT_VERSION }}-ubuntu-24.04-arm64
+
+      - name: Qt
+        if: steps.qt.outputs.cache-hit != 'true'
+        run: |
+          # aqtinstall (CI glue only) downloads the official Qt build for arm64 Linux from download.qt.io
+          python3 -m pip install -q --break-system-packages aqtinstall
+          python3 -m aqt install-qt -O "$HOME/Qt" linux_arm64 desktop "$QT_VERSION" linux_gcc_arm64
+          ls "$HOME/Qt/$QT_VERSION"
+
+      - name: Reuse GNU objdump, box64 and SDL3
+        id: deps
+        uses: actions/cache@v4
+        with:
+          path: ~/deps
+          key: arm64-binutils-${{ env.BINUTILS_VERSION }}-box64-${{ env.BOX64_TAG }}-x64lib-sdl3-${{ env.SDL3_VERSION }}-ubuntu-24.04
+
+      - name: GNU objdump, box64 and SDL3
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          # objdump that reads the PS4's x86-64 executables (the import's Havok tables), as the macOS build makes it
+          curl -fsSL -o "$RUNNER_TEMP/binutils.tar.xz" "https://ftp.gnu.org/gnu/binutils/binutils-$BINUTILS_VERSION.tar.xz"
+          tar -C "$RUNNER_TEMP" -xJf "$RUNNER_TEMP/binutils.tar.xz"
+          cd "$RUNNER_TEMP/binutils-$BINUTILS_VERSION"
+          ./configure --enable-targets=x86_64-elf,x86_64-pe --disable-nls --disable-werror --disable-gdb --disable-gprof \
+            --disable-ld --disable-gold --disable-gas --without-zstd --with-system-zlib > configure.log 2>&1 || { tail -30 configure.log; exit 1; }
+          make -j"$(nproc)" MAKEINFO=true all-binutils > make.log 2>&1 ||
+            { grep -n -i -E 'error|\*\*\*' make.log | head -30; tail -20 make.log; exit 1; }
+          mkdir -p ~/deps/binutils
+          cp binutils/objdump ~/deps/binutils/objdump
+          strip ~/deps/binutils/objdump
+          cp COPYING COPYING3 ~/deps/binutils/
+          echo "binutils $BINUTILS_VERSION" > ~/deps/binutils/VERSION
+          ~/deps/binutils/objdump -i | grep -q 'elf64-x86-64' || { echo "::error::objdump does not read x86-64 files"; exit 1; }
+          # box64 (the x86-64 translator the checks below run the game runtime with; never shipped)
+          git clone -q --depth 1 -b "$BOX64_TAG" https://github.com/ptitSeb/box64.git "$RUNNER_TEMP/box64"
+          cmake -S "$RUNNER_TEMP/box64" -B "$RUNNER_TEMP/box64/build" -G Ninja -DARM_DYNAREC=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            > "$RUNNER_TEMP/box64.log" 2>&1 &&
+            ninja -C "$RUNNER_TEMP/box64/build" >> "$RUNNER_TEMP/box64.log" 2>&1 || { tail -40 "$RUNNER_TEMP/box64.log"; exit 1; }
+          mkdir -p ~/deps/box64/bin
+          cp "$RUNNER_TEMP/box64/build/box64" ~/deps/box64/bin/
+          # its own x86-64 libgcc_s and libstdc++ (x64lib), which a box64 install puts in /usr/lib/box64-x86_64-linux-gnu
+          cp -R "$RUNNER_TEMP/box64/x64lib" ~/deps/box64/x64lib
+          ~/deps/box64/bin/box64 --version
+          # SDL3 for the launcher's Controls page (the game runtime's is x86-64): the runtime's version, with its license;
+          # the launcher uses only its gamepads, so it is built without windows (no X11 or Wayland)
+          git clone -q --depth 1 -b "$SDL3_VERSION" https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/sdl"
+          cmake -S "$RUNNER_TEMP/sdl" -B "$RUNNER_TEMP/sdl/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$HOME/deps/sdl3" -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_UNIX_CONSOLE_BUILD=ON \
+            > "$RUNNER_TEMP/sdl.log" 2>&1 &&
+            cmake --build "$RUNNER_TEMP/sdl/build" >> "$RUNNER_TEMP/sdl.log" 2>&1 &&
+            cmake --install "$RUNNER_TEMP/sdl/build" >> "$RUNNER_TEMP/sdl.log" 2>&1 || { tail -40 "$RUNNER_TEMP/sdl.log"; exit 1; }
+          mkdir -p ~/deps/sdl3/share/licenses/SDL3
+          cp "$RUNNER_TEMP/sdl/LICENSE.txt" ~/deps/sdl3/share/licenses/SDL3/
+
+      - name: The x64 package (from the Linux package job)
+        uses: actions/download-artifact@v4
+        with:
+          name: UCMR_linux
+          path: dist/x64
+
+      - name: Unpack it
+        run: |
+          tar -C dist/x64 -xzf dist/x64/UCMR_linux.tar.gz
+          [[ -f dist/x64/UCMR_linux/gow3_pc/out/gow3-probe ]] || { echo "::error::no game runtime in the x64 package"; exit 1; }
+          echo "X64_PACKAGE=$PWD/dist/x64/UCMR_linux" >> "$GITHUB_ENV"
+
+      # As in the x64 job: u3_online.so (the launcher and the importers load it) built from its source here (arm64);
+      # u2_online.so is the x64 package's, since the x86-64 game runtime loads it; then the apply program
+      - name: Private package files
+        env:
+          EXTRA_REPO: ${{ vars.PACKAGE_EXTRA_REPO || secrets.PACKAGE_EXTRA_REPO }}
+          EXTRA_TOKEN: ${{ secrets.PACKAGE_EXTRA_TOKEN }}
+        run: |
+          if [[ -z $EXTRA_REPO || -z $EXTRA_TOKEN ]]; then
+            [[ $IS_RELEASE == true ]] && { echo "::error::the private package files are not set up"; exit 1; }
+            echo "no private package files: building without them"
+            echo "PACKAGE_WITHOUT_HELPER=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          files=$RUNNER_TEMP/private-files
+          git clone -q --filter=blob:none "https://x-access-token:${EXTRA_TOKEN}@github.com/${EXTRA_REPO}.git" "$files" > /dev/null 2>&1 ||
+            { echo "::error::the private package files could not be fetched"; exit 1; }
+          bash tools/pick_private_files.sh "$files"
+          CC=clang CXX=clang++ bash "$files/online-source/build.sh" > /dev/null 2>&1 ||
+            { echo "::error::the online libraries did not build"; exit 1; }
+          [[ -f $X64_PACKAGE/u3mp/patcher/online/u2_online.so ]] || { echo "::error::no u2_online.so in the x64 package"; exit 1; }
+          install -m 755 "$files/online-source/build/u3_online.so" "$X64_PACKAGE/u3mp/patcher/online/u2_online.so" \
+            "$files/launcher-files/u3mp/patcher/online/"
+          clang++ -std=c++20 -O2 "$files/apply.cpp" -o "$files/apply" > /dev/null 2>&1 ||
+            { echo "::error::the private package files' apply program did not build"; exit 1; }
+          APPLY_FILES="$files" "$files/apply" "$GITHUB_WORKSPACE"
+          rm -rf "$files"
+
+      - name: Package
+        run: |
+          export QT_DIR=$(ls -d "$HOME/Qt/$QT_VERSION"/*arm64* | head -1)
+          BINUTILS_DIR=$HOME/deps/binutils SDL3_DIR=$HOME/deps/sdl3 CXX=clang++ bash tools/package_linux.sh
+          bash tools/package_appimage.sh
+          mv dist/UCMR_linux.AppImage dist/UCMR_linux_arm64.AppImage
+
+      - name: Launcher core checks
+        run: |
+          clang++ -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Ilauncher-qt/native launcher-qt/native/core_smoke.cpp -o core_smoke -ldl
+          ./core_smoke dist/UCMR_linux/launcher/native/libuncharted_native.so . | tee smoke.log
+          ! grep -q FAIL smoke.log
+          clang++ -std=c++17 -O2 -Wall -Wextra -Ilauncher-qt/native launcher-qt/native/port_smoke.cpp -o port_smoke
+          ./port_smoke | tee port.log
+          ! grep -q FAIL port.log
+
+      - name: Check the package
+        run: |
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          tar -C "$RUNNER_TEMP/unpacked" -xzf dist/UCMR_linux_arm64.tar.gz
+          pkg=$RUNNER_TEMP/unpacked/UCMR_linux
+          # every program and library is arm64, except the x86-64 game runtime folder, FFmpeg and u2_online.so (the
+          # runtime loads it)
+          bad=$(find "$pkg" -type f -exec sh -c 'head -c4 "$1" | grep -q ELF' _ {} \; -print | while read -r f; do
+            case ${f#"$pkg"/} in gow3_pc/*|u3mp/bin/x86_64/*|u3mp/patcher/online/u2_online.so) continue ;; esac
+            file -b "$f" | grep -q 'ARM aarch64' || echo "${f#"$pkg"/}: $(file -b "$f" | cut -c1-60)"
+          done)
+          [[ -z $bad ]] || { echo "$bad"; echo "::error title=package::not arm64: $bad"; exit 1; }
+          file -b "$pkg/gow3_pc/out/gow3-probe" | grep -q 'x86-64' || { echo "::error title=package::the runtime is not x86-64"; exit 1; }
+          if [[ ${PACKAGE_WITHOUT_HELPER:-} != 1 ]]; then
+            file -b "$pkg/u3mp/patcher/online/u2_online.so" | grep -q 'x86-64' ||
+              { echo "::error title=package::u2_online.so is not x86-64 (the game runtime loads it)"; exit 1; }
+          fi
+          echo "every program and library is arm64, except the x86-64 game runtime, FFmpeg and u2_online.so"
+          mv "$HOME/Qt" "$HOME/Qt.hidden"
+          trap 'mv "$HOME/Qt.hidden" "$HOME/Qt"' EXIT
+          missing=$(find "$pkg/launcher-qt" -name '*.so*' -o -name UCMRLauncher | xargs ldd 2>/dev/null | grep 'not found' | sort -u || true)
+          if [[ -n $missing ]]; then echo "$missing"; echo "::error title=package::libraries not found: $missing"; exit 1; fi
+          if ! QT_QPA_PLATFORM=offscreen timeout 120 "$pkg/UCMR_Launcher" --self-check > selfcheck.log 2>&1; then
+            cat selfcheck.log; echo "::error title=launcher self-check::$(tail -n 4 selfcheck.log | tr '\n' ' ')"; exit 1
+          fi
+          cat selfcheck.log
+          grep -q 'self-check: window and launcher core ready' selfcheck.log
+          "$pkg/tools/apply_update" --help | grep -q '^usage: apply_update'
+          if [[ ${PACKAGE_WITHOUT_HELPER:-} != 1 ]]; then
+            online=$pkg/u3mp/patcher/online
+            missing=$(ldd "$online/u3_online.so" 2>&1 | grep 'not found\|not a dynamic' || true)
+            if [[ -n $missing ]]; then echo "::error title=package::u3_online.so: $missing"; exit 1; fi
+            ./core_smoke --online "$online/u3_online.so" || { echo "::error title=package::the online library does not answer"; exit 1; }
+            echo "online library: arm64, the account client answers"
+          fi
+          OUT=$pkg bash tools/importer_smoke.sh
+          "$pkg/u3mp/bin/objdump" -i | grep -q 'elf64-x86-64' || { echo "::error title=package::objdump does not read x86-64 files"; exit 1; }
+          image=$PWD/dist/UCMR_linux_arm64.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 QT_QPA_PLATFORM=offscreen timeout 180 "$image" --self-check > appimage.log 2>&1 || true
+          grep -q 'self-check: window and launcher core ready' appimage.log || { cat appimage.log; echo "::error title=AppImage::it does not start"; exit 1; }
+          info=$("$image" --appimage-updateinformation)
+          [[ $info == 'gh-releases-zsync|UC-Resurrected|UCMR|latest|UCMR_linux_arm64.AppImage.zsync' ]] ||
+            { echo "::error title=AppImage::the update information is '$info'"; exit 1; }
+          grep -qxF 'Filename: UCMR_linux_arm64.AppImage' dist/UCMR_linux_arm64.AppImage.zsync ||
+            { echo "::error title=AppImage::no .zsync for the arm64 name"; exit 1; }
+
+      # the x86-64 parts under box64 (as a player's system runs them under FEX-Emu or box64): the runtime answers and
+      # passes its CPU check (the PS4's instruction sets compute right), FFmpeg's wrapper starts it through box64
+      - name: The x86-64 runtime under box64
+        run: |
+          pkg=$RUNNER_TEMP/unpacked/UCMR_linux
+          export PATH=$HOME/deps/box64/bin:$PATH BOX64_LOG=0 BOX64_NOBANNER=1
+          # as a box64 install (a distribution package) sets it up: its x86-64 libraries where box64 looks for them
+          sudo mkdir -p /usr/lib/box64-x86_64-linux-gnu
+          sudo cp ~/deps/box64/x64lib/* /usr/lib/box64-x86_64-linux-gnu/
+          probe=$pkg/gow3_pc/out/gow3-probe
+          failed=0
+          status=0; box64 "$probe" > usage.log 2>&1 || status=$?
+          cat usage.log
+          if ! { [[ $status == 1 ]] && grep -q '^Usage: ' usage.log; }; then
+            echo "::error title=gow3-probe::usage check failed under box64 ($status)"; failed=1
+            # what box64 does with it: its log, and the libraries the runtime asks for
+            readelf -d "$probe" | grep -E 'NEEDED|RPATH|RUNPATH' || true
+            BOX64_LOG=1 box64 "$probe" 2>&1 | tail -n 60 || true
+          fi
+          status=0; box64 "$probe" --cpu-check > cpu.log 2>&1 || status=$?
+          cat cpu.log
+          [[ $status == 0 ]] && grep -q '^CPU check: PASS' cpu.log ||
+            { echo "::error title=gow3-probe::CPU check failed under box64 ($status)"; failed=1; }
+          "$pkg/u3mp/bin/ffmpeg" -version | head -1 | grep -q '^ffmpeg version 8.1.1' ||
+            { echo "::error title=ffmpeg::the x86-64 FFmpeg does not start through its wrapper"; failed=1; }
+          [[ $failed == 0 ]] || exit 1
+          echo "x86-64 parts under box64: the runtime answers and passes its CPU check, FFmpeg starts"
+
+      - name: Keep the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: UCMR_linux_arm64
+          path: |
+            dist/UCMR_linux_arm64.tar.gz
+            dist/UCMR_linux_arm64.AppImage
+            dist/UCMR_linux_arm64.AppImage.zsync
+          compression-level: 0
+
+      - name: Save the compiler cache
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: linux-arm64-ccache-v1-${{ github.sha }}
+
+      # A release: the x64 package job (which this job waits for) found it there; this adds the arm64 files
+      - name: Release
+        if: env.IS_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
+          gh release upload "$TAG" dist/UCMR_linux_arm64.tar.gz dist/UCMR_linux_arm64.AppImage dist/UCMR_linux_arm64.AppImage.zsync
+
+  # The arm64 package on other distributions (arm64 containers, the same desktop libraries as distro-check). Arch Linux
+  # has no official arm64 image (Arch Linux ARM is a project of its own), so it is not in the list.
+  distro-check-arm64:
+    name: Launcher on ${{ matrix.image }} (arm64)
+    needs: linux-arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:13
+            setup: >-
+              apt-get update -q && apt-get install -y -q --no-install-recommends libgl1 libegl1 libglx-mesa0
+              libegl-mesa0 libgl1-mesa-dri libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 libfontconfig1 libfreetype6
+              libglib2.0-0t64 libdbus-1-3 libvulkan1
+          - image: ubuntu:24.04
+            setup: >-
+              for i in 1 2 3 4 5; do apt-get update -q --error-on=any && break; sleep 15; done && apt-get install -y -q --no-install-recommends libgl1 libegl1 libglx-mesa0
+              libegl-mesa0 libgl1-mesa-dri libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 libfontconfig1 libfreetype6
+              libglib2.0-0t64 libdbus-1-3 libvulkan1
+          - image: fedora:latest
+            setup: >-
+              dnf -y -q install --setopt=install_weak_deps=False mesa-libGL mesa-libEGL mesa-dri-drivers libX11
+              libX11-xcb libxcb libxkbcommon fontconfig freetype glib2 dbus-libs vulkan-loader
+          - image: opensuse/tumbleweed
+            setup: >-
+              zypper -n -q in --no-recommends Mesa-libGL1 Mesa-libEGL1 Mesa-dri libX11-6 libX11-xcb1 libxcb1
+              libxkbcommon0 fontconfig libfreetype6 libglib-2_0-0 libdbus-1-3 libvulkan1
+    steps:
+      - name: The package
+        uses: actions/download-artifact@v4
+        with:
+          name: UCMR_linux_arm64
+
+      - name: Start the launcher
+        env:
+          IMAGE: ${{ matrix.image }}
+          SETUP: ${{ matrix.setup }}
+        run: |
+          mkdir pkg && tar -C pkg -xzf UCMR_linux_arm64.tar.gz
+          chmod 755 UCMR_linux_arm64.AppImage   # artifacts lose the executable bit
+          docker run --rm -v "$PWD/pkg:/pkg" -v "$PWD/UCMR_linux_arm64.AppImage:/app/UCMR.AppImage:ro" -e SETUP "$IMAGE" sh -c '
+            eval "$SETUP" > /tmp/setup.log 2>&1 || { cat /tmp/setup.log; exit 1; }
+            uname -m
+            cd /pkg/UCMR_linux && QT_QPA_PLATFORM=offscreen timeout 120 ./UCMR_Launcher --self-check || exit 1
+            [ -f "$HOME/.local/share/applications/UCMR_Launcher.desktop" ] || { echo "no menu entry"; exit 4; }
+            ./u3mp/bin/u3import --shipped-id || exit 3
+            echo "== AppImage"
+            APPIMAGE_EXTRACT_AND_RUN=1 QT_QPA_PLATFORM=offscreen timeout 180 /app/UCMR.AppImage --self-check || exit 5
+            [ -f "$HOME/.local/share/UCMR/launcher.json" ] || { echo "the AppImage wrote no launcher.json"; exit 6; }' > selfcheck.log 2>&1 ||
+            { cat selfcheck.log; echo "::error title=$IMAGE::$(tail -n 3 selfcheck.log | tr '\n' ' ')"; exit 1; }
+          cat selfcheck.log
+          grep -q 'self-check: window and launcher core ready' selfcheck.log ||
+            { echo "::error title=$IMAGE::the launcher's self-check did not finish"; exit 1; }
 
   # The game runtime (gow3_pc/build.sh: gow3-probe with the GPU library and every C++ subsystem, the same CMake
   # target as Windows) and the unit tests that need no game (gow3_pc/tests/run_unit_tests.sh), with lavapipe as a

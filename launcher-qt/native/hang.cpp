@@ -138,7 +138,24 @@ void read_bytes(HANDLE process, uint64_t address, void *out, size_t size) {
     if (!ReadProcessMemory(process, (LPCVOID)address, out, size, &got) || got != size) std::memset(out, 0, size);
 }
 
-std::string loop_state(HANDLE process, const CONTEXT &ctx, const std::vector<Module> &modules, uint64_t guest,
+// A game thread's x86-64 registers. The game runtime is x86-64 on every machine; an arm64 launcher (Windows on Arm,
+// where the system emulates the runtime) reads the thread's ARM64 context, in which the emulated x86-64 registers sit
+// in the Arm64EC mapping Microsoft documents for x64 code on Arm64 ("Understanding Arm64EC ABI").
+struct Regs {
+    uint64_t Rip, Rsp, Rbp, Rax, Rbx, Rcx, Rdx, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15;
+};
+
+Regs x64_registers(const CONTEXT &c) {
+#if defined(_M_ARM64) || defined(__aarch64__)
+    const auto &x = c.X;
+    return {c.Pc, c.Sp, x[29], x[8], x[27], x[0], x[1], x[25], x[26], x[2], x[3], x[4], x[5], x[19], x[20], x[21], x[22]};
+#else
+    return {c.Rip, c.Rsp, c.Rbp, c.Rax, c.Rbx, c.Rcx, c.Rdx, c.Rsi, c.Rdi,
+            c.R8,  c.R9,  c.R10, c.R11, c.R12, c.R13, c.R14, c.R15};
+#endif
+}
+
+std::string loop_state(HANDLE process, const Regs &ctx, const std::vector<Module> &modules, uint64_t guest,
                        uint64_t guest_size) {
     const uint64_t off = ctx.Rip - guest;
     if (!guest || off < 0x16dcd0 || off > 0x16dce1) return std::string();
@@ -165,9 +182,10 @@ std::string loop_state(HANDLE process, const CONTEXT &ctx, const std::vector<Mod
 
 Stack walk(HANDLE process, HANDLE thread, const std::vector<Module> &modules, uint64_t guest, uint64_t guest_size) {
     Stack s;
-    CONTEXT ctx{};
-    ctx.ContextFlags = CONTEXT_FULL;
-    if (!GetThreadContext(thread, &ctx)) return s;
+    CONTEXT native{};
+    native.ContextFlags = CONTEXT_FULL;
+    if (!GetThreadContext(thread, &native)) return s;
+    const Regs ctx = x64_registers(native);
     // guest frames: each rbp points at {caller's rbp, return address}; stop when the chain stops going up the stack
     uint64_t rbp = ctx.Rbp;
     if (guest && ctx.Rip >= guest && ctx.Rip < guest + guest_size) {
@@ -213,7 +231,12 @@ Stack walk(HANDLE process, HANDLE thread, const std::vector<Module> &modules, ui
         rbp = pair[0];
     }
     s.native.push_back("current " + place(ctx.Rip, modules, guest, guest_size));
-    // host frames via dbghelp's unwinder
+    // host frames via dbghelp's unwinder (in the thread's own context: ARM64 on Windows on Arm)
+#if defined(_M_ARM64) || defined(__aarch64__)
+    const DWORD machine = IMAGE_FILE_MACHINE_ARM64;
+#else
+    const DWORD machine = IMAGE_FILE_MACHINE_AMD64;
+#endif
     STACKFRAME64 frame{};
     frame.AddrPC.Offset = ctx.Rip;
     frame.AddrPC.Mode = AddrModeFlat;
@@ -222,7 +245,7 @@ Stack walk(HANDLE process, HANDLE thread, const std::vector<Module> &modules, ui
     frame.AddrFrame.Offset = ctx.Rbp;
     frame.AddrFrame.Mode = AddrModeFlat;
     for (int i = 0; i < MAX_FRAMES; ++i) {
-        if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, thread, &frame, &ctx, nullptr, SymFunctionTableAccess64,
+        if (!StackWalk64(machine, process, thread, &frame, &native, nullptr, SymFunctionTableAccess64,
                          SymGetModuleBase64, nullptr) || !frame.AddrPC.Offset)
             break;
         std::string label = place(frame.AddrPC.Offset, modules, guest, guest_size);
@@ -655,7 +678,17 @@ std::string reg(uint64_t v, const std::vector<Module> &modules, uint64_t guest, 
     return place(v, modules, guest, guest_size);
 }
 
-std::string loop_state(pid_t pid, const user_regs_struct &ctx, const std::vector<Module> &modules, uint64_t guest,
+#if defined(__x86_64__)
+using Regs = user_regs_struct;   // the game thread's registers, as ptrace gives them
+#else
+// An arm64 launcher: the x86-64 game runtime runs under an x86-64 translator (FEX-Emu, box64), whose x86-64 registers
+// ptrace cannot see (it shows the translator's own). The report then lists the threads without their stacks.
+struct Regs {
+    unsigned long long rip, rsp, rbp, rax, rbx, rcx, rdx, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15;
+};
+#endif
+
+std::string loop_state(pid_t pid, const Regs &ctx, const std::vector<Module> &modules, uint64_t guest,
                        uint64_t guest_size) {
     const uint64_t off = ctx.rip - guest;
     if (!guest || off < 0x16dcd0 || off > 0x16dce1) return std::string();
@@ -681,7 +714,7 @@ std::string loop_state(pid_t pid, const user_regs_struct &ctx, const std::vector
 }
 
 // one stopped thread's stack, from its registers (the Windows walk() with the rbp chain for the host frames)
-Stack walk(pid_t pid, const user_regs_struct &ctx, const std::vector<Module> &modules, uint64_t guest, uint64_t guest_size) {
+Stack walk(pid_t pid, const Regs &ctx, const std::vector<Module> &modules, uint64_t guest, uint64_t guest_size) {
     Stack s;
     uint64_t rbp = ctx.rbp;
     if (guest && ctx.rip >= guest && ctx.rip < guest + guest_size) {
@@ -740,7 +773,12 @@ Stack walk(pid_t pid, const user_regs_struct &ctx, const std::vector<Module> &mo
 // stops one thread, reads its registers, lets it go on; false when it could not be stopped (gone, or not allowed). A
 // signal that reached the thread while it was being stopped is reported instead of the interrupt: it is handed back
 // to the thread when it is let go, so nothing the game expects is lost.
-bool stopped_registers(pid_t tid, user_regs_struct &regs, int &error) {
+bool stopped_registers(pid_t tid, Regs &regs, int &error) {
+#if !defined(__x86_64__)
+    (void)tid, (void)regs;
+    error = ENOTSUP;   // see Regs
+    return false;
+#else
     if (ptrace(PTRACE_SEIZE, tid, nullptr, nullptr) != 0) { error = errno; return false; }
     bool ok = ptrace(PTRACE_INTERRUPT, tid, nullptr, nullptr) == 0;
     int status = 0, signal = 0;
@@ -750,6 +788,7 @@ bool stopped_registers(pid_t tid, user_regs_struct &regs, int &error) {
     if (!ok) error = errno;
     ptrace(PTRACE_DETACH, tid, nullptr, (void *)(intptr_t)signal);
     return ok;
+#endif
 }
 
 #endif
@@ -792,7 +831,7 @@ UN_API int un_thread_report(unsigned long pid, unsigned long long guest_base, un
     int refused = 0, error = 0;
     for (pid_t tid : tids) {
         Stack s;
-        user_regs_struct regs{};
+        Regs regs{};
         if (stopped_registers(tid, regs, error)) s = walk((pid_t)pid, regs, modules, guest_base, guest_size);
         else ++refused;
         const std::string name = thread_name((pid_t)pid, tid);
@@ -801,7 +840,9 @@ UN_API int un_thread_report(unsigned long pid, unsigned long long guest_base, un
         groups[s].push_back(who);
     }
     std::string text;
-    if (refused == (int)tids.size())
+    if (refused == (int)tids.size() && error == ENOTSUP)
+        text = "  (no stacks: on this arm64 system the x86-64 game runs under a translator, FEX-Emu or box64)\n";
+    else if (refused == (int)tids.size())
         text = "  (the game's threads could not be stopped: " + std::string(std::strerror(error)) +
                "; Linux allows it to the process that started the game unless /proc/sys/kernel/yama/ptrace_scope is 2 or 3)\n";
     for (const Stack &s : order) {

@@ -186,6 +186,16 @@ jobs:
           while IFS= read -r l; do if [[ $l == FAIL* ]]; then echo "::error::ps4save_smoke: $l"; fi; done < ps4save.log
           exit $status
 
+      # the arm64 build (windows-arm64 below) takes the game runtime, FFmpeg and objdump from this package
+      - name: Keep the package for the arm64 build
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-package
+          path: dist/UCMR_windows.zip
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
       - name: Compiler cache after the build
         if: always()
         run: ccache --show-stats || true
@@ -235,3 +245,149 @@ jobs:
           path: gow3_pc/out/gpu-build.log
           if-no-files-found: ignore
           retention-days: 3
+
+  # Windows on Arm: the same sources built for arm64 with MSYS2 CLANGARM64 on GitHub's Arm runner (the launcher, its
+  # core, the importers, the update installer, u3_online.dll), dist/UCMR_windows_arm64.zip. The game runtime runs
+  # the PS4's x86-64 code directly, so it stays x86-64 and Windows runs it with its x64 emulation (Windows 11 24H2 or
+  # newer emulates AVX and AVX2); it comes from the x64 job's package, with the FFmpeg and GNU objdump the import uses.
+  windows-arm64:
+    name: Windows on Arm (arm64)
+    needs: windows
+    runs-on: windows-11-arm
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
+    steps:
+      - name: Prepare git
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --system core.longpaths true
+
+      # no submodules: they belong to the game runtime, which this job takes from the x64 package (licenses included)
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Restore the compiler cache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: windows-clangarm64-ccache-v1-${{ github.sha }}
+          restore-keys: |
+            windows-clangarm64-ccache-v1-
+
+      - name: MSYS2 CLANGARM64
+        uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: CLANGARM64
+          cache: true
+          install: git patch curl make unzip
+          pacboy: >-
+            toolchain:p cmake:p ninja:p ccache:p pkgconf:p vulkan-headers:p qt6-base:p qt6-declarative:p sdl3:p
+
+      - name: The x64 package (from the Windows job)
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-x64-package
+          path: dist/x64
+
+      - name: Unpack it
+        run: |
+          unzip -q dist/x64/UCMR_windows.zip -d dist/x64/unpacked
+          x64=$(dirname "$(find dist/x64/unpacked -path '*gow3_pc/out/gow3-probe.exe' -print -quit)")
+          x64=${x64%/gow3_pc/out}
+          [[ -f $x64/gow3_pc/out/gow3-probe.exe ]] || { echo "::error::no game runtime in the x64 package"; exit 1; }
+          echo "X64_PACKAGE=$PWD/$x64" >> "$GITHUB_ENV"
+
+      # As in the x64 job. u3_online.dll, the online library the launcher and the importers load into their own process,
+      # is built here from its source for arm64; u2_online.dll stays the x64 one the private files carry, since the x86-64
+      # game runtime loads it.
+      - name: Private package files
+        env:
+          EXTRA_REPO: ${{ vars.PACKAGE_EXTRA_REPO || secrets.PACKAGE_EXTRA_REPO }}
+          EXTRA_TOKEN: ${{ secrets.PACKAGE_EXTRA_TOKEN }}
+        run: |
+          if [[ -z $EXTRA_REPO || -z $EXTRA_TOKEN ]]; then
+            [[ $IS_RELEASE == true ]] && { echo "::error::the private package files are not set up"; exit 1; }
+            echo "no private package files: building without them"
+            echo "PACKAGE_WITHOUT_HELPER=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          files="$(cygpath -u "$RUNNER_TEMP")/private-files"
+          git clone -q --filter=blob:none "https://x-access-token:${EXTRA_TOKEN}@github.com/${EXTRA_REPO}.git" "$files" > /dev/null 2>&1 ||
+            { echo "::error::the private package files could not be fetched"; exit 1; }
+          bash tools/pick_private_files.sh "$files"
+          msys=$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')
+          # no compiler output in the log: it would quote the private source
+          CLANG64="$msys/clangarm64" bash "$files/online-source/build.sh" > /dev/null 2>&1 ||
+            { echo "::error::the online library did not build for arm64"; exit 1; }
+          cp "$files/online-source/build/u3_online.dll" "$files/launcher-files/u3mp/patcher/online/"
+          echo "u3_online.dll: arm64; u2_online.dll: the private files' x64 one"
+          ccache clang++ -std=c++20 -O2 -municode -static "$files/apply.cpp" -lbcrypt -o "$files/apply.exe" > /dev/null 2>&1 ||
+            { echo "::error::the private package files' apply program did not build"; exit 1; }
+          "$files/apply.exe" "$(cygpath -w "$GITHUB_WORKSPACE")"
+          rm -rf "$files"
+
+      - name: Package
+        run: |
+          export MSYS2_ROOT=$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')
+          tools/package_windows.sh
+
+      - name: Importer checks (no game files)
+        run: OUT=dist/UCMR_windows_arm64 bash tools/importer_smoke.sh
+
+      # the x86-64 game runtime under Windows' emulation: it answers, and the PS4's instruction sets it needs are there
+      # and compute right (cpu_selftest.cpp); the launcher's window and core start
+      - name: Check the package
+        run: |
+          pkg=dist/UCMR_windows_arm64
+          status=0; "$pkg/gow3_pc/out/gow3-probe.exe" > usage.log 2>&1 || status=$?
+          cat usage.log
+          [[ $status == 1 ]] && grep -q '^Usage: ' usage.log || { echo "::error title=gow3-probe::usage check failed under emulation ($status)"; exit 1; }
+          status=0; "$pkg/gow3_pc/out/gow3-probe.exe" --cpu-check > cpu.log 2>&1 || status=$?
+          cat cpu.log
+          [[ $status == 0 ]] && grep -q '^CPU check: PASS' cpu.log ||
+            { echo "::error title=gow3-probe::CPU check failed under Windows' x64 emulation ($status)"; exit 1; }
+          status=0; timeout 120 "$pkg/launcher-qt/UCMRLauncher.exe" --self-check > self-check.log 2>&1 || status=$?
+          cat self-check.log
+          [[ $status == 0 ]] && grep -q 'self-check: window and launcher core ready' self-check.log ||
+            { echo "::error title=launcher::the self-check failed ($status)"; exit 1; }
+          # the online library (private files): the arm64 one loads into an arm64 program and its account client answers
+          if [[ ${PACKAGE_WITHOUT_HELPER:-} != 1 ]]; then
+            clang++ -std=c++17 -O2 -Ilauncher-qt/native launcher-qt/native/core_smoke.cpp -o core_smoke.exe
+            ./core_smoke.exe --online "$(cygpath -w "$PWD/$pkg/u3mp/patcher/online/u3_online.dll")" ||   # a full path, as the launcher gives
+              { echo "::error title=package::the online library does not answer"; exit 1; }
+          fi
+
+      - name: Compiler cache after the build
+        if: always()
+        run: ccache --show-stats || true
+
+      - name: Package for testing
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'pull_request' &&
+           contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association))
+        uses: actions/upload-artifact@v4
+        with:
+          name: UCMR_windows_arm64-pr${{ github.event.pull_request.number || github.run_number }}
+          path: dist/UCMR_windows_arm64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      # A release: the x64 job made it (with the tag's notes) before this job started; this adds the arm64 zip
+      - name: Release
+        if: env.IS_RELEASE == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload $env:TAG dist/UCMR_windows_arm64.zip

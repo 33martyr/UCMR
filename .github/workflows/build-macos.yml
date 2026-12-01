@@ -1,5 +1,6 @@
 # The macOS build: the same sources as the Windows and Linux builds, for macOS on x86-64 (an Intel Mac runs it as it is,
-# Apple silicon with Rosetta 2: the game runtime runs the PS4's x86-64 code directly, so the whole package is x86-64).
+# Apple silicon with Rosetta 2) and for Apple silicon (macos-arm64: an arm64 app whose game runtime stays x86-64, since
+# it runs the PS4's x86-64 code directly; Rosetta 2 runs that part).
 # Its own workflow, as the Linux one, so it never holds up the other builds; a red job shows which part broke.
 name: Build macOS
 
@@ -437,7 +438,7 @@ jobs:
           path: dist/runtime
 
       # The private package files, as in the other builds: a release needs them, other builds go on without them. The
-      # online programs are built from their source here, so they run on macOS; nothing of that source reaches this
+      # online libraries are built from their source here, so they run on macOS; nothing of that source reaches this
       # public log.
       - name: Private package files
         env:
@@ -585,3 +586,218 @@ jobs:
           cat vulkan.log
           grep -q 'readback PASS' vulkan.log && echo "Vulkan on Metal under Rosetta 2: PASS" ||
             echo "::warning title=gow3-probe::no Vulkan device on this runner ($status)"
+
+  # Apple silicon natively: the same sources built for arm64 on the runner's arm64 Mac, UCMR_macos_arm64.dmg / .zip. The
+  # game runtime runs the PS4's x86-64 code directly, so it stays x86-64 and Rosetta 2 runs it (macOS starts it so); it
+  # comes from the x64 package, with its FFmpeg (the import needs its exact bytes). The launcher, its core, the
+  # importers, the update installer, u3_online, GNU objdump and the launcher's SDL3 are arm64; the Vulkan
+  # loader beside the runtime becomes universal (the launcher lists the GPUs through it), MoltenVK is universal already.
+  macos-arm64:
+    name: macOS on Apple silicon (arm64 package)
+    needs: macos-package
+    runs-on: macos-15
+    timeout-minutes: ${{ startsWith(github.ref, 'refs/tags/v') && 240 || 75 }}
+    permissions:
+      contents: write   # adding the package to a tag's release
+    env:
+      QT_VERSION: 6.8.3
+      BINUTILS_VERSION: '2.43'
+      SDL3_VERSION: release-3.4.10   # the game runtime's (the runtime job)
+      VULKAN_VERSION: v1.4.350       # the runtime job's Vulkan loader
+      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: macos-arm64-ccache-v1-${{ github.sha }}
+          restore-keys: macos-arm64-ccache-v1-
+
+      - name: Tools
+        run: |
+          uname -m
+          brew install ninja > /dev/null
+          bash tools/brew_ccache.sh
+          clang++ --version | head -1
+
+      - name: Reuse Qt
+        id: qt
+        uses: actions/cache@v4
+        with:
+          path: ~/Qt
+          key: qt-${{ env.QT_VERSION }}-macos
+
+      - name: Qt
+        if: steps.qt.outputs.cache-hit != 'true'
+        run: |
+          python3 -m pip install -q --break-system-packages aqtinstall 2>/dev/null || python3 -m pip install -q aqtinstall
+          python3 -m aqt install-qt -O "$HOME/Qt" mac desktop "$QT_VERSION" clang_64
+          ls "$HOME/Qt/$QT_VERSION"
+
+      - name: Reuse the arm64 libraries
+        id: deps
+        uses: actions/cache@v4
+        with:
+          path: ~/deps
+          key: deps-arm64-macos13.3-vulkan${{ env.VULKAN_VERSION }}-sdl3${{ env.SDL3_VERSION }}-binutils${{ env.BINUTILS_VERSION }}
+
+      - name: The arm64 libraries
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          install_from() {   # install_from <source folder> [CMake options]
+            cmake -S "$1" -B "$1/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/deps" \
+              -DCMAKE_PREFIX_PATH="$HOME/deps" -DCMAKE_OSX_ARCHITECTURES=arm64 "${@:2}" > "$1.log" 2>&1 || { cat "$1.log"; exit 1; }
+            cmake --build "$1/build" >> "$1.log" 2>&1 || { cat "$1.log"; exit 1; }
+            cmake --install "$1/build" >> "$1.log" 2>&1 || { cat "$1.log"; exit 1; }
+          }
+          dep() {   # dep <GitHub repository> <tag> [CMake options]
+            local src=$RUNNER_TEMP/dep-${1##*/}
+            git clone -q --depth 1 -b "$2" "https://github.com/$1.git" "$src"
+            install_from "$src" "${@:3}"
+            echo "$1 $2 installed"
+          }
+          license() { mkdir -p "$HOME/deps/share/licenses/$1"; cp "${@:2}" "$HOME/deps/share/licenses/$1/"; }
+          dep KhronosGroup/Vulkan-Headers "$VULKAN_VERSION" -DVULKAN_HEADERS_ENABLE_TESTS=OFF -DVULKAN_HEADERS_ENABLE_MODULE=OFF
+          dep KhronosGroup/Vulkan-Loader "$VULKAN_VERSION" -DBUILD_TESTS=OFF -DUPDATE_DEPS=OFF
+          license Vulkan-Loader "$RUNNER_TEMP/dep-Vulkan-Loader/LICENSE.txt"
+          dep libsdl-org/SDL "$SDL3_VERSION" -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          license SDL3 "$RUNNER_TEMP/dep-SDL/LICENSE.txt"
+          # GNU objdump that reads the PS4's x86-64 executables (the import's Havok tables), as the macos-package job
+          curl -fsSL -o "$RUNNER_TEMP/binutils.tar.xz" "https://ftp.gnu.org/gnu/binutils/binutils-$BINUTILS_VERSION.tar.xz"
+          tar -C "$RUNNER_TEMP" -xJf "$RUNNER_TEMP/binutils.tar.xz"
+          cd "$RUNNER_TEMP/binutils-$BINUTILS_VERSION"
+          ./configure --enable-targets=x86_64-elf,x86_64-pe --disable-nls --disable-werror --disable-gdb --disable-gprof \
+            --disable-ld --disable-gold --disable-gas --without-zstd --with-system-zlib > configure.log 2>&1 || { tail -30 configure.log; exit 1; }
+          make -j"$(sysctl -n hw.ncpu)" MAKEINFO=true all-binutils > make.log 2>&1 ||
+            { grep -n -i -E 'error|\*\*\*' make.log | head -30; tail -20 make.log; exit 1; }
+          mkdir -p ~/deps/binutils
+          cp binutils/objdump ~/deps/binutils/objdump
+          strip ~/deps/binutils/objdump
+          cp COPYING COPYING3 ~/deps/binutils/
+          echo "binutils $BINUTILS_VERSION" > ~/deps/binutils/VERSION
+          ~/deps/binutils/objdump -i | grep -q 'elf64-x86-64' || { echo "::error::objdump does not read x86-64 files"; exit 1; }
+          for f in ~/deps/lib/libvulkan.1.dylib ~/deps/lib/libSDL3.0.dylib ~/deps/binutils/objdump; do
+            lipo -archs "$f" | grep -qw arm64 || { echo "::error::$f is not arm64"; exit 1; }
+          done
+
+      - name: The x64 package (from the macOS package job)
+        uses: actions/download-artifact@v4
+        with:
+          name: UCMR_macos
+          path: dist/x64
+
+      - name: Unpack it
+        run: |
+          ditto -x -k dist/x64/UCMR_macos.zip dist/x64
+          res=$PWD/dist/x64/UCMR.app/Contents/Resources/UCMR
+          [[ -f $res/gow3_pc/out/gow3-probe ]] || { echo "::error::no game runtime in the x64 package"; exit 1; }
+          echo "X64_PACKAGE=$res" >> "$GITHUB_ENV"
+
+      # As in the x64 job: u3_online.dylib (the launcher and the importers load it) built from its source here (arm64);
+      # u2_online.dylib is the x64 package's, since the x86-64 game runtime loads it; then the apply program
+      - name: Private package files
+        env:
+          EXTRA_REPO: ${{ vars.PACKAGE_EXTRA_REPO || secrets.PACKAGE_EXTRA_REPO }}
+          EXTRA_TOKEN: ${{ secrets.PACKAGE_EXTRA_TOKEN }}
+        run: |
+          if [[ -z $EXTRA_REPO || -z $EXTRA_TOKEN ]]; then
+            [[ $IS_RELEASE == true ]] && { echo "::error::the private package files are not set up"; exit 1; }
+            echo "no private package files: building without them"
+            echo "PACKAGE_WITHOUT_HELPER=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          files=$RUNNER_TEMP/private-files
+          git clone -q --filter=blob:none "https://x-access-token:${EXTRA_TOKEN}@github.com/${EXTRA_REPO}.git" "$files" > /dev/null 2>&1 ||
+            { echo "::error::the private package files could not be fetched"; exit 1; }
+          bash tools/pick_private_files.sh "$files"
+          if ! grep -q '^macos ' "$files/private-files.txt"; then
+            [[ $IS_RELEASE == true ]] && { echo "::error::the private package files have no macOS part yet"; exit 1; }
+            echo "PACKAGE_WITHOUT_HELPER=1" >> "$GITHUB_ENV"
+            rm -rf "$files"
+            exit 0
+          fi
+          CC=clang CXX=clang++ bash "$files/online-source/build.sh" > /dev/null 2>&1 ||
+            { echo "::error::the online libraries did not build"; exit 1; }
+          [[ -f $X64_PACKAGE/u3mp/patcher/online/u2_online.dylib ]] || { echo "::error::no u2_online.dylib in the x64 package"; exit 1; }
+          install -m 755 "$files/online-source/build/u3_online.dylib" "$X64_PACKAGE/u3mp/patcher/online/u2_online.dylib" \
+            "$files/launcher-files/u3mp/patcher/online/"
+          clang++ -std=c++20 -O2 "$files/apply.cpp" -o "$files/apply" > /dev/null 2>&1 ||
+            { echo "::error::the private package files' apply program did not build"; exit 1; }
+          APPLY_FILES="$files" "$files/apply" "$GITHUB_WORKSPACE"
+          rm -rf "$files"
+
+      - name: Package
+        run: |
+          export QT_DIR=$(ls -d "$HOME/Qt/$QT_VERSION"/macos "$HOME/Qt/$QT_VERSION"/clang_64 2>/dev/null | head -1)
+          # the launcher core's GPU list includes the Vulkan headers (installed into ~/deps above)
+          CXXFLAGS="-I$HOME/deps/include" bash tools/package_macos.sh
+
+      - name: Launcher core checks
+        run: |
+          clang++ -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Ilauncher-qt/native launcher-qt/native/core_smoke.cpp -o core_smoke
+          ./core_smoke dist/UCMR.app/Contents/Resources/UCMR/launcher/native/libuncharted_native.dylib . | tee smoke.log
+          ! grep -q FAIL smoke.log
+          clang++ -std=c++17 -O2 -Wall -Wextra -Ilauncher-qt/native launcher-qt/native/port_smoke.cpp -o port_smoke
+          ./port_smoke | tee port.log
+          ! grep -q FAIL port.log
+
+      # the arm64 app: the launcher starts natively, the x86-64 runtime answers and passes its CPU check under Rosetta 2
+      # (AVX: macOS 15 or newer; the runner is macOS 15), the online library answers, the importers' checks pass
+      - name: Check the package
+        run: |
+          app=dist/UCMR.app
+          res=$app/Contents/Resources/UCMR
+          [[ $(/usr/libexec/PlistBuddy -c 'Print :LSArchitecturePriority:0' "$app/Contents/Info.plist") == arm64 ]] ||
+            { echo "::error title=package::the app does not ask for arm64"; exit 1; }
+          lipo -archs "$app/Contents/MacOS/UCMRLauncher" | grep -qx arm64 || { echo "::error title=package::the launcher is not arm64"; exit 1; }
+          arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
+          export HOME=$RUNNER_TEMP/home
+          mkdir -p "$HOME"
+          status=0
+          QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/UCMRLauncher" --self-check > self-check.log 2>&1 || status=$?
+          cat self-check.log
+          [[ $status == 0 ]] && grep -q 'self-check: window and launcher core ready' self-check.log ||
+            { echo "::error title=launcher::the self-check failed ($status)"; exit 1; }
+          status=0; "$res/gow3_pc/out/gow3-probe" > usage.log 2>&1 || status=$?
+          cat usage.log
+          [[ $status == 1 ]] && grep -q '^Usage: ' usage.log || { echo "::error title=gow3-probe::usage check failed ($status)"; exit 1; }
+          status=0; "$res/gow3_pc/out/gow3-probe" --cpu-check > cpu.log 2>&1 || status=$?
+          cat cpu.log
+          [[ $status == 0 ]] && grep -q '^CPU check: PASS' cpu.log || { echo "::error title=gow3-probe::CPU check failed under Rosetta 2 ($status)"; exit 1; }
+          if [[ ${PACKAGE_WITHOUT_HELPER:-} != 1 ]]; then
+            ./core_smoke --online "$res/u3mp/patcher/online/u3_online.dylib" ||
+              { echo "::error title=package::the online library does not answer"; exit 1; }
+            lipo -archs "$res/u3mp/patcher/online/u2_online.dylib" | grep -qw x86_64 ||
+              { echo "::error title=package::u2_online.dylib is not x86_64 (the game runtime loads it)"; exit 1; }
+          fi
+          "$res/u3mp/bin/ffmpeg" -version | head -1 | grep -q '^ffmpeg version 8.1.1' || { echo "::error title=ffmpeg::FFmpeg does not start"; exit 1; }
+          OUT=$res bash tools/importer_smoke.sh
+
+      - name: Keep the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: UCMR_macos_arm64
+          path: |
+            dist/UCMR_macos_arm64.dmg
+            dist/UCMR_macos_arm64.zip
+          compression-level: 0
+
+      - name: Save the compiler cache
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: macos-arm64-ccache-v1-${{ github.sha }}
+
+      # A release: the x64 package job (which this job waits for) found it there; this adds the arm64 files
+      - name: Release
+        if: env.IS_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
+          gh release upload "$TAG" dist/UCMR_macos_arm64.dmg dist/UCMR_macos_arm64.zip

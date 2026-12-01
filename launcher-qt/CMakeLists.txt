@@ -48,6 +48,13 @@ elseif (APPLE)
     # macOS; the package's files go into its Contents/Resources/UCMR (src/main.cpp bundleEnvironment)
     file(READ ../tools/VERSION UCMR_VERSION)
     string(STRIP "${UCMR_VERSION}" UCMR_VERSION)
+    # the processor macOS starts the app for (Info.plist LSArchitecturePriority): the one it is built for, x86-64
+    # unless CMAKE_OSX_ARCHITECTURES says arm64 (the arm64 package, tools/package_macos.sh)
+    if (CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64"))
+        set(UCMR_MACOS_ARCH arm64)
+    else()
+        set(UCMR_MACOS_ARCH x86_64)
+    endif()
     set_target_properties(UCMRLauncher PROPERTIES MACOSX_BUNDLE ON
         MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist.in
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${UCMR_VERSION}" MACOSX_BUNDLE_BUNDLE_VERSION "${UCMR_VERSION}")

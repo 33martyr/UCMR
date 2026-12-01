@@ -28,7 +28,7 @@
 	<string>13.3</string>
 	<key>LSArchitecturePriority</key>
 	<array>
-		<string>x86_64</string>
+		<string>${UCMR_MACOS_ARCH}</string>
 	</array>
 	<key>NSHighResolutionCapable</key>
 	<true/>

@@ -7,18 +7,32 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")"
 SOURCES=(session_value appimage steam hang memstat config display controls system gamepads patcher starter runtime_env starter_files
          patch_tables prepare link start play updater gamefiles gameupdate pages shortcuts ps4save actions updates core apply)
+# the same bytes on every processor (the game image this core prepares): no fused multiply-add (arm64 would round a*b+c
+# once, x86-64 twice) and a signed char (Linux on arm64 makes it unsigned); on x86-64 both change nothing
+EXACT=(-ffp-contract=off -fsigned-char)
+# compile_all <compiler and flags...>: every source of SOURCES into build/<source>.o, one compile per processor at once;
+# OBJECTS lists them in SOURCES' order (the link order stays the same). Stops after all ran when any failed.
+compile_all() {
+    local s p pids=() failed=0 n
+    n=$(nproc 2> /dev/null || getconf _NPROCESSORS_ONLN 2> /dev/null || echo 4)
+    OBJECTS=()
+    for s in "${SOURCES[@]}"; do
+        "$@" -c "$s.cpp" -o "build/$s.o" &
+        pids+=($!)
+        OBJECTS+=("build/$s.o")
+        while (( $(jobs -rp | wc -l) >= n )); do sleep 0.1; done
+    done
+    for p in "${pids[@]}"; do wait "$p" || failed=$((failed + 1)); done
+    (( failed == 0 )) || { echo "$failed of ${#SOURCES[@]} sources did not compile" >&2; exit 1; }
+}
 if [[ $(uname -s) == Linux ]]; then
     # CXX picks the compiler (clang++ by default, as on Windows); CXXFLAGS adds flags (an include folder, for example)
     CXX=(${CXX:-clang++})
     command -v ccache >/dev/null && CXX=(ccache "${CXX[@]}")
-    FLAGS=(-O2 -DNDEBUG -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -std=c++17 -Wall -Wextra
+    FLAGS=(-O2 -DNDEBUG "${EXACT[@]}" -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -std=c++17 -Wall -Wextra
            -Wno-unused-parameter ${CXXFLAGS:-})
     mkdir -p build
-    OBJECTS=()
-    for s in "${SOURCES[@]}"; do
-        "${CXX[@]}" "${FLAGS[@]}" -c "$s.cpp" -o "build/$s.o"
-        OBJECTS+=("build/$s.o")
-    done
+    compile_all "${CXX[@]}" "${FLAGS[@]}"
     # every symbol resolved at link time; the C++ runtime linked in, so the library needs only the system's C library
     "${CXX[@]}" -shared -s -Wl,--gc-sections -Wl,--no-undefined -static-libstdc++ -static-libgcc \
         -o libuncharted_native.so "${OBJECTS[@]}" -ldl -lpthread -lcurl -lz   # libcurl: the launcher update (updater.cpp); zlib: Steam artwork (steam.cpp)
@@ -33,14 +47,10 @@ if [[ $(uname -s) == Darwin ]]; then
     # macOS: libuncharted_native.dylib, game_starter and apply_update, with the system's C++ library, curl and zlib
     CXX=(${CXX:-clang++})
     command -v ccache >/dev/null && CXX=(ccache "${CXX[@]}")
-    FLAGS=(-O2 -DNDEBUG -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -std=c++17 -Wall -Wextra
+    FLAGS=(-O2 -DNDEBUG "${EXACT[@]}" -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -std=c++17 -Wall -Wextra
            -Wno-unused-parameter ${CXXFLAGS:-})
     mkdir -p build
-    OBJECTS=()
-    for s in "${SOURCES[@]}"; do
-        "${CXX[@]}" "${FLAGS[@]}" -c "$s.cpp" -o "build/$s.o"
-        OBJECTS+=("build/$s.o")
-    done
+    compile_all "${CXX[@]}" "${FLAGS[@]}"
     # every symbol resolved at link time (the linker's default); the window loads it by its path
     "${CXX[@]}" -dynamiclib -Wl,-dead_strip -install_name @rpath/libuncharted_native.dylib \
         -o libuncharted_native.dylib "${OBJECTS[@]}" -lpthread -lcurl -lz
@@ -58,12 +68,8 @@ CXX=(clang++)
 command -v ccache >/dev/null && CXX=(ccache clang++)
 mkdir -p build
 source ../../tools/winres/winres.sh   # winres: version information and manifest of each file built here
-FLAGS=(-O2 -DNDEBUG -fno-ident -ffunction-sections -fdata-sections -std=c++17 -Wall -Wextra -Wno-unused-parameter -municode)
-OBJECTS=()
-for s in "${SOURCES[@]}"; do
-    "${CXX[@]}" "${FLAGS[@]}" -c "$s.cpp" -o "build/$s.o"
-    OBJECTS+=("build/$s.o")
-done
+FLAGS=(-O2 -DNDEBUG "${EXACT[@]}" -fno-ident -ffunction-sections -fdata-sections -std=c++17 -Wall -Wextra -Wno-unused-parameter -municode)
+compile_all "${CXX[@]}" "${FLAGS[@]}"
 winres build/uncharted_native.res.o uncharted_native.dll "UCMR launcher core"
 "${CXX[@]}" -shared -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp -Wl,--out-implib,build/libuncharted_native.dll.a \
     -o uncharted_native.dll \
