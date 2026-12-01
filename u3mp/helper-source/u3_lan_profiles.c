@@ -10004,6 +10004,7 @@ EXT static int n_kind(uintptr_t base,int kind,ProfileState *s,uint64_t *r){
  if(r[0]==28||r[0]==29)return u3x_start_hook(base,r);   /* v7.253 start (A5 H1 / H2): settings-event sender entry, LoadLevels guest gate */
  if(r[0]==30)return u3x_coop_vox(base,s,r,ol01_print);   /* v7.253 coop: speech request entry / exit (R15) */
  if(r[0]==37||r[0]==38)return u3x_svc_hook(base,r);   /* v7.254 svc: the report / network-start wait popup handlers (builder subs 37 / 38) */
+ if(r[0]==39||r[0]==40)return u3x_xp_hook(base,r);   /* v7.274 xp: type 16 Write / Read, the animation stream in PS3 word order (builder subs 39 / 40) */
  if(r[0]>=43&&r[0]<=47)return u3x_fam_hook(base,s,r);   /* v7.254 fam: 43 loadout rename action, 44 its page (builder requests) */
  return n03_hdr(base,r);}
 #pragma clang section text="" rodata=""

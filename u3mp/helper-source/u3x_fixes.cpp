@@ -46251,7 +46251,7 @@ struct State {
     uint32_t alert_in;           // 152 events handled (any peer; v7.254 SPEC-open O2)
     uint32_t ps3_w[8], ps3_r[8]; // events written / read in the PS3 layout: 2, 8, 9, 24, 59, 151, 152, 58
     uint32_t no_room, too_long;  // PS3 layouts not written (the packet was full), messages too long to convert
-    uint32_t group_logged;       // LoadLevel's PS3 group shown (bit 0 read, bit 1 written); v7.273: type 58 out / in (4 / 8)
+    uint32_t group_logged;       // LoadLevel's PS3 group shown (bit 0 read, bit 1 written); v7.273: type 58 out / in (4 / 8); v7.274: type 16 (16 / 32)
     struct Group { uint32_t key, a, p, b, q, c, r, s, t; } learned[8];   // groups PS3 hosts sent, by LoadLevel +0x18
     uint32_t n_learned;
     Log log;                     // boot.log (from the member tick)
@@ -46272,6 +46272,9 @@ XP_RO const char xt_58w[] = "type 58 to a PS3 player: its 8-byte fields (match s
 XP_RO const char xt_58r[] = "type 58 from a PS3 player: its 8-byte fields turned to PC byte order: ";
 XP_RO const char xt_58miss[] = "type 58 to a PS3 player: its 8-byte fields are not where expected (left as they are)";
 XP_RO const char xt_58tail[] = "; the PS3 tail by ";
+XP_RO const char xt_16w[] = "type 16 to a PS3 player: its animation stream sent in PS3 word order, bits ";
+XP_RO const char xt_16r[] = "type 16 from a PS3 player: its animation stream turned to PC word order, bits ";
+XP_RO const char xt_16no[] = "no type 16 hooks in this image: animation streams to / from PS3 players keep the PC word order";
 XP_RO const char xt_58g53[] = "the 1.19 fields (one copy)";
 XP_RO const char xt_58own[] = "this hook (zeros)";
 XP_RO const char xt_in[] = "game packet in from PS3 player ";
@@ -46316,8 +46319,10 @@ XP_RO const char xt_sum4[] = ", PS3 layout written / read (2 8 9 24 59 151 152 5
 XP_RO const char xt_slash[] = "/";
 // image offsets of the hooked event functions, sub ids 10..23 (add_xp_hooks in the builder)
 // (24, 25: inside type 58's Write / Read, at their ends: the PC entries 18 / 19 already hold an older hook)
-XP_RO const uint32_t hook_sites[16] = {0x71c8b0, 0x71cd80, 0x6fa1c0, 0x6facb0, 0x6f7ee0, 0x6f8cd0, 0x710af0, 0x711670,
-                                       0x709dc0, 0x70b3c0, 0x709740, 0x709890, 0x6c2b50, 0x707d40, 0x70b3b1, 0x70c5e4};
+// (v7.274: subs 39, 40 at entries 16, 17: type 16's Write / Read, the player state message, in D x-stub slots)
+XP_RO const uint32_t hook_sites[18] = {0x71c8b0, 0x71cd80, 0x6fa1c0, 0x6facb0, 0x6f7ee0, 0x6f8cd0, 0x710af0, 0x711670,
+                                       0x709dc0, 0x70b3c0, 0x709740, 0x709890, 0x6c2b50, 0x707d40, 0x70b3b1, 0x70c5e4,
+                                       0x718a00, 0x71a010};
 XP_RO const char xt_bits_neg[] = ": the event read ran past the data by bits ";
 XP_RO const char xt_ev[] = "event type ";
 XP_RO const char xt_ev2[] = " queued for PS3 player ";
@@ -46411,6 +46416,11 @@ XP_FN uint8_t *leader_slot(uintptr_t base) {
 
 // ---- event level: the hooks the builder puts on the event functions (add_xp_hooks)
 constexpr uintptr_t XSTUB_AREA = 0x2110000, XSTUB_END = 0x2118000, TRAMPOLINE = 0x64;
+constexpr uintptr_t D_XSTUB_AREA = 0x2258000, D_XSTUB_END = 0x2260000;   // v7.274: the D segment's x-stub slots
+// the hook_sites entry of a sub: 10..25 in order, then v7.274's 39 / 40 (type 16); -1 for any other
+[[gnu::always_inline]] inline int site_index(uint32_t sub) {
+    return sub >= 10 && sub <= 25 ? static_cast<int>(sub - 10) : sub == 39 ? 16 : sub == 40 ? 17 : -1;
+}
 constexpr uintptr_t SEND_MESSAGE = 0x6b85a0;   // (u32 connection id, u32 type, const void *data, u32 length), main thread
 constexpr uintptr_t TYPE0_TABLE = 0x16d5d70;   // type 0 StartConnection's function table (8 slots), 152's template
 constexpr uintptr_t NET_MENU_MODE = 0x17d603c, PARTY_TAG = 0x17d6010, LOBBY_SEL = 0x17d167c;   // LOBBY_SEL: s16 net game
@@ -46419,13 +46429,16 @@ constexpr uint32_t F_ONE_BITS = 0x3f800000u;   // 1.0
 // where the hooked function runs as it is (its moved prologue in the stub), 0 when this image has no hook for that sub:
 // the entry then holds no jmp into the x-stub area
 XP_FN uintptr_t trampoline(uintptr_t base, uint32_t sub) {
-    if (sub < 10 || sub > 25) return 0;
-    const uint8_t *site = reinterpret_cast<const uint8_t *>(base + hook_sites[sub - 10]);
+    const int k = site_index(sub);
+    if (k < 0) return 0;
+    const uint8_t *site = reinterpret_cast<const uint8_t *>(base + hook_sites[k]);
     if (site[0] != 0xe9) return 0;
     const int32_t rel = static_cast<int32_t>(static_cast<uint32_t>(site[1]) | static_cast<uint32_t>(site[2]) << 8 |
                                              static_cast<uint32_t>(site[3]) << 16 | static_cast<uint32_t>(site[4]) << 24);
-    const uintptr_t stub = base + hook_sites[sub - 10] + 5 + static_cast<intptr_t>(rel);
-    if (stub < base + XSTUB_AREA || stub + 0x80 > base + XSTUB_END) return 0;
+    const uintptr_t stub = base + hook_sites[k] + 5 + static_cast<intptr_t>(rel);
+    const bool rx2 = stub >= base + XSTUB_AREA && stub + 0x80 <= base + XSTUB_END;
+    const bool d = stub >= base + D_XSTUB_AREA && stub + 0x80 <= base + D_XSTUB_END;
+    if (!rx2 && !d) return 0;
     return stub + TRAMPOLINE;
 }
 #endif
@@ -47440,6 +47453,10 @@ XP_FN int u3x_xp_member_tick(uintptr_t base, uint64_t followed, Log log) {
                 Line m;
                 log(base, m.s(xt_xp).s(xt_nohook).z());
             }
+            if (!hooked(base, 39) || !hooked(base, 40)) {
+                Line m;
+                log(base, m.s(xt_xp).s(xt_16no).z());
+            }
         }
     }
     // a search this PC started as the party leader (the online driver running in phase 1, the 309 sent): 0x107 to the
@@ -47748,6 +47765,53 @@ XP_FN void turn58_in(uintptr_t base, uint8_t *ev, bool g53) {
     }
 }
 
+// v7.274: type 16, the player state message, carries the animation bit stream: 300 bytes at +0x18, its length in bits
+// at +0x144. The game's Write / Read copy it byte by byte in memory order, but the bits sit in 32-bit words, most
+// significant bit first: little-endian words on a PC, big-endian on a PS3. So every word crossed the other way round,
+// and a PS3 stopped in its animation decoder (RPCS3: PPU trap at 0x386d90 when the match began). To a PS3 player the
+// words are turned before the game's Write and turned back after it; from one, the bytes the game's Read delivered are
+// filled with zeros to the word end and turned.
+XP_FN void turn_words(uint8_t *p, uint32_t words) {
+    for (uint32_t w = 0; w < words; w++, p += 4) {
+        uint8_t c = p[0];
+        p[0] = p[3];
+        p[3] = c;
+        c = p[1];
+        p[1] = p[2];
+        p[2] = c;
+    }
+}
+XP_FN int anim16(uintptr_t base, uint64_t *r, bool write) {
+    using namespace xp;
+    const uintptr_t own = trampoline(base, write ? 39 : 40);
+    if (!own) return 0;
+    uint8_t *ev = reinterpret_cast<uint8_t *>(r[4]);
+    void *stream = reinterpret_cast<void *>(r[5]);
+    using Fn = void (*)(void *, void *);
+    constexpr uint32_t AT = 0x18, LEN = 0x144, MAX_BITS = 300 * 8;
+    uint32_t bits = rd<uint32_t>(ev, LEN);
+    if (write) {
+        const uint32_t words = bits <= MAX_BITS ? (bits + 31) / 32 : 0;
+        turn_words(ev + AT, words);
+        reinterpret_cast<Fn>(own)(ev, stream);
+        turn_words(ev + AT, words);
+    } else {
+        reinterpret_cast<Fn>(own)(ev, stream);
+        bits = rd<uint32_t>(ev, LEN);
+        const uint32_t words = bits <= MAX_BITS ? (bits + 31) / 32 : 0;
+        for (uint32_t i = (bits + 7) / 8; i < words * 4; i++) ev[AT + i] = 0;
+        turn_words(ev + AT, words);
+    }
+    const uint32_t once = write ? 16u : 32u;
+    if (st.log && !(st.group_logged & once)) {
+        st.group_logged |= once;
+        Line l;
+        l.s(xt_xp).s(write ? xt_16w : xt_16r).d(bits);
+        st.log(base, l.z());
+    }
+    return 1;
+}
+
 // kind 244 subs 10..23 (n_kind): the value stubs on the event functions (add_xp_hooks). r = the saved registers
 // {r11 = sub, r10, r9, r8, rdi, rsi, rdx, rcx, rax}: rdi = the event (the type for the factory), rsi = the stream.
 // 1 = done here (the function returns rax = r[8]), 0 = the function runs as it is. Nothing changes unless the
@@ -47778,6 +47842,7 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
         return 1;
     }
     if (sub == 22 && !st.peer) return u3x_v52_made(base, r);   // v7.252: a PC player's events (LoadLevel rules)
+    if (st.peer && (sub == 39 || sub == 40)) return anim16(base, r, sub == 39);   // v7.274: type 16 (builder subs 39 / 40)
     if (!st.peer || sub < 10 || sub > 25) return 0;
     if (sub == 24 || sub == 25) {   // Message (58), at the end of its Write / Read: r10 = the stream, r9 = the event
         Bits *t = reinterpret_cast<Bits *>(r[1]);

@@ -1,17 +1,17 @@
 {
- "version": "7.273",
+ "version": "7.274",
  "game": "Uncharted: The Nathan Drake Collection CUSA02320 (EU) / CUSA02343 (US) 1.02",
  "executable": "big3-ps4_Shipping.elf",
  "self_sha256": "02c111aa7e73e445d71a1ad861702811f31d471abc61caf01732d55a77eb1c38",
  "base_sha256": "64466a99fa91bf49da3498e3df016b4f84f298e0929a3b4ab797bd3282dd9fbc",
  "menu_shell_sha256": "8979cc0d2e0590d61bdf7935ab8c29e617010aa2aa096584cd868d004058554b",
- "image_sha256": "e7974286ed6a40edc58260f8964d5fc82336a0179f0660266382991292cc6b08",
+ "image_sha256": "e090461e19cf82bd7302bb18c9090946d02ec3a7dc74dc1df9f173021df8813a",
  "env": {
   "U3MP_N033": "2",
   "U3MP_LAN_LOOP": "0",
   "U3MP_ONLINE_MM": "1"
  },
  "files": {
-  "link.json": "5f3b6a668b00a42549c0937ce4616fce39bc5a56968eb2164f076f6ccfb05534"
+  "link.json": "952f7be905ed604c5e102660908862b0c90986b63b493ec6e53f672d903ff174"
  }
 }
