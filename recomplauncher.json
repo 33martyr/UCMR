@@ -3,12 +3,176 @@
   "format": 1,
   "name": "UCMR: Uncharted Collection Multiplayer Resurrected",
   "repo": "UC-Resurrected/UCMR",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Uncharted: The Nathan Drake Collection (the PS4 game's folder, with eboot.bin in it)",
+      "role": "game",
+      "formats": [{ "type": "folder" }],
+      "check": {
+        "file": "eboot.bin",
+        "ids": ["CUSA02320", "CUSA02343", "CUSA02344", "CUSA02826"]
+      }
+    }
+  ],
   "start": {
-    "program": ["UCMR_Launcher.exe", "UCMR_Launcher"]
+    "program": ["UCMR_Launcher.exe", "UCMR_Launcher", "UCMR.app"]
   },
+  "prepare": {
+    "program": [
+      "launcher/native/game_starter.exe",
+      "launcher/native/game_starter",
+      "UCMR.app/Contents/Resources/UCMR/launcher/native/game_starter"
+    ],
+    "args": ["--check-game-files", "{input:game}"],
+    "label": "Checking that every game file is there",
+    "done": ["{install}/analysis/game-files-checked.txt"]
+  },
+  "config": [
+    {
+      "format": "json",
+      "file": [{ "path": "{install}/launcher.json" }],
+      "game_path": "game_dir"
+    }
+  ],
+  "groups": [
+    { "id": "Graphics" },
+    { "id": "Game" },
+    { "id": "Experimental", "advanced": true },
+    { "id": "Launcher" }
+  ],
+  "settings": [
+    {
+      "id": "anisotropy",
+      "label": "Texture filtering",
+      "help": "Sharpens floor and wall textures viewed at a slant in all three games, at almost no frame rate cost even at 16x. Game keeps the PS4's filtering.",
+      "group": "Graphics",
+      "defaults": { "anisotropy": "\"0\"" },
+      "choices": [
+        { "label": "Game", "set": { "anisotropy": "\"0\"" } },
+        { "label": "4x", "set": { "anisotropy": "\"4\"" } },
+        { "label": "8x", "set": { "anisotropy": "\"8\"" } },
+        { "label": "16x", "set": { "anisotropy": "\"16\"" } }
+      ]
+    },
+    {
+      "id": "no_dof",
+      "label": "Turn off depth of field (Uncharted 2 and 3)",
+      "help": "Keeps the background in focus: no blur when aiming, in cutscenes or during play. Requires update 1.02.",
+      "group": "Graphics",
+      "defaults": { "no_dof": "false" },
+      "choices": [
+        { "label": "Off", "set": { "no_dof": "false" } },
+        { "label": "On", "set": { "no_dof": "true" } }
+      ]
+    },
+    {
+      "id": "movie_stretch",
+      "label": "Stretch cutscene videos to fit",
+      "help": "The prerecorded cutscene videos are 16:9. When off, ultrawide screens show them at their original shape with black bars; when on, they are stretched to fill the screen.",
+      "group": "Graphics",
+      "defaults": { "movie_stretch": "false" },
+      "choices": [
+        { "label": "Off", "set": { "movie_stretch": "false" } },
+        { "label": "On", "set": { "movie_stretch": "true" } }
+      ]
+    },
+    {
+      "id": "u3_exposure",
+      "label": "Uncharted 3 exposure",
+      "help": "Turn Uncharted 3's exposure down if it looks washed out or too bright on PC, especially in skies and highlights. -0.3 is a small step, -1.0 roughly halves the brightness, and Game's keeps the original look.",
+      "group": "Graphics",
+      "defaults": { "u3_exposure": "\"0\"" },
+      "choices": [
+        { "label": "Game's", "set": { "u3_exposure": "\"0\"" } },
+        { "label": "-0.3", "set": { "u3_exposure": "\"-0.3\"" } },
+        { "label": "-0.6", "set": { "u3_exposure": "\"-0.6\"" } },
+        { "label": "-1.0", "set": { "u3_exposure": "\"-1.0\"" } }
+      ]
+    },
+    {
+      "id": "speakers",
+      "label": "Speakers",
+      "help": "Every game ships stereo, 5.1 and 7.1 mixes. Auto follows the speaker setup chosen in the system, and headphones get stereo.",
+      "group": "Game",
+      "defaults": { "speakers": "\"auto\"" },
+      "choices": [
+        { "label": "Auto", "set": { "speakers": "\"auto\"" } },
+        { "label": "Stereo", "set": { "speakers": "\"2\"" } },
+        { "label": "5.1", "set": { "speakers": "\"6\"" } },
+        { "label": "7.1", "set": { "speakers": "\"8\"" } }
+      ]
+    },
+    {
+      "id": "torch_forward",
+      "label": "Torch aims with Nate (Uncharted 2)",
+      "help": "Points the torch wherever Nate aims. With it off, the torch follows the camera as it did on the PS4. Requires update 1.02.",
+      "group": "Game",
+      "defaults": { "torch_forward": "true" },
+      "choices": [
+        { "label": "On", "set": { "torch_forward": "true" } },
+        { "label": "Off", "set": { "torch_forward": "false" } }
+      ]
+    },
+    {
+      "id": "unlock",
+      "label": "Unlock all chapters",
+      "help": "Makes all chapters in Chapter Select and the Brutal difficulty available immediately in all three games, without touching your saves or progress. Requires update 1.02.",
+      "group": "Game",
+      "defaults": { "unlock": "false" },
+      "choices": [
+        { "label": "Off", "set": { "unlock": "false" } },
+        { "label": "On", "set": { "unlock": "true" } }
+      ]
+    },
+    {
+      "id": "unlock_rewards",
+      "label": "Unlock all rewards",
+      "help": "While on, all Bonuses rewards (skins, weapons, render modes, art galleries, gameplay tweaks) and all story cutscenes are available. None of this is saved, so switching it off brings back your actual progress in the menus. Requires update 1.02.",
+      "group": "Game",
+      "defaults": { "unlock_rewards": "false" },
+      "choices": [
+        { "label": "Off", "set": { "unlock_rewards": "false" } },
+        { "label": "On", "set": { "unlock_rewards": "true" } }
+      ]
+    },
+    {
+      "id": "hires_shadows",
+      "label": "Higher-resolution lamp shadows (Uncharted 2 and 3)",
+      "help": "Turns on a high-resolution shadow buffer for lamps and flashlights that is in the game but goes unused on the PS4. Experimental quality boost. Requires update 1.02.",
+      "group": "Experimental",
+      "defaults": { "hires_shadows": "false" },
+      "choices": [
+        { "label": "Off", "set": { "hires_shadows": "false" } },
+        { "label": "On", "set": { "hires_shadows": "true" } }
+      ]
+    },
+    {
+      "id": "full_res_textures",
+      "label": "Full-resolution textures (Uncharted 2 and 3)",
+      "help": "Always loads textures at their best quality, so they never look blurry while the game is still streaming them in (the PS4 doesn't do this). Experimental quality boost. Requires update 1.02.",
+      "group": "Experimental",
+      "defaults": { "full_res_textures": "false" },
+      "choices": [
+        { "label": "Off", "set": { "full_res_textures": "false" } },
+        { "label": "On", "set": { "full_res_textures": "true" } }
+      ]
+    },
+    {
+      "id": "diagnostics",
+      "label": "Performance log",
+      "help": "Every 5 seconds, frame rate statistics go into the log; handy to include in a bug report.",
+      "group": "Launcher",
+      "defaults": { "diagnostics": "true" },
+      "choices": [
+        { "label": "On", "set": { "diagnostics": "true" } },
+        { "label": "Off", "set": { "diagnostics": "false" } }
+      ]
+    }
+  ],
   "folders": {
-    "saves": ["{install}/analysis/uncharted-user/savedata"],
-    "logs": ["{install}/analysis"]
+    "saves": [{ "path": "{install}/analysis/uncharted-user/savedata" }],
+    "logs": [{ "path": "{install}/analysis" }]
   },
   "saves": ["{install}/analysis/uncharted-user/savedata"],
   "actions": [
@@ -31,6 +195,9 @@
     "linux": {
       "glibc": "2.35",
       "graphics": { "vulkan": "1.3" }
+    },
+    "macos": {
+      "version": "13.3"
     }
   }
 }

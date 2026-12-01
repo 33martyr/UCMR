@@ -8,6 +8,43 @@
 // loads from this program's folder before it starts.
 // game_starter --apply-update <tools/apply_update's path> <its arguments> runs the update installer instead
 // (un_apply_update, apply.cpp); the staged copy's tools/apply_update (apply_update.cpp) starts it that way.
+// game_starter --check-game-files <game folder> compares the folder with the Collection's file list (un_check_game_files,
+// gamefiles.cpp: the launcher's "Check game files"). It is RecompLauncher's setup step (recomplauncher.json "prepare"),
+// so it prints RecompLauncher's progress lines and puts the verdict last; exit 0 when nothing is missing. A complete
+// copy leaves analysis/game-files-checked.txt (recomplauncher.json "prepare.done"); every check removes it first.
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <system_error>
+
+namespace {
+
+// the file a complete check leaves, in the launcher's folder
+std::filesystem::path checked_mark(const std::filesystem::path &root) { return root / "analysis" / "game-files-checked.txt"; }
+
+// prints the check's report and verdict, and on success leaves the mark; the exit code (un_check_game_files: 0 complete,
+// 1 files missing or the wrong size, 2 the file list itself unusable)
+int game_files_verdict(int status, const char *report, const std::filesystem::path &root)
+{
+    if (status == 0) {
+        std::error_code ec;
+        std::filesystem::create_directories(checked_mark(root).parent_path(), ec);
+        std::ofstream(checked_mark(root), std::ios::binary) << report;
+    }
+    if (status != 2) std::fputs(report, stdout);
+    if (status == 0)
+        std::puts("progress 1 The game files are complete");
+    else if (status == 1)
+        std::puts("Game files are missing or have the wrong size (listed above): this copy of the game is incomplete. "
+                  "Dump the game again, or copy the missing files into its folder.");
+    else
+        std::printf("The game files could not be checked: %s\n", report);
+    std::fflush(stdout);
+    return status == 0 ? 0 : status == 1 ? 1 : 2;
+}
+
+}  // namespace
+
 #ifdef _WIN32
 #include <windows.h>
 
@@ -16,6 +53,7 @@
 
 extern "C" __declspec(dllimport) long long un_start_game(const wchar_t *root, const char *args_json);   // start.cpp
 extern "C" __declspec(dllimport) int un_apply_update(int argc, const char *const *argv);              // apply.cpp
+extern "C" __declspec(dllimport) int un_check_game_files(const wchar_t *root, const wchar_t *game, char *out, int cap);
 
 namespace {
 
@@ -62,6 +100,21 @@ int wmain(int argc, wchar_t **argv) {
     folder = folder.substr(0, folder.find_last_of(L"\\/"));          // launcher\native
     const std::wstring launcher = folder.substr(0, folder.find_last_of(L"\\/"));    // launcher
     const std::wstring root = launcher.substr(0, launcher.find_last_of(L"\\/"));    // the launcher's folder
+    if (argc == 3 && lstrcmpW(argv[1], L"--check-game-files") == 0) {
+        std::puts("progress 0 Checking the game files");
+        std::fflush(stdout);
+        {
+            std::error_code ec;
+            std::filesystem::remove(checked_mark(std::filesystem::path(root)), ec);
+        }
+        std::string report(1 << 16, '\0');
+        int status = un_check_game_files(root.c_str(), argv[2], &report[0], (int)report.size());
+        if (status < 0) {   // the report needs a bigger buffer
+            report.assign((size_t)-status, '\0');
+            status = un_check_game_files(root.c_str(), argv[2], &report[0], (int)report.size());
+        }
+        return game_files_verdict(status, report.c_str(), std::filesystem::path(root));
+    }
     std::string args = "[";
     for (int i = 1; i < argc; ++i) args += (i > 1 ? "," : "") + quoted(utf8(argv[i]));
     args += "]";
@@ -128,6 +181,24 @@ int main(int argc, char **argv) {
         auto apply = reinterpret_cast<ApplyFn>(::dlsym(library, "un_apply_update"));
         if (!apply) { std::fprintf(stderr, "game_starter: %s has no un_apply_update\n", core); return 1; }
         return apply(argc - 2, argv + 2);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--check-game-files") {
+        using CheckFn = int (*)(const char *, const char *, char *, int);
+        auto check = reinterpret_cast<CheckFn>(::dlsym(library, "un_check_game_files"));
+        if (!check) { std::fprintf(stderr, "game_starter: %s has no un_check_game_files\n", core); return 2; }
+        std::puts("progress 0 Checking the game files");
+        std::fflush(stdout);
+        {
+            std::error_code ec;
+            std::filesystem::remove(checked_mark(std::filesystem::path(root)), ec);
+        }
+        std::string report(1 << 16, '\0');
+        int status = check(root.c_str(), argv[2], &report[0], (int)report.size());
+        if (status < 0) {
+            report.assign((size_t)-status, '\0');
+            status = check(root.c_str(), argv[2], &report[0], (int)report.size());
+        }
+        return game_files_verdict(status, report.c_str(), std::filesystem::path(root));
     }
     using StartFn = long long (*)(const char *, const char *);
     auto start = reinterpret_cast<StartFn>(::dlsym(library, "un_start_game"));
