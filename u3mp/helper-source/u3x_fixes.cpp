@@ -20611,6 +20611,16 @@ U3X_FN int u3x_pinfo_serial(uintptr_t base, uint64_t *regs, int write) {
     return 1;
 }
 
+// v7.273: 1 when u3x_pinfo_serial writes (write 1) or reads (write 0) the three 1.19 fields itself. They are the same
+// fields a PS3 adds (8-bit, flag, 32-bit), so the crossplay hook on type 58 (u3x_xp_hook sub 24 / 25) then adds no
+// second copy for a PS3 player.
+extern "C" U3X_FN int u3x_pinfo_tail(uintptr_t base, int write) {
+    using namespace g53a;
+    const uint32_t *e = ec();
+    if ((e[0] & SW_PINFO_OFF) || !(write ? e[41] : e[40])) return 0;
+    return code_is(base, BITS_WRITE, code_bits_write) && code_is(base, BITS_READ, code_bits_read) ? 1 : 0;
+}
+
 // 4.3: keep the received 1.19 fields for the player the message is about
 U3X_FN void u3x_pinfo_process(uintptr_t base, const uint8_t *msg) {
     using namespace g53a;
@@ -46241,7 +46251,7 @@ struct State {
     uint32_t alert_in;           // 152 events handled (any peer; v7.254 SPEC-open O2)
     uint32_t ps3_w[8], ps3_r[8]; // events written / read in the PS3 layout: 2, 8, 9, 24, 59, 151, 152, 58
     uint32_t no_room, too_long;  // PS3 layouts not written (the packet was full), messages too long to convert
-    uint32_t group_logged;       // LoadLevel's PS3 group shown (bit 0 read, bit 1 written)
+    uint32_t group_logged;       // LoadLevel's PS3 group shown (bit 0 read, bit 1 written); v7.273: type 58 out / in (4 / 8)
     struct Group { uint32_t key, a, p, b, q, c, r, s, t; } learned[8];   // groups PS3 hosts sent, by LoadLevel +0x18
     uint32_t n_learned;
     Log log;                     // boot.log (from the member tick)
@@ -46258,6 +46268,12 @@ struct State {
 U3X_BSS State st;
 
 XP_RO const char xt_xp[] = "U3MP xp: ";
+XP_RO const char xt_58w[] = "type 58 to a PS3 player: its 8-byte fields (match session, +0x60) sent in PS3 byte order: ";
+XP_RO const char xt_58r[] = "type 58 from a PS3 player: its 8-byte fields turned to PC byte order: ";
+XP_RO const char xt_58miss[] = "type 58 to a PS3 player: its 8-byte fields are not where expected (left as they are)";
+XP_RO const char xt_58tail[] = "; the PS3 tail by ";
+XP_RO const char xt_58g53[] = "the 1.19 fields (one copy)";
+XP_RO const char xt_58own[] = "this hook (zeros)";
 XP_RO const char xt_in[] = "game packet in from PS3 player ";
 XP_RO const char xt_out[] = "game packet out to PS3 player ";
 XP_RO const char xt_type[] = ": type ";
@@ -47679,6 +47695,58 @@ XP_FN uint32_t u3x_xp_pv9(const uint8_t *b, uint32_t n) {
 // G11 receive_all / send_all: the connection whose packet the game reads / writes next is a PS3 player's (1) or not (0)
 XP_FN void u3x_xp_peer(int ps3) { xp::st.peer = ps3 ? 1u : 0u; }
 int u3x_sync_made(uintptr_t base, uint64_t *r, int ps3);   // v7.253 sync block (end of the file): R12 counts, R3 151
+extern "C" int u3x_pinfo_tail(uintptr_t base, int write);   // v7.273 (G53): the 1.19 serializer adds the PS3 tail
+
+// v7.273: type 58 (the player info) carries two 8-byte fields, +0x58 (the match session: the PS3 checks it against its
+// own and stops with a trap when they differ) and +0x60, each written and read byte by byte in memory order. A PC keeps
+// them little-endian and a PS3 big-endian, so they cross the other way round. PC Write ends with them and one 8-bit
+// field (+0x68): in the stream they are the 128 bits before the last 8. They are turned there for a PS3 player, after a
+// check that the stream holds the event's own bytes; a PS3 player's are turned in the event once read.
+XP_FN void turn8(uint8_t *p) {
+    for (int i = 0; i < 4; i++) {
+        const uint8_t c = p[i];
+        p[i] = p[7 - i];
+        p[7 - i] = c;
+    }
+}
+XP_FN void turn58_out(uintptr_t base, xp::Bits *t, const uint8_t *ev, bool g53) {
+    using namespace xp;
+    const uint32_t end = t->pos;
+    bool found = end >= 136 && end <= t->max;
+    uint8_t got[16] = {};
+    if (found) {
+        t->pos = end - 136;
+        for (int i = 0; i < 16; i++) got[i] = static_cast<uint8_t>(get_bits(t, 8));
+        for (int i = 0; i < 16; i++) found = found && got[i] == ev[0x58 + i];
+    }
+    if (found) {
+        turn8(got);
+        turn8(got + 8);
+        t->pos = end - 136;
+        for (int i = 0; i < 16; i++) put_bits(t, got[i], 8);
+    }
+    t->pos = end;
+    if (st.log && !(st.group_logged & 4)) {   // once per run
+        st.group_logged |= 4;
+        Line l;
+        if (found) l.s(xt_xp).s(xt_58w).x(rd<uint64_t>(ev, 0x58), 16).s(xt_slash).x(rd<uint64_t>(ev, 0x60), 16);
+        else l.s(xt_xp).s(xt_58miss);
+        l.s(xt_58tail).s(g53 ? xt_58g53 : xt_58own);
+        st.log(base, l.z());
+    }
+}
+XP_FN void turn58_in(uintptr_t base, uint8_t *ev, bool g53) {
+    using namespace xp;
+    turn8(ev + 0x58);
+    turn8(ev + 0x60);
+    if (st.log && !(st.group_logged & 8)) {   // once per run
+        st.group_logged |= 8;
+        Line l;
+        l.s(xt_xp).s(xt_58r).x(rd<uint64_t>(ev, 0x58), 16).s(xt_slash).x(rd<uint64_t>(ev, 0x60), 16);
+        l.s(xt_58tail).s(g53 ? xt_58g53 : xt_58own);
+        st.log(base, l.z());
+    }
+}
 
 // kind 244 subs 10..23 (n_kind): the value stubs on the event functions (add_xp_hooks). r = the saved registers
 // {r11 = sub, r10, r9, r8, rdi, rsi, rdx, rcx, rax}: rdi = the event (the type for the factory), rsi = the stream.
@@ -47713,17 +47781,26 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
     if (!st.peer || sub < 10 || sub > 25) return 0;
     if (sub == 24 || sub == 25) {   // Message (58), at the end of its Write / Read: r10 = the stream, r9 = the event
         Bits *t = reinterpret_cast<Bits *>(r[1]);
-        if (!room(t, 41)) {   // the game's own overflow handling has run: nothing more
+        uint8_t *ev = reinterpret_cast<uint8_t *>(r[2]);
+        // v7.273: the PS3 tail (8-bit, flag, 32-bit) is the three 1.19 fields the player-info serializer (G53) already
+        // writes / reads after this body for every player; only without it is the tail added / skipped here (before,
+        // a PS3 player got it twice, and the second copy was read as the start of the next event).
+        const bool g53 = u3x_pinfo_tail(base, sub == 24 ? 1 : 0) != 0;
+        if (!g53 && !room(t, 41)) {   // the game's own overflow handling has run: nothing more
             st.no_room++;
             return 0;
         }
-        if (sub == 24) {   // the PS3 tail: u8 0, flag 0, u32 0
-            put_bits(t, 0, 8);
-            put_bits(t, 0, 1);
-            put_bits(t, 0, 32);
+        if (sub == 24) {
+            turn58_out(base, t, ev, g53);
+            if (!g53) {   // the PS3 tail: u8 0, flag 0, u32 0
+                put_bits(t, 0, 8);
+                put_bits(t, 0, 1);
+                put_bits(t, 0, 32);
+            }
             st.ps3_w[7]++;
-        } else {   // dropped
-            t->pos += 41;
+        } else {
+            if (!g53) t->pos += 41;   // dropped
+            turn58_in(base, ev, g53);
             st.ps3_r[7]++;
         }
         return 0;
