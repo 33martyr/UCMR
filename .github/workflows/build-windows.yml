@@ -13,6 +13,11 @@ on:
 permissions:
   contents: write   # publishing a tag's release
 
+# A new commit on a pull request stops that pull request's older run (pushes to main and tags always finish)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   windows:
     runs-on: windows-latest

@@ -189,9 +189,10 @@ ship_libs() {
 
 # the Qt window with what it loads and nothing else
 qt_window() {
-    local build=dist/stage/qt-build win=$out/launcher-qt
+    local build=dist/stage/qt-build win=$out/launcher-qt launch=()
+    command -v ccache >/dev/null && launch=(-DCMAKE_CXX_COMPILER_LAUNCHER=ccache)   # optional, as in the other builds
     cmake -S launcher-qt -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$CXX" \
-        -DCMAKE_PREFIX_PATH="$qt_prefix" > "$build.log" 2>&1 || { cat "$build.log" >&2; exit 1; }
+        ${launch[@]+"${launch[@]}"} -DCMAKE_PREFIX_PATH="$qt_prefix" > "$build.log" 2>&1 || { cat "$build.log" >&2; exit 1; }
     ninja -C "$build" UCMRLauncher >> "$build.log" 2>&1 || { tail -40 "$build.log" >&2; exit 1; }
     mkdir -p "$win/lib" "$win/plugins"
     strip -o "$win/UCMRLauncher" "$build/UCMRLauncher"

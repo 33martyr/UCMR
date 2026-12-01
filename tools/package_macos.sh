@@ -135,9 +135,10 @@ drop_caches() {
 
 # the Qt window as the app, with Qt's libraries and plugins (macdeployqt), named UCMR.app
 qt_window() {
-    local build=$obj/qt-build
+    local build=$obj/qt-build launch=()
+    command -v ccache >/dev/null && launch=(-DCMAKE_CXX_COMPILER_LAUNCHER=ccache)   # optional, as in the other builds
     cmake -S launcher-qt -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$qt_prefix" \
-        -DCMAKE_OSX_ARCHITECTURES=x86_64 > "$build.log" 2>&1 || { cat "$build.log" >&2; exit 1; }
+        ${launch[@]+"${launch[@]}"} -DCMAKE_OSX_ARCHITECTURES=x86_64 > "$build.log" 2>&1 || { cat "$build.log" >&2; exit 1; }
     ninja -C "$build" UCMRLauncher >> "$build.log" 2>&1 || { tail -40 "$build.log" >&2; exit 1; }
     cp -R "$build/UCMRLauncher.app" "$app"
     # the app's icon, from the launcher's PNG: an .icns is "icns" + its size, then per entry a type, its size and a

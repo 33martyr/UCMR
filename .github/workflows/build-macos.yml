@@ -19,6 +19,16 @@ env:
   MACOSX_DEPLOYMENT_TARGET: '13.3'
   HOMEBREW_NO_AUTO_UPDATE: '1'
   HOMEBREW_NO_INSTALL_CLEANUP: '1'
+  # ccache: the build scripts use it when it is installed (as on Windows); the cache folder is restored per job
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_COMPILERCHECK: content
+  CCACHE_MAXSIZE: 1G
+
+# A new commit on a pull request stops that pull request's older run (pushes to main and tags always finish)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # The launcher core (launcher-qt/native/build.sh): libuncharted_native.dylib, game_starter and apply_update.
@@ -30,8 +40,18 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
+      # the compiled objects of main's newest build (ccache decides which are still valid); only main saves them
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: macos-launcher-core-ccache-v1-${{ github.sha }}
+          restore-keys: macos-launcher-core-ccache-v1-
+
       - name: Tools
-        run: brew install vulkan-headers > /dev/null   # the launcher core's GPU list (display.cpp): headers only
+        run: |
+          brew install vulkan-headers > /dev/null   # the launcher core's GPU list (display.cpp): headers only
+          bash tools/brew_ccache.sh
 
       - name: Build
         run: |
@@ -74,6 +94,13 @@ jobs:
             launcher-qt/native/game_starter
             launcher-qt/native/apply_update
 
+      - name: Save the compiler cache
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: macos-launcher-core-ccache-v1-${{ github.sha }}
+
   # The importers (u2import, u3import, u3fix) and the package's build tools, as on Linux.
   importers:
     name: Importer core and build tools
@@ -82,6 +109,17 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v4
+
+      # the compiled objects of main's newest build (ccache decides which are still valid); only main saves them
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: macos-importers-ccache-v1-${{ github.sha }}
+          restore-keys: macos-importers-ccache-v1-
+
+      - name: Tools
+        run: bash tools/brew_ccache.sh
 
       - name: Build the importers
         run: bash tools/build_importers_linux.sh
@@ -100,6 +138,13 @@ jobs:
           out/mkzip out/test.zip launcher-qt/native
           unzip -tq out/test.zip
 
+      - name: Save the compiler cache
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: macos-importers-ccache-v1-${{ github.sha }}
+
   # The game runtime (gow3_pc/build.sh) and its unit tests. The libraries it links are built here for the oldest macOS
   # the package runs on (Homebrew's are built for the runner's own macOS), into ~/deps: as on Linux, plus the Vulkan
   # loader (the package ships it with MoltenVK, Vulkan on Metal), SDL3, Opus and xxHash.
@@ -116,9 +161,18 @@ jobs:
         with:
           submodules: recursive
 
+      # the compiled objects of main's newest build (ccache decides which are still valid); only main saves them
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: macos-runtime-ccache-v1-${{ github.sha }}
+          restore-keys: macos-runtime-ccache-v1-
+
       - name: Tools
         run: |
           brew install ninja nasm pkg-config coreutils > /dev/null   # coreutils: gtimeout for the unit tests
+          bash tools/brew_ccache.sh   # ccache, its own libraries kept out of /usr/local
           clang++ --version | head -1; cmake --version | head -1
 
       - name: Reuse the libraries
@@ -283,6 +337,13 @@ jobs:
           name: runtime-macos
           path: dist/runtime
 
+      - name: Save the compiler cache
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: macos-runtime-ccache-v1-${{ github.sha }}
+
   # The macOS package (tools/package_macos.sh): UCMR.app as UCMR_macos.dmg (for players) and UCMR_macos.zip (for the
   # launcher's update), with Qt from download.qt.io (aqtinstall) and GNU objdump built from binutils. The check starts
   # the launcher without a screen until its core is ready, with a home folder of its own, and runs the importers'
@@ -302,8 +363,18 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
+      # the compiled objects of main's newest build (ccache decides which are still valid); only main saves them
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: macos-package-ccache-v1-${{ github.sha }}
+          restore-keys: macos-package-ccache-v1-
+
       - name: Tools
-        run: brew install ninja nasm vulkan-headers > /dev/null
+        run: |
+          brew install ninja nasm vulkan-headers > /dev/null
+          bash tools/brew_ccache.sh
 
       - name: Reuse Qt
         id: qt
@@ -436,6 +507,13 @@ jobs:
             dist/UCMR_macos.dmg
             dist/UCMR_macos.zip
           compression-level: 0
+
+      - name: Save the compiler cache
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: macos-package-ccache-v1-${{ github.sha }}
 
       # A release: the Windows build makes it (build-windows.yml, with the tag's notes); this adds the macOS package
       # once it is there. GitHub records each file's SHA-256, which the launcher's update checks before installing.

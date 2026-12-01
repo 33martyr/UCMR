@@ -4,6 +4,10 @@
 # compiler (default clang++), OUT the folder (default out/importers). tools/importer_smoke.sh checks the programs.
 set -euo pipefail
 CXX=${CXX:-clang++}
+# ccache is optional (the CI installs it and restores its cache); it wraps the compiles only. "$CXX" --version, which
+# goes into u3fix's code ids, and the links keep the plain compiler.
+launch=()
+command -v ccache >/dev/null && launch=(ccache)
 out=${OUT:-out/importers}
 mkdir -p "$out"
 fx=u3mp/patcher/tools/fixes im=u3mp/patcher/importer u2=u2mp/patcher/importer
@@ -17,7 +21,7 @@ fi
 compile() {   # <object> <source> <flags...>: its first errors as an annotation when it fails
     local o=$1 s=$2
     shift 2
-    "$CXX" "$@" -c "$s" -o "$o" 2> "$o.log" && return 0
+    ${launch[@]+"${launch[@]}"} "$CXX" "$@" -c "$s" -o "$o" 2> "$o.log" && return 0
     cat "$o.log"
     echo "::error title=$s::$(grep -m4 'error' "$o.log" | tr '\n' ' ')"
     return 1
@@ -77,11 +81,11 @@ build u3import "-std=c++20 -O2 -I$im -I$dc -Ilauncher-qt/native" \
 (( fail == 0 )) || exit 1
 
 # u3fix's code ids (tools/code_ids.cpp), as package_windows.sh makes them: the recipe reruns a step only when its code changed
-"$CXX" -std=c++20 -O2 -o "$out/code_ids" tools/code_ids.cpp
+${launch[@]+"${launch[@]}"} "$CXX" -std=c++20 -O2 -o "$out/code_ids" tools/code_ids.cpp
 nm -A -P -g $(cut -d' ' -f1 "$out/u3fix/objects.txt") > "$out/u3fix/nm.txt"
 "$out/code_ids" "$dc/u3fix.cpp" "$out/u3fix/objects.txt" "$out/u3fix/nm.txt" "$("$CXX" --version | head -1)" "$out/u3fix/code_ids.cpp" \
     > "$out/u3fix/code_ids.log"
-"$CXX" -std=c++20 -O2 -I"$dc" -Ilauncher-qt/native -c "$out/u3fix/code_ids.cpp" -o "$out/u3fix/code_ids.o"
+${launch[@]+"${launch[@]}"} "$CXX" -std=c++20 -O2 -I"$dc" -Ilauncher-qt/native -c "$out/u3fix/code_ids.cpp" -o "$out/u3fix/code_ids.o"
 
 mkdir -p "$out/u2mp/bin" "$out/u3mp/bin"
 link "$out/u2mp/bin/u2import" "$out/u2import/objects.txt" || fail=1
