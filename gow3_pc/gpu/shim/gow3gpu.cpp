@@ -663,8 +663,8 @@ extern "C" void gow3gpu_trophy_list(const char* pack_path, int list, const uint3
     Gow3Trophies::SetList(pack_path ? pack_path : "", list, earned);
 }
 
-extern "C" void gow3gpu_trophy_earned(int id) {
-    Gow3Trophies::Earned(id);
+extern "C" void gow3gpu_trophy_earned(int id, int popup) {
+    Gow3Trophies::Earned(id, popup != 0);
 }
 
 extern "C" int gow3gpu_choice_poll(void) {

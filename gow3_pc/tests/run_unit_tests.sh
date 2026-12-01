@@ -28,7 +28,7 @@ if (( ${#tests[@]} == 0 )); then
         pipeline-binary-cache-test pipeline-binary-initialization-test motion-shader-test scene-resolution-test
         taa-shader-test camera-motion-test
         # the runtime and its C++ subsystems
-        mp3-test videodec-test services-test clocks-test savedata-test range-names-test content-test
+        mp3-test videodec-test services-test achievements-test clocks-test savedata-test range-names-test content-test
         shared-handles-test pad-buffer-test pad-map-test split-pad-test audio-downmix-test cpu-check-test
         tsc-clock-test pokes-test name-dictionary-test debug-menus-test u3-tonemap-test u3-lut-grading-test u3-job-trace-test
         u2mp-net-test u2mp-voice-test u2mp-progression-test u2mp-events-test u2mp-roster-test u2mp-gamenet-test

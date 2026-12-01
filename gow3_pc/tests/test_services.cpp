@@ -26,7 +26,10 @@ int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size)
 int runtime_savedata_trash(int32_t user_id, const char *dir_name) { (void)user_id; (void)dir_name; return 0; }
 static int trophy_lists_shown, trophies_shown, trophy_last_shown=-1;
 void gow3gpu_trophy_list(const char *pack, int list, const uint32_t earned[4]) { (void)pack; (void)list; (void)earned; ++trophy_lists_shown; }
-void gow3gpu_trophy_earned(int id) { ++trophies_shown; trophy_last_shown=id; }
+void gow3gpu_trophy_earned(int id, int popup) { if (popup) ++trophies_shown; trophy_last_shown=id; }
+void runtime_achievements_start(void) {}
+void runtime_achievements_trophy(int list, int id) { (void)list; (void)id; }
+int runtime_achievements_quiet(void) { return 0; }
 static char test_user[64];
 const char *runtime_file_user_dir(void) { return test_user; }
 int runtime_file_translate(const char *guest, char *out, size_t size) { snprintf(out,size,"%s",guest); return 0; }

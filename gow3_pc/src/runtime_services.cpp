@@ -611,6 +611,7 @@ static ABI int32_t trophy_context(int32_t *ctx,int32_t user,uint32_t label,uint6
     for (int i=0;i<8;++i) if (!trophy_contexts[i].ctx) { trophy_contexts[i].ctx=*ctx; trophy_contexts[i].list=list; break; }
     if (list) trophy_load(list);
     pthread_mutex_unlock(&trophy_lock);
+    runtime_achievements_start();   /* connects to RecompLauncher once, when it started the game */
     return 0;
 }
 static ABI int32_t trophy_handle(int32_t *handle) { if (!handle) return TROPHY_INVALID; *handle=new_id(); return 0; }
@@ -646,7 +647,10 @@ static ABI int32_t trophy_unlock(int32_t ctx,int32_t handle,int32_t id,int32_t *
     }
     pthread_mutex_unlock(&trophy_lock);
     printf("Runtime: trophy %d of list %d %s\n",id,list,earned_now ? "earned" : "unlocked again");
-    if (earned_now) gow3gpu_trophy_earned(id);
+    if (earned_now) {
+        runtime_achievements_trophy(list,id);   /* RecompLauncher's achievements, when it started the game */
+        gow3gpu_trophy_earned(id,!runtime_achievements_quiet());
+    }
     return 0;
 }
 static ABI int32_t trophy_game_info(int32_t ctx,int32_t handle,void *details,void *data) {

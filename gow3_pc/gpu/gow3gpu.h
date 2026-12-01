@@ -41,9 +41,10 @@ int gow3gpu_choice_begin(const char *title, const char *const *items, const char
                          int count, int focus, int first_deletable);
 int gow3gpu_choice_poll(void);
 /* Trophies (gow3_trophies.cpp): the running game's list (its trophy pack, a host path; the list
- * number 1-3; 128 earned flags), then each newly earned trophy, shown as a popup. */
+ * number 1-3; 128 earned flags), then each newly earned trophy: marked earned, and shown as a popup unless
+ * popup is 0 (RecompLauncher shows its own toast). */
 void gow3gpu_trophy_list(const char *pack_path, int list, const uint32_t earned[4]);
-void gow3gpu_trophy_earned(int id);
+void gow3gpu_trophy_earned(int id, int popup);
 /* 1 while the in-game settings menu is open: the game's pad input is held neutral. */
 int gow3gpu_overlay_captures_input(void);
 /* Mouse movement since the last call (pixels) and held sources (bit 0 left, 1 middle, 2 right,

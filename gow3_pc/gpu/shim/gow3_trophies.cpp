@@ -149,7 +149,7 @@ void SetList(const std::string& pack_path, int list, const u32 earned[4]) {
     std::fflush(stdout);
 }
 
-void Earned(int id) {
+void Earned(int id, bool popup) {
     if (id < 0 || id >= 128) {
         return;
     }
@@ -167,6 +167,9 @@ void Earned(int id) {
         std::snprintf(text, sizeof(text), "%s\n%d of %zu trophies", GameName(list_number).c_str(),
                       count, ids.size());
         line = text;
+    }
+    if (!popup) {
+        return;   // RecompLauncher shows the toast
     }
     Picture(id, picture);
     Gow3Overlay::ShowTrophy(std::move(picture), "Trophy earned", line);

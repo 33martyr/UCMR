@@ -118,6 +118,12 @@ uintptr_t runtime_pad_resolve(const char *name);
 void runtime_pad_report(void);
 uintptr_t runtime_rtc_resolve(const char *name);
 const char *runtime_file_user_dir(void);
+/* Recomp Achievements (runtime_achievements.cpp): with RL_SESSION set (RecompLauncher), the trophies go to the launcher
+ * as achievements. start: connect once (from the first trophy context); trophy: a newly earned trophy of list 1-3;
+ * quiet: 1 when the launcher shows the toast, so the runtime shows no popup of its own. */
+void runtime_achievements_start(void);
+void runtime_achievements_trophy(int list, int id);
+int runtime_achievements_quiet(void);
 int32_t runtime_file_available_space_kb(const char *guest,uint64_t *kb);
 void runtime_savedata_configure(const char *title);
 uintptr_t runtime_savedata_resolve(const char *name);

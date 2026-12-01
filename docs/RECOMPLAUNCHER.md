@@ -44,3 +44,22 @@ arm64 packages beside them (`UCMR_windows_arm64.zip`, `UCMR_linux_arm64.tar.gz`,
 machine looks for the arm64 name first, then the x64 names (`updater.cpp`).
 Launchers before 0.10.182 look only for the names before (`UCMR_windows.zip`, ...) and skip releases without them:
 they update to 0.10.182, the bridge release that carries both names, and its launcher then takes the x64 names.
+
+## Achievements (Recomp Achievements)
+
+RecompLauncher's achievements are the games' own trophies. RecompLauncher starts the release with `RL_SESSION` set
+to a channel (a named pipe on Windows, a Unix socket on Linux and macOS); the launcher passes it on to the game, and
+the runtime (`gow3_pc/src/runtime_achievements.cpp`) reports every trophy there as a `native` message: the ones
+already earned first (marked `earlier`), then each new one as it is earned. While RecompLauncher shows its toasts
+(`quiet`), the runtime shows no trophy popup of its own; the in-game Trophies tab still updates.
+
+One list covers all three games: an achievement's id is the game's trophy list number times 100 plus the trophy id
+(Uncharted 1: 101-153, Uncharted 2: 201-252, Uncharted 3: 301-358). The platinums are left out (finishing the list
+is Mastered). The list RecompLauncher hosts is `docs/recomp-achievements.json`: paste it in the developer hub under
+Achievements after changing it. Points: bronze 5, silver 10, gold 25. Each game's "Charted! - Easy" (earned on any
+difficulty) is a `progression` achievement, Uncharted 3's the `win`, so the release is Beaten when all three games
+are finished. Trophy ids follow the PS4 lists' order (the 8 trophies a game update added come last), checked against
+the pictures in the game's trophy packs; the names come from the public trophy lists, since the packs keep theirs
+encrypted.
+The list says `"console": "ps3"`: the hub takes no `ps4` (PS3 trophy lists have the same form), and the runtime says
+the same in its hello.
