@@ -38,3 +38,6 @@ u3mp/bin/
 
 # each install keeps its own settings file in its folder (GitHub #47)
 /launcher.json
+
+# the no-python hook, built on first use from .claude/hooks/no_python.cpp
+/.claude/hooks/*.exe

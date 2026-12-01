@@ -679,8 +679,8 @@ on it:
   rerun on update). Map `<name>.exe` → `<name>` once, at run time, in the Linux body of the resolver. **Done**
   (`port::program_name` in `recipe.cpp`'s Linux body; the fingerprint is the same on both systems).
 - Recipe notes mention `.exe` and Windows tools in prose only (no effect).
-- `.ps1`/`.bat`/`.cmd` in the repository: only `.claude/hooks/no-python.ps1` (a development hook, not part of the
-  build). `pwsh` steps: two in `build-windows.yml` (git config, release) → bash in the release job.
+- `.ps1`/`.bat`/`.cmd` in the repository: none (the development hook that blocks Python is `.claude/hooks/no_python.cpp`,
+  built on first use; not part of the build). `pwsh` steps: two in `build-windows.yml` (git config, release) → bash in the release job.
 - Tools called by name with `.exe` in C++: `uncharted_native.dll` (42 mentions), `u3fix.exe` (24), `u2import.exe` (19),
   `u3import.exe` (16), `u2_online.exe` (13), `Uncharted.exe` (11), `UCMR_Launcher.exe` (11), `uncharted_online.exe`
   (8), `ffmpeg.exe` (8), `apply_update.exe` (8), `objdump.exe` (5), `game_starter.exe` (5), `SDL3.dll` (5),

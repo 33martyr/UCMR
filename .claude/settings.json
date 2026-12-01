@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/no-python.ps1\""
+            "command": "h=\"$CLAUDE_PROJECT_DIR/.claude/hooks\"; [ \"$h/no-python.exe\" -nt \"$h/no_python.cpp\" ] || { c++ -std=c++17 -O1 -o \"$h/no-python.$$.exe\" \"$h/no_python.cpp\" && mv -f \"$h/no-python.$$.exe\" \"$h/no-python.exe\"; }; \"$h/no-python.exe\""
           }
         ]
       }
