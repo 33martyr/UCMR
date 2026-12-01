@@ -530,7 +530,9 @@ jobs:
             sleep 60
           done
           gh release view "$TAG" > /dev/null 2>&1 || { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
-          gh release upload "$TAG" dist/UCMR_macos.dmg dist/UCMR_macos.zip
+          # the x64 names, and the names launchers installed before look for (the same files)
+          cp dist/UCMR_macos.dmg dist/UCMR_macos_x64.dmg && cp dist/UCMR_macos.zip dist/UCMR_macos_x64.zip
+          gh release upload "$TAG" dist/UCMR_macos_x64.dmg dist/UCMR_macos_x64.zip dist/UCMR_macos.dmg dist/UCMR_macos.zip
 
   # Apple silicon: the same x86-64 app under Rosetta 2 (the runner's arm64 Mac); the launcher must start and the game
   # runtime must answer, as on the Intel runner.

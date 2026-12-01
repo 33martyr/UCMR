@@ -46,6 +46,7 @@
 #endif
 
 #include <algorithm>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -55,9 +56,11 @@ using json::Value;
 
 const char *const REPOSITORY = "UC-Resurrected/UCMR";   // the project's home (releases page)
 const char *const REPOSITORIES[] = {"UC-Resurrected/UCMR", "fidalgojoao/UCMR"};   // where releases are looked for
+// A release's package for this system, by file name, the preferred first: the x64 names, then the names before them,
+// which every release keeps carrying too (the same file), because launchers installed before look only for those.
 #ifdef _WIN32
-const char *const ASSET = "UCMR_windows.zip";
-const char *const OLD_ASSET = "Uncharted-windows.zip";   // releases before 0.10.156 only have this name
+// releases before 0.10.156 only have Uncharted-windows.zip
+const char *const ASSETS[] = {"UCMR_windows_x64.zip", "UCMR_windows.zip", "Uncharted-windows.zip"};
 // Files a downloaded package needs before it may replace this install: the launcher exe, its native DLL, the runtime
 // and the package's own update installer. None of these is Python, so packages that no longer ship Python qualify.
 const char *const REQUIRED[] = {"UCMR_Launcher.exe", "VERSION", "launcher/native/uncharted_native.dll",
@@ -65,24 +68,20 @@ const char *const REQUIRED[] = {"UCMR_Launcher.exe", "VERSION", "launcher/native
 #elif defined(__APPLE__)
 // macOS: UCMR.app, zipped (tools/package_macos.sh); what it needs inside Contents/Resources/UCMR (the package's files)
 // and its window program before it may replace the running app
-const char *const ASSET = "UCMR_macos.zip";
-const char *const OLD_ASSET = ASSET;
+const char *const ASSETS[] = {"UCMR_macos_x64.zip", "UCMR_macos.zip"};
 const char *const REQUIRED[] = {"VERSION", "launcher/native/libuncharted_native.dylib", "tools/apply_update",
                                 "gow3_pc/out/gow3-probe", "../../MacOS/UCMRLauncher"};
-const char *const APPIMAGE_ASSET = ASSET;   // (no AppImage on macOS)
 #else
-const char *const ASSET = "UCMR_linux.tar.gz";   // the Linux package (§7.7); it never had another name
-const char *const OLD_ASSET = ASSET;
+const char *const ASSETS[] = {"UCMR_linux_x64.tar.gz", "UCMR_linux.tar.gz"};   // the Linux package (§7.7)
 // what a Linux package needs before it may replace this install (the Windows list's counterparts)
 const char *const REQUIRED[] = {"UCMR_Launcher", "VERSION", "launcher/native/libuncharted_native.so", "tools/apply_update",
                                 "gow3_pc/out/gow3-probe"};
 // The AppImage package (tools/package_appimage.sh): one file, updated by putting the new file in its place
-const char *const APPIMAGE_ASSET = "UCMR_linux.AppImage";
+const char *const APPIMAGE_ASSETS[] = {"UCMR_linux_x64.AppImage", "UCMR_linux.AppImage"};
 #endif
 
 #ifdef _WIN32
-const char *asset_name() { return ASSET; }
-const char *old_asset_name() { return OLD_ASSET; }
+std::vector<std::string> asset_names() { return {std::begin(ASSETS), std::end(ASSETS)}; }
 #else
 std::string running_appimage() { return appimage::running(); }   // appimage.h
 
@@ -91,9 +90,17 @@ std::filesystem::path appimage_part(const std::string &image) {
     const std::filesystem::path target = port::path_utf8(image);
     return target.parent_path() / ("." + target.filename().string() + ".part");
 }
-const char *asset_name() { return running_appimage().empty() ? ASSET : APPIMAGE_ASSET; }
-const char *old_asset_name() { return asset_name(); }   // an AppImage never takes the tarball
+#ifdef __APPLE__
+std::vector<std::string> asset_names() { return {std::begin(ASSETS), std::end(ASSETS)}; }
+#else
+std::vector<std::string> asset_names() {   // an AppImage takes only an AppImage, never the tarball
+    if (running_appimage().empty()) return {std::begin(ASSETS), std::end(ASSETS)};
+    return {std::begin(APPIMAGE_ASSETS), std::end(APPIMAGE_ASSETS)};
+}
 #endif
+#endif
+// the preferred name: what this system's downloads are named, and what messages tell the player to get
+std::string asset_name() { return asset_names().front(); }
 #ifdef __APPLE__
 // The running app (UCMR.app: its window program is Contents/MacOS/UCMRLauncher), or "" outside an app
 std::filesystem::path running_app() {
@@ -480,13 +487,16 @@ Value latest_release(const std::vector<long long> &current, int timeout) {
         if ((draft && draft->truthy()) || version.empty() || version <= current) continue;
         if (!best_version.empty() && version <= best_version) continue;
         const Value *asset = nullptr;
-        const std::string wanted = asset_name(), old = old_asset_name();
+        const std::vector<std::string> names = asset_names();
+        size_t rank = names.size();   // the found asset's place in names (the lower, the better)
         if (const Value *assets = release.get("assets"))
             for (const Value &a : assets->items) {
                 const Value *name = a.get("name");
-                if (name && name->kind == Value::String && (name->s == wanted || (!asset && name->s == old))) {
+                if (!name || name->kind != Value::String) continue;
+                const size_t r = size_t(std::find(names.begin(), names.end(), name->s) - names.begin());
+                if (r < rank) {
                     asset = &a;
-                    if (name->s == wanted) break;
+                    rank = r;
                 }
             }
         const Value *digest = asset ? asset->get("digest") : nullptr;
@@ -631,7 +641,7 @@ std::wstring download(const Value &release, const std::wstring &root, int attemp
                 if (failures >= attempts)
 #ifdef _WIN32
                     throw UpdateError{"The download from GitHub keeps breaking off (" + error + ").\n\nPress UPDATE again "
-                                      "later, or get UCMR_windows.zip from the releases page yourself and unpack it "
+                                      "later, or get " + asset_name() + " from the releases page yourself and unpack it "
                                       "over this folder (the saves and settings in analysis\\ stay)."};
                 Sleep((DWORD)(std::min(pause * std::max(failures, 1), 15.0) * 1000));
 #else

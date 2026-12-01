@@ -392,17 +392,20 @@ jobs:
           # what AppImage tools read: the update information (this project's releases, by the .zsync beside the
           # AppImage) and the AppStream metadata
           info=$("$app" --appimage-updateinformation)
-          [[ $info == 'gh-releases-zsync|UC-Resurrected|UCMR|latest|UCMR_linux.AppImage.zsync' ]] ||
+          [[ $info == 'gh-releases-zsync|UC-Resurrected|UCMR|latest|UCMR_linux_x64.AppImage.zsync' ]] ||
             { echo "::error title=AppImage::the update information is '$info'"; exit 1; }
           grep -qxF 'Filename: UCMR_linux.AppImage' dist/UCMR_linux.AppImage.zsync ||
             { head -n 12 dist/UCMR_linux.AppImage.zsync || true; echo "::error title=AppImage::no .zsync for the AppImage"; exit 1; }
+          grep -qxF 'Filename: UCMR_linux_x64.AppImage' dist/UCMR_linux_x64.AppImage.zsync ||
+            { head -n 12 dist/UCMR_linux_x64.AppImage.zsync || true; echo "::error title=AppImage::no .zsync for the x64 name"; exit 1; }
           (cd check && "$app" --appimage-extract 'usr/share/metainfo/*' > /dev/null)
           appstreamcli validate --no-net --explain check/squashfs-root/usr/share/metainfo/*.xml
           echo "AppImage: starts mounted and unpacked, writes only to its data folder, menu entry, runtime, VERSION, update information, AppStream"
 
       # The AppImage's own update (updater.cpp), end to end against a local releases list (UNCHARTED_UPDATE_API): a
-      # "new" release (this package with VERSION 99.0.0) carries a tarball and an AppImage; the update must take the
-      # AppImage, check it, put it in place of the running one and start it once the old launcher has ended.
+      # "new" release (this package with VERSION 99.0.0) carries a tarball and the AppImage under its x64 name, and
+      # a broken file under the name before (as releases carry both): the update must take the x64 AppImage, check
+      # it, put it in place of the running one and start it once the old launcher has ended.
       - name: Update of the AppImage
         run: |
           t=$RUNNER_TEMP/update-test
@@ -410,8 +413,10 @@ jobs:
           cp -a dist/UCMR_linux "$t/UCMR_linux" && echo 99.0.0 > "$t/UCMR_linux/VERSION"
           PKG=$t/UCMR_linux IMAGE=$t/www/UCMR_linux.AppImage bash tools/package_appimage.sh
           cp dist/UCMR_linux.tar.gz "$t/www/"
+          mv "$t/www/UCMR_linux.AppImage" "$t/www/UCMR_linux_x64.AppImage"
+          echo 'not the AppImage' > "$t/www/UCMR_linux.AppImage"   # taken over the x64 name, the update would fail
           asset() { echo "{\"name\": \"$1\", \"size\": $(stat -c %s "$t/www/$1"), \"digest\": \"sha256:$(sha256sum "$t/www/$1" | cut -d' ' -f1)\", \"browser_download_url\": \"http://127.0.0.1:8765/$1\"}"; }
-          echo "[{\"tag_name\": \"v99.0.0\", \"draft\": false, \"body\": \"\", \"assets\": [$(asset UCMR_linux.tar.gz), $(asset UCMR_linux.AppImage)]}]" > "$t/www/releases.json"
+          echo "[{\"tag_name\": \"v99.0.0\", \"draft\": false, \"body\": \"\", \"assets\": [$(asset UCMR_linux.tar.gz), $(asset UCMR_linux.AppImage), $(asset UCMR_linux_x64.AppImage)]}]" > "$t/www/releases.json"
           busybox httpd -f -p 127.0.0.1:8765 -h "$t/www" & server=$!
           trap 'kill $server 2>/dev/null; pkill -f UCMRLauncher || true' EXIT
           cp dist/UCMR_linux.AppImage "$t/UCMR_linux.AppImage"   # the AppImage that "runs"
@@ -428,7 +433,7 @@ jobs:
             "$(tr -d '[:space:]' < tools/VERSION)" 99.0.0 | tee update.log
           grep FAIL update.log | while IFS= read -r l; do echo "::error title=AppImage update::$l"; done
           ! grep -q FAIL update.log
-          cmp "$t/UCMR_linux.AppImage" "$t/www/UCMR_linux.AppImage" ||
+          cmp "$t/UCMR_linux.AppImage" "$t/www/UCMR_linux_x64.AppImage" ||
             { echo "::error title=AppImage update::the running AppImage was not replaced"; exit 1; }
           [[ -x $t/UCMR_linux.AppImage ]] || { echo "::error title=AppImage update::the new AppImage is not executable"; exit 1; }
           for i in $(seq 1 60); do pgrep -f UCMRLauncher > /dev/null && break; sleep 0.5; done
@@ -484,6 +489,7 @@ jobs:
             dist/UCMR_linux.tar.gz
             dist/UCMR_linux.AppImage
             dist/UCMR_linux.AppImage.zsync
+            dist/UCMR_linux_x64.AppImage.zsync
           compression-level: 0   # already compressed
 
       - name: Save the compiler cache
@@ -508,7 +514,11 @@ jobs:
             sleep 60
           done
           gh release view "$TAG" > /dev/null 2>&1 || { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
-          gh release upload "$TAG" dist/UCMR_linux.tar.gz dist/UCMR_linux.AppImage dist/UCMR_linux.AppImage.zsync
+          # the x64 names, and the names launchers and AppImages made before look for (the same files; each AppImage
+          # name has its own .zsync, tools/package_appimage.sh)
+          cp dist/UCMR_linux.tar.gz dist/UCMR_linux_x64.tar.gz && cp dist/UCMR_linux.AppImage dist/UCMR_linux_x64.AppImage
+          gh release upload "$TAG" dist/UCMR_linux_x64.tar.gz dist/UCMR_linux_x64.AppImage dist/UCMR_linux_x64.AppImage.zsync \
+            dist/UCMR_linux.tar.gz dist/UCMR_linux.AppImage dist/UCMR_linux.AppImage.zsync
 
   # The package on other distributions: each container gets only what a desktop install of that system has for sure
   # (its GL / EGL stack with Mesa, X11 / xcb, xkbcommon, fontconfig / freetype, GLib, D-Bus), not the rarer libraries

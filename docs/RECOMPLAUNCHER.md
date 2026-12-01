@@ -37,5 +37,7 @@ Started any other way, nothing changes.
 elsewhere (`~/Library/Application Support/UCMR`, `~/.local/share/UCMR`), and the macOS zip carries the file inside
 `UCMR.app`, so RecompLauncher's setup and settings currently reach the Windows and tar.gz packages.
 
-Releases keep the asset name `UCMR_windows.zip`, because launchers already installed look for that name when they
+Releases carry each package under its x64 name (`UCMR_windows_x64.zip`, `UCMR_linux_x64.tar.gz`, `UCMR_linux_x64.AppImage`,
+`UCMR_macos_x64.dmg` / `.zip`, which also gives RecompLauncher the processor word) and, for launchers installed before,
+under the name before it too (`UCMR_windows.zip`, ...: the same file), because those look only for that name when they
 update.
