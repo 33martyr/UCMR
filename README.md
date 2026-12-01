@@ -9,11 +9,11 @@
   </a>
 </p>
 <p align="center">
-  <a href="../../releases/latest/download/UCMR_windows.zip"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20Windows-2ea44f?style=for-the-badge"></a>
+  <a href="../../releases/latest/download/UCMR_windows.zip"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20Windows (x64)-2ea44f?style=for-the-badge"></a>
   &nbsp;
-  <a href="../../releases/latest/download/UCMR_linux.tar.gz"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20Linux-2ea44f?style=for-the-badge"></a>
+  <a href="../../releases/latest/download/UCMR_linux.tar.gz"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20Linux (x64)-2ea44f?style=for-the-badge"></a>
   &nbsp;
-  <a href="../../releases/latest/download/UCMR_macos.dmg"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20macOS%20-2ea44f?style=for-the-badge"></a>
+  <a href="../../releases/latest/download/UCMR_macos.dmg"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20macOS (x64)%20-2ea44f?style=for-the-badge"></a>
   &nbsp;
   <a href="https://discord.com/invite/T545xWcpSw"><img src="https://img.shields.io/badge/JOIN-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white"></a>
 </p>
