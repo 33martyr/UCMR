@@ -89,8 +89,7 @@ clearly not practical. Pull requests that add Python, add C, or grow existing Py
 - **Existing C** (for example the helper's `u3_lan_profiles.c`) and **existing Python** are being replaced: if your
   change touches them, port the part you need to C++ and remove the old code.
 - **The only exceptions:** third-party libraries kept as they are (BearSSL), a few lines of assembly inside C++ where
-  the game's calling convention needs it, QML for the launcher window's layout (logic in C++), and short shell /
-  PowerShell / CMake glue for CI, packaging and builds.
+  the game's calling convention needs it, and short shell / PowerShell / CMake glue for CI, packaging and builds.
 - If you think something really needs another language, ask the maintainer first.
 
 If you are using a coding agent, it reads the same rules from [AGENTS.md](AGENTS.md).

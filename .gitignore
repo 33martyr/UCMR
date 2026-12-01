@@ -21,16 +21,16 @@ __pycache__/
 u3mp/patcher/build/*/profile-helper.bin
 u3mp/patcher/build/*/link.json
 
-# launcher/native build output (tools/package_windows.sh builds it)
-launcher/native/build/
-launcher/native/uncharted_native.dll
-launcher/native/apply_update.exe
-launcher/native/pythonw_bridge.exe
-launcher/native/game_starter.exe
-# ... and its Linux build (launcher/native/build.sh on Linux)
-launcher/native/libuncharted_native.so
-launcher/native/game_starter
-launcher/native/apply_update
+# launcher-qt/native build output (tools/package_windows.sh builds it)
+launcher-qt/native/build/
+launcher-qt/native/uncharted_native.dll
+launcher-qt/native/apply_update.exe
+launcher-qt/native/pythonw_bridge.exe
+launcher-qt/native/game_starter.exe
+# ... and its Linux build (launcher-qt/native/build.sh on Linux)
+launcher-qt/native/libuncharted_native.so
+launcher-qt/native/game_starter
+launcher-qt/native/apply_update
 # fetched and built tools (tools/fetch_aa_files.sh, tools/build_ffmpeg.sh)
 downloads/
 u2mp/bin/

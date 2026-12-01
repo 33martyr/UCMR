@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # build.sh - builds uncharted_native.dll (the launcher's native code) with MSYS2 CLANG64, statically linked: it needs
-# only Windows system DLLs. Output: launcher/native/uncharted_native.dll (tools/package_windows.sh runs this).
+# only Windows system DLLs. Output: launcher-qt/native/uncharted_native.dll (tools/package_windows.sh runs this).
 # On Linux it builds libuncharted_native.so and game_starter instead (docs/WINDOWS-DEPENDENCIES.md §4.1, §7.4), on macOS
 # libuncharted_native.dylib and game_starter.
 set -euo pipefail

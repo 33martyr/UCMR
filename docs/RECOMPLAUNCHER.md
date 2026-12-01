@@ -30,7 +30,7 @@ What the file tells RecompLauncher:
   (`nrm`, `otr`, `hmm`); UCMR has no mod loader of its own.
 
 When RecompLauncher starts the launcher or the setup step it sets `RECOMPLAUNCHER=1`. The launcher then skips its own
-update check (`launcher/native/updater.cpp`, `updates.cpp`), because RecompLauncher installs new releases itself.
+update check (`launcher-qt/native/updater.cpp`, `updates.cpp`), because RecompLauncher installs new releases itself.
 Started any other way, nothing changes.
 
 `launcher.json` sits in the install folder on Windows and with the Linux tar.gz. The macOS app and the AppImage keep it

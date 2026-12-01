@@ -2,7 +2,7 @@
 // Every file and folder under <folder> goes in, named "<folder name>/<path>" with forward slashes (UTF-8, flag 0x800
 // when a name is not plain ASCII), files deflated with zlib (level 6), folders as stored "name/" entries. A plain zip
 // with sizes in the local headers and a central directory, no zip64: what the launcher's updater
-// (launcher/native/updater.cpp) and Windows' own zip support read. Built and run by tools/package_windows.sh.
+// (launcher-qt/native/updater.cpp) and Windows' own zip support read. Built and run by tools/package_windows.sh.
 #ifdef _WIN32
 #include <windows.h>
 #else

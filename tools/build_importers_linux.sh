@@ -50,7 +50,7 @@ link() {   # <program> <objects.txt> [extra...]
 }
 
 dc="$fx/dctools"
-build u2import "-std=c++20 -O2 -I$u2 -I$im -I$dc -Ilauncher/native" \
+build u2import "-std=c++20 -O2 -I$u2 -I$im -I$dc -Ilauncher-qt/native" \
     "$u2/u2import.cpp" "$u2/sources.cpp" "$u2/sound.cpp" "$u2/registry.cpp" "$u2/texts.cpp" "$u2/levels.cpp" "$u2/stage.cpp" \
     "$u2/netimg.cpp" "$u2/netpatch.cpp" "$u2/actor.cpp" "$u2/actorparts.cpp" "$u2/actors.cpp" "$u2/havok.cpp" "$u2/twin.cpp" \
     "$u2/overlay.cpp" "$u2/stagecheck.cpp" "$u2/validate.cpp" "$u2/devtools.cpp" "$im/common.cpp" "$dc/psarc.cpp" "$dc/dc.cpp" \
@@ -58,7 +58,7 @@ build u2import "-std=c++20 -O2 -I$u2 -I$im -I$dc -Ilauncher/native" \
     "$dc/ps4stage.cpp" "$dc/stageplan.cpp" "$dc/ps3bg.cpp" "$dc/visinfo.cpp" "$dc/collision.cpp" "$dc/texcodec.cpp" \
     "$dc/hkconvert.cpp" "$dc/ps3fp.cpp" "$dc/ps4mats.cpp" "$dc/ps4actor.cpp" "$dc/anim.cpp" "$dc/skel.cpp" "$dc/fgcoll.cpp" \
     "$dc/dcconv.cpp" "$dc/normal_blend.cpp" || fail=1
-build u3fix "-std=c++20 -O2 -I$dc -Ilauncher/native" \
+build u3fix "-std=c++20 -O2 -I$dc -Ilauncher-qt/native" \
     "$dc/u3fix.cpp" "$dc/fixlib.cpp" "$dc/backup_folder.cpp" "$dc/dc.cpp" "$dc/eula_box.cpp" "$fx/no-lab/remove_lab.cpp" \
     "$fx/no-rpcn-menu/remove_rpcn_page.cpp" "$fx/netgame-order/netgame_order.cpp" "$fx/enemy-stall/apply_ss_option_defaults.cpp" \
     "$fx/coop-chars/apply_coop_desc_fix.cpp" "$fx/airport-igc3/airport_igc3.cpp" "$dc/psarc.cpp" "$fx/text1-merge/merge_text1.cpp" \
@@ -71,9 +71,9 @@ build u3fix "-std=c++20 -O2 -I$dc -Ilauncher/native" \
     "$fx/audio-defs/audio_defs.cpp" "$fx/music-streams/copy_music.cpp" "$fx/actor33/actors_hk.cpp" "$fx/coop-vo/apply_vo.cpp" \
     "$fx/coop-voice2/apply_coop_vox.cpp" "$dc/net_edits.cpp" "$fx/eula-batch/make_eula.cpp" "$fx/wall-emblem/make_emblem.cpp" \
     "$dc/lab_reg.cpp" "$fx/world-levels/world_levels.cpp" "$dc/normal_blend.cpp" || fail=1
-build u3import "-std=c++20 -O2 -I$im -I$dc -Ilauncher/native" \
+build u3import "-std=c++20 -O2 -I$im -I$dc -Ilauncher-qt/native" \
     "$im/u3import.cpp" "$im/recipe.cpp" "$im/net18adapt.cpp" "$im/mpimage.cpp" "$im/ps3keep.cpp" "$im/ps3values.cpp" "$im/common.cpp" \
-    "$dc/psarc.cpp" "$dc/dc.cpp" "$dc/fixlib.cpp" launcher/native/prepare.cpp launcher/native/link.cpp launcher/native/system.cpp || fail=1
+    "$dc/psarc.cpp" "$dc/dc.cpp" "$dc/fixlib.cpp" launcher-qt/native/prepare.cpp launcher-qt/native/link.cpp launcher-qt/native/system.cpp || fail=1
 (( fail == 0 )) || exit 1
 
 # u3fix's code ids (tools/code_ids.cpp), as package_windows.sh makes them: the recipe reruns a step only when its code changed
@@ -81,7 +81,7 @@ build u3import "-std=c++20 -O2 -I$im -I$dc -Ilauncher/native" \
 nm -A -P -g $(cut -d' ' -f1 "$out/u3fix/objects.txt") > "$out/u3fix/nm.txt"
 "$out/code_ids" "$dc/u3fix.cpp" "$out/u3fix/objects.txt" "$out/u3fix/nm.txt" "$("$CXX" --version | head -1)" "$out/u3fix/code_ids.cpp" \
     > "$out/u3fix/code_ids.log"
-"$CXX" -std=c++20 -O2 -I"$dc" -Ilauncher/native -c "$out/u3fix/code_ids.cpp" -o "$out/u3fix/code_ids.o"
+"$CXX" -std=c++20 -O2 -I"$dc" -Ilauncher-qt/native -c "$out/u3fix/code_ids.cpp" -o "$out/u3fix/code_ids.o"
 
 mkdir -p "$out/u2mp/bin" "$out/u3mp/bin"
 link "$out/u2mp/bin/u2import" "$out/u2import/objects.txt" || fail=1

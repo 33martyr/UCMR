@@ -22,7 +22,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #else
-#include "../launcher/native/sha256.h"   // Windows keeps bcrypt
+#include "../launcher-qt/native/sha256.h"   // Windows keeps bcrypt
 #endif
 
 #include <algorithm>

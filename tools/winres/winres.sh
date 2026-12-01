@@ -1,4 +1,4 @@
-# winres.sh - sourced by the shell builds (tools/package_windows.sh, launcher/native/build.sh). It fills in
+# winres.sh - sourced by the shell builds (tools/package_windows.sh, launcher-qt/native/build.sh). It fills in
 # tools/winres/ucmr.rc.in (version information from tools/VERSION, the manifest tools/winres/ucmr.manifest and an
 # optional icon) and compiles it with windres into a COFF object to link into the program or DLL:
 #   winres <object.o> <file name> <file description> [<icon id> <icon file>]

@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 jobs:
-  # The launcher core (launcher/native/build.sh): libuncharted_native.so and game_starter. Features whose Linux body
+  # The launcher core (launcher-qt/native/build.sh): libuncharted_native.so and game_starter. Features whose Linux body
   # comes in a later phase answer "not on Linux yet" (§4.1).
   launcher-core:
     name: Launcher core (libuncharted_native.so)
@@ -32,7 +32,7 @@ jobs:
 
       - name: Build
         run: |
-          if ! CXX=clang++-15 bash launcher/native/build.sh > build.log 2>&1; then
+          if ! CXX=clang++-15 bash launcher-qt/native/build.sh > build.log 2>&1; then
             cat build.log
             grep -E "error|undefined reference" build.log | head -20 | while IFS= read -r l; do echo "::error::$l"; done
             exit 1
@@ -41,18 +41,18 @@ jobs:
 
       - name: Check the library
         run: |
-          echo "exported functions: $(nm -D --defined-only launcher/native/libuncharted_native.so | grep -c ' T un_')"
-          echo "libraries it needs:"; objdump -p launcher/native/libuncharted_native.so | grep NEEDED
-          clang++-15 -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Ilauncher/native launcher/native/core_smoke.cpp \
+          echo "exported functions: $(nm -D --defined-only launcher-qt/native/libuncharted_native.so | grep -c ' T un_')"
+          echo "libraries it needs:"; objdump -p launcher-qt/native/libuncharted_native.so | grep NEEDED
+          clang++-15 -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Ilauncher-qt/native launcher-qt/native/core_smoke.cpp \
             -o core_smoke -ldl
-          ./core_smoke launcher/native/libuncharted_native.so . | tee smoke.log
+          ./core_smoke launcher-qt/native/libuncharted_native.so . | tee smoke.log
           grep FAIL smoke.log | while IFS= read -r l; do echo "::error::core_smoke: $l"; done
           ! grep -q FAIL smoke.log
 
       - name: Check the process layer
         run: |
           # port.h's Linux process functions (start, pipes, folder, environment, time-outs, process list, kill_tree)
-          clang++-15 -std=c++17 -O2 -Wall -Wextra -Ilauncher/native launcher/native/port_smoke.cpp -o port_smoke
+          clang++-15 -std=c++17 -O2 -Wall -Wextra -Ilauncher-qt/native launcher-qt/native/port_smoke.cpp -o port_smoke
           ./port_smoke | tee port.log
           grep FAIL port.log | while IFS= read -r l; do echo "::error::port_smoke: $l"; done
           ! grep -q FAIL port.log
@@ -62,9 +62,9 @@ jobs:
         with:
           name: launcher-core-linux
           path: |
-            launcher/native/libuncharted_native.so
-            launcher/native/game_starter
-            launcher/native/apply_update
+            launcher-qt/native/libuncharted_native.so
+            launcher-qt/native/game_starter
+            launcher-qt/native/apply_update
 
   # The importers (u2import, u3import, u3fix: tools/build_importers_linux.sh, the same sources as
   # tools/package_windows.sh) and the package's build tools. tools/importer_smoke.sh runs the importers' checks that
@@ -97,7 +97,7 @@ jobs:
             fi
           done
           # a zip of the launcher core's sources, read back by unzip
-          out/mkzip out/test.zip launcher/native
+          out/mkzip out/test.zip launcher-qt/native
           unzip -tq out/test.zip
 
   # The Linux package (tools/package_linux.sh, §7.5): UCMR_linux.tar.gz with the Windows zip's layout, from every
@@ -310,8 +310,8 @@ jobs:
           cat appimage.log
           grep -q 'self-check: window and launcher core ready' appimage.log
           if grep -qi 'read-only file system' appimage.log; then echo "::error title=AppImage::a write into the image"; exit 1; fi
-          # its settings and the per-game files the core writes at the first start (the QML disk cache is not a sign any
-          # more: every QML file of the window is compiled in, and QtQuick.Effects, compiled at run time, is gone)
+          # its settings and the per-game files the core writes at the first start (the window has no QML, so no QML disk
+          # cache is a sign of it)
           [[ -f $data/launcher.json && -f $data/analysis/uncharted-user/probe-u1.ini ]] ||
             { ls -laR "$data" || true; echo "::error title=AppImage::the launcher did not write to $data"; exit 1; }
           cmp "$data/analysis/uncharted-user/disabled-optimizations.txt" tools/defaults/disabled-optimizations.txt
@@ -365,7 +365,7 @@ jobs:
           busybox httpd -f -p 127.0.0.1:8765 -h "$t/www" & server=$!
           trap 'kill $server 2>/dev/null; pkill -f UCMRLauncher || true' EXIT
           cp dist/UCMR_linux.AppImage "$t/UCMR_linux.AppImage"   # the AppImage that "runs"
-          "clang++-$LLVM_VERSION" -std=c++17 -O2 -Wall -Ilauncher/native launcher/native/update_smoke.cpp -o "$t/update_smoke" -ldl
+          "clang++-$LLVM_VERSION" -std=c++17 -O2 -Wall -Ilauncher-qt/native launcher-qt/native/update_smoke.cpp -o "$t/update_smoke" -ldl
           # an AppImage in a folder the player can't write to: the update stops and keeps the download in the data folder
           mkdir -p "$t/read-only" "$t/data-ro" && cp dist/UCMR_linux.AppImage "$t/read-only/" && chmod 555 "$t/read-only"
           APPIMAGE=$t/read-only/UCMR_linux.AppImage UNCHARTED_DATA_ROOT=$t/data-ro UNCHARTED_UPDATE_API=http://127.0.0.1:8765/releases.json \
@@ -385,7 +385,7 @@ jobs:
           pgrep -af UCMRLauncher || { echo "::error title=AppImage update::the new version did not start"; exit 1; }
           echo "AppImage update: found, downloaded, checked, replaced, restarted"
 
-      # The AppImage's first start (launcher/native/appimage.cpp): it installs itself in ~/Applications, and it can use
+      # The AppImage's first start (launcher-qt/native/appimage.cpp): it installs itself in ~/Applications, and it can use
       # the data of a tar.gz install that is there already (the folder that install's menu entry starts in); both
       # start the AppImage again, which then writes its menu entry from its new place or into that install's folder.
       - name: Install of the AppImage
@@ -394,7 +394,7 @@ jobs:
           t=$RUNNER_TEMP/install-test
           rm -rf "$t" && mkdir -p "$t"
           trap 'pkill -f UCMRLauncher || true' EXIT
-          "clang++-$LLVM_VERSION" -std=c++17 -O2 -Wall -Ilauncher/native launcher/native/appimage_smoke.cpp -o "$t/appimage_smoke" -ldl
+          "clang++-$LLVM_VERSION" -std=c++17 -O2 -Wall -Ilauncher-qt/native launcher-qt/native/appimage_smoke.cpp -o "$t/appimage_smoke" -ldl
           lib=$PWD/dist/UCMR_linux/launcher/native/libuncharted_native.so
           fail() {   # each FAIL line of a smoke test as an error; fails the step when there is one
             if grep -q FAIL "$1"; then grep FAIL "$1" | while IFS= read -r l; do echo "::error title=AppImage install::$l"; done; return 1; fi

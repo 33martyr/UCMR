@@ -6,7 +6,7 @@
 # Everything is x86-64: an Intel Mac runs it directly, Apple silicon with Rosetta 2 (the game runtime runs the PS4's
 # x86-64 code itself). The app:
 #   UCMR.app/Contents/MacOS/UCMRLauncher    the launcher's window (Qt 6), what players start
-#   UCMR.app/Contents/Frameworks, PlugIns   Qt's libraries and plugins (macdeployqt), Resources/qml its QML
+#   UCMR.app/Contents/Frameworks, PlugIns   Qt's libraries and plugins (macdeployqt)
 #   UCMR.app/Contents/Resources/UCMR/       the package's files in the layout of the Windows zip:
 #     launcher/native/                      the launcher core (libuncharted_native.dylib) and the game starter
 #     gow3_pc/out/                          the game runtime (gow3-probe) with SDL3, the Vulkan loader and MoltenVK
@@ -133,7 +133,7 @@ drop_caches() {
 
 # ---------------------------------------------------------------------------------------------------------- parts
 
-# the Qt window as the app, with Qt's libraries, plugins and QML (macdeployqt), named UCMR.app
+# the Qt window as the app, with Qt's libraries and plugins (macdeployqt), named UCMR.app
 qt_window() {
     local build=$obj/qt-build
     cmake -S launcher-qt -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$qt_prefix" \
@@ -147,11 +147,11 @@ qt_window() {
     : > "$body"
     for entry in icp4:16 icp5:32 ic07:128 ic08:256 ic09:512 ic10:1024; do
         type=${entry%%:*} size=${entry##*:}
-        sips -z "$size" "$size" -s format png launcher/assets/icon.png --out "$set/$size.png" > /dev/null
+        sips -z "$size" "$size" -s format png launcher-qt/assets/icon.png --out "$set/$size.png" > /dev/null
         { printf '%s' "$type"; be32 $(( $(wc -c < "$set/$size.png") + 8 )); cat "$set/$size.png"; } >> "$body"
     done
     { printf 'icns'; be32 $(( $(wc -c < "$body") + 8 )); cat "$body"; } > "$app/Contents/Resources/UCMR.icns"
-    "$qt_bins/macdeployqt" "$app" -qmldir=launcher-qt/qml -verbose=1 > "$obj/macdeployqt.log" 2>&1 ||
+    "$qt_bins/macdeployqt" "$app" -verbose=1 > "$obj/macdeployqt.log" 2>&1 ||
         { cat "$obj/macdeployqt.log" >&2; exit 1; }
     # the offscreen platform plugin too (checks without a screen, as the Linux package has it), finding the app's Qt
     local plugins
@@ -160,14 +160,7 @@ qt_window() {
         cp "$plugins/platforms/libqoffscreen.dylib" "$app/Contents/PlugIns/platforms/"
         install_name_tool -add_rpath @loader_path/../../Frameworks "$app/Contents/PlugIns/platforms/libqoffscreen.dylib" 2>/dev/null || true
     fi
-    # the QML the window does not use (as on Windows and Linux)
-    local qml=$app/Contents/Resources/qml style module
-    for style in FluentWinUI3 Fusion Imagine Material Universal Windows iOS; do rm -rf "$qml/QtQuick/Controls/$style"; done
-    for module in QtQml/XmlListModel QtQuick/Dialogs QtQuick/Effects QtQuick/LocalStorage QtQuick/Particles QtQuick/Shapes \
-            QtQuick/VectorImage QtQuick/tooling QtQuick/Scene2D QtQuick/Scene3D QtQuick/Timeline QtQuick/VirtualKeyboard \
-            QtQuick/Pdf; do
-        rm -rf "$qml/$module"
-    done
+    rm -rf "$app/Contents/Resources/qml"   # the window is C++ only: no QML imports
     mkdir -p "$out" "$lic"
     echo "launcher window: $(du -sh "$app" | cut -f1)"
 }
@@ -222,12 +215,12 @@ u3_patcher() {   # the Uncharted 3 recipe and tools, and the newest multiplayer 
 }
 
 launcher_core() {   # the launcher's native code: its core and the game starter
-    bash launcher/native/build.sh
+    bash launcher-qt/native/build.sh
     mkdir -p "$out/launcher/native" "$out/launcher/assets" "$out/tools" "$out/analysis/uncharted-user"
-    cp launcher/native/libuncharted_native.dylib launcher/native/game_starter "$out/launcher/native/"
-    cp launcher/native/apply_update "$out/tools/"   # the launcher update's installer
+    cp launcher-qt/native/libuncharted_native.dylib launcher-qt/native/game_starter "$out/launcher/native/"
+    cp launcher-qt/native/apply_update "$out/tools/"   # the launcher update's installer
     cp tools/game_files_102.json.gz "$out/tools/"
-    cp launcher/assets/UCMR.ico launcher/assets/icon.png launcher/assets/window_icon.bmp "$out/launcher/assets/"
+    cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"
 }
 
 texts() {
@@ -247,8 +240,8 @@ licenses() {
         > "$lic/ffmpeg/SOURCE.txt"
     local f
     for f in "$qt_prefix"/../../Licenses/* "$qt_prefix"/LICENSES/*; do [[ -f $f ]] && cp "$f" "$lic/qt/"; done
-    printf '%s\n' "Qt $("$qtpaths" --query QT_VERSION) (https://download.qt.io/official_releases/qt/), the frameworks, plugins" \
-        "and QML modules in UCMR.app/Contents, unchanged, under the GNU LGPL 3." \
+    printf '%s\n' "Qt $("$qtpaths" --query QT_VERSION) (https://download.qt.io/official_releases/qt/), the frameworks" \
+        "and plugins in UCMR.app/Contents, unchanged, under the GNU LGPL 3." \
         "Their source: https://download.qt.io/official_releases/qt/ (qtbase, qtdeclarative)." > "$lic/qt/SOURCE.txt"
 }
 

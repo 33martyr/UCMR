@@ -1,7 +1,7 @@
 // dctools/hkconvert.cpp: see hkconvert.hpp.
 #include "hkconvert.hpp"
 
-#include "json.h"   // launcher/native/json.h
+#include "json.h"   // launcher-qt/native/json.h
 #include "u3fix.hpp"
 
 #include <cmath>

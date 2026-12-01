@@ -16,16 +16,16 @@
 // (legacy_fingerprint, also the Python recipe's) are carried over when it covered all the code the step runs.
 #include "recipe.hpp"
 
-#include "inflate.h"   // launcher/native/inflate.h
-#include "log_history.h"   // launcher/native/log_history.h
-#include "ps3titles.h"   // launcher/native/ps3titles.h: the PS3 releases' installs in dev_hdd0/game
+#include "inflate.h"   // launcher-qt/native/inflate.h
+#include "log_history.h"   // launcher-qt/native/log_history.h
+#include "ps3titles.h"   // launcher-qt/native/ps3titles.h: the PS3 releases' installs in dev_hdd0/game
 #include "psarc.hpp"   // dctools
 #include "u3fix.hpp"   // dctools: the PS4 manifest resolver
 
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include "port.h"   // launcher/native/port.h: program names
+#include "port.h"   // launcher-qt/native/port.h: program names
 #endif
 #include <sys/stat.h>
 
@@ -1822,7 +1822,7 @@ int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::st
             for (const std::string &st : u3fix_steps(s))
                 if (const auto it = ids.ids.find(st); it != ids.ids.end())
                     for (const std::string &f : it->second.second)
-                        // folders outside tools/fixes (launcher/native: the JSON and inflate headers) were not covered
+                        // folders outside tools/fixes (launcher-qt/native: the JSON and inflate headers) were not covered
                         // either, but have not changed since 2026-11-10, before the first C++ (u3fix) record
                         if (f.find('/') == std::string::npos && !jobs.count(f) && pl.reason.empty())
                             pl.reason = "first run with the new fingerprints: its code also comes from tools/fixes/" + f + ", which the old one did not cover";

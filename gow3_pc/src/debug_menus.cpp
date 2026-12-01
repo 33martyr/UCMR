@@ -1,7 +1,7 @@
 // Uncharted 1, 2 and 3 1.02, 21 Nov 2026 (issue 70): the debug mode's Dev Menu and Quick Menu open from a PC
 // controller.
 //
-// With the launcher's debug mode on (the games' own debug-mode byte held at 1, launcher/native/runtime_env.cpp), the
+// With the launcher's debug mode on (the games' own debug-mode byte held at 1, launcher-qt/native/runtime_env.cpp), the
 // games' menu manager opens the Dev Menu or the Quick Menu once per frame when a "debug combo" byte of the active
 // joypad has bit 4 (Dev Menu) or bit 8 (Quick Menu) newly set; a second request after 30 frames closes the menu. The
 // joypad code fills that byte from a source the PC runtime never delivers, so the menus stayed shut while debug fly

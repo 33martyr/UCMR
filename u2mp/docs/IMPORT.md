@@ -453,7 +453,7 @@ Result of 2026-11-08 (after the coverage audit; resumed run, 11 s; the Python im
 ## Map packs from any release (owner decision, 27 November 2026)
 
 GOTY (NPUA80698) has no map packs. When the player has any Uncharted 2 release installed in RPCS3, the launcher
-passes its folder as `--ps3-dlc` (`launcher/native/core.cpp` `u2_dlc_source`; the U2 page shows "DLC map packs: found
+passes its folder as `--ps3-dlc` (`launcher-qt/native/core.cpp` `u2_dlc_source`; the U2 page shows "DLC map packs: found
 in <id>" or "not found"):
 * where: `dev_hdd0/game/<id>`, looked for in each of the player's PS3 folders (game data, the U2 game, the U3
   import's), up to five levels above them, and their `dev_hdd0/game`. Folder names compare without case and dashes;

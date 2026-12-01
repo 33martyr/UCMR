@@ -6,7 +6,7 @@
 # unpacks it with --appimage-extract-and-run where FUSE is missing) followed by a SquashFS image of the package folder
 # (the "AppDir"). Inside the AppDir:
 #   AppRun                   -> UCMR_Launcher (tools/linux_starter: as the AppImage it writes to a data folder of its
-#                               own, ~/.local/share/UCMR or UCMR_data beside the AppImage; launcher/native/port.h)
+#                               own, ~/.local/share/UCMR or UCMR_data beside the AppImage; launcher-qt/native/port.h)
 #   UCMR_Launcher.desktop    the menu entry AppImage tools read (launcher-qt/linux), ucmr-launcher.png its icon
 #   usr/share/metainfo/      what software centres and AppImage tools show about it (AppStream, launcher-qt/linux)
 #   gow3_pc/out/Uncharted    the runtime under its game name, made here: the image can't be written, and the game
@@ -15,7 +15,7 @@
 # .upd_info section gets the update information of the AppImage specification (UPDATE_INFO: this project's releases),
 # so AppImageUpdate and the tools built on it (Gear Lever, AppImageLauncher) can update the file too, by the
 # UCMR_linux.AppImage.zsync made beside it (zsyncmake; left out when zsync isn't installed). The launcher updates
-# itself without these (launcher/native/updater.cpp).
+# itself without these (launcher-qt/native/updater.cpp).
 #
 # Run on Linux from the repository root after tools/package_linux.sh. Needs mksquashfs (squashfs-tools 4.4 or newer,
 # zstd), objdump (binutils) and curl; zsyncmake (zsync) for the .zsync file.
@@ -46,7 +46,7 @@ rm -rf "$appdir" "$image" "$image.zsync"
 cp -a "$pkg" "$appdir"
 ln -s UCMR_Launcher "$appdir/AppRun"
 cp launcher-qt/linux/UCMR_Launcher.desktop "$appdir/"
-cp launcher/assets/icon.png "$appdir/ucmr-launcher.png"
+cp launcher-qt/assets/icon.png "$appdir/ucmr-launcher.png"
 ln -s ucmr-launcher.png "$appdir/.DirIcon"
 mkdir -p "$appdir/usr/share/metainfo"
 version=$(tr -d '[:space:]' < "$pkg/VERSION")   # the metadata names this version and the day of its commit

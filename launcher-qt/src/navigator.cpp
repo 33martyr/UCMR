@@ -1,6 +1,7 @@
 #include "navigator.h"
 
 #include "backend.h"
+#include "ui.h"
 
 #include <QCoreApplication>
 #include <QCursor>
@@ -70,7 +71,7 @@ Navigator::Navigator(Backend *backend, QObject *parent) : QObject(parent), m_bac
     QCoreApplication::instance()->installEventFilter(this);
 }
 
-void Navigator::setup(QQuickItem *keyRoot, QObject *dialog)
+void Navigator::setup(QQuickItem *keyRoot, NavDialog *dialog)
 {
     m_keyRoot = keyRoot;
     m_dialog = dialog;
@@ -135,14 +136,14 @@ bool Navigator::eventFilter(QObject *watched, QEvent *event)
 
 bool Navigator::dialogOpen() const
 {
-    return m_dialog && m_dialog->property("visible").toBool();
+    return m_dialog && m_dialog->isOpen();
 }
 
 // the message box while it is open, else the window
 QQuickItem *Navigator::scope() const
 {
     if (dialogOpen())
-        return m_dialog->property("contentItem").value<QQuickItem *>();
+        return m_dialog->content();
     return m_keyRoot;
 }
 
@@ -378,39 +379,43 @@ void Navigator::cycleGame(int step)
     restoreLater();
 }
 
-void Navigator::listOpened(QQuickItem *box)
+void Navigator::listOpened(QQuickItem *box, NavList *list)
 {
-    const int at = std::max(0, box->property("navChosen").toInt());
-    box->setProperty("navIndex", at);
-    QMetaObject::invokeMethod(box, "navShow", Q_ARG(QVariant, at));
+    const int at = std::max(0, list->chosen());
+    list->setIndex(at);
+    list->show(at);
     m_popup = box;
+    m_list = list;
 }
 
 void Navigator::listClosed(QQuickItem *box)
 {
-    if (m_popup == box)
+    if (m_popup == box) {
         m_popup = nullptr;
+        m_list = nullptr;
+    }
 }
 
 // an open dropdown list: up / down choose, A picks, B closes
 void Navigator::listKey(const QString &action)
 {
-    QQuickItem *box = m_popup;
-    const int count = box->property("navCount").toInt();
-    int at = box->property("navIndex").toInt();
+    NavList *list = m_list;
+    const int count = list->count();
+    int at = list->index();
     if (action == "up" || action == "prev" || action == "left") {
         at = std::max(0, at - 1);
     } else if (action == "down" || action == "next" || action == "right") {
         at = std::min(count - 1, at + 1);
     } else if (action == "accept" && at >= 0 && at < count) {
-        QMetaObject::invokeMethod(box, "navPick", Q_ARG(QVariant, at));
+        list->pick(at);
         return;
     } else if (action == "back") {
-        QMetaObject::invokeMethod(box, "navClose");
+        list->close();
+        return;
     }
-    box->setProperty("navIndex", at);
+    list->setIndex(at);
     if (at >= 0)
-        QMetaObject::invokeMethod(box, "navShow", Q_ARG(QVariant, at));
+        list->show(at);
 }
 
 void Navigator::dialogOpened(QQuickItem *main)
@@ -467,13 +472,14 @@ void Navigator::act(const QString &action)
         }
     } else if (action == "accept") {
         if (!fresh || isTyping)
-            QMetaObject::invokeMethod(m_current, "navActivate");
+            if (ui::NavHook *hook = ui::navHook(m_current); hook && hook->activate)
+                hook->activate();
     } else if (action == "secondary") {
-        if (!fresh && m_current->metaObject()->indexOfMethod("navSecondary()") >= 0)
-            QMetaObject::invokeMethod(m_current, "navSecondary");
+        if (ui::NavHook *hook = ui::navHook(m_current); !fresh && hook && hook->secondary)
+            hook->secondary();
     } else if (action == "back") {
         if (dialog) {
-            QMetaObject::invokeMethod(m_dialog, "cancel");   // Cancel / No, or OK for a plain message
+            m_dialog->cancel();   // Cancel / No, or OK for a plain message
         } else if (isTyping) {
             m_keyRoot->forceActiveFocus();
         } else if (!m_currentId.startsWith("tab:")) {   // up to the tabs

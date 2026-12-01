@@ -13,7 +13,7 @@
 #include <windows.h>
 #include <tlhelp32.h>
 #else
-#include "port.h"   // launcher/native/port.h: the process list
+#include "port.h"   // launcher-qt/native/port.h: the process list
 #endif
 
 namespace u3 {

@@ -12,7 +12,7 @@
 //       appends psarc, entry, size, sha256 of every entry of each PSARC (streamed, nothing extracted to disk)
 // Text files and stdout are written in text mode (CRLF on Windows), like the Python tools they replace.
 // Build (MSYS2 CLANG64, from this folder):
-//   clang++ -std=c++20 -O2 -static -I../tools/fixes/dctools -I../../../launcher/native recipe_tools.cpp ../tools/fixes/dctools/psarc.cpp ../tools/fixes/dctools/dc.cpp -o recipe_tools.exe
+//   clang++ -std=c++20 -O2 -static -I../tools/fixes/dctools -I../../../launcher-qt/native recipe_tools.cpp ../tools/fixes/dctools/psarc.cpp ../tools/fixes/dctools/dc.cpp -o recipe_tools.exe
 #include "psarc.hpp"
 
 #include <algorithm>

@@ -6,7 +6,7 @@
 // reads them from the player's own files (or the kept copies under <data>/ps3-kept, which the recipe's input folders
 // include), checks each against the SHA-256 of the bytes it expects, and writes them to
 // <recipe>/work/ps3-values/u3-ps3-values.bin. The launcher then puts that file into the game's /data
-// (<user dir>\data\u3-ps3-values.bin, launcher/native/core.cpp u3_ps3_values, before every game start), where the
+// (<user dir>\data\u3-ps3-values.bin, launcher-qt/native/core.cpp u3_ps3_values, before every game start), where the
 // helper reads it once at start. This file holds only file names, record layouts, offsets and SHA-256 values, never
 // the values.
 //

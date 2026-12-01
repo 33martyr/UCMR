@@ -33,7 +33,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include "port.h"   // launcher/native/port.h: replace, program names
+#include "port.h"   // launcher-qt/native/port.h: replace, program names
 #include <csignal>
 #endif
 

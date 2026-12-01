@@ -24,7 +24,7 @@ The four map packs are optional. The import takes each pack from the first place
 1. the game folder: a Game of the Year disc's `goty-dlc.psarc` (all four packs and the GOTY-only content), else
    `dlc-map1..4.psarc` under the disc's own title ID;
 2. RPCS3 `dev_hdd0/game`, found from the game folder (up to 5 folders up), in the order of the U3 title IDs
-   (`launcher/native/ps3titles.h`: BCUS98233, BCUS98379, ... BCKS15011, every region);
+   (`launcher-qt/native/ps3titles.h`: BCUS98233, BCUS98379, ... BCKS15011, every region);
 3. any other scanned folder that has one.
 
 A pack is never taken twice (`PS3_DLCMAPS` lists the chosen folders, `|` between them). A pack found nowhere does
@@ -182,7 +182,7 @@ converted pak run once the conversion exists.
    eula-menu-box (eula-box), orange-wall, excess-wall, enemy-stall-option-defaults (enemy-stall), coop-desc-fix
    (coop-desc), vram-gap, airport-igc3 (igc3-retargets + igc3-install), convert-text1 (text1-merge),
    coop-audit-option-defaults (coop-audit), registry-pak23 (registry-levels), registry-final, hair-key. Shared code:
-   `dctools/psarc.cpp` (PSARC archives, the PS3 DC index) and `launcher/native/json.h` / `inflate.h`. Each was run
+   `dctools/psarc.cpp` (PSARC archives, the PS3 DC index) and `launcher-qt/native/json.h` / `inflate.h`. Each was run
    against its Python on copies of a saved import: the same printed lines and byte-identical files. Differences, all
    on error or rerun paths: a step that finds a problem stops before writing anything (the scripts had sometimes
    written part); orange-wall and excess-wall count as applied on a rerun when their own backup is the plan's input

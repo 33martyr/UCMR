@@ -15,12 +15,10 @@
 #include <QPointer>
 #include <QQuickPaintedItem>
 #include <QUrl>
-#include <QtQml/qqmlregistration.h>
 
 class FrostedImage : public QQuickPaintedItem
 {
     Q_OBJECT
-    QML_ELEMENT
     Q_PROPERTY(QUrl source READ source WRITE setSource NOTIFY sourceChanged)
     Q_PROPERTY(qreal blur READ blur WRITE setBlur NOTIFY lookChanged)              // 0..1 of blurMax
     Q_PROPERTY(qreal blurMax READ blurMax WRITE setBlurMax NOTIFY lookChanged)     // pixels
@@ -56,7 +54,6 @@ private:
 class GlassBlur : public QQuickPaintedItem
 {
     Q_OBJECT
-    QML_ELEMENT
     Q_PROPERTY(QQuickItem *backdrop READ backdrop WRITE setBackdrop NOTIFY backdropChanged)   // an Image
     Q_PROPERTY(qreal blur READ blur WRITE setBlur NOTIFY lookChanged)
     Q_PROPERTY(qreal blurMax READ blurMax WRITE setBlurMax NOTIFY lookChanged)
@@ -93,7 +90,6 @@ private:
 class MaskCover : public QQuickPaintedItem
 {
     Q_OBJECT
-    QML_ELEMENT
     Q_PROPERTY(FrostedImage *backdrop READ backdrop WRITE setBackdrop NOTIFY changed)
     Q_PROPERTY(QColor base READ base WRITE setBase NOTIFY changed)   // under the picture (the window's colour)
     Q_PROPERTY(QColor tint READ tint WRITE setTint NOTIFY changed)   // over the picture

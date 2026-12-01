@@ -11,7 +11,7 @@
 // Progress for the launcher: lines "@U3MP <json>" on stdout, as before. Nothing is written outside --data.
 #pragma once
 #include "dc.hpp"     // u3mp/patcher/tools/fixes/dctools: Bytes, fs, Stop
-#include "json.h"     // launcher/native/json.h
+#include "json.h"     // launcher-qt/native/json.h
 
 #include <functional>
 #include <optional>

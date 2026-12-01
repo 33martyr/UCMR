@@ -1,4 +1,4 @@
-// The window's link to the launcher (uncharted_native.dll's core, launcher/native/core.cpp, run in this process): it
+// The window's link to the launcher (uncharted_native.dll's core, launcher-qt/native/core.cpp, run in this process): it
 // keeps the window's model (game cards, tabs, status, the shown tab's page) and sends the clicks.
 #pragma once
 
@@ -8,7 +8,7 @@
 #include <QTimer>
 #include <QVariant>
 
-#include "native.h"   // launcher/native: un_path_char, the core's path type (wchar_t on Windows, char on Linux)
+#include "native.h"   // launcher-qt/native: un_path_char, the core's path type (wchar_t on Windows, char on Linux)
 
 class Backend : public QObject {
     Q_OBJECT
@@ -75,7 +75,7 @@ private:
     void handle(const QVariantMap &message);
     void requestModel(bool force = false);
     void fileDialog(int dialog, const QVariantMap &message);
-    // pages built natively (uncharted_native.dll un_page / un_page_act, launcher/native/pages.cpp)
+    // pages built natively (uncharted_native.dll un_page / un_page_act, launcher-qt/native/pages.cpp)
     void loadNative(const QString &root);
     bool nativePage(const QString &tab, QVariantList *page);
     bool nativeAct(const QString &id, const QString &kind, const QVariant &value);

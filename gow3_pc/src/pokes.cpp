@@ -5,7 +5,7 @@
 // longer one (the launcher always writes eight digits) is a 32-bit little-endian word, for example the bits of a float
 // such as a clock multiplier. Reads and
 // writes go through Read/WriteProcessMemory, so an address that is not mapped (yet) is skipped, and a value is only
-// written when it differs. The launcher builds the list (launcher/native/runtime_env.cpp).
+// written when it differs. The launcher builds the list (launcher-qt/native/runtime_env.cpp).
 #include "pokes.h"
 
 #include <chrono>

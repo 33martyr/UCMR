@@ -16,7 +16,7 @@
 // BC3, cube maps in the retail layout); the PS3 lightmaps become the stage's resident lightmaps.
 // Uniform vertex streams (every vertex equal) share one buffer per value, sized by a first pass over the stage.
 #pragma once
-#include "json.h"   // launcher/native/json.h
+#include "json.h"   // launcher-qt/native/json.h
 #include "ps4writer.hpp"
 #include "stageplan.hpp"
 

@@ -1,7 +1,7 @@
-// Controller and keyboard navigation of the launcher window. The QML controls only declare themselves (navTarget,
-// navId, navActivate(), optionally navSecondary(); bands navZone and page columns navColumn); this object walks the
-// item tree, moves the focus, scrolls the page to it, finds it again after a rebuilt page and runs the actions.
-// The controller's presses come from Backend::padNav, the keys from the QML Keys handlers (key()).
+// Controller and keyboard navigation of the launcher window. The controls only declare themselves (the item properties
+// navTarget and navId, a ui::NavHook with what A / Enter and X / Delete do; bands navZone and page columns navColumn);
+// this object walks the item tree, moves the focus, scrolls the page to it, finds it again after a rebuilt page and
+// runs the actions. The controller's presses come from Backend::padNav, the keys from the window's items (key()).
 #pragma once
 
 #include <QMetaObject>
@@ -14,6 +14,27 @@
 
 class Backend;
 
+// the message box, as the navigation sees it
+class NavDialog {
+public:
+    virtual ~NavDialog() = default;
+    virtual bool isOpen() const = 0;
+    virtual QQuickItem *content() const = 0;   // its controls
+    virtual void cancel() = 0;                 // B / Escape: Cancel, No, or OK for a plain message
+};
+
+// an open dropdown list: up / down choose, A picks, B closes
+class NavList {
+public:
+    virtual ~NavList() = default;
+    virtual int count() const = 0;
+    virtual int chosen() const = 0;   // the current value's line, -1 for none
+    virtual int index() const = 0;    // the line under the controller / keyboard
+    virtual void setIndex(int index) = 0;
+    virtual void pick(int index) = 0;
+    virtual void close() = 0;
+    virtual void show(int index) = 0;   // scrolls the list to that line
+};
 class Navigator : public QObject {
     Q_OBJECT
     // the focused control, and whether its outline shows (a controller or the keyboard in use; the mouse hides it)
@@ -26,18 +47,18 @@ public:
     QQuickItem *current() const { return m_current; }
     bool shown() const { return m_shown; }
 
-    // the window's item that takes the keys, and the message box (a Popup: visible, contentItem, cancel())
-    Q_INVOKABLE void setup(QQuickItem *keyRoot, QObject *dialog);
+    // the window's item that takes the keys, and the message box
+    void setup(QQuickItem *keyRoot, NavDialog *dialog);
     // a key press: true when it is a navigation key (arrows, Tab, Enter / Space, Escape, Delete), then done
-    Q_INVOKABLE bool key(int key, int modifiers);
+    bool key(int key, int modifiers);
     // up, down, left, right, next, prev, accept, back, secondary, tabPrev, tabNext, gamePrev, gameNext, play
-    Q_INVOKABLE void act(const QString &action);
-    // a DropdownBox's list opened / closed (navCount, navChosen, navIndex, navPick(int), navClose(), navShow(int))
-    Q_INVOKABLE void listOpened(QQuickItem *box);
-    Q_INVOKABLE void listClosed(QQuickItem *box);
+    void act(const QString &action);
+    // a dropdown box's list opened / closed
+    void listOpened(QQuickItem *box, NavList *list);
+    void listClosed(QQuickItem *box);
     // the message box opened (its main button takes the focus) / closed (the focus goes back)
-    Q_INVOKABLE void dialogOpened(QQuickItem *main);
-    Q_INVOKABLE void dialogClosed();
+    void dialogOpened(QQuickItem *main);
+    void dialogClosed();
 
 signals:
     void currentChanged();
@@ -71,11 +92,12 @@ private:
 
     Backend *m_backend;
     QPointer<QQuickItem> m_keyRoot;
-    QPointer<QObject> m_dialog;
+    NavDialog *m_dialog = nullptr;
     QPointer<QQuickItem> m_current;
     QMetaObject::Connection m_currentGone;
     QString m_currentId;            // its navId: the rebuilt control is found by it
-    QPointer<QQuickItem> m_popup;   // an open dropdown list takes the moves
+    QPointer<QQuickItem> m_popup;   // an open dropdown list takes the moves (its box)
+    NavList *m_list = nullptr;
     QPointer<QQuickItem> m_before;  // the focus before the message box opened
     QString m_beforeId;
     bool m_shown = false;

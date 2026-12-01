@@ -5,7 +5,7 @@
 #
 # What the package holds:
 #   UCMR_Launcher            what players start (tools/linux_starter/UCMR_Launcher.sh)
-#   launcher-qt/             the launcher's window (Qt 6) with its Qt libraries, plugins and QML
+#   launcher-qt/             the launcher's window (Qt 6) with its Qt libraries and plugins
 #   launcher/native/         the launcher core (libuncharted_native.so) and the game starter
 #   gow3_pc/out/             the game runtime (gow3-probe) with the libraries it brings (stage_runtime below)
 #   u2mp/, u3mp/             the multiplayer importers (u2import, u3import, u3fix, tables, the helper build, ffmpeg)
@@ -94,7 +94,6 @@ qtpaths=${QT_DIR:+$QT_DIR/bin/qtpaths}
 qt_prefix=$("$qtpaths" --query QT_INSTALL_PREFIX)
 qt_libs=$("$qtpaths" --query QT_INSTALL_LIBS)
 qt_plugins=$("$qtpaths" --query QT_INSTALL_PLUGINS)
-qt_qml=$("$qtpaths" --query QT_INSTALL_QML)
 echo "Qt $("$qtpaths" --query QT_VERSION) from $qt_prefix"
 
 # Only the latest helper build may be committed (AGENTS.md): as tools/package_windows.sh checks it
@@ -157,11 +156,11 @@ u3_patcher() {   # the Uncharted 3 recipe and tools, and the newest multiplayer 
 }
 
 launcher_core() {   # the launcher's native code: its core and the game starter
-    bash launcher/native/build.sh
-    cp launcher/native/libuncharted_native.so launcher/native/game_starter "$out/launcher/native/"
-    cp launcher/native/apply_update "$out/tools/"   # the launcher update's installer (as tools\apply_update.exe on Windows)
+    bash launcher-qt/native/build.sh
+    cp launcher-qt/native/libuncharted_native.so launcher-qt/native/game_starter "$out/launcher/native/"
+    cp launcher-qt/native/apply_update "$out/tools/"   # the launcher update's installer (as tools\apply_update.exe on Windows)
     cp tools/game_files_102.json.gz "$out/tools/"
-    cp launcher/assets/UCMR.ico launcher/assets/icon.png launcher/assets/window_icon.bmp "$out/launcher/assets/"
+    cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"
 }
 
 # ship_libs <folder> <elf files...>: the libraries they load that are Qt's own (Qt and its ICU) or that desktop
@@ -194,7 +193,7 @@ qt_window() {
     cmake -S launcher-qt -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$CXX" \
         -DCMAKE_PREFIX_PATH="$qt_prefix" > "$build.log" 2>&1 || { cat "$build.log" >&2; exit 1; }
     ninja -C "$build" UCMRLauncher >> "$build.log" 2>&1 || { tail -40 "$build.log" >&2; exit 1; }
-    mkdir -p "$win/lib" "$win/plugins" "$win/qml"
+    mkdir -p "$win/lib" "$win/plugins"
     strip -o "$win/UCMRLauncher" "$build/UCMRLauncher"
     # the platform plugins (X11, Wayland, and offscreen for checks without a screen), their GL and Wayland parts,
     # compose-key input, the .ico reader (the window icon) and the desktop portal (file dialogs in sandboxes)
@@ -210,23 +209,11 @@ qt_window() {
         mkdir -p "$win/plugins/platformthemes"
         cp "$qt_plugins/platformthemes/libqxdgdesktopportal.so" "$win/plugins/platformthemes/"
     fi
-    # the QML the window imports (QtCore, QtQuick, Controls in the Basic style, Layouts); the rest goes, as on
-    # Windows
-    for dir in QtCore QtQml QtQuick; do cp -r "$qt_qml/$dir" "$win/qml/"; done
-    local style module
-    for style in FluentWinUI3 Fusion Imagine Material Universal Windows macOS iOS; do
-        rm -rf "$win/qml/QtQuick/Controls/$style"
-    done
-    for module in QtQml/XmlListModel QtQuick/Dialogs QtQuick/Effects QtQuick/LocalStorage QtQuick/NativeStyle QtQuick/Particles \
-            QtQuick/Shapes QtQuick/VectorImage QtQuick/tooling QtQuick/Scene2D QtQuick/Scene3D QtQuick/Timeline \
-            QtQuick/VirtualKeyboard QtQuick/Pdf; do
-        rm -rf "$win/qml/$module"
-    done
-    find "$win/qml" -name '*.debug' -delete
-    printf '[Paths]\nPrefix = .\nLibraries = lib\nPlugins = plugins\nQmlImports = qml\n' > "$win/qt.conf"   # never a system Qt
-    # the libraries the program, its plugins and its QML plugins load (ldd lists what those load in turn)
+    # the window is C++ only: no QML imports
+    printf '[Paths]\nPrefix = .\nLibraries = lib\nPlugins = plugins\n' > "$win/qt.conf"   # never a system Qt
+    # the libraries the program and its plugins load (ldd lists what those load in turn)
     local elves
-    mapfile -t elves < <(echo "$win/UCMRLauncher"; find "$win/plugins" "$win/qml" -name '*.so')
+    mapfile -t elves < <(echo "$win/UCMRLauncher"; find "$win/plugins" -name '*.so')
     ship_libs "$win/lib" "${elves[@]}"
     echo "launcher window: $(du -sh "$win" | cut -f1)"
 }
@@ -243,7 +230,7 @@ fallback_libs() {
     local dest=$out/launcher-qt/fallback listed name path
     local core='^(ld-linux|linux-vdso|libc|libm|libdl|libpthread|librt|libresolv|libutil|libgcc_s|libstdc\+\+|libGL|libEGL|libGLX|libgbm|libdrm|libvulkan|libX11|libxcb.so|libXau|libXdmcp|libfontconfig|libfreetype|libexpat|libz|libglib-2|libpcre2|libffi|libmount|libblkid|libselinux|libsystemd|libudev|libdbus-1|libasound|libpulse|libbsd|libmd|libcap|libgcrypt|libgpg-error|liblzma|libzstd|liblz4|libbz2|libpng16|libbrotli|libharfbuzz|libgraphite2|libuuid|libatomic)[.-]'
     local elves=("$out/launcher-qt/UCMRLauncher" "$out/launcher/native/libuncharted_native.so" "$out/launcher/native/game_starter")
-    mapfile -t -O "${#elves[@]}" elves < <(find "$out/launcher-qt/plugins" "$out/launcher-qt/qml" -name '*.so')
+    mapfile -t -O "${#elves[@]}" elves < <(find "$out/launcher-qt/plugins" -name '*.so')
     listed=$(LD_LIBRARY_PATH=$out/launcher-qt/lib ldd "${elves[@]}" 2>/dev/null) || true
     while read -r name path; do
         [[ -f $out/launcher-qt/lib/$name || $name =~ $core ]] && continue
@@ -278,8 +265,8 @@ licenses() {
     local f
     for f in /usr/share/common-licenses/{LGPL-3,GPL-3}; do [[ -f $f ]] && cp "$f" "$lic/qt/"; done
     for f in "$qt_prefix"/../../Licenses/* "$qt_prefix"/LICENSES/*; do [[ -f $f ]] && cp "$f" "$lic/qt/"; done
-    printf '%s\n' "Qt $("$qtpaths" --query QT_VERSION) (https://download.qt.io/official_releases/qt/), the libraries, plugins" \
-        "and QML modules in launcher-qt/, unchanged, under the GNU LGPL 3 (LGPL-3 here; GPL-3 is the text it builds on)." \
+    printf '%s\n' "Qt $("$qtpaths" --query QT_VERSION) (https://download.qt.io/official_releases/qt/), the libraries" \
+        "and plugins in launcher-qt/, unchanged, under the GNU LGPL 3 (LGPL-3 here; GPL-3 is the text it builds on)." \
         "Their source: https://download.qt.io/official_releases/qt/ (qtbase, qtdeclarative, qtwayland and their ICU)." \
         > "$lic/qt/SOURCE.txt"
     distro_licenses

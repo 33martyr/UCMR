@@ -1,14 +1,14 @@
 // importer/common.cpp: see importer.hpp.
 #include "importer.hpp"
 
-#include "inflate.h"   // launcher/native/inflate.h
+#include "inflate.h"   // launcher-qt/native/inflate.h
 
 #ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
 #else
-#include "port.h"     // launcher/native/port.h: spawn, the program's path
-#include "sha256.h"   // launcher/native/sha256.h (Windows keeps bcrypt)
+#include "port.h"     // launcher-qt/native/port.h: spawn, the program's path
+#include "sha256.h"   // launcher-qt/native/sha256.h (Windows keeps bcrypt)
 #endif
 
 #include <algorithm>
@@ -249,7 +249,7 @@ Bytes Sha256::digest() {
     return d;
 }
 #else
-// Linux: the shared implementation (launcher/native/sha256.h); `hash` holds it, `alg` stays unused
+// Linux: the shared implementation (launcher-qt/native/sha256.h); `hash` holds it, `alg` stays unused
 Sha256::Sha256() { hash = new sha256::Hash(); }
 Sha256::~Sha256() { delete static_cast<sha256::Hash *>(hash); }
 void Sha256::update(const void *data, size_t n) { static_cast<sha256::Hash *>(hash)->update(data, n); }

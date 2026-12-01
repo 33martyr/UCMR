@@ -1,5 +1,5 @@
 // pages.cpp - the launcher's pages built natively, part of uncharted_native.dll. A page is the tree the Qt window
-// (launcher-qt, NodeView.qml / PageView.qml) draws: sections, rows, separators, labels and controls, as JSON. A click
+// (launcher-qt, src/page.cpp NodeView / PageView) draws: sections, rows, separators, labels and controls, as JSON. A click
 // on one of its controls comes back to un_page_act, which says what changes: settings keys of launcher.json for now
 // (the launcher's Python side still writes that file, so there is one writer).
 //
@@ -96,7 +96,7 @@ Value array() {
     return v;
 }
 
-// The colours of the launcher's look (launcher-qt's Theme.qml): page and section backgrounds, text.
+// The colours of the launcher's look (launcher-qt's src/theme.h): page and section backgrounds, text.
 const char *const BG = "#0c0c0e";
 const char *const CARD = "#151519";
 const char *const MUTED = "#a3a09a";

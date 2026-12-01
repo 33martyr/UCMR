@@ -1,15 +1,16 @@
-// Uncharted Launcher, Qt window. The look is in qml/ (edit in Qt Creator or Qt Design Studio); the launcher itself is
-// uncharted_native.dll's core (launcher/native/core.cpp), which Backend runs in this process.
+// Uncharted Launcher, Qt window. The window is built in C++ from Qt Quick's items (window.cpp, page.cpp, controls.cpp,
+// with its colours and fonts in theme.h); the launcher itself is uncharted_native.dll's core (launcher-qt/native/core.cpp),
+// which Backend runs in this process.
 // --play u1 | u2 | u3 (or 1 / 2 / 3): that game starts at once; the window stays hidden unless the launcher asks
 // something, and the program ends with the game.
-// --self-check: the window's QML and the launcher core load, the core says it is ready, then the launcher closes as
-// it does for the player; exit code 0 (the package checks in CI start it with QT_QPA_PLATFORM=offscreen).
+// --self-check: the window and the launcher core load, the core says it is ready, then the launcher closes as it does
+// for the player; exit code 0 (the package checks in CI start it with QT_QPA_PLATFORM=offscreen).
+// --screenshots <folder>: a maintainer check (shots.cpp): the window saved as PNG files for every game and tab.
 #include <QApplication>
+#include <QDir>
 #include <QFont>
 #include <QIcon>
-#include <QQmlApplicationEngine>
-#include <QQmlContext>
-#include <QQuickStyle>
+#include <QSettings>
 #include <QStringList>
 #include <QTimer>
 
@@ -26,10 +27,12 @@
 
 #include "backend.h"
 #include "navigator.h"
+#include "shots.h"
+#include "window.h"
 
 #ifdef __APPLE__
 // The app (UCMR.app): the package's files are in Contents/Resources/UCMR and stay as they were signed, so the launcher
-// writes to a data folder of its own, as the AppImage does (launcher/native/port.h data_root): a folder UCMR_data next
+// writes to a data folder of its own, as the AppImage does (launcher-qt/native/port.h data_root): a folder UCMR_data next
 // to UCMR.app when the player made one (everything kept beside it), else ~/Library/Application Support/UCMR. The game's
 // Vulkan driver (MoltenVK, Vulkan on Metal) is the package's. A value the caller set is kept.
 static void bundleEnvironment()
@@ -78,13 +81,12 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);   // QApplication (not QGuiApplication): the native file dialogs
     app.setApplicationName("Uncharted Launcher");
     app.setOrganizationName("Uncharted Launcher");
-    app.setWindowIcon(QIcon(":/qt/qml/Launcher/assets/UCMR.ico"));
+    app.setWindowIcon(QIcon(":/assets/UCMR.ico"));
 #ifndef _WIN32
     QGuiApplication::setDesktopFileName("UCMR_Launcher");   // Wayland: the window takes the .desktop file's icon
 #endif
     QFont font("Segoe UI", 10);
     app.setFont(font);
-    QQuickStyle::setStyle("Basic");
 
     QString direct;
     const QStringList args = app.arguments();
@@ -95,24 +97,24 @@ int main(int argc, char *argv[])
         if (direct != "u1" && direct != "u2" && direct != "u3")
             direct.clear();
     }
+    const int shotsAt = args.indexOf("--screenshots");
+    const QString shots = shotsAt > 0 && shotsAt + 1 < args.size() ? args.at(shotsAt + 1) : QString();
+    if (!shots.isEmpty()) {   // the check's own settings: the player's window place and folded groups stay untouched
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, QDir(shots).filePath("settings"));
+    }
     Backend backend(direct);
     Navigator navigator(&backend);   // controller and keyboard navigation (navigator.cpp)
-    QQmlApplicationEngine engine;
-    engine.rootContext()->setContextProperty("backend", &backend);
-    engine.rootContext()->setContextProperty("navigator", &navigator);
+    ui::LauncherWindow window(&backend, &navigator);
     QObject::connect(&backend, &Backend::finished, &app, &QCoreApplication::quit);
-    QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); },
-                     Qt::QueuedConnection);
-    engine.loadFromModule("Launcher", "Main");
-    if (!direct.isEmpty() && !engine.rootObjects().isEmpty()) {   // no window unless a question needs one
-        QObject *window = engine.rootObjects().first();
-        window->setProperty("visible", false);
-        QObject::connect(&backend, &Backend::messageRequested, window, [window] { window->setProperty("visible", true); });
-    }
+    // at the last size and place; with --play no window unless a question needs one
+    window.restoreGeometry(direct.isEmpty() && shots.isEmpty());
+    if (!direct.isEmpty())
+        QObject::connect(&backend, &Backend::messageRequested, &window, [&window] { window.setVisible(true); });
+    if (!shots.isEmpty())
+        startScreenshots(&window, &backend, &navigator, shots);
     bool checked = false;   // --self-check: the answer was given
     if (args.contains("--self-check")) {
-        if (engine.rootObjects().isEmpty())
-            return 1;
         const auto check = [&backend, &checked] {
             if (checked)
                 return;

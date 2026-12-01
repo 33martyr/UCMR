@@ -8,7 +8,7 @@
 #include <QImageReader>
 #include <QPainter>
 #include <QQuickWindow>
-#include <QtQml/qqmlfile.h>
+
 
 #include <algorithm>
 #include <cmath>
@@ -37,7 +37,8 @@ QImage load_picture(const QUrl &url)
     if (url == last_url)
         return last;
     QImage image;
-    const QString path = QQmlFile::urlToLocalFileOrQrc(url);
+    const QString path = url.isLocalFile() ? url.toLocalFile()
+                         : url.scheme() == QLatin1String("qrc") ? QLatin1Char(':') + url.path() : QString();
     if (!path.isEmpty()) {
         QImageReader reader(path);
         image = reader.read();

@@ -1,4 +1,4 @@
-// game_starter.cpp - launcher\native\game_starter.exe: the game starter PLAY runs (launcher/native/play.cpp
+// game_starter.cpp - launcher\native\game_starter.exe: the game starter PLAY runs (launcher-qt/native/play.cpp
 // un_play_start), with the same command line tools/probe_uncharted.py takes:
 //   game_starter.exe --boot --seconds 0 --executable <eboot.bin | big2-ps4_Shipping.elf | big3-ps4_Shipping.elf>
 //                    --game <game folder>

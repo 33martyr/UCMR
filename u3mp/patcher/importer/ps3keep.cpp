@@ -15,7 +15,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include "port.h"   // launcher/native/port.h: hard links
+#include "port.h"   // launcher-qt/native/port.h: hard links
 #include <sys/stat.h>
 #endif
 

@@ -21,7 +21,7 @@ followed by `(`, Windows headers, types, wide-string constructs, `.exe`/MSYS2 na
 | First Linux package | **Tarball** (`UCMR_linux.tar.gz`) with the same folder layout as the Windows zip, so the launcher can keep writing into its own folder. An AppImage comes later (it is read-only; its data folder has to move outside it first). |
 | Online sign-in token on Linux | A **private file with mode 0600** next to the other settings. Windows keeps DPAPI. No keyring dependency (works on any distro and on Steam Deck game mode). |
 | U3 helper PC side | **One shared backend**: the runtime exports a small table of host functions (sockets, time, files, ...) and the helper's single PC backend calls them on both Windows and Linux, instead of a third, Linux-only backend. |
-| The earlier draft's code (`launcher/native/port.h`, `sha256.h` and edits in 9 files) | **Taken over** into this work and checked against this map, so nothing is done twice. |
+| The earlier draft's code (`launcher-qt/native/port.h`, `sha256.h` and edits in 9 files) | **Taken over** into this work and checked against this map, so nothing is done twice. |
 
 **Progress:** phases 0, 1 and 2 of §13 are done: the Linux CI workflow (§7.4), the launcher core building on Linux
 with the platform layer (§4.1, §12), and processes: the launcher starts the imports, the game starter and the runtime,
@@ -86,7 +86,7 @@ often exist already).
 
 | Area | Files | Lines | Files w/ API | API sites | Wide | `#if` | State | Effort |
 |---|---:|---:|---:|---:|---:|---:|---|---|
-| `launcher/native` (core DLL, game starter, updater) | 33 | 18 940 | 27 | 855 | 1 921 | 0 | Windows-only, no Linux branch anywhere | **L** |
+| `launcher-qt/native` (core DLL, game starter, updater) | 33 | 18 940 | 27 | 855 | 1 921 | 0 | Windows-only, no Linux branch anywhere | **L** |
 | `launcher-qt` (Qt window) | 5 C++ + 24 QML | 1 258 | 0 | 0 | 4 | 0 | Qt is portable; DLL name, `LOCALAPPDATA`, `wchar_t` API, `WIN32`/winres in CMake | S — **done** (phase 3) |
 | `gow3_pc/src/*.c` (HLE runtime, loader `probe.c`) | 28 | 13 756 | 13 | 262 | 1 | 79 | Originally POSIX; Windows added via `compat_win.{c,h}` and `#ifdef` bodies; both exist | M |
 | `gow3_pc/src` C++ top level (`pokes`, `debug_menus`, `name_dictionary`, `sid_names`, ...) | 19 | 2 073 | 2 | 16 | 13 | 3 | `pokes.cpp` unguarded Win32 | S |
@@ -115,7 +115,7 @@ files, `U3VOICE_ABI` 19 uses, plain `__attribute__((sysv_abi))` 41 uses in `u3fi
    `u3fix` + `u3voice` + `pokes` + `debug_menus` + Opus) and ~36 tests only inside `if (WIN32)`. The Linux branch of
    `gow3_pc/build.sh` is the old pre-Windows path: it compiles `src/runtime*.c` + `probe.c` with `cc -std=c11` and
    none of the C++ subsystems. First step: one CMake target for both systems.
-2. **`launcher/native` has no Linux code at all** (855 API sites, 1 921 wide-string hits, exported API in
+2. **`launcher-qt/native` has no Linux code at all** (855 API sites, 1 921 wide-string hits, exported API in
    `wchar_t`). It needs the platform layer (§12) plus a decision on its exported string type (§4.1).
 3. **The U3 multiplayer helper's PC backend is Windows code running inside the guest** (`u3mp/helper-source/plat_pc.inc`):
    it walks the PEB, finds `ws2_32.dll`/`kernel32.dll`/`user32.dll`/`advapi32.dll` exports and calls them through
@@ -164,7 +164,7 @@ files, `U3VOICE_ABI` 19 uses, plain `__attribute__((sysv_abi))` 41 uses in `u3fi
 
 ## 4. Source: per-area and per-file tables
 
-### 4.1 `launcher/native` (the launcher core `uncharted_native.dll`, `game_starter.exe`, `apply_update.exe`)
+### 4.1 `launcher-qt/native` (the launcher core `uncharted_native.dll`, `game_starter.exe`, `apply_update.exe`)
 
 Exported API (`native.h`): `UN_API` = `__declspec(dllexport)`; 14 of 35 exported functions take `const wchar_t *`
 paths, and `launcher-qt` passes `QString::toStdWString()`. Proposal: `using un_path_char =
@@ -173,14 +173,14 @@ and Linux gets UTF-8; `UN_API` becomes `__attribute__((visibility("default")))` 
 
 **State (phase 1 done):** `native.h` has `typedef wchar_t un_path_char` on Windows and `char` (UTF-8) on Linux, and
 every exported path argument uses it (the Windows ABI is unchanged; `launcher-qt` changes in phase 3). The whole
-core compiles and links on Linux (`libuncharted_native.so`, `-Wl,--no-undefined`) and `launcher/native/core_smoke.cpp`
+core compiles and links on Linux (`libuncharted_native.so`, `-Wl,--no-undefined`) and `launcher-qt/native/core_smoke.cpp`
 calls it in CI. Inside, the files keep their wide (`std::wstring`) text for now: `port::wtext` / `port::arg` convert
 at the exported API, `port::path` at the file system (on Linux a backslash in our path text becomes `/`).
 
 **State (phase 2 done):** the process layer is in `port.h` (§12): on Linux `port::spawn` (fork + execve with a
 close-on-exec error pipe, so a missing program fails to start like `CreateProcessW`), `wait`, `running`, `kill`,
 `read_some`/`write_all`, `kill_tree`, `process_alive`, `list_processes`, `program_name`. Every Windows caller keeps its
-own `CreateProcessW` body unchanged beside the Linux one. `launcher/native/port_smoke.cpp` checks the layer in CI.
+own `CreateProcessW` body unchanged beside the Linux one. `launcher-qt/native/port_smoke.cpp` checks the layer in CI.
 
 | File | Lines | Sites | Windows APIs / constructs | Shared path or platform function | Effort |
 |---|---:|---:|---|---|---|
@@ -221,7 +221,7 @@ own `CreateProcessW` body unchanged beside the Linux one. `launcher/native/port_
 | `src/backend.cpp` | `launcher/native/uncharted_native.dll` file name (3x), `%LOCALAPPDATA%` cache path via `qEnvironmentVariable`, `toStdWString()` for the core API, `SDL3.dll` note | file name per OS (`QLibrary` with base name + suffix), `QStandardPaths::CacheLocation`, `un_path_char` (§4.1) | S — **done**: `CoreFile` is `libuncharted_native.so` on Linux; `corePath()` gives the core `un_path_char` (UTF-16 on Windows as before, `QFile::encodeName` UTF-8 on Linux); the old `%LOCALAPPDATA%` cache clean-up is Windows-only (no `QStandardPaths` needed: the QML cache lives in the launcher's folder on both systems, and no Linux version ever wrote one elsewhere) |
 | `src/backend.h` | `wchar_t` function pointer types | `un_path_char` | S — **done** (includes `native.h`) |
 | `src/main.cpp` | — | `--self-check` for CI (QML and core load, core ready, normal close, exit 0); `setDesktopFileName` on Linux | S — **done** |
-| `CMakeLists.txt` | `qt_add_executable(UCMRLauncher WIN32 ...)`, `ucmr_winres(...)` | `WIN32` and winres only `if (WIN32)`; Linux: `.desktop` + PNG icon | S — **done**: `WIN32_EXECUTABLE` and winres inside `if (WIN32)`; Linux run path `$ORIGIN/lib`; `linux/UCMR_Launcher.desktop`, icon = the existing `launcher/assets/icon.png` (256x256). Fonts: the QML asks for Segoe UI, which Linux lacks (fontconfig picks its sans font); the layout is unchanged |
+| `CMakeLists.txt` | `qt_add_executable(UCMRLauncher WIN32 ...)`, `ucmr_winres(...)` | `WIN32` and winres only `if (WIN32)`; Linux: `.desktop` + PNG icon | S — **done**: `WIN32_EXECUTABLE` and winres inside `if (WIN32)`; Linux run path `$ORIGIN/lib`; `linux/UCMR_Launcher.desktop`, icon = the existing `launcher-qt/assets/icon.png` (256x256). Fonts: the QML asks for Segoe UI, which Linux lacks (fontconfig picks its sans font); the layout is unchanged |
 
 ### 4.3 `gow3_pc/src` runtime (C)
 
@@ -372,7 +372,7 @@ the Windows code paths stay as they are.
 | Pointers to guest functions | `GuestCallback`, `CounterUpdate`, `SplitPadUpdate` typed `sysv_abi` | same | none |
 | ms_abi in guest code | helper `plat_pc.inc` `WSF`, `PLAT_THREAD_ATTR` | **done**: gone with the host table (§4.10, v7.267) | L — **done** |
 | `__cdecl`, `WINAPI`, `CALLBACK` | `u2_online_abi.h` (30), `gamepads.cpp` (10), `system.cpp`, `config.cpp`, Windows-only files | empty macro or removed in shared headers | S |
-| Guest TLS (TCB) | Guest code reads its TCB with `mov rax, fs:[0]`. `launcher/native/link.cpp` rewrites these to `gs:` (shared step). On Windows GS is the TEB and cannot move: `probe.c patch_tcb_loads` changes the displacement to a TEB TLS slot `gs:[0x1480+8*slot]`, the slot must be below 64 and taken before drivers load (`runtime_thread.c`, `probe.c:1252`) | GS is free under glibc: `arch_prctl(ARCH_SET_GS, tcb)` per guest thread (already in `runtime_thread.c:127`), no displacement patch | none (verify) |
+| Guest TLS (TCB) | Guest code reads its TCB with `mov rax, fs:[0]`. `launcher-qt/native/link.cpp` rewrites these to `gs:` (shared step). On Windows GS is the TEB and cannot move: `probe.c patch_tcb_loads` changes the displacement to a TEB TLS slot `gs:[0x1480+8*slot]`, the slot must be below 64 and taken before drivers load (`runtime_thread.c`, `probe.c:1252`) | GS is free under glibc: `arch_prctl(ARCH_SET_GS, tcb)` per guest thread (already in `runtime_thread.c:127`), no displacement patch | none (verify) |
 | Guest main stack | Runs on the process stack: `--stack 16777216,16777216` linker flag, committed; `__chkstk` probes vs TEB `StackLimit` (`runtime_thread_widen_stack_limit`); TEB stack bounds patched so `RtlGuardRestoreContext` accepts resumed contexts (`probe.c:361`) | `pthread_attr_setstacksize` / `enter_on_stack` (exists, `probe.c:126`); no TEB | none (verify) |
 | Red zone | Windows builds exception frames below `rsp` without the 128-byte red zone: `runtime_redzone.cpp` rewrites guest leaf functions | kernel signal frames skip the red zone: only the old-CPU part of the pass runs | none |
 | Faults | VEH on `CONTEXT` (`probe.c`), `SetUnhandledExceptionFilter`, `crashlog.cpp`, `page_manager.cpp` | `sigaction(SA_SIGINFO|SA_ONSTACK)` + `sigaltstack` on `ucontext_t` (exists in `probe.c fault()`) | none (verify) |
@@ -423,7 +423,7 @@ never bundle `libvulkan`, `libGL`, `libc`, X11/Wayland client libraries.
 
 | Assumption | Where | Both-OS form |
 |---|---|---|
-| `/c/msys64` default, `MSYS2_ROOT`, `$msys/clang64/bin` on `PATH` | `gow3_pc/msys2-env.sh`, `tools/package_windows.sh`, `tools/build_ffmpeg.sh`, `launcher/native/build.sh` (`CLANG64`), CI | `case $(uname -s)` in each script (as `gow3_pc/build.sh` does) |
+| `/c/msys64` default, `MSYS2_ROOT`, `$msys/clang64/bin` on `PATH` | `gow3_pc/msys2-env.sh`, `tools/package_windows.sh`, `tools/build_ffmpeg.sh`, `launcher-qt/native/build.sh` (`CLANG64`), CI | `case $(uname -s)` in each script (as `gow3_pc/build.sh` does) |
 | `C:/msys64` in C++ dev fallbacks | `gamepads.cpp:72`, `runtime_env.cpp:422`, `u3import.cpp:576` (ffmpeg) | inside `#ifdef _WIN32` |
 | `cygpath` | `package_windows.sh`, `build_ffmpeg.sh`, `winres.sh`, `fetch_aa_files.sh`, CI, `tests/u2mp_rewrite/flags_progression.sh` (optional already) | Windows branch only |
 | `-municode` + `wmain` | `u3import`, `u2import`, `u3fix`, `code_ids`, `mkzip`, `game_starter`, the launcher DLL flags | `main(int, char**)` on Linux (UTF-8 argv), `wmain` kept on Windows (one `#ifdef` around the entry point, or a tiny `port::args()` helper) |
@@ -456,7 +456,7 @@ the Windows job.
 
 **State (phase 0):** `.github/workflows/build-linux.yml`, its own workflow (push to `main`, every pull request), so it
 never holds up the Windows build or its release. Jobs: **Launcher core** (ubuntu-22.04, clang 15:
-`launcher/native/build.sh` builds `libuncharted_native.so` and `game_starter`, `core_smoke` calls the library, both
+`launcher-qt/native/build.sh` builds `libuncharted_native.so` and `game_starter`, `core_smoke` calls the library, both
 files are kept as an artifact), **Importer core and build tools** (ubuntu-24.04, clang 18: the Uncharted 2 importer's
 files and the converters it shares compile, `mkzip` and `code_ids` build and `mkzip` makes a zip `unzip` reads back),
 **GPU unit tests** (ubuntu-24.04 for C++23, SDL3 built from source and cached, lavapipe as a software Vulkan device:
@@ -493,7 +493,7 @@ The plan:
 - Packages: clang/LLVM, cmake, ninja, ccache, pkg-config, Vulkan headers + loader, glslang, SPIRV-Tools/Headers/Cross,
   SDL3 (build from source if the distro lacks it), fmt, boost, robin-map, xxhash, zydis, opus, Qt 6 (base +
   declarative), libcurl, zlib, X11/Wayland dev headers, binutils.
-- Steps: runtime (`gow3_pc/build.sh`), small FFmpeg (Linux branch), launcher core (`launcher/native/build.sh` →
+- Steps: runtime (`gow3_pc/build.sh`), small FFmpeg (Linux branch), launcher core (`launcher-qt/native/build.sh` →
   `libuncharted_native.so`), importers (`u3import`, `u3fix`, `u2import`), private package files (the same `apply.cpp`,
   compiled with `main` on Linux), Qt window (CMake), `tools/package_linux.sh`, tests (`ctest` / the same test
   targets as Windows), upload `UCMR_linux.tar.gz`, `UCMR_linux.AppImage` and its `.zsync`.
@@ -592,7 +592,7 @@ The launcher writes into its own install folder (`analysis/` with `uncharted-use
 
 ### 8.1 Wide strings
 
-`launcher/native` has 1 921 wide-string hits in 30 files (`std::wstring` paths, `L"..."`, `wide()`/`utf8()`
+`launcher-qt/native` has 1 921 wide-string hits in 30 files (`std::wstring` paths, `L"..."`, `wide()`/`utf8()`
 conversions with `MultiByteToWideChar`/`WideCharToMultiByte`); `u3mp/patcher` 152 in 11 files; `tools` 29; runtime
 29. Rule (AGENTS.md): UTF-8 inside, wide only at a Windows API boundary. Practical route: `std::filesystem::path` for
 paths (native on both), `std::string` UTF-8 for text, `wide()` only inside `#ifdef _WIN32` bodies. The `wchar_t`
@@ -600,7 +600,7 @@ exported API is handled with `un_path_char` (§4.1).
 
 ### 8.2 Separators, drive letters, prefixes
 
-- Backslash string literals: `launcher/native` 151 in 23 files, `u3mp/patcher` 63 in 12 files, runtime 110 in 6
+- Backslash string literals: `launcher-qt/native` 151 in 23 files, `u3mp/patcher` 63 in 12 files, runtime 110 in 6
   files (part are escapes/regex). Joins with `L"\\"` (e.g. `shortcuts.cpp:126`) become `fs::path /`.
 - `win_path()` (`dctools/fixlib.cpp`, 10 call sites in `u3fix` steps) turns `/` into `\` "as Python's `os.path` gives
   it on Windows": where such text only goes to messages, use `fs::path` native form; where it lands in an output file,
@@ -705,8 +705,8 @@ on it:
 
 ## 12. The platform layer
 
-One header for the launcher, importers and tools (`launcher/native/port.h`; the importers and `u3fix` already build
-with `-Ilauncher/native`). It holds only calls that have no standard form; everything else uses `std::filesystem`,
+One header for the launcher, importers and tools (`launcher-qt/native/port.h`; the importers and `u3fix` already build
+with `-Ilauncher-qt/native`). It holds only calls that have no standard form; everything else uses `std::filesystem`,
 `<fstream>`, `<chrono>`, `<thread>`. Each function has its Windows body (today's code, unchanged) and its Linux body
 side by side:
 
@@ -784,8 +784,8 @@ side, no behaviour change on Windows, the simplest form that does the full job.
 
 ## 15. Relation to the earlier draft
 
-A parallel session wrote an uncommitted draft (`linux-port.md` with a plan and a `launcher/native/port.h` outline,
-`linux-port-inventory.md` with per-file Win32 call counts for `launcher/native`, the importer and `gow3_pc`). This
+A parallel session wrote an uncommitted draft (`linux-port.md` with a plan and a `launcher-qt/native/port.h` outline,
+`linux-port-inventory.md` with per-file Win32 call counts for `launcher-qt/native`, the importer and `gow3_pc`). This
 document is a superset: it adds `launcher-qt`, the gpu shims and our `gow3:` changes in shadPS4, the tests, the U3
 helper's PC backend, the online programs, the ABI/TLS/exception work, libraries, build, CI, packaging, releases,
 RecompLauncher, case sensitivity, and the "Windows and Linux from one tree" framing. Counts here are from release

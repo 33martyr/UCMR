@@ -36,13 +36,13 @@
 // rerun after an update costs about a second). Progress: lines "@U2MP <json>".
 // Nothing is written outside --out.
 #include "u2conv.hpp"
-#include "log_history.h"   // launcher/native/log_history.h
+#include "log_history.h"   // launcher-qt/native/log_history.h
 
 #ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
 #else
-#include "sha1.h"   // launcher/native/sha1.h: Windows keeps bcrypt
+#include "sha1.h"   // launcher-qt/native/sha1.h: Windows keeps bcrypt
 #include <ctime>
 #include <unistd.h>
 #endif

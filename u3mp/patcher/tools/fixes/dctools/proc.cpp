@@ -6,7 +6,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include "port.h"   // launcher/native/port.h: spawn
+#include "port.h"   // launcher-qt/native/port.h: spawn
 #endif
 
 namespace u3 {

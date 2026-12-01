@@ -111,7 +111,7 @@ u2_import() {   # Uncharted 2's importer and its list of what it makes (it reads
     # u2import.exe (u2mp/patcher/importer): the import, the menu overlay and the launcher's version check; it links the
     # Uncharted 3 importer's helpers and converters (from u3mp/patcher: the bank envelope table; u3mp/bin: ffmpeg, objdump)
     local fx=u3mp/patcher/tools/fixes im=u3mp/patcher/importer u2=u2mp/patcher/importer
-    local flags=(-std=c++20 -O2 -municode -I"$u2" -I"$im" -I"$fx/dctools" -Ilauncher/native)
+    local flags=(-std=c++20 -O2 -municode -I"$u2" -I"$im" -I"$fx/dctools" -Ilauncher-qt/native)
     local dir=$obj/u2import s o objs=()
     mkdir -p "$dir"
     for s in "$u2/u2import.cpp" "$u2/sources.cpp" "$u2/sound.cpp" "$u2/registry.cpp" "$u2/texts.cpp" "$u2/levels.cpp" "$u2/stage.cpp" \
@@ -156,7 +156,7 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
     # u3fix.exe: the recipe steps written in C++ (the list is in tools/fixes/dctools/u3fix.cpp); the steps run it from
     # u3mp/bin, which the importer puts on PATH. Static, no DLL of ours. Without it those steps fail: stop here.
     local fx=u3mp/patcher/tools/fixes
-    local flags=(-std=c++20 -O2 -municode -I"$fx/dctools" -Ilauncher/native)
+    local flags=(-std=c++20 -O2 -municode -I"$fx/dctools" -Ilauncher-qt/native)
     local dir=$obj/u3fix s o objs=()
     mkdir -p "$dir"
     : > "$dir/objects.txt"
@@ -193,12 +193,12 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
     # u3import.exe: the import the launcher runs (u3mp/patcher/importer: the image, the recipe driver, staged updates);
     # it links the launcher's own prepare / module link code for the base image
     local im=u3mp/patcher/importer
-    flags=(-std=c++20 -O2 -municode -I"$im" -I"$fx/dctools" -Ilauncher/native)
+    flags=(-std=c++20 -O2 -municode -I"$im" -I"$fx/dctools" -Ilauncher-qt/native)
     dir=$obj/u3import
     objs=()
     mkdir -p "$dir"
     for s in "$im/u3import.cpp" "$im/recipe.cpp" "$im/net18adapt.cpp" "$im/mpimage.cpp" "$im/ps3keep.cpp" "$im/ps3values.cpp" "$im/common.cpp" "$fx/dctools/psarc.cpp" "$fx/dctools/dc.cpp" "$fx/dctools/fixlib.cpp" \
-        launcher/native/prepare.cpp launcher/native/link.cpp launcher/native/system.cpp; do
+        launcher-qt/native/prepare.cpp launcher-qt/native/link.cpp launcher-qt/native/system.cpp; do
         o=$dir/${s//\//_}.o
         "${CXX[@]}" "${flags[@]}" -c "$s" -o "$o"
         objs+=("$o")
@@ -226,15 +226,15 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
 }
 
 launcher_core() {   # the launcher's native code: its core, the game starter, the update installer
-    CLANG64="$msys/clang64" bash launcher/native/build.sh
-    cp launcher/native/uncharted_native.dll launcher/native/game_starter.exe "$out/launcher/native/"
-    cp launcher/native/apply_update.exe "$out/tools/"
+    CLANG64="$msys/clang64" bash launcher-qt/native/build.sh
+    cp launcher-qt/native/uncharted_native.dll launcher-qt/native/game_starter.exe "$out/launcher/native/"
+    cp launcher-qt/native/apply_update.exe "$out/tools/"
     cp tools/game_files_102.json.gz "$out/tools/"
-    cp launcher/assets/UCMR.ico launcher/assets/icon.png launcher/assets/window_icon.bmp "$out/launcher/assets/"
+    cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"
 }
 
 starter() {   # UCMR_Launcher.exe with the launcher's icon
-    winres dist/stage/starter.res.o UCMR_Launcher.exe "UCMR Launcher" 100 launcher/assets/UCMR.ico
+    winres dist/stage/starter.res.o UCMR_Launcher.exe "UCMR Launcher" 100 launcher-qt/assets/UCMR.ico
     "${CXX[@]}" -O2 -std=c++17 -municode -c tools/windows_starter/starter.cpp -o dist/stage/starter.o
     "${CXX[@]}" -municode -mwindows -static -s dist/stage/starter.o dist/stage/starter.res.o \
         -o "$out/UCMR_Launcher.exe"
@@ -249,31 +249,15 @@ qt_window() {
     ninja -C "$build" UCMRLauncher > "$build.log" 2>&1 || { tail -40 "$build.log" >&2; exit 1; }
     mkdir -p "$win"
     llvm-strip -o "$win/UCMRLauncher.exe" "$build/UCMRLauncher.exe"
+    # the window is C++ only (no QML): Qt's libraries it links and the plugins they load, no QML imports
     PATH="$msys/clang64/share/qt6/bin:$PATH" windeployqt6 --qtpaths "$msys/clang64/bin/qtpaths6.exe" --release \
-        --qmldir launcher-qt/qml --no-translations --no-system-d3d-compiler --no-opengl-sw --no-compiler-runtime \
+        --no-quick-import --no-translations --no-system-d3d-compiler --no-opengl-sw --no-compiler-runtime \
         "$win/UCMRLauncher.exe" > "$build-deploy.log" 2>&1 || { tail -40 "$build-deploy.log" >&2; exit 1; }
-    # windeployqt misses QML plugin DLLs in CLANG64's layout: each deployed QML folder gets its source's DLLs
-    local qml_from=$msys/clang64/share/qt6/qml dir plugin
-    while read -r dir; do
-        for plugin in "$qml_from/$dir"/*.dll; do
-            [[ -f $plugin && ! -f $win/qml/$dir/$(basename -- "$plugin") ]] && cp "$plugin" "$win/qml/$dir/"
-        done
-    done < <(cd "$win/qml" && find . -type d)
-    # the window is built for the Basic style, its QML imports (QtCore, QtQuick, Controls, Layouts), the
-    # Windows platform plugin, the widget style of its file dialogs and the .ico reader; the rest goes
-    local style module
-    for style in FluentWinUI3 Fusion Imagine Material Universal Windows; do
-        rm -rf "$win/qml/QtQuick/Controls/$style"
-        rm -f "$win"/Qt6QuickControls2"$style"*.dll
-    done
-    for module in QtQml/XmlListModel QtQuick/Dialogs QtQuick/Effects QtQuick/LocalStorage QtQuick/NativeStyle \
-            QtQuick/Particles QtQuick/Shapes QtQuick/VectorImage QtQuick/tooling; do
-        rm -rf "$win/qml/$module"
-    done
+    # the Windows platform plugin, the widget style of its file dialogs and the .ico reader; the rest goes
+    rm -rf "$win/qml" "$win/qmltooling" "$win/generic" "$win/tls" "$win/networkinformation"
     rm -f "$win/Qt6QuickEffects.dll"   # the window's blur is its own C++ (launcher-qt/src/effects.cpp)
-    rm -rf "$win/qmltooling" "$win/generic" "$win/tls" "$win/networkinformation"
     find "$win/imageformats" -name '*.dll' ! -name qico.dll -delete
-    printf '[Paths]\r\nPrefix = .\r\nPlugins = .\r\nQmlImports = qml\r\n' > "$win/qt.conf"   # never an installed Qt
+    printf '[Paths]\r\nPrefix = .\r\nPlugins = .\r\n' > "$win/qt.conf"   # never an installed Qt
     # the CLANG64 DLLs Qt and its plugins load (windeployqt only brings Qt's own)
     local dll
     find "$win" \( -name '*.exe' -o -name '*.dll' \) -print0 | xargs -0 -n 20 ldd 2>/dev/null |

@@ -378,7 +378,7 @@ refraction compares with) is garbage or black. Uncharted 1 (same engine) had exa
 reflection pass uses a depth buffer the game clears only through HTILE, in memory a compute pass used earlier in the
 frame; the runtime lost that clear when the compute image freed the depth image, and the depth test failed on
 garbage. `GOW3_HTILE_KEEP_CLEARS=1` fixed it and was turned on for Uncharted 1 only (the runs then showed no change
-in Uncharted 2 and 3). The launcher now turns it on for Uncharted 2 too (`launcher/native/runtime_env.cpp`).
+in Uncharted 2 and 3). The launcher now turns it on for Uncharted 2 too (`launcher-qt/native/runtime_env.cpp`).
 
 Test (no build needed): put `GOW3_HTILE_KEEP_CLEARS=1` in `analysis/uncharted-user/test-env.txt`, play The Temple
 and look at the pools; `boot.log` then shows `HTILE fill by cs ...` / `HTILE clear kept for depth ...` when the

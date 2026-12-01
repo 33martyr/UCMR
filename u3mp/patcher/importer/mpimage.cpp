@@ -1,6 +1,6 @@
 // importer/mpimage.cpp: the Uncharted 3 multiplayer image, made on the player's PC from the player's own game. No game
 // bytes are shipped; every stage is checked by sha256.
-//   1. base         the launcher's own prepare + module link (launcher/native/prepare.cpp, link.cpp) on the player's
+//   1. base         the launcher's own prepare + module link (launcher-qt/native/prepare.cpp, link.cpp) on the player's
 //                   retail big3-ps4_Shipping.elf (CUSA02320 / CUSA02343 1.02): the PC runtime's prepared image (G3PROBE5)
 //   2. menu shell   build/<version>/menu-shell.json applied to it: the port's code patches and menu-flow stubs (bytes we
 //                   wrote; the bytes they replace are only checked by hash) and the menu-flow segment of our helpers
@@ -11,9 +11,9 @@
 // Also the recipe's PS4 ELF (ps4_elf), made from the base image, never shipped.
 #include "mpimage.hpp"
 
-#include "native.h"   // launcher/native: un_prepare (prepare.cpp)
+#include "native.h"   // launcher-qt/native: un_prepare (prepare.cpp)
 
-// launcher/native/link.cpp (not declared in native.h)
+// launcher-qt/native/link.cpp (not declared in native.h)
 extern "C" UN_API int un_link_modules(const un_path_char *game, const un_path_char *out_dir, const char *executable, const char *modules, char *out, int cap);
 
 #ifdef _WIN32

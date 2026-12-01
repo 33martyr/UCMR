@@ -1,7 +1,7 @@
 // dctools/psarc.cpp: see psarc.hpp
 #include "psarc.hpp"
 
-#include "inflate.h"   // launcher/native/inflate.h: raw deflate
+#include "inflate.h"   // launcher-qt/native/inflate.h: raw deflate
 #include "u3fix.hpp"
 
 #include <algorithm>

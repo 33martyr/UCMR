@@ -14,7 +14,7 @@
 // otherwise the import stops as before and asks for the version to be reported. It is written next to the new
 // net18.bin as net18-remap.json, where the import's input check and the dc-recipes step read it.
 #include "importer.hpp"
-#include "inflate.h"   // launcher/native/inflate.h
+#include "inflate.h"   // launcher-qt/native/inflate.h
 #include "recipe.hpp"
 
 #include <algorithm>

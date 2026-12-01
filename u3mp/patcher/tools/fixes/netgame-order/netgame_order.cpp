@@ -357,7 +357,7 @@ struct J {
     std::vector<std::pair<std::string, J>> o;
 #ifndef _WIN32
     // clang with libstdc++ destroys `o` only once J is complete when the destructor is defined after the class (as in
-    // launcher/native/json.h); Windows keeps the implicit members, so its object and this step's code id stay the same
+    // launcher-qt/native/json.h); Windows keeps the implicit members, so its object and this step's code id stay the same
     J() = default;
     J(const J &) = default;
     J(J &&) noexcept = default;

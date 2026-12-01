@@ -6,7 +6,7 @@ changed.
 
 ## What the player's launcher does
 
-1. **UPDATE** (launcher/native/updater.cpp, installed by tools/apply_update.exe) installs the newest release of
+1. **UPDATE** (launcher-qt/native/updater.cpp, installed by tools/apply_update.exe) installs the newest release of
    `UC-Resurrected/UCMR` (or the old `fidalgojoao/UCMR`) that has a `UCMR_windows.zip` (or older `Uncharted-windows.zip`) asset with a
    GitHub SHA-256 digest. Saves, settings and the shader cache (`analysis\`) are kept, and so is the multiplayer
    data folder (it lives outside the program folder).

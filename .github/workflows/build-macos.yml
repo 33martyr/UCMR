@@ -21,7 +21,7 @@ env:
   HOMEBREW_NO_INSTALL_CLEANUP: '1'
 
 jobs:
-  # The launcher core (launcher/native/build.sh): libuncharted_native.dylib, game_starter and apply_update.
+  # The launcher core (launcher-qt/native/build.sh): libuncharted_native.dylib, game_starter and apply_update.
   launcher-core:
     name: Launcher core (libuncharted_native.dylib)
     runs-on: macos-15-intel
@@ -36,10 +36,10 @@ jobs:
       - name: Build
         run: |
           clang++ --version | head -1
-          if ! bash launcher/native/build.sh > build.log 2>&1; then
+          if ! bash launcher-qt/native/build.sh > build.log 2>&1; then
             cat build.log
             # every file's errors at once (build.sh stops at the first)
-            for s in launcher/native/*.cpp; do
+            for s in launcher-qt/native/*.cpp; do
               case $s in *_smoke.cpp) continue ;; esac
               clang++ -std=c++17 -fsyntax-only -Wno-everything -I/usr/local/include "$s" 2>&1 | grep -E ': error: ' | head -8 |
                 while IFS= read -r l; do echo "::error::$l"; done
@@ -50,17 +50,17 @@ jobs:
 
       - name: Check the library
         run: |
-          echo "exported functions: $(nm -gU launcher/native/libuncharted_native.dylib | grep -c ' T _un_')"
-          echo "libraries it needs:"; otool -L launcher/native/libuncharted_native.dylib
-          clang++ -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Ilauncher/native launcher/native/core_smoke.cpp \
+          echo "exported functions: $(nm -gU launcher-qt/native/libuncharted_native.dylib | grep -c ' T _un_')"
+          echo "libraries it needs:"; otool -L launcher-qt/native/libuncharted_native.dylib
+          clang++ -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Ilauncher-qt/native launcher-qt/native/core_smoke.cpp \
             -o core_smoke
-          ./core_smoke launcher/native/libuncharted_native.dylib . | tee smoke.log
+          ./core_smoke launcher-qt/native/libuncharted_native.dylib . | tee smoke.log
           grep FAIL smoke.log | while IFS= read -r l; do echo "::error::core_smoke: $l"; done
           ! grep -q FAIL smoke.log
 
       - name: Check the process layer
         run: |
-          clang++ -std=c++17 -O2 -Wall -Wextra -Ilauncher/native launcher/native/port_smoke.cpp -o port_smoke
+          clang++ -std=c++17 -O2 -Wall -Wextra -Ilauncher-qt/native launcher-qt/native/port_smoke.cpp -o port_smoke
           ./port_smoke | tee port.log
           grep FAIL port.log | while IFS= read -r l; do echo "::error::port_smoke: $l"; done
           ! grep -q FAIL port.log
@@ -70,9 +70,9 @@ jobs:
         with:
           name: launcher-core-macos
           path: |
-            launcher/native/libuncharted_native.dylib
-            launcher/native/game_starter
-            launcher/native/apply_update
+            launcher-qt/native/libuncharted_native.dylib
+            launcher-qt/native/game_starter
+            launcher-qt/native/apply_update
 
   # The importers (u2import, u3import, u3fix) and the package's build tools, as on Linux.
   importers:
@@ -97,7 +97,7 @@ jobs:
               cat "out/$1.log"; echo "::error title=$3::$(grep -m4 'error' "out/$1.log" | tr '\n' ' ')"; exit 1
             fi
           done
-          out/mkzip out/test.zip launcher/native
+          out/mkzip out/test.zip launcher-qt/native
           unzip -tq out/test.zip
 
   # The game runtime (gow3_pc/build.sh) and its unit tests. The libraries it links are built here for the oldest macOS

@@ -1,7 +1,7 @@
 // dctools/stageplan.cpp: see stageplan.hpp.
 #include "stageplan.hpp"
 
-#include "inflate.h"   // launcher/native/inflate.h: gunzip, crc32
+#include "inflate.h"   // launcher-qt/native/inflate.h: gunzip, crc32
 #include "proc.hpp"
 #include "ps3fp.hpp"
 #include "texcodec.hpp"

@@ -1,7 +1,7 @@
 // dctools/u3fix.hpp: the steps of u3fix.exe (see u3fix.cpp)
 #pragma once
 #include "dc.hpp"
-#include "json.h"   // launcher/native/json.h: JSON values, parse, Python-style quoting
+#include "json.h"   // launcher-qt/native/json.h: JSON values, parse, Python-style quoting
 
 #include <optional>
 

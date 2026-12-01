@@ -24,7 +24,6 @@ reasons.
   - third-party libraries kept as they are (for example BearSSL, `u3_bearssl.inc`);
   - a few lines of assembly inside C++ where the game's calling convention or an instruction needs it (calls that
     pass floats in x87 / xmm registers, `int 0x41`);
-  - QML for the launcher's Qt window layout (`launcher-qt/`), with all logic in C++;
   - short shell (`bash`) for CI and packaging, PowerShell on Windows, CMake for builds: glue only, anything with real
     logic goes into C++.
 - **If you think something really needs another language, stop and ask the owner** before writing it. Do not write it
@@ -103,7 +102,7 @@ reasons.
 
 ## Where C++ goes
 
-- Launcher: `launcher/native/` (the core, pages, updates, game setup). The window is `launcher-qt/` (Qt/QML).
+- Launcher: `launcher-qt/native/` (the core, pages, updates, game setup); the window is the rest of `launcher-qt/` (Qt).
 - Game runtime and tests: `gow3_pc/` (build with ninja; see its README).
 - New import or recipe steps: a C++ tool built with the launcher, run by the recipe like any other step.
 
