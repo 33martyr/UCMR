@@ -503,6 +503,11 @@ jobs:
           status=0; "$res/gow3_pc/out/gow3-probe" --cpu-check > cpu.log 2>&1 || status=$?
           cat cpu.log
           [[ $status == 0 ]] && grep -q '^CPU check: PASS' cpu.log || { echo "::error title=gow3-probe::CPU check failed ($status)"; exit 1; }
+          # the game window: SDL's video and a window where the runtime makes the game window (Cocoa: the main thread)
+          status=0; perl -e 'alarm 60; exec @ARGV' "$res/gow3_pc/out/gow3-probe" --window-check > window.log 2>&1 || status=$?
+          cat window.log
+          [[ $status == 0 ]] && grep -q '^Window check: PASS' window.log ||
+            { echo "::error title=gow3-probe::the game window does not open ($status)"; exit 1; }
           otool -L "$res/gow3_pc/out/gow3-probe"
           OUT=$res bash tools/importer_smoke.sh
 
@@ -582,6 +587,11 @@ jobs:
           cat cpu.log
           [[ $status == 0 ]] && grep -q '^CPU check: PASS' cpu.log ||
             { echo "::error title=gow3-probe::CPU check failed under Rosetta 2 ($status)"; exit 1; }
+          # the game window: SDL's video and a window where the runtime makes the game window (Cocoa: the main thread)
+          status=0; perl -e 'alarm 60; exec @ARGV' "$res/gow3_pc/out/gow3-probe" --window-check > window.log 2>&1 || status=$?
+          cat window.log
+          [[ $status == 0 ]] && grep -q '^Window check: PASS' window.log ||
+            { echo "::error title=gow3-probe::the game window does not open under Rosetta 2 ($status)"; exit 1; }
           status=0; "$res/gow3_pc/out/gow3-probe" --vulkan-only > vulkan.log 2>&1 || status=$?
           cat vulkan.log
           grep -q 'readback PASS' vulkan.log && echo "Vulkan on Metal under Rosetta 2: PASS" ||
@@ -767,6 +777,11 @@ jobs:
           status=0; "$res/gow3_pc/out/gow3-probe" --cpu-check > cpu.log 2>&1 || status=$?
           cat cpu.log
           [[ $status == 0 ]] && grep -q '^CPU check: PASS' cpu.log || { echo "::error title=gow3-probe::CPU check failed under Rosetta 2 ($status)"; exit 1; }
+          # the game window: SDL's video and a window where the runtime makes the game window (Cocoa: the main thread)
+          status=0; perl -e 'alarm 60; exec @ARGV' "$res/gow3_pc/out/gow3-probe" --window-check > window.log 2>&1 || status=$?
+          cat window.log
+          [[ $status == 0 ]] && grep -q '^Window check: PASS' window.log ||
+            { echo "::error title=gow3-probe::the game window does not open under Rosetta 2 ($status)"; exit 1; }
           if [[ ${PACKAGE_WITHOUT_HELPER:-} != 1 ]]; then
             ./core_smoke --online "$res/u3mp/patcher/online/u3_online.dylib" ||
               { echo "::error title=package::the online library does not answer"; exit 1; }

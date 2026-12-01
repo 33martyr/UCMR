@@ -406,6 +406,8 @@ static int pool(void) {
     return backing_base ? 0 : -1;
 }
 #elif defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/mach_vm.h>   /* mach_vm_region_recurse: host_macos_first_mapping */
 /* macOS: a POSIX shared memory object plays the memfd's part (named only until it is open), and the PS4 user range
  * is reserved at start (PROT_NONE), as on Windows: the system's own "anywhere" allocations (Metal, the Vulkan driver)
  * then never land inside it, and a released guest range goes back to that reservation instead of to the system. */
@@ -422,6 +424,23 @@ static int pool(void) {
     backing_base=(unsigned char *)view;
     return 0;
 }
+/* The first mapping that overlaps [lo, hi) (host_linux.h); mach_vm_region_recurse walks the task's map upwards from lo */
+extern "C" void host_macos_first_mapping(uintptr_t lo, uintptr_t hi, char *text, size_t size) {
+    mach_vm_address_t address = lo;
+    mach_vm_size_t length = 0;
+    natural_t depth = 0;
+    vm_region_submap_info_data_64_t info{};
+    mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+    if (mach_vm_region_recurse(mach_task_self(), &address, &length, &depth, reinterpret_cast<vm_region_recurse_info_t>(&info),
+                               &count) != KERN_SUCCESS ||
+        address >= hi) {
+        snprintf(text, size, "nothing found");
+        return;
+    }
+    snprintf(text, size, "0x%llx-0x%llx (tag %u, protection %d)", static_cast<unsigned long long>(address),
+                  static_cast<unsigned long long>(address + length), info.user_tag, info.protection);
+}
+
 void runtime_memory_reserve(void) {
     static int done;
     if (done) return;
@@ -429,7 +448,9 @@ void runtime_memory_reserve(void) {
     void *p=mmap((void *)USER_MIN,USER_MAX-USER_MIN,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
     if (p!=(void *)USER_MIN) {
         if (p!=MAP_FAILED) munmap(p,USER_MAX-USER_MIN);
-        fprintf(stderr,"Runtime: the PS4 address range could not be reserved (something is mapped there already)\n");
+        char what[96];
+        host_macos_first_mapping(USER_MIN,USER_MAX,what,sizeof(what));
+        fprintf(stderr,"Runtime: the PS4 address range could not be reserved (mapped there already: %s)\n",what);
     }
 }
 int runtime_memory_wait_carve(uintptr_t address) { (void)address; return 0; } /* mmap replaces in place */

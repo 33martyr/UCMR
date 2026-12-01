@@ -18,6 +18,17 @@ typedef struct {
 void gow3gpu_register_kernel(void);
 /* Creates window, Vulkan device, presenter and GPU command processor. */
 int gow3gpu_init(const Gow3GpuConfig *config);
+/* --window-check: SDL's video and a hidden window, started where gow3gpu_init starts the game window (on macOS the main
+ * thread); prints "Window check: PASS (<video driver>)" and returns 0, or why it failed and 1. The window is not a
+ * Vulkan one: started on its own, the runtime has no MoltenVK set up (the launcher does that for the game). */
+int gow3gpu_window_check(void);
+#ifdef __APPLE__
+/* macOS: Cocoa allows windows, their views and their events only on the process's main thread (SDL's video does not
+ * start anywhere else: "No available video device"). Runs program(argc, argv) on a thread of its own, with the main
+ * thread's stack size, and keeps the main thread for the game window that gow3gpu_init hands to it. The process ends
+ * when program returns (its value is the exit status) or when the game window closes. Called by main. */
+int gow3gpu_main_thread(int (*program)(int, char **), int argc, char **argv);
+#endif
 /* Function for an imported NID ("NID#lib#mod"), or 0 when the GPU library does not provide it. */
 uintptr_t gow3gpu_resolve(const char *scoped_nid);
 /* Called first by the loader's SIGSEGV handler: 1 when a GPU page-tracking fault was handled. */

@@ -335,7 +335,10 @@ extern "C" int host_macos_low_heap(void) {
     void *p = mmap(reinterpret_cast<void *>(heap_low), heap_high - heap_low, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p != reinterpret_cast<void *>(heap_low)) {
         if (p != MAP_FAILED) munmap(p, heap_high - heap_low);
-        std::fprintf(stderr, "Runtime: the low heap range (8-32 GiB) is taken; host objects may not fit guest pointers\n");
+        char what[96];
+        host_macos_first_mapping(heap_low, heap_high, what, sizeof(what));
+        std::fprintf(stderr, "Runtime: the low heap range (8-32 GiB) is taken (%s); host objects may not fit guest pointers\n",
+                     what);
         return 0;
     }
     make_classes();
@@ -397,3 +400,4 @@ extern "C" void host_macos_rosetta_avx(char **argv) {
     // (it failed: the runtime goes on as it is, and the CPU check names AVX if it is still missing)
     std::fprintf(stderr, "Runtime: could not start again with ROSETTA_ADVERTISE_AVX=1 (errno %d)\n", errno);
 }
+

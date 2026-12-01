@@ -19,6 +19,8 @@
 #include <boost/asio/io_context.hpp>
 #include "common/polyfill_thread.h"
 #include "video_core/renderdoc.h"
+#include <cstdlib>
+#include <functional>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -396,8 +398,78 @@ s32 PS4_SYSV_ABI sceKernelUsleep(u32 microseconds) {
 }
 } // namespace Libraries::Kernel
 
+#ifdef __APPLE__
+#include <pthread.h>
 namespace {
-// SDL video must be driven from one thread: the window lives on its own host thread.
+// gow3gpu_main_thread: the task the main thread runs (the game window's loop), handed over once by gow3gpu_init
+std::mutex g_main_mutex;
+std::condition_variable g_main_cv;
+std::function<void()> g_main_task;
+bool g_main_serving;
+struct MainStart {
+    int (*program)(int, char**);
+    int argc;
+    char** argv;
+};
+void* RunProgram(void* start) {
+    const auto* s = static_cast<const MainStart*>(start);
+    std::exit(s->program(s->argc, s->argv));
+}
+// Hands task to the main thread; false when it serves none (gow3gpu_main_thread not called, or its task taken)
+bool RunOnMainThread(std::function<void()> task) {
+    std::scoped_lock lock{g_main_mutex};
+    if (!g_main_serving || g_main_task) {
+        return false;
+    }
+    g_main_task = std::move(task);
+    g_main_cv.notify_all();
+    return true;
+}
+} // namespace
+
+extern "C" int gow3gpu_main_thread(int (*program)(int, char**), int argc, char** argv) {
+    static MainStart start;
+    start = {program, argc, argv};
+    // the main thread's stack size (a new thread gets 512 KiB by default), in whole 16 KiB pages
+    size_t stack = size_t(8) << 20;
+    if (rlimit limit{}; !getrlimit(RLIMIT_STACK, &limit) && limit.rlim_cur != RLIM_INFINITY && limit.rlim_cur > stack) {
+        stack = size_t(limit.rlim_cur);
+    }
+    stack = (stack + 16383) & ~size_t(16383);
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, stack);
+    {
+        std::scoped_lock lock{g_main_mutex};
+        g_main_serving = true;
+    }
+    pthread_t thread;
+    const int failed = pthread_create(&thread, &attr, RunProgram, &start);
+    pthread_attr_destroy(&attr);
+    if (failed) {
+        {
+            std::scoped_lock lock{g_main_mutex};
+            g_main_serving = false;   // no thread for it: the program runs here, its window on a thread as elsewhere
+        }
+        return program(argc, argv);
+    }
+    pthread_detach(thread);
+    std::function<void()> task;
+    {
+        std::unique_lock lock{g_main_mutex};
+        g_main_cv.wait(lock, [] { return bool(g_main_task); });
+        task = std::move(g_main_task);
+    }
+    task();   // the game window's loop; it ends the process when the window closes
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::hours(1));
+    }
+}
+#endif
+
+namespace {
+// SDL video must be driven from one thread: the window lives on its own host thread (on macOS the main thread, which
+// Cocoa requires: gow3gpu_main_thread).
 std::thread g_window_thread;
 std::mutex g_window_mutex;
 std::condition_variable g_window_cv;
@@ -485,6 +557,48 @@ static void StartProfileWriter() {
 
 extern "C" void gow3_install_terminate_trace();   // gow3_terminate.cpp
 
+// Runs task where the game window runs: on macOS handed to the main thread (gow3gpu_main_thread), elsewhere on a thread
+// of its own
+static void StartWindowThread(std::function<void()> task) {
+#ifdef __APPLE__
+    if (RunOnMainThread(task)) {
+        return;
+    }
+#endif
+    g_window_thread = std::thread(std::move(task));
+    g_window_thread.detach();
+}
+
+extern "C" int gow3gpu_window_check(void) {
+    std::mutex mutex;
+    std::condition_variable done_cv;
+    bool done = false;
+    int status = 1;
+    StartWindowThread([&] {
+        int result = 1;
+        if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+            std::fprintf(stderr, "Window check: SDL video did not start: %s\n", SDL_GetError());
+        } else if (SDL_Window* window = SDL_CreateWindow("UCMR window check", 64, 64, SDL_WINDOW_HIDDEN);
+                   !window) {
+            std::fprintf(stderr, "Window check: no window: %s\n", SDL_GetError());
+        } else {
+            std::printf("Window check: PASS (%s)\n", SDL_GetCurrentVideoDriver());
+            SDL_DestroyWindow(window);
+            result = 0;
+        }
+        std::fflush(stdout);
+        {
+            std::scoped_lock lock{mutex};
+            status = result;
+            done = true;
+        }
+        done_cv.notify_all();
+    });
+    std::unique_lock lock{mutex};
+    done_cv.wait(lock, [&] { return done; });
+    return status;
+}
+
 extern "C" int gow3gpu_init(const Gow3GpuConfig* config) {
     gow3_install_terminate_trace();   // a std::terminate writes where it came from before the process ends
     Gow3Settings::Load();
@@ -506,7 +620,7 @@ extern "C" int gow3gpu_init(const Gow3GpuConfig* config) {
                                           : config->title ? config->title : "UCMR") +
                               (title_suffix && *title_suffix ? title_suffix : " — UCMR");
     const s32 width = config->width, height = config->height;
-    g_window_thread = std::thread([title, width, height] {
+    auto window_loop = [title, width, height] {
         Common::SetCurrentThreadName("gow3:window");
         auto* window = new Frontend::WindowSDL(width, height, title.c_str());
         {
@@ -521,8 +635,8 @@ extern "C" int gow3gpu_init(const Gow3GpuConfig* config) {
         LOG_INFO(Frontend, "Window closed by user");
         std::fflush(stdout);
         std::_Exit(0);
-    });
-    g_window_thread.detach();
+    };
+    StartWindowThread(window_loop);
     {
         std::unique_lock lock{g_window_mutex};
         g_window_cv.wait(lock, [] { return g_window_ready; });
