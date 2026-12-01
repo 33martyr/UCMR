@@ -51,6 +51,7 @@
 #include "session_api.h"
 #include "u2_online_abi.h"
 #include "u2mp_internal.h"
+#include "uncharted_toast.h"   // the runtime's notification at the top right (friend online / added)
 
 namespace u2mp::online {
 namespace {
@@ -2253,9 +2254,19 @@ void on_event(const U2oEvent &e) {
                 log("online:   friend %s: %s%s%s", npid_text(f.npid).c_str(), f.online ? "online" : "offline",
                     f.same_game ? ", in Uncharted 2: " : "", f.same_game ? f.status : "");
             break;
-        case U2O_FRIEND_ADDED: log("online: friends: %s added", who.c_str()); break;
+        case U2O_FRIEND_ADDED:
+            log("online: friends: %s added", who.c_str());
+            uncharted_toast((who + " is now your friend").c_str());
+            // RPCN gives a new friend none of our presence, and it goes out only when it changes: send it again now,
+            // so the new friend sees our lobby / match at once
+            sent_presence.clear();
+            next_presence = 0;
+            break;
         case U2O_FRIEND_REMOVED: log("online: friends: %s removed", who.c_str()); break;
-        case U2O_FRIEND_ONLINE: log("online: friends: %s is online", who.c_str()); break;
+        case U2O_FRIEND_ONLINE:
+            log("online: friends: %s is online", who.c_str());
+            uncharted_toast((who + " is online").c_str());
+            break;
         case U2O_FRIEND_OFFLINE: log("online: friends: %s went offline", who.c_str()); break;
         case U2O_FRIEND_PRESENCE: break;   // frequent: not logged
         case U2O_FRIEND_REQUEST:

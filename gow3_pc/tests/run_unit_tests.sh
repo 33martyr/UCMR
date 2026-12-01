@@ -21,7 +21,7 @@ if (( ${#tests[@]} == 0 )); then
         # GPU library parts without a Vulkan device
         motion-history-test ui-composition-test async-compiler-test warmup-inbox-test async-pipeline-cache-test
         depth-stencil-state-test blend-rewrite-test aliasing-test async-fetch-snapshot-test png-decode-test
-        upscaler-support-test orb-multiplier-test stat-multipliers-test perf-overlay-test graphics-settings-test
+        upscaler-support-test orb-multiplier-test stat-multipliers-test perf-overlay-test toast-test graphics-settings-test
         cheat-hooks-test signatures-test readback-queue-test readback-sources-test wait-diagnostics-test
         page-state-test actor-hook-test cheat-hook-test fiber-test videodec2-test
         # the renderer, linked with gow3gpu and its runtime stubs

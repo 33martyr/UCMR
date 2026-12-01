@@ -59,6 +59,8 @@ typedef struct UnchartedHost {
                                       uint32_t cap, volatile uint8_t *result, volatile int32_t *busy);
     /* the voice chat table (u3voice.h), never null */
     const void *(UNCHARTED_HOST_ABI *voice)(void);
+    /* a notification at the top right of the game window (thread-safe; uncharted_toast.h); present when size >= 216 */
+    void (UNCHARTED_HOST_ABI *toast)(const char *utf8_text);
 } UnchartedHost;
 
 #ifdef __cplusplus

@@ -24,3 +24,4 @@ Useful settings (environment, for diagnostics; the launcher sets the usual ones)
 | `GOW3_GPU_PROFILE=1` | GPU time per render pass (slows rendering). |
 | `GOW3_FAULT_TRACE=1` | The first 64 access violations, written straight to the log. |
 | `GOW3_DUMP_SHADERS=1` | Shader binaries, IR and SPIR-V to the shader dump folder. |
+| `UNCHARTED_TOAST_TEST=1` (or a text) | One notification at the top right once the game shows frames (`src/uncharted_toast.h`). |

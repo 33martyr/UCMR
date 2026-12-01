@@ -21,6 +21,8 @@
 #include <SDL3/SDL.h>
 #include "gow3_settings.h"
 #include "gow3_trophies.h"
+#include "gow3_toast.h"
+#include "../../src/uncharted_toast.h"
 #include "core/emulator_settings.h"
 #include "gow3_graphics.h"
 #include "gow3_perf_stats.h"
@@ -1659,6 +1661,42 @@ void TrophyPopup() {
     draw->PopClipRect();
 }
 
+// Notifications (uncharted_toast, gow3_toast.h): dark rounded boxes with white text at the top right, 24 px (at 1080p)
+// from the edges, below the FPS counter and a trophy popup there; newest on top.
+void Toasts() {
+    const std::vector<Gow3Toast::Shown> toasts = Gow3Toast::Global().Current(std::chrono::steady_clock::now());
+    if (toasts.empty()) {
+        return;
+    }
+    const float s = base_scale;
+    const float margin = 24.0f * s, inner = 14.0f * s, gap = 10.0f * s, max_text = 420.0f * s;
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    float y = viewport->WorkPos.y + margin;
+    if (fps_top_right_height > 0.0f) {
+        y += fps_top_right_height + 8.0f * s;
+    }
+    if (!trophy_popups.empty()) {
+        y += 96.0f * s + gap; // TrophyPopup's height
+    }
+    ImFont* font = ImGui::GetFont();
+    const float size = ImGui::GetFontSize();
+    ImDrawList* draw = ImGui::GetForegroundDrawList();
+    for (const Gow3Toast::Shown& toast : toasts) {
+        const char* text = toast.text.c_str();
+        const char* end = text + toast.text.size();
+        const ImVec2 text_size = font->CalcTextSizeA(size, FLT_MAX, max_text, text, end);
+        const float right = viewport->WorkPos.x + viewport->WorkSize.x - margin;
+        const ImVec2 min(right - text_size.x - 2.0f * inner, y);
+        const ImVec2 max(right, y + text_size.y + 2.0f * inner);
+        const auto a = [&](int value) { return int(float(value) * toast.alpha); };
+        draw->AddRectFilled(min, max, IM_COL32(22, 22, 26, a(230)), 12.0f * s);
+        draw->AddRect(min, max, IM_COL32(255, 255, 255, a(40)), 12.0f * s, 0, std::max(1.0f, s));
+        draw->AddText(font, size, ImVec2(min.x + inner, min.y + inner), IM_COL32(255, 255, 255, a(255)), text, end,
+                      max_text);
+        y = max.y + gap;
+    }
+}
+
 void BackgroundLoading() {
     const u32 done = background_done, total = std::max(background_total.load(), 1u);
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -2049,7 +2087,7 @@ bool Visible() {
     const auto& s = Gow3Settings::Get();
     return initialized && (loading || background_total || menu_open || text_entry_active || choice_active ||
                            close_hold_since != 0 ||
-                           choice_retiring || s.show_fps || trophy_showing);
+                           choice_retiring || s.show_fps || trophy_showing || Gow3Toast::Global().Active());
 }
 
 bool CapturesInput() {
@@ -2187,6 +2225,16 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
         const char* comma = std::strchr(std::getenv("GOW3_TEST_TROPHY"), ',');
         Gow3Trophies::Earned(comma ? std::atoi(comma + 1) : 1);
     }
+    // UNCHARTED_TOAST_TEST=1 (or a text; tests and screenshots): one notification once the game shows frames after
+    // loading.
+    static const char* toast_test = [] {
+        const char* env = std::getenv("UNCHARTED_TOAST_TEST");
+        return env && *env && std::strcmp(env, "0") ? env : nullptr;
+    }();
+    if (toast_test && initialized && !loading) {
+        uncharted_toast(std::strcmp(toast_test, "1") ? toast_test : "Notification test: a friend is online");
+        toast_test = nullptr;
+    }
     if (!Visible()) {
         return;
     }
@@ -2232,6 +2280,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     if (!trophy_popups.empty()) {
         TrophyPopup();
     }
+    Toasts();
     trophy_showing = !trophy_popups.empty() || !trophy_retired.empty();
     ImGui::Render();
 

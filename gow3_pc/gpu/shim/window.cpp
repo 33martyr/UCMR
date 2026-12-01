@@ -204,8 +204,9 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
     SDL_ShowWindow(window);
     ApplyDisplayMode(Gow3Settings::Get().display_mode);
     PaintBlack(window); // until the first game frame
-    // gow3: the game has no mouse; the in-game menu draws its own cursor (Gow3Overlay::SetOpen).
-    SDL_HideCursor();
+    // The system cursor stays visible in every display mode (windowed, borderless, fullscreen) while the game does not
+    // capture the mouse; mouse look's relative mode (Gow3Mouse::Update) hides it only while it captures (SDL).
+    SDL_ShowCursor();
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(window, &w, &h);
     width = w;
@@ -301,20 +302,20 @@ bool WindowSDL::PollEvents() {
     Gow3Mouse::Update(window, !text_active && !Gow3Overlay::CapturesInput() && !Background());
     // gow3 29 Oct 2026 (GitHub #300: no mouse cursor in the in-game menu): the menu's own drawn
     // cursor follows ImGui's last mouse position, which can be off screen after mouse look let
-    // the pointer go. Windows' cursor is shown while the menu or a dialog takes the input,
-    // placed in the middle of the window when it appears, and hidden again when the game has it.
+    // the pointer go. The system cursor is placed in the middle of the window when the menu or a
+    // dialog takes the input.
+    // gow3 1 Dec 2026 (owner: "see the mouse even if I'm in fullscreen, borderless or windowed"):
+    // the cursor is no longer hidden when the game has the input; it is visible whenever mouse
+    // look does not capture it (relative mode hides it while aiming, as before).
     {
-        static bool cursor_shown = false;
-        const bool want_cursor = Gow3Overlay::CapturesInput();
-        if (want_cursor != cursor_shown) {
-            cursor_shown = want_cursor;
-            if (want_cursor) {
+        static bool menu_had_input = false;
+        const bool menu_input = Gow3Overlay::CapturesInput();
+        if (menu_input != menu_had_input) {
+            menu_had_input = menu_input;
+            if (menu_input) {
                 int w = 0, h = 0;
                 SDL_GetWindowSize(window, &w, &h);
                 SDL_WarpMouseInWindow(window, w * 0.5f, h * 0.5f);
-                SDL_ShowCursor();
-            } else {
-                SDL_HideCursor();
             }
         }
     }

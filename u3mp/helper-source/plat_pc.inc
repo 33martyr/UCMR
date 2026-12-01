@@ -43,8 +43,9 @@ typedef struct {
  int (*random)(void*,uint32_t); uint32_t (*env_take)(const char*,char*,uint32_t); int (*diag)(const char*,const char*,uint32_t);
  int (*textbox)(const char*,const char*,const char*,int,char*,uint32_t,volatile uint8_t*,volatile int32_t*);
  const void *(*voice)(void);
+ void (*toast)(const char*);   /* v7.279: a notification at the top right of the game window (runtimes with size >= 216) */
 } PlatHost;
-_Static_assert(sizeof(PlatHost)==208,"uncharted_host.h version 1");
+_Static_assert(sizeof(PlatHost)==216,"uncharted_host.h version 1 with toast");
 __attribute__((visibility("hidden"))) const void *u3x_host(void);   /* u3x_fixes.cpp: the table, or null (an older runtime) */
 #define PH ((const PlatHost*)u3x_host())
 typedef struct { uint16_t family,port; uint32_t addr; uint8_t zero[8]; } WinSa;
@@ -123,6 +124,8 @@ static int plat_sys_bind(void){if(pc_bound)return 1;if(!PH)return 0;pc_bound=1;r
 static int plat_thread_ready(void){return pc_bound!=0;}
 /* v7.228 #81: the voice chat table of the PC runtime (gow3_pc u3voice.h); null when the runtime has none. */
 __attribute__((visibility("hidden"),noinline)) void *u3h_voice_api(void){return PH?(void*)PH->voice():0;}
+/* v7.279: a notification at the top right of the game window, from any thread; nothing with an older runtime */
+__attribute__((visibility("hidden"),noinline)) void u3h_toast(const char *text){const PlatHost *h=PH;if(h&&h->size>=216&&h->toast)h->toast(text);}
 static int plat_resolve(const char *host,uint32_t *addr){if(!plat_sys_bind())return -1;return PH->resolve(host,addr);}
 static void *plat_alloc(uint64_t bytes){if(!plat_sys_bind())return 0;return PH->alloc(bytes);}   /* v7.102: bind on first use (LAN had none) */
 static int plat_thread(plat_thread_fn fn,void *arg,uint64_t stack){if(!plat_sys_bind())return -1;return PH->thread(fn,arg,stack);}

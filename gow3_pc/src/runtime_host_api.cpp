@@ -9,6 +9,7 @@
 #include "uncharted_host.h"
 
 #include "u3voice/u3voice.h"
+#include "uncharted_toast.h"
 
 #include <cstdint>
 #include <cstring>
@@ -665,11 +666,14 @@ HOST int h_textbox(const char *title, const char *label, const char *initial, in
 
 HOST const void *h_voice() { return uncharted_u3_voice(); }
 
+HOST void h_toast(const char *utf8_text) { uncharted_toast(utf8_text); }
+
 const UnchartedHost g_table = {
     UNCHARTED_HOST_VERSION, sizeof(UnchartedHost),
     h_startup, h_socket, h_close, h_bind, h_connect, h_accept, h_listen, h_send, h_recv, h_sendto, h_recvfrom,
     h_setsockopt, h_nonblocking, h_getsockname, h_last_error, h_resolve,
     h_alloc, h_thread, h_sleep_ms, h_utc, h_random, h_env_take, h_diag_append, h_textbox, h_voice,
+    h_toast,
 };
 
 }  // namespace

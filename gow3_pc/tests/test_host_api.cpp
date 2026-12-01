@@ -33,6 +33,10 @@ extern "C" const void *uncharted_u3_voice(void) {
     return &api;
 }
 
+// the notification queue: not part of this test either, only that the table reaches it
+static const char *last_toast = nullptr;
+extern "C" void uncharted_toast(const char *utf8_text) { last_toast = utf8_text; }
+
 namespace {
 
 struct Sa { uint16_t family, port; uint32_t addr; uint8_t zero[8]; };
@@ -171,6 +175,10 @@ int main() {
     assert(got == 8 && !std::memcmp(buf, "one\ntwo\n", 8));
 
     assert(h->voice() == uncharted_u3_voice());
+    static const char hello[] = "friend is online";
+    h->toast(hello);
+    assert(last_toast == hello);
+    static_assert(sizeof(void *) != 8 || sizeof(UnchartedHost) == 216, "toast is the member after voice");
     std::puts("host-api-test ok");
     return 0;
 }

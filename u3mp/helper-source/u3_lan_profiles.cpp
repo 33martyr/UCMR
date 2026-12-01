@@ -541,6 +541,7 @@ __attribute__((visibility("hidden"))) void u3x_players_met_fetch(uintptr_t base,
 __attribute__((visibility("hidden"))) void u3x_match_players(uintptr_t base,void *s);
 __attribute__((visibility("hidden"))) void u3x_recent_match(uintptr_t base,void *s);   /* v7.254 recent (u3x_fixes.cpp "v7.254 recent" block) */
 __attribute__((visibility("hidden"))) void u3x_friend_events(uintptr_t base);
+__attribute__((visibility("hidden"))) void u3x_presence_force(uintptr_t base);   /* v7.279: our presence again */
 /* v7.164: next batch, part 13 (u3x_fixes.cpp) */
 __attribute__((visibility("hidden"))) int u3x_h01_loaded(uintptr_t base,uint32_t sid);
 __attribute__((visibility("hidden"))) uint32_t u3x_h01_hash(uintptr_t base,const char *n);
@@ -3685,11 +3686,14 @@ EXT static void fr_match_players(uintptr_t base,ProfileState *s){
 EXT static void fr_events(uintptr_t base){
  u3x_friend_events(base);}   /* v7.163 C++ */
 EXT static void fr_fb_tab(ProfileState *s);
+/* v7.279: the friend list changed (FriendNew / FriendLost, RPCN thread so_notify): our presence goes out again */
+static volatile uint8_t so_pres_force EXT_BSS;
 EXT static void fr_tick(uintptr_t base,ProfileState *s){
  if(fr_off())return;uint8_t *nf=NFB(base);if(!*(uint8_t**)(nf+8))return;
  if(*(uint64_t*)(nf+0xc8))fr_list_thread(base);
  fr_events(base);
  mq_events(base);   /* agent A a020: GetEvent type 2 -> f_35a308 */
+ if(so_pres_force){so_pres_force=0;u3x_presence_force(base);}   /* v7.279 */
  fr_presence_tick(base,s);
  fr_fb_tab(s);
  fi_tick(base,s);   /* agent A a020: invite requests, NetUpdate message 0x11d */
@@ -6087,16 +6091,21 @@ PLX static void so_on_message(RcMem *m,const uint8_t *p,const uint8_t *e){   /* 
 /* notifications (rpcn_client::handle_friend_notification): 5 FriendQuery {name}, 6 FriendNew {u8 online, name}, 7 FriendLost
  * {name}, 8 FriendStatus {u8 online, u64 time, name}, 10 MessageReceived, 11 FriendPresenceChanged {name, comid[12], title, status,
  * comment, u32 size, data} */
+/* v7.279: "<name> is online" / "<name> is now your friend" at the top right of the game window (the runtime's toast) */
+PLX static void so_toast(const char *name,int added){static const char t_on[]=" is online",t_new[]=" is now your friend";
+ char b[200];int n=0;so_c_(b,&n,name);so_c_(b,&n,added?t_new:t_on);b[n]=0;u3h_toast(b);}
 PLX static void so_notify(RcMem *m,uint32_t type,uint32_t sz){
  const uint8_t *p=m->pkt+15,*e=m->pkt+sz;const char *nm;int i;
  if(u3x_lso_note(type))return;   /* lso: the launcher signed out (its relay's own notification) */
  if(type==12){u3x_pl2_helper(p,(uint32_t)(e-p),m->me);return;}   /* v7.245: SignalingHelper, someone looked us up */
  if(type==5){if(so_str(&p,e))m->so_c[SC_FRQ_RX]++;return;}
  if(type==6){if(p>=e)return;uint8_t on=*p++;if(!(nm=so_str(&p,e)))return;i=so_fr_find(m,nm);
+  if(i<0)so_toast(nm,1);   /* v7.279 */
   if(i<0&&m->nfr<RC_MAXF){i=m->nfr;so_fr_store(m,i,nm,on,0,0,0,0,0);m->nfr=i+1;}else if(i>=0)so_fr_store(m,i,0,on,0,0,0,0,0);
-  m->so_rebuild=1;return;}
- if(type==7){if(!(nm=so_str(&p,e)))return;i=so_fr_find(m,nm);if(i>=0)so_fr_drop(m,i);m->so_rebuild=1;return;}
+  m->so_rebuild=1;so_pres_force=1;return;}
+ if(type==7){if(!(nm=so_str(&p,e)))return;i=so_fr_find(m,nm);if(i>=0)so_fr_drop(m,i);m->so_rebuild=1;so_pres_force=1;return;}
  if(type==8){if(e-p<9)return;uint8_t on=*p;p+=9;if(!(nm=so_str(&p,e)))return;i=so_fr_find(m,nm);if(i<0)return;
+  if(on&&!m->on[i])so_toast(nm,0);   /* v7.279: a friend came online */
   so_fr_store(m,i,0,on,0,0,0,0,0);so_ev_push(m,on?1:0,nm);return;}   /* RPCS3: presence cleared on a status change */
  if(type==11){if(!(nm=so_str(&p,e))||e-p<12)return;const uint8_t *com=p;p+=12;
   const char *ti=so_str(&p,e),*st=ti?so_str(&p,e):0;if(!st||!so_str(&p,e)||e-p<4)return;uint32_t dl=rc_le32(p);p+=4;if(dl>(uint32_t)(e-p))return;

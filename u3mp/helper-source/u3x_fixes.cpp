@@ -52260,6 +52260,9 @@ JP_RO const char t_lock[] = "318 out room 0x", t_lock2[] = " value ", t_lock3[] 
 JP_RO const char t_why[] = "a late-join slot is in use\0the rules refuse a late join\0the match room is full\0the party does not fit the playlist\0matchmaking";
 JP_RO const char t_rp[] = ")";
 JP_RO const char t_resv[] = "reserved ", t_resv2[] = " ids for 0x11b (10 s, the owner's table)", t_resv_no[] = ": slot reservation refused (all or nothing, ids ";
+// v7.279: the 0x11b waits for the game link to the joiner (sent before it, the message was lost: the joiner never started)
+JP_RO const char t_held_link[] = ": its game link is not up yet", t_link_gone[] = "0x11b not sent to ",
+                 t_link_gone2[] = ": its game link did not come up in 30 s";
 JP_RO const char t_late103[] = "late-join page: 0x103 in: match room left, net state 0x26, party kept";
 JP_RO const char t_fwd[] = "0x103 forwarded to the party (party owner), room ";
 JP_RO const char t_hold[] = "LoadLevels: late joiner of a PS3-order owner: no ReadyToStart here (x023 not applied), the game's step to Playing";
@@ -52500,9 +52503,24 @@ JP_FN void owner_tick(uintptr_t base, uint32_t ns, uint32_t t) {
             put(base, l.s(t_noplay));
             continue;
         }
-        const int a = owner_step(level, pmsg::in_session(ms, name), busy, refused, t - st.due_since[i]);
+        int a = owner_step(level, pmsg::in_session(ms, name), busy, refused, t - st.due_since[i]);
         Line l;
         l.s(t_pre);
+        if (a == O_SEND) {   // v7.279: only over an active game link (a message to a pending connection is dropped)
+            const uint8_t *e = u3h_gt_entry_by_id(base, rd<int32_t>(m, 0x34));
+            if (!e || u3h_gt_conn_state(base, rd<int32_t>(e, 0)) != 2) {
+                if (t - st.due_since[i] > LAST_WAIT) {
+                    st.due[i] = 0;
+                    xp::name16(l.s(t_link_gone), name);
+                    put(base, l.s(t_link_gone2));
+                } else if (st.noted[i] != 4) {
+                    st.noted[i] = 4;
+                    xp::name16(l.s(t_held), name);
+                    put(base, l.s(t_held_link));
+                }
+                continue;
+            }
+        }
         if (a == O_DROP) {
             st.due[i] = 0;
             if (level > 0 && level < LEVEL_V2) {
@@ -56302,3 +56320,14 @@ U3X_FN int u3x_host_bind(uintptr_t open, uintptr_t read, uintptr_t close) {
 U3X_FN const void *u3x_host(void) { return g_host; }
 }  // extern "C"
 // ===== v7.267 host table end =====
+
+// ===== v7.279 friends: our presence again when the friend list changes =====
+// RPCN gives a new friend none of our presence, and the presence tick (G18) sends only changes: a new friend saw us
+// without a lobby or match until something changed here. The C part (so_notify) marks FriendNew / FriendLost; its
+// friend tick then calls this before the presence tick, which sends the presence again, even unchanged.
+extern "C" U3X_FN void u3x_presence_force(uintptr_t base) {
+    using namespace r2_G18::g18;
+    zero(published(base), DATA_SIZE);
+    friends<uint32_t>(base, 0xc0) = 0;
+}
+// ===== v7.279 friends end =====
