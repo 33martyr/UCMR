@@ -84,4 +84,15 @@ int verify_output(const fs::path &out, const fs::path &report);
 
 namespace u3imp {
 void recipe_list();   // the step table (u3import --recipe --list)
+
+// The part of an import in `out` (a recipe folder) that depends on the community server's game data (DATA2): the
+// steps and the files they recorded (relative to out), with the 'am' actor paks a server's actor-parts-7.psarc can
+// give (actor_parts: that archive of every server known on this PC). The server sets keep these per server.
+struct ServerPart {
+    std::vector<std::string> steps, files;
+};
+ServerPart server_part(const fs::path &out, const std::vector<fs::path> &actor_parts);
+std::string server_data_digest(const fs::path &usrdir);   // the files of a server's game data a set depends on
+Value step_records(const fs::path &out, const std::vector<std::string> &ids);   // from <out>/_recipe/state.json
+void put_step_records(const fs::path &out, const Value &recs);                // null removes a record
 }  // namespace u3imp

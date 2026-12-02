@@ -34,6 +34,8 @@ private:
     QQuickItem *buildSlot();
     QQuickItem *buildHBox();
     QQuickItem *buildVBox();
+    QQuickItem *buildPanel();
+    QQuickItem *buildGrid();
     QQuickItem *buildList();
     QVariantMap m_node;
     QString m_kind;

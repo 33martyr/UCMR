@@ -6,6 +6,7 @@
 #include "navigator.h"
 #include "theme.h"
 
+#include <QFontMetricsF>
 #include <QImageReader>
 #include <QPainter>
 #include <QSettings>
@@ -58,8 +59,10 @@ QQuickRectangle *sectionCard(QQuickItem *parent, const QVariantMap &node)
     width();
     QObject::connect(card, &QQuickItem::widthChanged, body, width);
     const QString title = textOf(node, "title"), note = textOf(node, "note");
+    QQuickItem *headingItem = nullptr;
     if (!title.isEmpty()) {
         auto *heading = row(body, 10);
+        headingItem = heading;
         auto *mark = rect(heading, theme::gold);
         mark->setSize(QSizeF(4, 18));
         mark->setRadius(2);
@@ -74,10 +77,57 @@ QQuickRectangle *sectionCard(QQuickItem *parent, const QVariantMap &node)
     }
     if (!title.isEmpty())
         item(body)->setSize(QSizeF(1, 2));
+    // a box that folds away under its title ("fold"; "folded": closed until opened once, then remembered)
+    QQuickItem *holder = body;
+    if (has(node, "fold") && headingItem) {
+        auto *content = column(body, 8);
+        holder = content;
+        content->setWidth(body->width());
+        QObject::connect(body, &QQuickItem::widthChanged, content, [content, body] { content->setWidth(body->width()); });
+        auto open = std::make_shared<bool>(true);
+        {
+            QSettings remembered;
+            remembered.beginGroup(QStringLiteral("folded"));
+            *open = remembered.value(title, has(node, "folded") ? QStringLiteral("false") : QStringLiteral("true")).toString() != "false";
+        }
+        auto *button = rect(card, theme::field);
+        button->setSize(QSizeF(30, 30));
+        button->setRadius(15);
+        button->setPosition(QPointF(card->width() - 52, 14));
+        QObject::connect(card, &QQuickItem::widthChanged, button, [button, card] { button->setX(card->width() - 52); });
+        auto *chevron = new QQuickText(button);
+        chevron->setText(QStringLiteral("▾"));
+        chevron->setColor(theme::gold);
+        chevron->setFont(font(chevron->font(), 15));
+        centerIn(chevron, button);
+        auto *hit = item(card);   // the whole title line opens / closes
+        hit->setPosition(QPointF(0, 0));
+        hit->setHeight(56);
+        hit->setWidth(card->width());
+        QObject::connect(card, &QQuickItem::widthChanged, hit, [hit, card] { hit->setWidth(card->width()); });
+        auto *m = mouseArea(hit, true, Qt::PointingHandCursor);
+        auto apply = [content, chevron, open] {
+            content->setVisible(*open);
+            chevron->setRotation(*open ? 0 : -90);
+        };
+        apply();
+        auto toggle = [open, title, apply] {
+            *open = !*open;
+            QSettings remembered;
+            remembered.beginGroup(QStringLiteral("folded"));
+            remembered.setValue(title, *open ? QStringLiteral("true") : QStringLiteral("false"));
+            apply();
+        };
+        QObject::connect(m, &QQuickMouseArea::hoveredChanged, button,
+                         [button, m] { animate(button, "color", m->hovered() ? theme::fieldHi : theme::field, 120); });
+        QObject::connect(m, &QQuickMouseArea::clicked, card, toggle);
+        navTarget(hit, "fold:" + title, toggle);
+        focusRing(hit, -2, 12);
+    }
     for (const QVariant &v : node.value("items").toList()) {
-        auto *n = new NodeView(body, v.toMap());
-        n->setWidth(body->width());
-        QObject::connect(body, &QQuickItem::widthChanged, n, [n, body] { n->setWidth(body->width()); });
+        auto *n = new NodeView(holder, v.toMap());
+        n->setWidth(holder->width());
+        QObject::connect(holder, &QQuickItem::widthChanged, n, [n, holder] { n->setWidth(holder->width()); });
     }
     card->setImplicitHeight(body->implicitHeight() + 40);
     QObject::connect(body, &QQuickItem::implicitHeightChanged, card, [card, body] { card->setImplicitHeight(body->implicitHeight() + 40); });
@@ -192,7 +242,9 @@ QQuickRectangle *collapsibleGroup(QQuickItem *parent, const QVariantMap &node)
     };
     look(false);
     height();
-    QObject::connect(content, &QQuickItem::implicitHeightChanged, body, [look] { look(true); });
+    // the content growing (laid out, a new page) follows at once; only opening / closing animates (a hidden window,
+    // as for --screenshots, runs no animations: the body stayed at its first, tiny height)
+    QObject::connect(content, &QQuickItem::implicitHeightChanged, body, [look] { look(false); });
     toggle = [open, title, look, chevronText] {
         *open = !*open;
         QSettings remembered;
@@ -242,6 +294,9 @@ void NodeView::geometryChange(const QRectF &now, const QRectF &before)
     QQuickItem::geometryChange(now, before);
     if (m_item && now.width() != before.width())
         m_item->setWidth(now.width());
+    // a panel in a grid row is stretched to the row's height (its plate follows; its content stays at the top)
+    if (m_item && m_kind == "panel" && now.height() != before.height())
+        m_item->setHeight(std::max(now.height(), m_item->implicitHeight()));
 }
 
 void NodeView::measure()
@@ -269,8 +324,24 @@ QQuickItem *NodeView::build()
         return sectionCard(this, n);
     if (m_kind == "row")
         return settingRow(this, n);
-    if (m_kind == "box")
-        return textOf(n, "dir") == "h" ? buildHBox() : buildVBox();
+    if (m_kind == "box") {
+        QQuickItem *made = textOf(n, "dir") == "h" ? buildHBox() : buildVBox();
+        // "click": the whole line acts as that button (a step of the setup's list: its mark and its title), with a soft
+        // highlight under the mouse; controls in the line keep their own clicks
+        if (const QString target = textOf(n, "click"); !target.isEmpty()) {
+            auto *glow = rect(this, QColor(Qt::transparent));
+            fill(glow, this, -4);
+            glow->setRadius(10);
+            glow->setZ(-2);
+            auto *m = mouseArea(this, true, Qt::PointingHandCursor);
+            m->setZ(-1);
+            connect(m, &QQuickMouseArea::clicked, this, [b, target] { b->act(target, "button"); });
+            connect(m, &QQuickMouseArea::hoveredChanged, glow, [glow, m] {
+                glow->setColor(m->hovered() ? QColor("#1effffff") : QColor(Qt::transparent));
+            });
+        }
+        return made;
+    }
     if (m_kind == "label")
         return has(n, "slot") || has(n, "image") || has(n, "pad") ? buildSlot() : buildLabel();
     if (m_kind == "button") {
@@ -330,6 +401,66 @@ QQuickItem *NodeView::build()
     }
     if (m_kind == "group")
         return collapsibleGroup(this, n);
+    if (m_kind == "panel")
+        return buildPanel();
+    if (m_kind == "grid")
+        return buildGrid();
+    if (m_kind == "gap") {   // empty room between parts of a page
+        auto *gap = item(this);
+        gap->setImplicitHeight(n.value("h").toDouble() > 0 ? n.value("h").toDouble() : 8);
+        return gap;
+    }
+    if (m_kind == "status") {   // a setup step's mark: a green check, a red X, or its number (gold now, dim later)
+        const QString state = textOf(n, "state");
+        const int number = n.value("n").toInt();
+        auto *mark = new PaintedItem(this, [state, number](QPainter *p, qreal w, qreal h) {
+            p->setRenderHint(QPainter::Antialiasing);
+            const QRectF circle(1, 1, w - 2, h - 2);
+            const QPointF c = circle.center();
+            if (state == "ok" || state == "bad") {
+                p->setPen(Qt::NoPen);
+                p->setBrush(state == "ok" ? theme::green : theme::red);
+                p->drawEllipse(circle);
+                p->setPen(QPen(Qt::white, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                p->setBrush(Qt::NoBrush);
+                const qreal r = circle.width() / 2;
+                if (state == "ok")
+                    p->drawPolyline(QPolygonF({c + QPointF(-0.42 * r, 0.02 * r), c + QPointF(-0.1 * r, 0.34 * r),
+                                               c + QPointF(0.45 * r, -0.3 * r)}));
+                else {
+                    p->drawLine(c + QPointF(-0.33 * r, -0.33 * r), c + QPointF(0.33 * r, 0.33 * r));
+                    p->drawLine(c + QPointF(0.33 * r, -0.33 * r), c + QPointF(-0.33 * r, 0.33 * r));
+                }
+                return;
+            }
+            const QColor ring = state == "now" ? theme::gold : theme::dim;
+            p->setPen(QPen(ring, 1.6));
+            p->setBrush(state == "now" ? QColor("#22e8b23e") : QColor(Qt::transparent));
+            p->drawEllipse(circle.adjusted(0.8, 0.8, -0.8, -0.8));
+            if (number > 0) {
+                QFont f(theme::sansSemi);
+                f.setPixelSize(int(h * 0.5));
+                p->setFont(f);
+                p->setPen(ring);
+                p->drawText(circle, Qt::AlignCenter, QString::number(number));
+            } else if (state == "now" && number == 0) {   // a check under way: three dots (-1: an empty ring)
+                p->setPen(Qt::NoPen);
+                p->setBrush(ring);
+                for (int i = -1; i <= 1; ++i) p->drawEllipse(c + QPointF(i * 4.5, 0), 1.6, 1.6);
+            }
+        });
+        mark->setImplicitWidth(24);
+        mark->setImplicitHeight(24);
+        mark->setSize(QSizeF(24, 24));
+        if (has(n, "click")) {   // a done step's check: a click goes back to that step
+            auto *m = mouseArea(mark, true, Qt::PointingHandCursor);
+            connect(m, &QQuickMouseArea::clicked, mark, [b, id] { b->act(id, "button"); });
+            connect(m, &QQuickMouseArea::hoveredChanged, mark, [mark, m] { mark->setScale(m->hovered() ? 1.12 : 1.0); });
+            navTarget(mark, id, [b, id] { b->act(id, "button"); });
+            focusRing(mark, 2, 14);
+        }
+        return mark;
+    }
     return nullptr;
 }
 
@@ -351,6 +482,12 @@ QQuickItem *NodeView::buildLabel()
                     has(n, "mono") ? QStringLiteral("Consolas") : (serif ? theme::serif : (bold ? sansSemi : sans)),
                     serif && bold));
     t->setTextFormat(QQuickText::PlainText);
+    // "lineh": as tall as that line (a step's 24 px mark), the text centred in it
+    if (const qreal line = n.value("lineh").toDouble(); line > 0) {
+        const qreal pad = std::max<qreal>(0, (line - QFontMetricsF(t->font()).height()) / 2);
+        t->setTopPadding(pad);
+        t->setBottomPadding(pad);
+    }
     if (goldBg) {
         t->setPadding(3);
         t->setLeftPadding(6);
@@ -500,6 +637,74 @@ QQuickItem *NodeView::buildHBox()
     for (NodeView *cell : leftCells + rightCells)
         connect(cell, &NodeView::naturalWidthChanged, hbox, layout);
     return hbox;
+}
+
+// A rounded inner panel inside a section (a setup step, a part of a page): a slightly lighter plate with a thin
+// border, its items one under the other with room around them. "accent": the gold border of the step under way;
+// "dim": a darker plate for what comes later.
+QQuickItem *NodeView::buildPanel()
+{
+    const bool accent = has(m_node, "accent"), dim = has(m_node, "dim"), lit = has(m_node, "lit");
+    // lit: a setting card whose switch is on (a warm gold tint and edge)
+    auto *plate = rect(this, lit ? QColor("#30e8b23e") : dim ? QColor("#70101014") : QColor("#a01c1c22"));
+    plate->setRadius(14);
+    border(plate, accent ? QColor("#b0e8b23e") : lit ? QColor("#80e8b23e") : QColor("#2affffff"), accent ? 1.5 : 1);
+    constexpr qreal pad = 14;
+    auto *col = column(plate, 7);
+    col->setPosition(QPointF(pad, pad));
+    QList<NodeView *> cells;
+    for (const QVariant &v : m_node.value("items").toList()) {
+        auto *cell = new NodeView(col, v.toMap());
+        cells << cell;
+    }
+    connect(plate, &QQuickItem::widthChanged, col, [plate, col, cells] {
+        col->setWidth(std::max<qreal>(0, plate->width() - 2 * pad));
+        for (NodeView *cell : cells)
+            cell->setWidth(col->width());
+    });
+    auto height = [plate, col] { plate->setImplicitHeight(col->implicitHeight() + 2 * pad); };
+    height();
+    connect(col, &QQuickItem::implicitHeightChanged, plate, height);
+    return plate;
+}
+
+// Items side by side in columns ("weights": each column's share of the width, default equal), wrapping into rows
+// when there are more items than columns. Every cell of a row is as tall as the tallest, so panels end level.
+QQuickItem *NodeView::buildGrid()
+{
+    QList<double> weights;
+    for (const QVariant &w : m_node.value("weights").toList()) weights << std::max(0.1, w.toDouble());
+    const QVariantList items = m_node.value("items").toList();
+    if (weights.isEmpty())
+        for (int i = 0; i < std::max<qsizetype>(1, items.size()); ++i) weights << 1.0;
+    const qreal gap = m_node.value("gap").toDouble() > 0 ? m_node.value("gap").toDouble() : 12;
+    auto *area = item(this);
+    QList<NodeView *> cells;
+    for (const QVariant &v : items) cells << new NodeView(area, v.toMap());
+    auto place = [area, cells, weights, gap] {
+        const int cols = int(weights.size());
+        double total = 0;
+        for (double w : weights) total += w;
+        const qreal room = std::max<qreal>(0, area->width() - gap * (cols - 1));
+        qreal y = 0;
+        for (int start = 0; start < cells.size(); start += cols) {
+            qreal x = 0, tallest = 0;
+            for (int c = 0; c < cols && start + c < cells.size(); ++c) {
+                NodeView *cell = cells[start + c];
+                cell->setPosition(QPointF(x, y));
+                cell->setWidth(room * weights[c] / total);
+                tallest = std::max(tallest, cell->implicitHeight());
+                x += cell->width() + gap;
+            }
+            for (int c = 0; c < cols && start + c < cells.size(); ++c) cells[start + c]->setHeight(tallest);
+            y += tallest + (start + cols < cells.size() ? gap : 0);
+        }
+        area->setImplicitHeight(y);
+    };
+    connect(area, &QQuickItem::widthChanged, area, place);
+    for (NodeView *cell : cells) connect(cell, &QQuickItem::implicitHeightChanged, area, place);
+    place();
+    return area;
 }
 
 QQuickItem *NodeView::buildVBox()

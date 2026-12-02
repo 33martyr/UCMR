@@ -121,6 +121,8 @@ int main(int argc, char *argv[])
     };
     QObject::connect(&backend, &Backend::readyChanged, &app, coreState);
     coreState();   // (ready already)
+    // the window goes at once; the rest (the online part signing out, the core and Qt shutting down) after it, unseen
+    QObject::connect(&backend, &Backend::finished, &window, [&window] { window.hide(); });
     QObject::connect(&backend, &Backend::finished, &app, &QCoreApplication::quit);
     // at the last size and place; with --play no window unless a question needs one
     window.restoreGeometry(direct.isEmpty() && shots.isEmpty());

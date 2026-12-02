@@ -4,6 +4,8 @@
 //   u2import --ps4 <PS4 game folder> --ps3 <PS3 base folder> [--ps3-dlc <PS3 DLC folder>] --out <folder>
 //            [--ps3-data <PS3 game-data folder>] [--dns <IPv4>] [--groups A,B,C,D,E] [--speech-langs english,...] [--no-dlc-ruins]
 //            [--drop-navmesh] [--only REGEX] [--ps3-elf EBOOT.elf] [--objdump PATH] [--ffmpeg PATH] [--force] [--update] [--validate]
+//            [--keep-ps3]
+//        u2import --keep-ps3-only | --keep-ps3-off --out <folder> [--ps3 ... --ps3-dlc ... --ps3-data ... --ps3-elf ...]
 //        u2import --validate-twins --ps4 <folder> --ps3 <folder> [--ps3-dlc <folder>] --work <folder>   (maintainers)
 //   u2import --shipped-id          the fingerprint of the installed import (the launcher compares it with state.json)
 //
@@ -15,7 +17,12 @@
 //   --ps3-data the PS3 game-data folder (RPCS3 dev_hdd0/game or a <id>DATA2 folder): net-patch9.bin and the server's
 //              map spawn paks
 //   --dns      the Uncharted 2 community server DNS: the online library (u3mp/patcher/online/u3_online.dll,
-//              --fetch-game-data-u2) downloads that game data into <out>/ps3-data2/NPUA80698DATA2, read before --ps3-data
+//              --fetch-game-data-u2) downloads that game data into <out>/servers/<id>/data2/NPUA80698DATA2 (one folder
+//              per server, u3mp/patcher/importer/servers.hpp), read before --ps3-data
+//   --server-only  the server phase, no full import: the set of the server the DNS names (its converted net-patch9,
+//              spawn packages and registries, kept in <out>/servers/<id>/out) is put in place, or made first when there
+//              is none or its game data changed (only the steps that read it run again); --no-check: that server's game
+//              data was checked since the launcher started (nothing is asked from it)
 //   --out     the "U2 Multiplayer" folder, laid out like Uncharted 3's "U3 Multiplayer":
 //                <out>/state.json, <out>/import.log
 //                <out>/recipe/work/u2data/build/main/...  the overlay: only converted files and the registries
@@ -24,6 +31,12 @@
 //                                                         items.json: a copy of state.json's item records
 //                <out>/image                              the menu overlay (u2import --overlay, made by the launcher)
 //                <out>/tools                              tool files of this import
+//                <out>/ps3-reads.txt, <out>/ps3-kept      the PS3 files the imports read, and the kept copy of them
+//   --keep-ps3       after a full import that worked, keep only the PS3 files updates need in <out>/ps3-kept (hard links
+//                    on the same drive, verified copies otherwise); --keep-ps3-only keeps them now (no import),
+//                    --keep-ps3-off deletes the kept copy. state.json "ps3_kept": {complete, files, size, copied_size,
+//                    folder, error}. An input (--ps3, --ps3-dlc, --ps3-elf) whose folder is gone or that is not given is
+//                    read from the kept copy when it is complete; the kept game data comes after --ps3-data's.
 //
 // Rule: what the PS4 game has (skin, map, picture, sound ...) stays the PS4 one; only what it lacks is imported. Every
 // row of u2mp/docs/import-list.tsv (group, key, PS3 source, size, SHA-1) is checked against the PS4 game first; PS3
@@ -36,6 +49,7 @@
 // rerun after an update costs about a second). Progress: lines "@U2MP <json>".
 // Nothing is written outside --out.
 #include "u2conv.hpp"
+#include "servers.hpp"       // u3mp/patcher/importer: the server sets
 #include "log_history.h"   // launcher-qt/native/log_history.h
 #include "port.h"          // launcher-qt/native/port.h: library names
 
@@ -50,6 +64,8 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <fstream>
 #include <regex>
 #include <atomic>
 #include <exception>
@@ -208,6 +224,9 @@ Value sorted_keys(const Value &v) {
 struct Args {
     std::string ps4, ps3, ps3_dlc, ps3_data, out, groups = "A,B,C,D,E", speech_langs, list, only, ffmpeg, ps3_elf, objdump, dns, jobs;   // jobs: conversion threads (default up to 8)
     bool dlc_ruins = false, no_dlc_ruins = false, drop_navmesh = false, no_verify = false, update = false, force = false, validate = false;
+    bool server_only = false, no_check = false;   // --server-only: the server phase (servers.hpp); --no-check: checked since the launcher started
+    std::string server_data;                      // --server-data-from <folder> (tests): a local game-data folder instead of the download
+    bool keep_ps3 = false, keep_ps3_only = false, keep_ps3_off = false;   // the kept PS3 files (<out>/ps3-kept)
 };
 
 struct Row {
@@ -352,6 +371,92 @@ void sha1_memo_put(const fs::path &p, const std::string &sha) {
     sha1_memo_dirty = true;
 }
 
+// ------------------------------------------------------------------------------------------------ kept PS3 files
+// The Multiplayer tab's opt-in "keep only the PS3 files updates need" (only to save disk space), as Uncharted 3's
+// (u3mp/patcher/importer/ps3keep.cpp). <out>/ps3-kept holds just the PS3 files the import reads, in the layout of the
+// player's folders:
+//   ps3-kept/<id>/<folder name>/...   one per PS3 folder (id = folder name + hash of its path): the GOTY's USRDIR
+//                                     (--ps3), the DLC folder (--ps3-dlc), the game-data folder (--ps3-data, or the
+//                                     RPCS3 dev_hdd0/game folder the PS3 folders are in)
+//   ps3-kept/elf/EBOOT.elf            the decrypted EBOOT.elf when it is not in the GOTY's USRDIR
+//   ps3-kept/manifest.json            what is kept, how (hard link or verified copy), which input each folder stands
+//                                     for ("inputs"), complete or not
+// Which files: the ones the imports recorded (<out>/ps3-reads.txt) plus what a full import reads (every archive and
+// loose file the PS3 copy mounts, the EBOOT.elf, net-patch9.bin and the spawn packages of the game data; the download in
+// <out>/ps3-data2 is in <out> already). On the same drive the files are hard links; on another drive they are copied
+// and compared with the source. Later imports read a kept folder only for an input whose own folder is gone (or not
+// given); the kept game data comes after every game-data folder of the player's.
+const char *KEPT = "ps3-kept";
+const char *READS = "ps3-reads.txt";
+
+// a path to compare: absolute, normalised, '/' separators; lower case where file names are (Windows, macOS)
+std::string pkey(const fs::path &p) {
+    std::error_code ec;
+    std::string s = S(fs::absolute(p, ec).lexically_normal());
+    std::replace(s.begin(), s.end(), '\\', '/');
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+#if defined(_WIN32) || defined(__APPLE__)
+    s = lower(s);
+#endif
+    return s;
+}
+fs::path absn(const fs::path &p) {   // absolute, normalised, no trailing separator
+    std::error_code ec;
+    fs::path a = fs::absolute(p, ec).lexically_normal();
+    if (a.filename().empty() && a.has_relative_path()) a = a.parent_path();
+    return a;
+}
+bool under(const fs::path &file, const fs::path &root) { return starts(pkey(file), pkey(root) + "/"); }
+std::string root_id(const fs::path &root) {
+    const std::string name = S(absn(root).filename());
+    return (name.empty() ? "root" : name) + "-" + sha256_hex(pkey(root)).substr(0, 8);
+}
+std::string rel_slash(const fs::path &file, const fs::path &root) {   // file under root (under()): its path below root
+    const std::string rs = S(absn(root));
+    const bool sep = !rs.empty() && (rs.back() == '/' || rs.back() == '\\');   // a drive or file system root
+    std::string r = S(absn(file)).substr(rs.size() + (sep ? 0 : 1));
+    std::replace(r.begin(), r.end(), '\\', '/');
+    return r;
+}
+long long mtime_of(const fs::path &p) {
+    std::error_code ec;
+    const auto t = fs::last_write_time(p, ec);
+    return ec ? 0 : (long long)t.time_since_epoch().count();
+}
+bool is_elf(const fs::path &p) {
+    std::ifstream f(p, std::ios::binary);
+    char m[4] = {};
+    return f.read(m, 4) && !std::memcmp(m, "\x7f" "ELF", 4);
+}
+
+// a copy compared with its source (SHA-256), with the source's time (the import's fingerprints include it)
+std::string copy_verified(const fs::path &src, const fs::path &dst) {
+    const fs::path tmp = P(S(dst) + ".part");
+    Sha256 h;
+    {
+        std::ifstream fi(src, std::ios::binary);
+        std::ofstream fo(tmp, std::ios::binary | std::ios::trunc);
+        std::vector<char> buf(8 << 20);
+        while (fi) {
+            fi.read(buf.data(), std::streamsize(buf.size()));
+            const std::streamsize n = fi.gcount();
+            if (n <= 0) break;
+            h.update(buf.data(), size_t(n));
+            fo.write(buf.data(), n);
+        }
+        if (!fi.eof() || !fo) throw std::runtime_error("cannot copy " + S(src) + " to " + S(tmp));
+    }
+    const std::string want = h.hex();
+    std::error_code ec;
+    if (sha256_file(tmp) != want) {
+        fs::remove(tmp, ec);
+        throw std::runtime_error("the copy of " + S(src) + " differs from the original");
+    }
+    fs::rename(tmp, dst);
+    fs::last_write_time(dst, fs::last_write_time(src, ec), ec);
+    return want;
+}
+
 class Importer {
 public:
     explicit Importer(const Args &a) : a(a) {
@@ -371,9 +476,13 @@ public:
         }
     }
     int run();
+    int keep_command();   // --keep-ps3-only / --keep-ps3-off: only the kept PS3 files, no import
 
 private:
     Args a;
+    // the PS3 inputs this run reads: as given, or (for one whose folder is gone or that is not given) the kept copy
+    std::string ps3_dir, dlc_dir, elf_arg;
+    std::vector<fs::path> kept_data;   // the kept game-data folders: read after the player's own
     fs::path out, files, main, work, state_file;
     Value state;
     std::string prev_status;
@@ -619,14 +728,22 @@ private:
     std::string step_fingerprint(const std::string &sid, bool first, Value *parts = nullptr);
     bool step_outputs_ok(const std::string &sid);
     void step_items();
-    fs::path data2;   // <out>/ps3-data2/NPUA80698DATA2 when it holds usable game data (downloaded): read first
+    fs::path data2;   // <out>/servers/<id>/data2/NPUA80698DATA2 when it holds usable game data (downloaded): read first
     std::string fetch_data2(const std::string &elf, const fs::path &target, const fs::path &same_as, bool &same);
     void ensure_data2(const std::string &elf);
     std::string data2_digest();
     std::vector<fs::path> ps3_data_roots();
-    std::vector<fs::path> ps3_data_candidates();
-    std::optional<fs::path> ps3_data_pak22();
-    std::optional<fs::path> ps3_data_file(const std::string &name);
+    // own: only the player's folders (not the download in <out>/ps3-data2, not the kept copy)
+    std::vector<fs::path> ps3_data_candidates(bool own = false);
+    std::optional<fs::path> ps3_data_pak22(bool own = false);
+    std::optional<fs::path> ps3_data_file(const std::string &name, bool own = false);
+    // kept PS3 files
+    Value kept_manifest();
+    void use_kept();
+    std::string own_elf();
+    std::vector<fs::path> own_data_files();
+    void ps3_record(const std::string &elf);
+    Value ps3_keep();
     void net_spawn_paks();
     void net_patch();
     void audio_records();
@@ -634,23 +751,49 @@ private:
     void registries();
     void texts();
     int finish(const std::string &status, std::vector<std::pair<std::string, Value>> kw = {});
+
+    // the server sets (servers.hpp): what of this import depends on the server's game data, kept per server
+    struct Part {
+        std::vector<std::string> keys, files;   // item records; files relative to recipe/work
+    };
+    Part server_part();
+    Value server_records(const Part &p);
+    void put_server_records(const Value &r);
+    bool server_set_fits(std::string &why);
+    std::optional<servers::Build> build;   // a server phase making its set on top of the import
+    Part part_before;
+    void keep_server_set();
 };
 
 int Importer::run() {
     std::error_code ec;
+    // --server-only (the launcher: before the game starts, when the DNS changed, once per launcher start) needs a
+    // finished import of this importer: else exit 3 and the launcher runs the import instead
+    if (a.server_only) {
+        const bool done = prev_status == "imported" || prev_status == "partial";
+        if (!done || text_of(state.get("recipe_id")) != shipped_id_text()) {
+            const std::string note = done ? "an update of the import is due first: the import runs it" : "no finished import yet";
+            event(obj({{"phase", str("server")}, {"status", str("later")}, {"note", str(note)}}));
+            log("server phase: later: " + note);
+            return 3;
+        }
+    }
     // the folders of a "U2 Multiplayer" folder, named as in "U3 Multiplayer" (image: the launcher's menu overlay)
     for (const fs::path &d : {out / "image", out / "tools", out / "recipe" / "_recipe", work, files})
         fs::create_directories(d, ec);
     // a full run starts a new log (it grew with every import before), the earlier ones kept LOG_DAYS days as
-    // import.<date>.log; an --only run adds to the last one
-    if (a.only.empty()) keep_log_history(out / "import.log");
+    // import.<date>.log; an --only run and a server phase add to the last one
+    const bool fresh_log = a.only.empty() && !a.server_only;
+    if (fresh_log) keep_log_history(out / "import.log");
 #ifdef _WIN32
-    logf = _wfopen((out / "import.log").wstring().c_str(), a.only.empty() ? L"wb" : L"ab");
+    logf = _wfopen((out / "import.log").wstring().c_str(), fresh_log ? L"wb" : L"ab");
 #else
-    logf = std::fopen((out / "import.log").c_str(), a.only.empty() ? "wb" : "ab");
+    logf = std::fopen((out / "import.log").c_str(), fresh_log ? "wb" : "ab");
 #endif
-    lg("=== u2mp import " + now_text() + " (converter " + CONV_VERSION + ")");
-    state.set("status", str("running"));
+    lg("=== u2mp import " + now_text() + (a.server_only ? " (server phase)" : "") + " (converter " + CONV_VERSION + ")");
+    // a server phase leaves the import's status as it is (cut off part-way, the import stays "imported"; finish() puts
+    // the previous set back when it fails)
+    if (!a.server_only) state.set("status", str("running"));
     state.set("started", str(now_text()));
 #ifdef _WIN32
     state.set("pid", num(GetCurrentProcessId()));
@@ -663,13 +806,14 @@ int Importer::run() {
     state.remove("error");
     state.remove("failed");
     save();
+    use_kept();
     try {
         ps4 = std::make_unique<PS4>(a.ps4);
         // the DLC folder's title updates only for group F (its rows come from dlc-patch7): sources.cpp
         bool group_f = false;
         for (const std::string &g : split(a.groups, ','))
             if (!strip(g).empty() && toupper(uint8_t(strip(g)[0])) == 'F') group_f = true;
-        ps3 = std::make_unique<PS3>(a.ps3, a.ps3_dlc, group_f);
+        ps3 = std::make_unique<PS3>(ps3_dir, dlc_dir, group_f);
     } catch (const std::runtime_error &e) {
         return finish("failed", {{"error", str(e.what())}});
     }
@@ -679,11 +823,11 @@ int Importer::run() {
     {
         std::string packs;
         for (const std::string &p : ps3->map_packs) packs += (packs.empty() ? "" : ", ") + p;
-        lg("PS3 map packs: " + (a.ps3_dlc.empty() ? std::string("none given (GOTY-only import)")
-                                                  : "from " + a.ps3_dlc + " (" + (packs.empty() ? std::string("none found there") : packs) + ")"));
+        lg("PS3 map packs: " + (dlc_dir.empty() ? std::string("none given (GOTY-only import)")
+                                                : "from " + dlc_dir + " (" + (packs.empty() ? std::string("none found there") : packs) + ")"));
     }
     // the decrypted PS3 EBOOT.elf is required: no import without it
-    const std::string elf = !a.ps3_elf.empty() ? a.ps3_elf : S(ps3->base_main.parent_path().parent_path() / "EBOOT.elf");
+    const std::string elf = !elf_arg.empty() ? elf_arg : S(ps3->base_main.parent_path().parent_path() / "EBOOT.elf");
     bool ok = false;
 #ifdef _WIN32
     FILE *f = _wfopen(P(elf).wstring().c_str(), L"rb");
@@ -705,7 +849,30 @@ int Importer::run() {
         return finish("failed", {{"error", str(why)}});
     }
     lg("PS3 EBOOT.elf: " + elf);
+    ps3_record(elf);
     ensure_data2(elf);
+    if (a.server_only) {
+        // the server's set in place when it fits; else it is made by the steps below, on top of the import (only the steps
+        // that read the server's game data run again), and kept at the end (keep_server_set)
+        const std::string id = servers::id_of(a.dns);
+        std::string why;
+        if (server_set_fits(why)) {
+            const servers::Active act = servers::active(out);
+            if (act.id != id || act.state != "active")
+                try {
+                    servers::activate(out, files, *servers::load(out, id), [&](const Value &r) { put_server_records(r); });
+                } catch (const std::exception &e) {
+                    return finish("failed", {{"error", str(std::string("the server set could not be put in place: ") + e.what())}});
+                }
+            state.set("server", str(id));
+            event(obj({{"phase", str("server")}, {"status", str("ok")}, {"id", str(id)}, {"note", str("server set " + id + " is in place")}}));
+            return finish(prev_status);
+        }
+        lg("server phase: the set of " + id + " is made now (" + why + ")");
+        event(obj({{"phase", str("server")}, {"status", str("running")}, {"id", str(id)}, {"note", str("Server data " + id + ": converting...")}}));
+        part_before = server_part();
+        build = servers::build_begin(out, files, files, id, part_before.files);
+    }
     music_refs_ = ps4->music_refs();
     if (!a.speech_langs.empty())
         for (const std::string &l : split(a.speech_langs, ',')) langs.insert(strip(l));
@@ -890,8 +1057,9 @@ std::string Importer::step_fingerprint(const std::string &sid, bool first, Value
             base_digest = sha256_hex(dumps(both, true));
         }
         h.update(base_digest.data(), base_digest.size());
-        // the game data the net steps read (a download or an RPCS3 folder may change under the same path)
-        const std::string d = data2_digest();
+        // the game data, for the steps that read it (a download or an RPCS3 folder may change under the same path; the
+        // same data in another server's folder changes nothing)
+        const std::string d = sid == "net-spawn-paks" || sid == "net-patch" || sid == "registries" ? data2_digest() : "";
         h.update(d.data(), d.size());
         up = base_digest + d;
     }
@@ -899,20 +1067,95 @@ std::string Importer::step_fingerprint(const std::string &sid, bool first, Value
     return h.hex();
 }
 
-// sha256 over the game-data files the net steps read: net-patch9.bin and the spawn paks (path, size, time)
+// sha256 over the game-data files the net steps read: net-patch9.bin and the spawn paks (name and SHA-1, through the
+// SHA-1 memo), wherever the folder is
 std::string Importer::data2_digest() {
+    sha1_memo_load(work);
     Value l = Value::object();
     l.kind = Value::Array;
     auto add = [&](const fs::path &p) {
-        std::error_code ec;
-        const auto t = fs::last_write_time(p, ec);
-        l.items.push_back(obj({{"path", str(S(p))}, {"size", num(fsize(p))}, {"mtime", num(ec ? 0 : (long long)t.time_since_epoch().count())}}));
+        std::string sha;
+        if (!sha1_memo_get(p, sha)) {
+            sha = sha1_hex(read_bytes(p));
+            sha1_memo_put(p, sha);
+        }
+        l.items.push_back(obj({{"name", str(S(p.filename()))}, {"sha1", str(sha)}}));
     };
     if (const auto f = ps3_data_file("net-patch9.bin")) add(*f);
     if (const auto d = ps3_data_pak22())
         for (const std::string &f : listdir_sorted(*d))
             if (ends(f, "-pak-ingame10.pak")) add(*d / P(f));
     return sha256_hex(dumps(l, true));
+}
+
+// ------------------------------------------------------------------------------------------------ server sets
+// The import's server part: the records of net-patch9 and audio.bin (step net-patch) and of the spawn packages (step
+// net-spawn-paks), their files, and the registries (pak22_ps4.txt and banks.txt: step registries names the spawn levels)
+Importer::Part Importer::server_part() {
+    Part p;
+    for (const auto &[k, it] : items().fields)
+        if (k == "dc1/net-patch9.bin" || k == "dc1/audio.bin" || (starts(k, "pak22/") && ends(k, "-pak-ingame10.pak"))) {
+            p.keys.push_back(k);
+            if (const std::string o = text_of(it.get("out")); !o.empty()) p.files.push_back(o);
+        }
+    p.files.push_back(OUT_MAIN + "/pak22_ps4.txt");
+    p.files.push_back(OUT_MAIN + "/sound1/config/ps4/banks.txt");
+    return p;
+}
+Value Importer::server_records(const Part &p) {
+    Value its = Value::object(), steps = Value::object();
+    for (const std::string &k : p.keys) its.set(k, item(k) ? *item(k) : Value::null());
+    for (const char *s : {"net-spawn-paks", "net-patch", "registries"})
+        steps.set(s, state.get("steps") && state.get("steps")->get(s) ? *state.get("steps")->get(s) : Value::null());
+    Value r = obj({{"items", its}, {"steps", steps}});
+    for (const char *k : {"registry", "banks_txt"}) r.set(k, state.get(k) ? *state.get(k) : Value::null());
+    return r;
+}
+void Importer::put_server_records(const Value &r) {
+    for (const std::string &k : server_part().keys) items().remove(k);   // another server's spawn packages go
+    if (const Value *its = r.get("items"))
+        for (const auto &[k, v] : its->fields)
+            if (v.kind != Value::Null) items().set(k, v);
+    if (!state.get("steps") || !state.get("steps")->is_object()) state.set("steps", Value::object());
+    if (const Value *st = r.get("steps"))
+        for (const auto &[k, v] : st->fields) {
+            if (v.kind == Value::Null) state.get("steps")->remove(k);
+            else state.get("steps")->set(k, v);
+        }
+    for (const char *k : {"registry", "banks_txt"})
+        if (const Value *v = r.get(k); v && v->kind != Value::Null) state.set(k, *v);
+        else state.remove(k);
+    save();
+}
+bool Importer::server_set_fits(std::string &why) {
+    const std::optional<servers::Set> s = servers::load(out, servers::id_of(a.dns));
+    if (!s) why = "no set yet";
+    else if (s->recipe != shipped_id_text()) why = "made for another import version";
+    else if (s->data != data2_digest()) why = "the server's game data changed";
+    else
+        for (const std::string &f : server_part().files)
+            if (!s->has(f)) {
+                why = "it lacks " + f;
+                break;
+            }
+    return why.empty();
+}
+// at the end of a good run: the set of the server whose game data it read
+void Importer::keep_server_set() {
+    const std::string id = servers::id_of(a.dns), recipe = text_of(state.get("recipe_id")), digest = data2_digest();
+    Part p = server_part();
+    if (build) {
+        for (const auto &k : part_before.keys)
+            if (std::find(p.keys.begin(), p.keys.end(), k) == p.keys.end()) p.keys.push_back(k);
+        std::vector<std::string> f = p.files;
+        f.insert(f.end(), part_before.files.begin(), part_before.files.end());
+        servers::build_end(out, files, id, *build, f, recipe, digest, server_records(p));
+    } else {
+        const servers::Set s = servers::capture(out, id, files, p.files, recipe, digest, server_records(p));
+        servers::set_active(out, id, "active");
+        lg(fmt("server set %s kept: %zu files", id.c_str(), s.files.size()));
+    }
+    state.set("server", str(id));
 }
 
 // a skipped step must still have its files: the import-list step's converted files and its level lists (the later
@@ -1042,11 +1285,11 @@ void Importer::step_items() {
             std::tie(entry, data) = source(row, !done);
         } catch (const std::out_of_range &e) {
             if ((group[0] == 'C' || group[0] == 'D') && ps3->candidates(key).empty() &&
-                (a.ps3_dlc.empty() || ps3->map_packs.size() < 2)) {
+                (dlc_dir.empty() || ps3->map_packs.size() < 2)) {
                 // map pack rows without --ps3-dlc (the launcher's GOTY-only import), or with a DLC folder that lacks one
                 // of the two packs: not part of this import (the game shows only the packs whose levels are there)
-                std::string note = a.ps3_dlc.empty() ? std::string("map pack ") + group[0] + " not given (--ps3-dlc): GOTY-only import"
-                                                     : std::string("map pack ") + group[0] + ": its archive is not in " + a.ps3_dlc;
+                std::string note = dlc_dir.empty() ? std::string("map pack ") + group[0] + " not given (--ps3-dlc): GOTY-only import"
+                                                     : std::string("map pack ") + group[0] + ": its archive is not in " + dlc_dir;
                 in_order(n, [this, key, group, note] { set_item(key, "skipped", group, {{"note", str(note)}}); });
                 continue;
             }
@@ -1147,7 +1390,7 @@ void Importer::step_items() {
 }
 
 namespace {
-const char *DATA2_ID = "NPUA80698DATA2";   // <out>/ps3-data2/NPUA80698DATA2/USRDIR
+const char *DATA2_ID = "NPUA80698DATA2";   // <out>/servers/<id>/data2/NPUA80698DATA2/USRDIR
 
 // a game-data USRDIR the net steps can use: net-patch9.bin and at least one spawn package
 bool data2_usable(const fs::path &usrdir) {
@@ -1211,17 +1454,36 @@ std::string Importer::fetch_data2(const std::string &elf, const fs::path &target
 
 // The game data the net steps read (net-patch9.bin and the maps' spawn packages: what Uncharted 2 GOTY writes to
 // dev_hdd0/game/NPUA80698DATA2 when it goes online). With the Uncharted 2 community server DNS (--dns) the online library
-// downloads the server's current copy at every import and update into <out>/ps3-data2, as the game does each time it
+// downloads the server's current copy at every import and update into its own folder, as the game does each time it
 // goes online: first only net-patch9.bin, compared with the copy the import would read; the rest only when it differs.
 // The download goes to a new folder that replaces the old copy only when it is usable. Without a DNS, or when the
 // download fails, an earlier download or the --ps3-data folder (RPCS3's) is used as before.
+// Each server has its own folder, <out>/servers/<id>/data2 (servers.hpp): another DNS never replaces the previous
+// one's data. The one folder of earlier launchers, <out>/ps3-data2, becomes the folder of the DNS set now. --no-check:
+// checked since the launcher started (nothing asked); --server-data-from (tests): a local folder instead of the download.
 void Importer::ensure_data2(const std::string &elf) {
-    const fs::path own = out / "ps3-data2" / DATA2_ID, usrdir = own / "USRDIR";
+    const std::string dns = strip(a.dns), id = servers::id_of(dns);
+    const fs::path own = servers::folder(out, id) / "data2" / DATA2_ID, usrdir = own / "USRDIR";
+    std::error_code ec;
+    if (const fs::path old = out / "ps3-data2" / DATA2_ID; isdir(old) && !isdir(own)) {
+        fs::create_directories(own.parent_path(), ec);
+        fs::rename(old, own, ec);
+        if (!ec) {
+            fs::remove(out / "ps3-data2", ec);   // only when empty
+            lg("game data: the game data of this import is now server " + id + "'s (" + S(own) + ")");
+        }
+        ec.clear();
+    }
     const bool own_ok = data2_usable(usrdir);
     if (own_ok) data2 = own;
-    const std::string dns = strip(a.dns);
-    if (dns.empty() || !a.only.empty()) {
-        if (own_ok) lg("game data: using the copy downloaded earlier (" + S(own) + ")");
+    // an import of an earlier launcher has no set yet: its files are the set of the game data it was made from
+    if (a.server_only && servers::active(out).id.empty()) {
+        keep_server_set();
+        save();
+    }
+    if (dns.empty() || !a.only.empty() || (a.no_check && own_ok)) {
+        if (own_ok) lg(a.no_check && !dns.empty() ? "game data: this server's copy was checked since the launcher started: nothing asked"
+                                                  : "game data: using the copy downloaded earlier (" + S(own) + ")");
         return;
     }
     lg("game data: downloading the server's current game data through the Uncharted 2 community server DNS, as "
@@ -1231,11 +1493,24 @@ void Importer::ensure_data2(const std::string &elf) {
     fs::path have = own_ok ? usrdir : fs::path();
     if (have.empty())
         if (const auto f = ps3_data_file("net-patch9.bin"); f && data2_usable(f->parent_path())) have = f->parent_path();
-    const fs::path fresh = out / "ps3-data2-new";
-    std::error_code ec;
+    const fs::path fresh = servers::folder(out, id) / "data2-new";
     fs::remove_all(fresh, ec);
     bool same = false;
-    const std::string why = fetch_data2(elf, fresh / DATA2_ID, have, same);
+    std::string why;
+    if (!a.server_data.empty()) {   // tests: a game-data folder on this PC (holding USRDIR) as the server's download
+        const fs::path from = P(a.server_data), n9 = from / "USRDIR" / "net-patch9.bin";
+        if (!isfile(n9)) why = "the test game data has no USRDIR/net-patch9.bin";
+        else if (!have.empty() && isfile(have / "net-patch9.bin") && read_bytes(have / "net-patch9.bin") == read_bytes(n9)) {
+            lg("game data: (test copy) same net-patch9.bin");
+            same = true;
+        } else {
+            lg("game data: (test copy) copying the test game data instead of a download");
+            fs::create_directories(fresh, ec);
+            fs::copy(from, fresh / DATA2_ID, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+            if (ec) why = "the test copy failed (" + ec.message() + ")";
+        }
+    } else
+        why = fetch_data2(elf, fresh / DATA2_ID, have, same);
     if (same && why.empty()) {
         fs::remove_all(fresh, ec);
         event(obj({{"phase", str("data2")}, {"status", str("ok")}, {"note", str("Game data is current.")}}));
@@ -1278,22 +1553,27 @@ std::vector<fs::path> data2_folders(const fs::path &base) {
     return v;
 }
 
-// --ps3-data as given, plus (when it is RPCS3's dev_hdd0/game or holds <id>DATA2 folders) its DATA2 folders, GOTY first
-std::vector<fs::path> Importer::ps3_data_roots() {
-    std::vector<fs::path> roots;
-    const fs::path d = P(a.ps3_data);
-    if (a.ps3_data.empty() || !isdir(d)) return roots;
-    roots.push_back(d);
+// a game-data folder as given, plus (when it is RPCS3's dev_hdd0/game or holds <id>DATA2 folders) its DATA2 folders,
+// GOTY first
+std::vector<fs::path> data_roots_in(const fs::path &d) {
+    std::vector<fs::path> roots{d};
     for (const fs::path &base : {d, d / "game", d / "dev_hdd0" / "game"})
         for (const fs::path &x : data2_folders(base)) roots.push_back(x);
     return roots;
 }
 
+// --ps3-data as given, plus its DATA2 folders (data_roots_in)
+std::vector<fs::path> Importer::ps3_data_roots() {
+    const fs::path d = P(a.ps3_data);
+    if (a.ps3_data.empty() || !isdir(d)) return {};
+    return data_roots_in(d);
+}
+
 // the downloaded game data (ensure_data2), the data roots, then (from the PS3 folders up to dev_hdd0/game) its DATA2
-// folders, GOTY first
-std::vector<fs::path> Importer::ps3_data_candidates() {
+// folders, GOTY first; last the kept game data (<out>/ps3-kept), when the player's folders have none
+std::vector<fs::path> Importer::ps3_data_candidates(bool own) {
     std::vector<fs::path> cands;
-    if (!data2.empty()) cands.push_back(data2);
+    if (!data2.empty() && !own) cands.push_back(data2);
     for (const fs::path &r : ps3_data_roots()) cands.push_back(r);
     for (const std::string &root : {a.ps3_dlc, a.ps3}) {
         if (root.empty()) continue;
@@ -1306,6 +1586,14 @@ std::vector<fs::path> Importer::ps3_data_candidates() {
             p = p.parent_path();
         }
     }
+    if (own) {   // the player's folders only: none inside the kept copy (an earlier fallback's input)
+        std::vector<fs::path> mine;
+        for (const fs::path &c : cands)
+            if (!under(c, out / KEPT)) mine.push_back(c);
+        return mine;
+    }
+    for (const fs::path &k : kept_data)
+        for (const fs::path &r : data_roots_in(k)) cands.push_back(r);
     return cands;
 }
 
@@ -1323,10 +1611,10 @@ std::string data2_source(const fs::path &file) {
 }
 
 // pak22 of the PS3 game-data folder: the maps' spawn packages the game downloads when it goes online (the import's own
-// download in <out>/ps3-data2, else RPCS3's NPUA80698DATA2 after going online there once; the packages are the server's
+// download in <out>/servers/<id>/data2, else RPCS3's NPUA80698DATA2 after going online there once; the packages are the server's
 // map data, byte-identical in BCUS98123DATA2 and BCES00757DATA2).
-std::optional<fs::path> Importer::ps3_data_pak22() {
-    for (const fs::path &c : ps3_data_candidates())
+std::optional<fs::path> Importer::ps3_data_pak22(bool own) {
+    for (const fs::path &c : ps3_data_candidates(own))
         for (const std::string sub : {"", "USRDIR", "USRDIR/build/main", "build/main"}) {
             const fs::path d = !sub.empty() || !ends(lower(S(c)), "pak22") ? (sub.empty() ? c / "pak22" : c / P(sub) / "pak22") : c;
             if (!isdir(d)) continue;
@@ -1336,8 +1624,8 @@ std::optional<fs::path> Importer::ps3_data_pak22() {
     return std::nullopt;
 }
 
-std::optional<fs::path> Importer::ps3_data_file(const std::string &name) {
-    for (const fs::path &c : ps3_data_candidates())
+std::optional<fs::path> Importer::ps3_data_file(const std::string &name, bool own) {
+    for (const fs::path &c : ps3_data_candidates(own))
         for (const fs::path &f : {c / P(name), c / "USRDIR" / P(name)})
             if (isfile(f)) return f;
     return std::nullopt;
@@ -1353,6 +1641,7 @@ void Importer::net_spawn_paks() {
     if (d)
         for (const std::string &f : listdir_sorted(*d))
             if (ends(f, "-pak-ingame10.pak")) found.push_back(f);
+    std::set<std::string> now;   // the records of the spawn packages this game data has
     if (d) lg("net spawn paks: from " + S(*d) + ", " + data2_source(*d / "pak"));
     else lg("net spawn paks: no PS3 game-data folder with <map>-pak-ingame10.pak (set --dns or --ps3-data): multiplayer maps have no player spawners");
     for (const std::string &f : found) {
@@ -1364,6 +1653,7 @@ void Importer::net_spawn_paks() {
         const std::string level = n.substr(0, n.size() - std::string("-ingame10.pak").size());
         if (level.size() <= 4) continue;
         const std::string key = "pak22/" + level + "-ingame10.pak", rel = "pak22/ps4/" + level + "-ingame10.pak";
+        now.insert(key);
         if (ps4->has(key)) {   // stage-multi-pak: PS4 ships it
             level_txt[level] = "level-id " + level + "\npackage " + level + "-ingame\n";
             set_item(key, "ps4", "A", {{"note", str("PS4 has it")}});
@@ -1389,6 +1679,16 @@ void Importer::net_spawn_paks() {
             lg(fmt("ok      %s <- ps3-data %s (%.1fs) %s", key.c_str(), f.c_str(), seconds_since(t), notes.empty() ? "" : notes[0].c_str()));
         }
         if (isfile(out_path(rel))) level_txt[level] = "level-id " + level + "\npackage " + level + "-ingame\n";
+    }
+    // a spawn package the game data no longer has (another server's, or one the server dropped) goes with its record,
+    // as an import made from this game data never had it
+    std::vector<std::string> gone;
+    for (const auto &[k, it] : items().fields)
+        if (starts(k, "pak22/") && ends(k, "-pak-ingame10.pak") && !now.count(k) && text_of(it.get("src")) == "ps3-data") gone.push_back(k);
+    for (const std::string &k : gone) {
+        set_item(k, "missing", "A", {{"note", str("not in the game data any more")}});   // deletes its converted file
+        items().remove(k);
+        lg("net spawn paks: " + k + " is not in the game data any more: removed");
     }
     size_t maps = 0;
     for (const auto &[k, v] : level_txt) maps += ends(k, "-pak");
@@ -1664,7 +1964,417 @@ void Importer::texts() {
     save();
 }
 
-int Importer::finish(const std::string &status, std::vector<std::pair<std::string, Value>> kw) {
+// ------------------------------------------------------------------------------------------------ kept PS3 files
+Value Importer::kept_manifest() {
+    if (auto v = try_json(out / KEPT / "manifest.json"); v && v->is_object()) return *v;
+    return Value::object();
+}
+
+// The PS3 inputs of this run: as given; for an input whose folder is gone (or that is not given) the kept copy, when it
+// is complete. The kept game data is read after the player's own game-data folders (ps3_data_candidates).
+void Importer::use_kept() {
+    ps3_dir = a.ps3;
+    dlc_dir = a.ps3_dlc;
+    elf_arg = a.ps3_elf;
+    const Value m = kept_manifest();
+    const Value *in = m.get("inputs");
+    if (!(m.get("complete") && m.get("complete")->truthy()) || !in || !in->is_object()) return;
+    const fs::path kept = out / KEPT;
+    std::vector<std::string> used;
+    auto gone = [](const std::string &d) { return d.empty() || !isdir(P(d)); };
+    if (const std::string k = text_of(in->get("ps3")); gone(a.ps3) && !k.empty() && isdir(kept / P(k))) {
+        ps3_dir = S(kept / P(k));
+        used.push_back("--ps3");
+    }
+    if (const std::string k = text_of(in->get("ps3_dlc")); gone(a.ps3_dlc) && !k.empty() && isdir(kept / P(k))) {
+        dlc_dir = S(kept / P(k));
+        used.push_back("--ps3-dlc");
+    }
+    // the EBOOT.elf: as given, else the one in the GOTY's USRDIR read
+    std::string elf = a.ps3_elf;
+    if (elf.empty() && !ps3_dir.empty())
+        if (const auto bm = build_main(P(ps3_dir))) elf = S(bm->parent_path().parent_path() / "EBOOT.elf");
+    if (const std::string k = text_of(in->get("ps3_elf")); (elf.empty() || !isfile(P(elf))) && !k.empty() && isfile(kept / P(k))) {
+        elf_arg = S(kept / P(k));
+        used.push_back("--ps3-elf");
+    }
+    if (const Value *d = in->get("ps3_data"); d && d->kind == Value::Array)
+        for (const Value &x : d->items)
+            if (x.kind == Value::String && isdir(kept / P(x.s))) kept_data.push_back(kept / P(x.s));
+    if (!kept_data.empty() && !ps3_data_file("net-patch9.bin", true)) used.push_back("the game data (--ps3-data)");
+    std::string u;
+    for (const std::string &x : used) u += (u.empty() ? "" : ", ") + x;
+    if (!u.empty()) lg("PS3 files: reading the kept copy in " + S(kept) + " for " + u + " (your folders are gone or not given)");
+}
+
+// the player's own EBOOT.elf: as given, else the one in the GOTY's USRDIR; "" when there is none
+std::string Importer::own_elf() {
+    std::string e = a.ps3_elf;
+    if (e.empty() && !a.ps3.empty())
+        if (const auto bm = build_main(P(a.ps3))) e = S(bm->parent_path().parent_path() / "EBOOT.elf");
+    return !e.empty() && isfile(P(e)) && !under(P(e), out / KEPT) ? e : "";
+}
+
+// the game-data files the net steps read from the player's folders: net-patch9.bin and the spawn packages
+std::vector<fs::path> Importer::own_data_files() {
+    std::vector<fs::path> v;
+    if (const auto f = ps3_data_file("net-patch9.bin", true)) v.push_back(*f);
+    if (const auto d = ps3_data_pak22(true))
+        for (const std::string &f : listdir_sorted(*d))
+            if (ends(f, "-pak-ingame10.pak")) v.push_back(*d / P(f));
+    return v;
+}
+
+// <out>/ps3-reads.txt: the PS3 files this run reads (the archives and loose files the PS3 copy mounted, the EBOOT.elf,
+// the game data), added to what earlier runs recorded; none in <out> (the download, the kept copy)
+void Importer::ps3_record(const std::string &elf) {
+    try {
+        std::vector<fs::path> v = ps3->files();
+        v.push_back(P(elf));
+        for (const fs::path &f : own_data_files()) v.push_back(f);
+        const fs::path rf = out / READS;
+        std::set<std::string> seen;
+        std::string t;
+        bool changed = false;
+        if (isfile(rf))
+            for (std::string l : split(read_text(rf), '\n')) {
+                l = strip(l);
+                if (l.empty()) continue;
+                if (seen.insert(pkey(P(l))).second) t += l + "\n";
+                else changed = true;
+            }
+        for (const fs::path &f : v)
+            if (!under(f, out) && isfile(f) && seen.insert(pkey(f)).second) {
+                t += S(absn(f)) + "\n";
+                changed = true;
+            }
+        if (changed) write_text(rf, t);
+    } catch (const std::exception &e) {
+        lg(std::string("PS3 files: the files read were not recorded: ") + e.what());
+    }
+}
+
+// Keeps the PS3 files the imports read in <out>/ps3-kept (see KEPT); the state.json "ps3_kept" record:
+// {complete, files, size, copied_size, folder, error}, as Uncharted 3's
+Value Importer::ps3_keep() {
+    const fs::path kept = out / KEPT;
+    std::error_code ec;
+    Value m = kept_manifest();
+    auto part = [&](const char *k) { return m.get(k) && m.get(k)->is_object() ? *m.get(k) : Value::object(); };
+    Value files = part("files"), inputs = part("inputs");
+    const bool was_complete = m.get("complete") && m.get("complete")->truthy();
+    // the player's own folders (none inside the kept copy), by input
+    struct Root {
+        std::string role;
+        fs::path dir;
+        std::string rid, name;
+    };
+    std::vector<Root> roots;
+    auto add_root = [&](const std::string &role, const fs::path &d) {
+        if (!isdir(d) || pkey(d) == pkey(kept) || under(d, kept)) return;
+        for (const Root &r : roots)
+            if (r.role == role && pkey(r.dir) == pkey(d)) return;
+        const std::string name = S(absn(d).filename());
+        roots.push_back({role, absn(d), root_id(d), name.empty() ? "root" : name});
+    };
+    if (!a.ps3.empty())
+        if (const auto bm = build_main(P(a.ps3))) add_root("ps3", bm->parent_path().parent_path());   // the GOTY's USRDIR
+    if (!a.ps3_dlc.empty()) add_root("ps3_dlc", P(a.ps3_dlc));
+    // the game data: --ps3-data, and the dev_hdd0/game folder the PS3 folders are in (ps3_data_candidates)
+    if (!a.ps3_data.empty()) add_root("ps3_data", P(a.ps3_data));
+    for (const std::string &root : {a.ps3_dlc, a.ps3}) {
+        if (root.empty()) continue;
+        fs::path p = fs::absolute(P(root));
+        for (int i = 0; i < 6; i++) {
+            if (lower(S(p.filename())) == "game") {
+                add_root("ps3_data", p);
+                break;
+            }
+            p = p.parent_path();
+        }
+    }
+    const bool own_ps3 = std::any_of(roots.begin(), roots.end(), [](const Root &r) { return r.role == "ps3"; });
+    const std::string elf = own_elf();
+    // what to keep: the files the imports recorded, plus what a full import reads
+    std::map<std::string, fs::path> want;   // pkey -> file
+    if (isfile(out / READS))
+        for (std::string l : split(read_text(out / READS), '\n')) {
+            l = strip(l);
+            if (!l.empty()) want[pkey(P(l))] = P(l);
+        }
+    std::unique_ptr<PS3> own;
+    if (own_ps3) try {
+            own = std::make_unique<PS3>(a.ps3, a.ps3_dlc, false);
+            for (const fs::path &f : own->files()) want[pkey(f)] = f;
+        } catch (const std::exception &) {
+        }
+    if (!elf.empty()) want[pkey(P(elf))] = P(elf);
+    const std::vector<fs::path> data_files = own_data_files();
+    for (const fs::path &f : data_files) want[pkey(f)] = f;
+    // where each file goes under ps3-kept (relative), and the folder it is in
+    auto place = [&](const fs::path &f) -> std::pair<std::string, const Root *> {
+        for (const Root &r : roots)
+            if (under(f, r.dir)) return {r.rid + "/" + r.name + "/" + rel_slash(f, r.dir), &r};
+        if (!elf.empty() && pkey(f) == pkey(P(elf))) return {"elf/" + S(P(elf).filename()), nullptr};
+        return {"", nullptr};
+    };
+    struct Item {
+        fs::path src;
+        std::string rel;
+        const Root *root;
+    };
+    std::vector<Item> plan;
+    for (const auto &[k, f] : want) {
+        if (!isfile(f)) continue;
+        auto [rel, r] = place(f);
+        if (!rel.empty()) plan.push_back({f, rel, r});
+    }
+    if (plan.empty() && !was_complete)
+        return obj({{"complete", Value::boolean(false)}, {"error", str("no PS3 folder found to keep files from")}});
+    fs::create_directories(kept);
+    // space for the files that cannot be hard links (another drive)
+    uint64_t need = 0;
+    const std::string kd = lower(S(absn(kept).root_name()));
+    for (const Item &it : plan)
+        if (lower(S(absn(it.src).root_name())) != kd && !fs::exists(kept / P(it.rel), ec)) need += uint64_t(std::max(0LL, fsize(it.src)));
+    const auto sp = fs::space(kept, ec);
+    if (!ec && double(need) > double(sp.available) - 1e9) {
+        Value st = m.get("state") ? *m.get("state") : Value::object();
+        st.set("complete", Value::boolean(was_complete));
+        st.set("error", str(fmt("%.1f GB to copy, %.1f GB free on %s", need / 1e9, sp.available / 1e9, S(absn(kept).root_path()).c_str())));
+        return st;
+    }
+    event(obj({{"phase", str("ps3keep")}, {"status", str("running")}, {"note", str(fmt("Keeping the PS3 files the import needs (%zu files)...", plan.size()))}}));
+    lg(fmt("PS3 files: keeping %zu file(s) in %s", plan.size(), S(kept).c_str()));
+    int linked = 0, copied = 0, same = 0;
+    for (const Item &it : plan) {
+        const fs::path dst = kept / P(it.rel);
+        const long long size = fsize(it.src);
+        const Value *rec = files.get(it.rel);
+        if (fs::exists(dst, ec)) {
+            if (fs::equivalent(it.src, dst, ec)) {
+                same++;
+                files.set(it.rel, obj({{"size", num(size)}, {"how", str("link")}}));
+                continue;
+            }
+            if (fsize(dst) == size && rec && rec->get("mtime") && rec->get("mtime")->i == mtime_of(it.src) && rec->get("sha256") &&
+                rec->get("sha256")->truthy()) {
+                same++;
+                continue;
+            }
+            fs::remove(dst, ec);
+        }
+        fs::create_directories(dst.parent_path(), ec);
+        ec.clear();
+        fs::create_hard_link(it.src, dst, ec);
+        if (!ec) {
+            files.set(it.rel, obj({{"size", num(size)}, {"how", str("link")}}));
+            linked++;
+        } else {
+            const std::string h = copy_verified(it.src, dst);
+            files.set(it.rel, obj({{"size", num(size)}, {"how", str("copy")}, {"mtime", num(mtime_of(it.src))}, {"sha256", str(h)}}));
+            copied++;
+        }
+    }
+    // which input each kept folder stands for: the player's folders this run kept files from; an input whose folder is
+    // gone keeps its kept folder
+    Value data_list = Value::object();
+    data_list.kind = Value::Array;
+    for (const Root &r : roots) {
+        if (r.role == "ps3_dlc" || std::none_of(plan.begin(), plan.end(), [&](const Item &it) { return it.root == &r; })) continue;
+        if (r.role == "ps3_data") data_list.items.push_back(str(r.rid + "/" + r.name));
+        else inputs.set(r.role, str(r.rid + "/" + r.name));
+    }
+    // the DLC: the kept place of the folder the import mounts it from (its build/main), which may be inside the GOTY's
+    // USRDIR (an install of the GOTY with its own DLC)
+    if (!a.ps3_dlc.empty() && isdir(P(a.ps3_dlc))) {
+        const fs::path dm = absn(build_main(P(a.ps3_dlc)).value_or(P(a.ps3_dlc)));
+        if (std::any_of(plan.begin(), plan.end(), [&](const Item &it) { return under(it.src, dm); }))
+            for (const Root &r : roots)
+                if (pkey(dm) == pkey(r.dir) || under(dm, r.dir)) {
+                    inputs.set("ps3_dlc", str(r.rid + "/" + r.name + (pkey(dm) == pkey(r.dir) ? "" : "/" + rel_slash(dm, r.dir))));
+                    break;
+                }
+    }
+    if (!data_list.items.empty()) inputs.set("ps3_data", data_list);
+    for (const Item &it : plan)
+        if (!elf.empty() && pkey(it.src) == pkey(P(elf))) inputs.set("ps3_elf", str(it.rel));
+    std::set<std::string> referenced;   // the top folders (<id> or "elf") the inputs name
+    for (const auto &[k, v] : inputs.fields) {
+        if (v.kind == Value::String) referenced.insert(split(v.s, '/')[0]);
+        for (const Value &x : v.items) referenced.insert(split(x.s, '/')[0]);
+    }
+    // Kept files nothing needs any more: their PS3 original is still in one of the player's folders but no import read
+    // it and a full import does not need it, or no input names their folder any more (the player's folder moved).
+    // Deleted; the original stays where it is.
+    {
+        std::set<std::string> planned;
+        for (const Item &it : plan) planned.insert(it.rel);
+        auto original_of = [&](const std::string &rel) -> fs::path {
+            const std::vector<std::string> segs = split(rel, '/');
+            if (segs.size() < 2) return {};
+            if (segs[0] == "elf") return segs.size() == 2 && !elf.empty() && S(P(elf).filename()) == segs[1] ? P(elf) : fs::path();
+            for (const Root &r : roots)
+                if (r.rid == segs[0] && segs.size() > 2 && r.name == segs[1]) {
+                    fs::path o = r.dir;
+                    for (size_t k = 2; k < segs.size(); k++) o /= P(segs[k]);
+                    return o;
+                }
+            return {};
+        };
+        std::vector<std::string> unused;
+        for (const auto &[rel, f] : files.fields) {
+            if (planned.count(rel)) continue;
+            const fs::path o = original_of(rel);
+            if (!referenced.count(split(rel, '/')[0]) || (!o.empty() && !want.count(pkey(o)) && isfile(o))) unused.push_back(rel);
+        }
+        for (const std::string &rel : unused) {
+            const fs::path p = kept / P(rel);
+            std::error_code e2;
+            if (fs::exists(p, e2) && !fs::remove(p, e2)) continue;
+            files.remove(rel);
+            for (fs::path d = p.parent_path(); S(d).size() > S(kept).size() && fs::is_empty(d, e2); d = d.parent_path())
+                if (!fs::remove(d, e2)) break;
+        }
+        if (!unused.empty()) lg(fmt("PS3 files: %zu kept file(s) no import needs any more were removed from the kept copy", unused.size()));
+    }
+    // files kept earlier whose PS3 original is gone stay (they are then the only copy)
+    std::vector<std::string> gone;
+    for (const auto &[rel, f] : files.fields)
+        if (!isfile(kept / P(rel))) gone.push_back(rel);
+    for (const std::string &rel : gone) files.remove(rel);
+    Value mroots = Value::object();   // <id> -> folder name, of the folders the inputs name
+    for (const auto &[rel, f] : files.fields) {
+        const std::vector<std::string> segs = split(rel, '/');
+        if (segs.size() > 2 && referenced.count(segs[0])) mroots.set(segs[0], str(segs[1]));
+    }
+    // the kept folders alone must be found as the same PS3 inputs
+    std::vector<std::string> lost;
+    const std::string kp = text_of(inputs.get("ps3")), kdl = text_of(inputs.get("ps3_dlc")), ke = text_of(inputs.get("ps3_elf"));
+    std::unique_ptr<PS3> alone;
+    if (!kp.empty() && build_main(kept / P(kp))) try {
+            alone = std::make_unique<PS3>(S(kept / P(kp)), kdl.empty() ? std::string() : S(kept / P(kdl)), false);
+        } catch (const std::exception &) {
+        }
+    if (!alone) lost.push_back("the PS3 game (--ps3)");
+    else if (own) {   // everything the player's copy mounts, the kept copy mounts too
+        std::set<std::string> have;
+        for (const fs::path &f : alone->files()) have.insert(lower(rel_slash(f, kept)));
+        for (const fs::path &f : own->files())
+            if (!have.count(lower(place(f).first))) {
+                lost.push_back("the PS3 archives (--ps3, --ps3-dlc)");
+                break;
+            }
+    }
+    if (ke.empty() || !is_elf(kept / P(ke))) lost.push_back("EBOOT.elf (--ps3-elf)");
+    if (!data_files.empty()) {   // the player's game data: the kept one has net-patch9.bin too
+        bool found = false;
+        if (const Value *d = inputs.get("ps3_data"))
+            for (const Value &x : d->items)
+                for (const fs::path &r : data_roots_in(kept / P(x.s)))
+                    found = found || isfile(r / "net-patch9.bin") || isfile(r / "USRDIR" / "net-patch9.bin");
+        if (!found) lost.push_back("the game data (--ps3-data)");
+    }
+    long long size = 0, extra = 0;
+    for (const auto &[rel, f] : files.fields) {
+        const Value *s = f.get("size");
+        size += s ? s->i : 0;
+        if (s && text_of(f.get("how")) == "copy") extra += s->i;
+    }
+    std::string lost_s;
+    for (const std::string &l : lost) lost_s += (lost_s.empty() ? "" : ", ") + l;
+    const long long n_files = (long long)files.fields.size();
+    const Value st = obj({{"complete", Value::boolean(lost.empty())},
+                          {"files", num(n_files)},
+                          {"size", num(size)},
+                          {"copied_size", num(extra)},
+                          {"folder", str(S(kept))},
+                          {"error", str(lost.empty() ? "" : "the kept files are not found as: " + lost_s)}});
+    m.set("roots", mroots);
+    m.set("files", files);
+    m.set("inputs", inputs);
+    m.set("complete", Value::boolean(lost.empty()));
+    m.set("state", st);
+    write_text(kept / "manifest.json", dump_indent1(m));
+    lg(fmt("PS3 files: %lld kept (%.1f GB; %d new hard links, %d verified copies, %d unchanged)", n_files, size / 1e9, linked, copied, same) +
+       (lost.empty() ? "" : "; NOT complete: " + text_of(st.get("error"))));
+    event(obj({{"phase", str("ps3keep")},
+               {"status", str(lost.empty() ? "ok" : "failed")},
+               {"note", str(lost.empty() ? fmt("PS3 files kept: %.1f GB. Your PS3 Uncharted 2 folders are no longer needed.", size / 1e9)
+                                         : "PS3 files: " + text_of(st.get("error")))}}));
+    return st;
+}
+
+// --keep-ps3-only (keep the PS3 files now, no import) and --keep-ps3-off (delete the kept copy); state.json "ps3_kept"
+int Importer::keep_command() {
+    std::error_code ec;
+    fs::create_directories(out, ec);
+    if (a.keep_ps3_off) {
+        if (fs::exists(out / KEPT, ec)) {
+            rmtree(out / KEPT);
+            lg("PS3 files: the kept copy was removed (" + S(out / KEPT) + ")");
+        }
+        state.remove("ps3_kept");
+        save();
+        return 0;
+    }
+    Value st;
+    try {
+        st = ps3_keep();
+    } catch (const std::exception &e) {
+        const Value m = kept_manifest();
+        st = m.get("state") ? *m.get("state") : Value::object();
+        st.set("error", str(std::string("Error: ") + e.what()));
+        lg("PS3 files: could not keep them: Error: " + std::string(e.what()));
+    }
+    state.set("ps3_kept", st);
+    save();
+    return st.get("complete") && st.get("complete")->truthy() ? 0 : 1;
+}
+
+int Importer::finish(const std::string &status_in, std::vector<std::pair<std::string, Value>> kw) {
+    std::string status = status_in;
+    if (a.server_only) {
+        // a server phase never changes what the import is: what went wrong is its note, and the set in place stays
+        const bool ok = status == "imported" || status == "partial";
+        for (auto &[k, v] : kw)
+            if (k == "error") state.set("server_note", v);
+        if (!ok) {
+            kw.clear();
+            if (build && !build->prev.empty())
+                if (const auto prev = servers::load(out, build->prev)) {
+                    try {
+                        servers::activate(out, files, *prev, [&](const Value &r) { put_server_records(r); });
+                    } catch (const std::exception &e) {
+                        lg(std::string("server set: the previous set could not be put back: ") + e.what());
+                    }
+                }
+            build.reset();
+            event(obj({{"phase", str("server")}, {"status", str("failed")}, {"note", str(text_of(state.get("server_note")))}}));
+            status = prev_status;
+        }
+    }
+    // --keep-ps3: after a full import that worked, keep the PS3 files updates need (<out>/ps3-kept)
+    if (a.keep_ps3 && (status == "imported" || status == "partial") && a.only.empty()) {
+        try {
+            state.set("ps3_kept", ps3_keep());
+        } catch (const std::exception &e) {   // the import itself is done; reported
+            const Value m = kept_manifest();
+            Value st = m.get("state") ? *m.get("state") : Value::object();
+            st.set("error", str(std::string("Error: ") + e.what()));
+            state.set("ps3_kept", st);
+            lg("PS3 files: could not keep them: Error: " + std::string(e.what()));
+        }
+    }
+    if ((status == "imported" || status == "partial") && a.only.empty() && (!a.server_only || build)) {
+        try {
+            keep_server_set();
+            if (a.server_only)
+                event(obj({{"phase", str("server")}, {"status", str("ok")}, {"id", str(servers::id_of(a.dns))}, {"note", str("server set made")}}));
+        } catch (const std::exception &e) {
+            lg(std::string("server set: not kept: ") + e.what());
+        }
+    }
     for (auto &[k, v] : kw) state.set(k, v);
     state.set("status", str(status));
     state.set("finished", str(now_text()));
@@ -1800,10 +2510,11 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
         const std::map<std::string, std::string *> vals = {{"--ps4", &a.ps4},         {"--ps3", &a.ps3},       {"--ps3-dlc", &a.ps3_dlc}, {"--ps3-data", &a.ps3_data},
                                                            {"--out", &a.out},         {"--groups", &a.groups}, {"--speech-langs", &a.speech_langs},
                                                            {"--list", &a.list},       {"--only", &a.only},     {"--ffmpeg", &a.ffmpeg},
-                                                           {"--ps3-elf", &a.ps3_elf}, {"--objdump", &a.objdump},  {"--dns", &a.dns}, {"--jobs", &a.jobs}};
+                                                           {"--ps3-elf", &a.ps3_elf}, {"--objdump", &a.objdump},  {"--dns", &a.dns}, {"--jobs", &a.jobs}, {"--server-data-from", &a.server_data}};
         const std::map<std::string, bool *> flags = {{"--dlc-ruins", &a.dlc_ruins}, {"--no-dlc-ruins", &a.no_dlc_ruins}, {"--drop-navmesh", &a.drop_navmesh},
                                                      {"--no-verify", &a.no_verify}, {"--update", &a.update},             {"--force", &a.force},
-                                                     {"--validate", &a.validate}};
+                                                     {"--validate", &a.validate},   {"--keep-ps3", &a.keep_ps3},           {"--keep-ps3-only", &a.keep_ps3_only},
+                                                     {"--keep-ps3-off", &a.keep_ps3_off}, {"--server-only", &a.server_only}, {"--no-check", &a.no_check}};
         for (size_t i = 0; i < v.size(); i++) {
             if (flags.count(v[i])) *flags.at(v[i]) = true;
             else if (vals.count(v[i]) && i + 1 < v.size()) {
@@ -1815,7 +2526,11 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
                 return 2;
             }
         }
-        if (a.ps4.empty() || a.ps3.empty() || a.out.empty()) {
+        if ((a.keep_ps3_only || a.keep_ps3_off) && !a.out.empty()) return Importer(a).keep_command();   // no import
+        // without --ps3 the import reads the kept PS3 files, when they are complete
+        const auto kept = a.out.empty() ? std::nullopt : try_json(P(a.out) / KEPT / "manifest.json");
+        const bool kept_ok = kept && kept->is_object() && kept->get("complete") && kept->get("complete")->truthy();
+        if (a.ps4.empty() || (a.ps3.empty() && !kept_ok) || a.out.empty()) {
             std::fprintf(stderr, "usage: u2import --ps4 <folder> --ps3 <folder> --out <folder> [options] | --shipped-id\n");
             return 2;
         }

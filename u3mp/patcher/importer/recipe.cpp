@@ -39,6 +39,7 @@
 #include <atomic>
 #include <exception>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -757,7 +758,7 @@ struct State {
         for (const auto &x : v) a.items.push_back(str(x));
         return a;
     }
-    static constexpr long long FP_VERSION = 2;
+    static constexpr long long FP_VERSION = 3;   // 3: a step's DATA2 term covers only the files it reads (DATA2_READS)
 };
 
 // a step's job folders (rendered into <out>/scratch/<job>)
@@ -947,9 +948,54 @@ std::vector<std::string> u3fix_steps(const Value &s) {
 // copy of the game (checked by sha256 where it matters).
 struct FpEnv {
     std::string data2;      // data2_digest(), "" without DATA2
+    fs::path data2_dir;     // the DATA2 USRDIR ("" without DATA2), for data2_part()
     std::string shadowed;   // sha256 of _recipe/shadowed.tsv and recipe/manifest.tsv
     std::string langs;      // the speech languages a copy step copies
 };
+
+// What a step reads from the server's game data (DATA2), relative to its USRDIR: only these files join the step's
+// fingerprint (FP_VERSION 3), so the same data in another folder, or another server's data that differs only in files a
+// step does not read, reruns nothing; the server sets (servers.cpp) depend on it. A step listed here gets the term
+// whatever its "needs" say (ps3-values reads net18.bin without needing it); a step that needs ps3_data2 and is not
+// listed keeps the digest of the whole folder (FP_VERSION 2). convert-levels-r3 indexes DATA2's level archives, but no
+// plan.tsv row takes a level from them: no DATA2 file changes what it writes.
+const std::vector<std::string> NET18_READS = {"net18.bin", "net18-remap.json"};
+const std::map<std::string, std::vector<std::string>> DATA2_READS = {
+    {"convert-levels-r3", {}},
+    {"convert-actors-r3", {"build/main/actor-parts-7.psarc"}},   // the 'am' rows' first source (actor33/build_actors.cpp)
+    {"convert-dc1", NET18_READS},
+    {"dc-recipes", NET18_READS},
+    {"lab-registration", NET18_READS},
+    {"elim-pic", NET18_READS},
+    {"maps-batch-dc", NET18_READS},
+    {"eula-pages", {"http-cache/*"}},
+    {"netgame-order-119", NET18_READS},
+    {"booster-table", NET18_READS},
+    {"ps3-values", NET18_READS},
+};
+// sha256 over the DATA2 files matching the patterns: "relative path<TAB>sha256\n" per file, sorted; "" for none
+std::string data2_part(const fs::path &usrdir, const std::vector<std::string> &pats) {
+    if (usrdir.empty() || pats.empty()) return "";
+    std::vector<std::pair<std::string, fs::path>> files;
+    std::error_code ec;
+    for (auto e = fs::recursive_directory_iterator(usrdir, ec); !ec && e != fs::recursive_directory_iterator(); e.increment(ec)) {
+        std::error_code e2;
+        if (!e->is_regular_file(e2)) continue;
+        const std::string rel = rel_of(e->path(), usrdir);
+        for (const auto &p : pats)
+            if (fnmatch(rel, p)) {
+                files.push_back({rel, e->path()});
+                break;
+            }
+    }
+    std::sort(files.begin(), files.end());
+    Sha256 h;
+    for (const auto &[rel, p] : files) {
+        const std::string l = rel + "\t" + sha256_cached(p) + "\n";
+        h.update(l.data(), l.size());
+    }
+    return h.hex();
+}
 struct Fp {
     std::string def, data, code, inputs;
     // the DLC map packs the import found, for the steps that use them ("" for the others). Recorded next to the parts
@@ -979,7 +1025,9 @@ bool step_uses_dlc(const Value &s) {
     }
     return it->second;
 }
-Fp step_fp(const Value &s, const Inputs *inp, const FpEnv &env) {
+// legacy_data2: the inputs as FP_VERSION 2 made them (the whole DATA2 folder for every step that needs it), to carry
+// such a record over when nothing it covered changed
+Fp step_fp(const Value &s, const Inputs *inp, const FpEnv &env, bool legacy_data2 = false) {
     static const std::set<std::string> words = {"title", "notes", "status", "applied", "family", "recipe_version_added", "recipe_version_changed",
                                                 "uses_dlc"};
     Fp f;
@@ -1008,7 +1056,12 @@ Fp step_fp(const Value &s, const Inputs *inp, const FpEnv &env) {
     if (inp) {
         inputs += declared_inputs(s, *inp);
         const auto needs = val_list(s, "needs");
-        if (std::find(needs.begin(), needs.end(), "ps3_data2") != needs.end()) inputs += "data2=" + env.data2 + ";";
+        const bool needs_data2 = std::find(needs.begin(), needs.end(), "ps3_data2") != needs.end();
+        const auto reads = DATA2_READS.find(val_s(s, "id"));
+        if (legacy_data2 || reads == DATA2_READS.end()) {
+            if (needs_data2) inputs += "data2=" + env.data2 + ";";
+        } else
+            inputs += "data2-reads=" + data2_part(env.data2_dir, reads->second) + ";";
         if (step_uses_dlc(s)) f.dlc = fmt("packs %02x%s", inp->dlc_packs, inp->dlc_goty ? " goty" : "");
     }
     f.data = sha256_hex(data);
@@ -1700,6 +1753,7 @@ int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::st
     FpEnv fenv;
     std::string data2_newest;
     fenv.data2 = data2_digest(inp, &data2_newest);
+    if (const auto d2 = inp.ps3.find("data2"); d2 != inp.ps3.end()) fenv.data2_dir = d2->second;
     fenv.shadowed = sha256_hex(read_text(sf) + "|" + (present(recipe_dir() / "manifest.tsv") ? sha256_file(recipe_dir() / "manifest.tsv") : std::string()));
     fenv.langs = sl;
     const Value records = *state.d.get("steps");   // as the last run left them
@@ -1809,6 +1863,20 @@ int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::st
                 part("data", pl.fp.data, "its job data changed");
                 part("code", pl.fp.code, code + ")");
                 part("inputs", pl.fp.inputs, "its input files changed");
+                pl.reason = what.empty() ? "its fingerprint changed" : what;
+            }
+        } else if (v && v->i == 2) {
+            // a record of FP_VERSION 2 (the whole DATA2 folder for every step that needs it): carried over when it still
+            // matches that fingerprint, so only a real change reruns a step
+            const Fp old = step_fp(s, &inp, fenv, true);
+            if (val_s(*rec, "fp") == old.all()) pl.carried = true;
+            else {
+                const Value *pp = rec->get("parts");
+                std::string what;
+                for (const auto &[k, now, words] : std::vector<std::tuple<const char *, std::string, std::string>>{
+                         {"def", old.def, "its step definition changed"}, {"data", old.data, "its job data changed"},
+                         {"code", old.code, "its code changed"}, {"inputs", old.inputs, "its input files changed"}})
+                    if (!pp || val_s(*pp, k) != now) what += (what.empty() ? "" : ", ") + words;
                 pl.reason = what.empty() ? "its fingerprint changed" : what;
             }
         } else if (rec->get("fp") && val_s(*rec, "fp") != legacy_fingerprint(s, &inp)) {
@@ -2118,5 +2186,127 @@ namespace u3imp {
 void recipe_list() {
     for (const Value &s : load_steps([](const std::string &l) { log(l); }))
         log(fmt("%-34s %-10s %-24s %s", val_s(s, "id").c_str(), val_s(s, "kind").c_str(), val_s(s, "status").c_str(), val_s(s, "title").c_str()));
+}
+}  // namespace u3imp
+
+namespace u3imp {
+// The server's part of an import (servers.cpp). Steps: the ones with a DATA2 term (DATA2_READS with files, or the whole
+// folder), then every step that writes a file one of them writes (the edits of net.bin, modules.bin, menu.bin ... that
+// follow dc-recipes), until none is added; never a copy-list step (PS3 / PS4 files as they are: a rerun copies the same
+// bytes, and none of their files a later step left as it was), never a step whose DATA2 term is empty
+// (convert-levels-r3) and never
+// convert-actors-r3: only its 'am' paks found in a server's actor-parts-7.psarc (their first source) can differ, so
+// those files are in the part and its record goes with them. Files: what those steps recorded (relative to `out`) and
+// everything in the steps' backup folders.
+ServerPart server_part(const fs::path &out, const std::vector<fs::path> &actor_parts) {
+    ServerPart sp;
+    const std::vector<Value> steps = load_steps([](const std::string &) {});
+    const State st(out);
+    const Value &records = *st.d.get("steps");
+    auto outputs = [&](const std::string &id) {
+        std::vector<std::string> o;
+        if (const Value *rec = records.get(id); rec && val_s(*rec, "status") == "ok")
+            if (const Value *x = rec->get("outputs"))
+                for (const auto &f : x->fields) o.push_back(f.first);
+        return o;
+    };
+    std::set<std::string> in, files;
+    std::vector<std::string> order;
+    std::set<std::string> copies;   // copy-list steps: PS3 / PS4 files as they are (no list names a DATA2 archive)
+    for (const Value &s : steps) {
+        const std::string id = val_s(s, "id");
+        const auto r = DATA2_READS.find(id);
+        const auto needs = val_list(s, "needs");
+        bool seed = r != DATA2_READS.end() ? !r->second.empty() : std::find(needs.begin(), needs.end(), "ps3_data2") != needs.end();
+        for (const auto &x : val_list(s, "fingerprint_inputs")) seed = seed || starts(x, "data2/");
+        if (id == "convert-actors-r3") seed = false;
+        if (seed) in.insert(id);
+        if (val_s(s, "kind") == "copy-list") copies.insert(id);
+        order.push_back(id);
+    }
+    // a file a copy-list step made that no later step changed (its last recorded hash is the copy's) is the PS3 / PS4
+    // file as it is, whichever step also records it (coop-voice-fort records every speech stream it may add to)
+    std::map<std::string, std::string> copied, last;
+    auto hash_of = [](const Value &h) { return h.kind == Value::String ? h.s : std::string("-"); };
+    for (const std::string &id : order)
+        if (const Value *rec = records.get(id); rec && val_s(*rec, "status") == "ok")
+            if (const Value *x = rec->get("outputs"))
+                for (const auto &[f, h] : x->fields) {
+                    last[f] = hash_of(h);
+                    if (copies.count(id)) copied[f] = hash_of(h);
+                }
+    auto plain_copy = [&](const std::string &f) {
+        const auto c = copied.find(f);
+        return c != copied.end() && last[f] == c->second;
+    };
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (const std::string &id : order)
+            if (in.count(id))
+                for (const auto &f : outputs(id)) if (!plain_copy(f)) grew |= files.insert(f).second;
+        for (const std::string &id : order) {
+            const auto r = DATA2_READS.find(id);
+            if (in.count(id) || copies.count(id) || id == "convert-actors-r3" || (r != DATA2_READS.end() && r->second.empty())) continue;
+            for (const auto &f : outputs(id))
+                if (files.count(f)) {
+                    in.insert(id);
+                    grew = true;
+                    break;
+                }
+        }
+    }
+    for (const std::string &id : order)
+        if (in.count(id)) sp.steps.push_back(id);
+    // the 'am' rows of the actors job whose pak a server's actor-parts-7.psarc holds
+    std::set<std::string> names;
+    for (const fs::path &a : actor_parts)
+        if (is_file(a)) {
+            const u3::Psarc p(a);
+            for (const std::string &n : p.names) names.insert(n.substr(n.find_last_of('/') == std::string::npos ? 0 : n.find_last_of('/') + 1));
+        }
+    if (!names.empty()) {
+        sp.steps.push_back("convert-actors-r3");
+        for (const Row &r : read_tsv(tools_dir() / "fixes" / "actor33" / "jobs.tsv"))
+            if (r.at("method") == "am" && names.count(r.at("name")))
+                files.insert("work/" + r.at("#overlay") + "/u3data/build/main/actor33/ps4/" + r.at("name"));
+    }
+    // the steps' own copies of the files they edit (work/backup-*, about 12 MB, not recorded as outputs): a step that runs
+    // again for another server rewrites them
+    std::error_code ec;
+    for (const auto &d : fs::directory_iterator(out / "work", ec)) {
+        std::error_code e2;
+        if (!d.is_directory(e2) || !starts(S(d.path().filename()), "backup-")) continue;
+        for (auto e = fs::recursive_directory_iterator(d.path(), e2); !e2 && e != fs::recursive_directory_iterator(); e.increment(e2)) {
+            std::error_code e3;
+            if (e->is_regular_file(e3)) files.insert(rel_of(e->path(), out));
+        }
+    }
+    sp.files.assign(files.begin(), files.end());
+    return sp;
+}
+
+// the step records of these steps as _recipe/state.json holds them (missing ones: null)
+Value step_records(const fs::path &out, const std::vector<std::string> &ids) {
+    const State st(out);
+    Value v = Value::object();
+    for (const std::string &id : ids) v.set(id, st.d.get("steps")->get(id) ? *st.d.get("steps")->get(id) : Value::null());
+    return v;
+}
+// puts these records into _recipe/state.json (null: the record is removed)
+void put_step_records(const fs::path &out, const Value &recs) {
+    State st(out);
+    for (const auto &[id, r] : recs.fields) {
+        if (r.kind == Value::Null) st.d.get("steps")->remove(id);
+        else st.d.get("steps")->set(id, r);
+    }
+    st.save();
+}
+}  // namespace u3imp
+
+namespace u3imp {
+// The server's game data that can change what the import makes: net18.bin and its remap, the EULA pages and the
+// archives under build/ (not the player's own files a DATA2 folder also holds: profiles, cinema, users)
+std::string server_data_digest(const fs::path &usrdir) {
+    return data2_part(usrdir, {"net18.bin", "net18-remap.json", "http-cache/*", "build/*"});
 }
 }  // namespace u3imp

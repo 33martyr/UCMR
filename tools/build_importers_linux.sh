@@ -60,7 +60,7 @@ dc="$fx/dctools"
 build u2import "-std=c++20 -O2 $EXACT -I$u2 -I$im -I$dc -Ilauncher-qt/native" \
     "$u2/u2import.cpp" "$u2/sources.cpp" "$u2/sound.cpp" "$u2/registry.cpp" "$u2/texts.cpp" "$u2/levels.cpp" "$u2/stage.cpp" \
     "$u2/netimg.cpp" "$u2/netpatch.cpp" "$u2/actor.cpp" "$u2/actorparts.cpp" "$u2/actors.cpp" "$u2/havok.cpp" "$u2/twin.cpp" \
-    "$u2/overlay.cpp" "$u2/stagecheck.cpp" "$u2/validate.cpp" "$u2/devtools.cpp" "$im/common.cpp" "$dc/psarc.cpp" "$dc/dc.cpp" \
+    "$u2/overlay.cpp" "$u2/stagecheck.cpp" "$u2/validate.cpp" "$u2/devtools.cpp" "$im/common.cpp" "$im/servers.cpp" "$dc/psarc.cpp" "$dc/dc.cpp" \
     "$dc/proc.cpp" "$dc/fixlib.cpp" "$fx/sound-banks/convert_banks.cpp" "$dc/ndpak.cpp" "$dc/ps4writer.cpp" "$dc/ps4ingame.cpp" \
     "$dc/ps4stage.cpp" "$dc/stageplan.cpp" "$dc/ps3bg.cpp" "$dc/visinfo.cpp" "$dc/collision.cpp" "$dc/texcodec.cpp" \
     "$dc/hkconvert.cpp" "$dc/ps3fp.cpp" "$dc/ps4mats.cpp" "$dc/ps4actor.cpp" "$dc/anim.cpp" "$dc/skel.cpp" "$dc/fgcoll.cpp" \
@@ -79,7 +79,7 @@ build u3fix "-std=c++20 -O2 $EXACT -I$dc -Ilauncher-qt/native" \
     "$fx/coop-voice2/apply_coop_vox.cpp" "$dc/net_edits.cpp" "$fx/eula-batch/make_eula.cpp" "$fx/wall-emblem/make_emblem.cpp" \
     "$dc/lab_reg.cpp" "$fx/world-levels/world_levels.cpp" "$dc/normal_blend.cpp" || fail=1
 build u3import "-std=c++20 -O2 $EXACT -I$im -I$dc -Ilauncher-qt/native" \
-    "$im/u3import.cpp" "$im/recipe.cpp" "$im/net18adapt.cpp" "$im/mpimage.cpp" "$im/ps3keep.cpp" "$im/ps3values.cpp" "$im/common.cpp" \
+    "$im/u3import.cpp" "$im/recipe.cpp" "$im/net18adapt.cpp" "$im/mpimage.cpp" "$im/ps3keep.cpp" "$im/ps3values.cpp" "$im/common.cpp" "$im/servers.cpp" \
     "$dc/psarc.cpp" "$dc/dc.cpp" "$dc/fixlib.cpp" launcher-qt/native/prepare.cpp launcher-qt/native/link.cpp launcher-qt/native/system.cpp || fail=1
 (( fail == 0 )) || exit 1
 

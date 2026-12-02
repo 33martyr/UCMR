@@ -3,9 +3,15 @@
 //
 //   u3import --ps4 <PS4 Collection folder> --ps3-u3 <folder> [--ps3-u3 <folder> ...] [--ps3-u2 <folder>]
 //            --data <multiplayer data folder> --port <port root> [--ps3-elf <EBOOT.elf>] [--image-only] [--dns <IPv4>]
+//            [--server-only [--no-check]]
+//
+//   --server-only: the server phase, no full import: the set of the server the DNS names (servers.hpp) is put in place,
+//   made first when there is none or its game data changed (only the steps that read the server's data run again).
+//   --no-check: that server's game data was checked since the launcher started (nothing is asked from it).
 //
 //   0. PS3 game data (BCES01670DATA2): the player's own, or with --dns downloaded by the online library
-//      (online/u3_online.dll, --fetch-game-data)                        -> <data>/ps3-data2/BCES01670DATA2/USRDIR
+//      (online/u3_online.dll, --fetch-game-data)                  -> <data>/servers/<id>/data2/BCES01670DATA2/USRDIR
+//      and the import's files that depend on it, kept per server  -> <data>/servers/<id>/out
 //   1. multiplayer image (mpimage.cpp; every stage checked by sha256)   -> <data>/image/boot-linked.bin
 //   2. overlays: the overlay recipe (recipe.cpp, steps in recipe/steps/ORDER.txt) on the PS3 / PS4 copies, continuing
 //      after a failing step                                             -> <data>/recipe/work/overlay-{r3,r2,port,mp}
@@ -28,6 +34,7 @@
 #include "mpimage.hpp"
 #include "ps3keep.hpp"
 #include "recipe.hpp"
+#include "servers.hpp"
 #include "u3fix.hpp"
 
 #ifdef _WIN32
@@ -50,7 +57,7 @@ namespace {
 const std::vector<std::string> OVERLAYS = {"overlay-r3", "overlay-r2", "overlay-port", "overlay-mp"};   // first wins
 // the decrypted PS3 1.19 EBOOT the reference tables were made from
 const std::string PS3_ELF_SHA256 = "aac4faa63ab1387e8aaa0b8e9e80ee87ac4ae61e0b40292f7aa7401df7b3f50a";
-const char *DATA2_ID = "BCES01670DATA2";   // <data>/ps3-data2/BCES01670DATA2/USRDIR
+const char *DATA2_ID = "BCES01670DATA2";   // <data>/servers/<id>/data2/BCES01670DATA2/USRDIR
 // steps without which the overlays crash Uncharted 3 at boot (dc1 modules and their reserved sizes in modules.bin)
 const std::vector<std::string> CRITICAL_STEPS = {"convert-dc1", "dc-recipes"};
 
@@ -80,6 +87,9 @@ struct Args {
     std::vector<std::string> ps3_u3;
     fs::path data, port;
     bool image_only = false, in_place = false, keep_ps3 = false, keep_ps3_only = false, keep_ps3_off = false;
+    bool server_only = false;   // --server-only: the server phase (activate or build this DNS's server set)
+    bool no_check = false;      // --no-check: the server's game data was checked since the launcher started
+    std::string server_data;    // --server-data-from <folder> (tests): a local game-data folder stands in for the download
 };
 
 // ------------------------------------------------------------------------------------------------ programs
@@ -230,21 +240,31 @@ std::string fetch_data2(const std::string &dns, const std::string &ps3_elf, cons
 // The game-data folder (net18.bin, the Lab maps, text, EULA pages: what Uncharted 3 writes to
 // dev_hdd0/game/BCES01670DATA2 when it goes online in RPCS3). With a community server DNS (--dns: the "Set up
 // multiplayer" DNS field, shared with the RPCN section) the online library downloads the server's current one at every
-// import and update, as the game reads it each time it goes online, into <data>/ps3-data2: every PC then converts the
+// import and update, as the game reads it each time it goes online, into that server's folder: every PC then converts the
 // same version and gets the same net game order (an RPCS3 folder or an earlier download may hold an older one: issue
 // 92). It goes to a new folder that replaces the old copy only when it is usable. Without a DNS, or when the download
-// fails, the copy in <data>/ps3-data2 or the player's RPCS3 folder is used; a missing, incomplete or unknown one is
+// fails, the copy in that folder or the player's RPCS3 folder is used; a missing, incomplete or unknown one is
 // reported by the recipe's input check, which tells the player what to do. Returns "" (the import goes on), or why
 // there is no usable folder although a download was tried.
+//
+// Each server has its own folder, <data>/servers/<id>/data2 (servers.hpp), so another DNS never replaces the game data
+// of the previous one. --no-check: the folder was checked against its server since the launcher started (no request).
+// --server-data-from <folder> (tests): that folder stands in for the server's download (servers.cpp, copy_data2).
+std::string copy_data2(const fs::path &from, const fs::path &target, const fs::path &same_as, bool *same);
 std::string ensure_data2(Args &a, const fs::path &data, const std::string &ps3_elf) {
-    const fs::path own = data / "ps3-data2", usrdir = own / DATA2_ID / "USRDIR";
     const std::string dns = strip(a.dns);
+    const fs::path own = servers::folder(data, servers::id_of(dns)) / "data2", usrdir = own / DATA2_ID / "USRDIR";
     std::string failed;   // why the download gave no usable folder
+    if (!dns.empty() && a.no_check && present(usrdir / "net18.bin") && data2_problems({S(own)}).empty()) {
+        a.ps3_u3.insert(a.ps3_u3.begin(), S(own));
+        log("game data: this server's copy was checked since the launcher started: nothing asked");
+        return "";
+    }
     if (!dns.empty()) {
         log("game data: downloading the server's current game data through the community server DNS, as Uncharted 3 "
             "does when it goes online");
         ev(obj({{"phase", str("data2")}, {"status", str("running")}, {"note", str("Downloading the game data...")}}));
-        const fs::path fresh = data / "ps3-data2-new", got = fresh / DATA2_ID / "USRDIR" / "net18.bin";
+        const fs::path fresh = P(S(own) + "-new"), got = fresh / DATA2_ID / "USRDIR" / "net18.bin";
         std::error_code ec;
         fs::remove_all(fresh, ec);
         // the copy the import would read without a download: kept as it is when the server's net18.bin is the same
@@ -252,7 +272,8 @@ std::string ensure_data2(Args &a, const fs::path &data, const std::string &ps3_e
         const bool own_ok = present(usrdir / "net18.bin") && data2_problems({S(own)}).empty();
         const fs::path have = own_ok ? usrdir : usable_data2(a.ps3_u3);
         bool same = false;
-        const std::string why = fetch_data2(dns, ps3_elf, fresh / DATA2_ID, have, &same);
+        const std::string why = !a.server_data.empty() ? copy_data2(P(a.server_data), fresh / DATA2_ID, have, &same)
+                                                       : fetch_data2(dns, ps3_elf, fresh / DATA2_ID, have, &same);
         if (same && why.empty()) {
             fs::remove_all(fresh, ec);
             if (own_ok) a.ps3_u3.insert(a.ps3_u3.begin(), S(own));
@@ -270,6 +291,9 @@ std::string ensure_data2(Args &a, const fs::path &data, const std::string &ps3_e
             if (unknown) {
                 std::vector<fs::path> bases = {usrdir / "net18.bin"};
                 if (const fs::path rp = usable_data2(a.ps3_u3); !rp.empty()) bases.push_back(rp / "net18.bin");
+                std::error_code e3;   // and every other server's game data on this PC
+                for (const auto &e : fs::directory_iterator(data / "servers", e3))
+                    if (const fs::path n = e.path() / "data2" / DATA2_ID / "USRDIR" / "net18.bin"; is_file(n) && n != usrdir / "net18.bin") bases.push_back(n);
                 const std::string not_adapted = adapt_net18(got.parent_path(), bases);
                 if (not_adapted.empty()) left = data2_problems({S(fresh)});
                 else log("game data: the new net18.bin could not be adapted on this PC (" + not_adapted + ")");
@@ -347,6 +371,37 @@ void copytree(const fs::path &src, const fs::path &dst) {   // shutil.copytree: 
         else if (!copy_file_time(e.path(), d)) throw u3::Stop("cannot copy " + S(e.path()));
 #endif
     }
+}
+
+// Tests: a game-data folder on this PC (holding USRDIR) as the server's download. Like the download with --same-as: the
+// same net18.bin as same_as copies nothing.
+std::string copy_data2(const fs::path &from, const fs::path &target, const fs::path &same_as, bool *same) {
+    const fs::path n18 = from / "USRDIR" / "net18.bin";
+    if (!is_file(n18)) return "the test game data has no USRDIR/net18.bin (" + S(from) + ")";
+    if (!same_as.empty() && is_file(same_as / "net18.bin") && sha256_file(same_as / "net18.bin") == sha256_file(n18)) {
+        log("game data: (test copy) same net18.bin");
+        if (same) *same = true;
+        return "";
+    }
+    log("game data: (test copy) copying the test game data instead of a download");
+    copytree(from, target);
+    return "";
+}
+
+// Earlier launchers kept one game-data folder, <data>/ps3-data2: it becomes the folder of the server the DNS names now
+// ("local" without a DNS), as it was downloaded through it, so nothing is downloaded again.
+void migrate_data2(const fs::path &data, const std::string &id) {
+    const fs::path old = data / "ps3-data2" / DATA2_ID, own = servers::folder(data, id) / "data2" / DATA2_ID;
+    if (!is_dir(old) || present(own)) return;
+    std::error_code ec;
+    fs::create_directories(own.parent_path(), ec);
+    fs::rename(old, own, ec);
+    if (ec) {
+        log("game data: could not move " + S(old) + " to " + S(own) + " (" + ec.message() + ")");
+        return;
+    }
+    fs::remove(data / "ps3-data2", ec);   // only when empty
+    log("game data: the game data of this import is now server " + id + "'s (" + S(own) + ")");
 }
 
 double secs_since(std::chrono::steady_clock::time_point t0) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); }
@@ -719,6 +774,166 @@ std::string recipe_fingerprint() {
     return h.hex();
 }
 
+// ------------------------------------------------------------------------------------------------ server sets
+// The import's server part (recipe.cpp server_part: the files that depend on the community server's game data, with
+// their step records) is kept per server in <data>/servers/<id> (servers.hpp). A full import keeps the set of the
+// server it was made for; --server-only puts another server's set in place, or builds it first: that server's game
+// data, then the recipe on the import itself, where only the steps whose inputs differ run again (seconds; never the
+// level steps, which read no server file), then its set.
+
+// the game data (USRDIR) the recipe reads among these folders ("" none)
+fs::path data2_in_use(const std::vector<std::string> &folders) {
+    Inputs inp;
+    std::vector<fs::path> f;
+    for (const auto &x : folders) f.push_back(P(x));
+    inp.add_ps3_u3(f);
+    const auto it = inp.ps3.find("data2");
+    return it == inp.ps3.end() ? fs::path() : it->second;
+}
+
+// every known server's actor-parts-7.psarc (the 'am' actor paks it holds can differ between servers), this one's first
+std::vector<fs::path> known_actor_parts(const fs::path &data, const fs::path &usrdir) {
+    std::vector<fs::path> v;
+    const fs::path rel = fs::path("build") / "main" / "actor-parts-7.psarc";
+    if (!usrdir.empty() && is_file(usrdir / rel)) v.push_back(usrdir / rel);
+    std::error_code ec;
+    for (const auto &e : fs::directory_iterator(data / "servers", ec)) {
+        const fs::path p = e.path() / "data2" / DATA2_ID / "USRDIR" / rel;
+        if (is_file(p) && std::find(v.begin(), v.end(), p) == v.end()) v.push_back(p);
+    }
+    return v;
+}
+
+// a set fits the import when it was made for its recipe, from this game data, and holds every file of the server part
+bool set_fits(const std::optional<servers::Set> &s, const std::string &recipe_id, const std::string &digest, const ServerPart &part,
+              std::string &why) {
+    if (!s) why = "no set yet";
+    else if (s->recipe != recipe_id) why = "made for another recipe";
+    else if (s->data != digest) why = "the server's game data changed";
+    else
+        for (const std::string &f : part.files)
+            if (!s->has(f)) {
+                why = "it lacks " + f;
+                break;
+            }
+    return why.empty();
+}
+
+// the set's files and step records into the import
+void activate(const fs::path &data, const servers::Set &s) {
+    servers::activate(data, data / "recipe", s, [&](const Value &recs) { put_step_records(data / "recipe", recs); });
+}
+
+// the set of the import as it is now (made from the game data in usrdir), when no set is in place yet
+servers::Set capture_now(const fs::path &data, const std::string &id, const std::string &recipe_id, const fs::path &usrdir) {
+    const ServerPart part = server_part(data / "recipe", known_actor_parts(data, usrdir));
+    servers::Set s = servers::capture(data, id, data / "recipe", part.files, recipe_id, server_data_digest(usrdir), step_records(data / "recipe", part.steps));
+    servers::set_active(data, id, "active");
+    log(fmt("server set %s kept: %zu files of %zu steps", id.c_str(), s.files.size(), part.steps.size()));
+    return s;
+}
+
+// u3import --server-only (the launcher: before the game starts, when the DNS changed, once per launcher start): the
+// set of the server the DNS names in place. Exit 0: in place; 1: failed (the import keeps the set it had); 3: no
+// import yet or an update of the import is due (the launcher runs the import instead).
+int server_main(Args a) {
+    const fs::path data = fs::absolute(a.data).lexically_normal();
+    const fs::path state_file = data / "state.json";
+    Value state = Value::object();
+    if (auto v = try_json(state_file); v && v->is_object()) state = *v;
+    auto st = [&](const char *k) {
+        const Value *v = state.get(k);
+        return v && v->kind == Value::String ? v->s : std::string();
+    };
+    const std::string id = servers::id_of(a.dns), recipe_id = st("recipe_id");
+    auto done = [&](const std::string &status, const std::string &note) {
+        if (status == "ok") state.set("server", str(id));
+        state.set("server_note", str(note));
+        write_text(state_file, dump_indent1(state));
+        ev(obj({{"phase", str("server")}, {"status", str(status)}, {"id", str(id)}, {"note", str(note)}}));
+        log("server phase: " + status + ": " + note);
+        return status == "ok" ? 0 : status == "later" ? 3 : 1;
+    };
+    if (st("status") != "imported" && st("status") != "partial") return done("later", "no finished import yet");
+    if (recipe_id != shipped_id() || present(data / "recipe-next"))
+        return done("later", "an update of the import is due first: the import runs it");
+    ev(obj({{"phase", str("server")}, {"status", str("running")}, {"id", str(id)}, {"note", str("Server data " + id + ": checking...")}}));
+    // the PS3 folders as the import takes them (the kept PS3 files after the player's own)
+    std::vector<std::string> own_ps3;
+    for (const auto &f : a.ps3_u3)
+        if (is_dir(P(f))) own_ps3.push_back(f);
+    a.ps3_u3 = own_ps3;
+    for (const fs::path &k : ps3keep_roots(data))
+        if (std::find(own_ps3.begin(), own_ps3.end(), S(k)) == own_ps3.end()) a.ps3_u3.push_back(S(k));
+    const std::string ps3_elf = find_ps3_elf(a.ps3_u3, a.ps3_elf);
+    if (ps3_elf.empty()) return done("failed", "no decrypted PS3 1.19 EBOOT.elf");
+    const fs::path out = data / "recipe";
+    // an import of an earlier launcher has no set: its files are the set of the game data it was made from (its
+    // ps3-data2 folder, now this server's, or the player's own)
+    migrate_data2(data, id);
+    servers::Active act = servers::active(data);
+    if (act.id.empty()) {
+        std::vector<std::string> folders = a.ps3_u3;
+        const fs::path mine = servers::folder(data, id) / "data2";
+        if (is_dir(mine / DATA2_ID)) folders.insert(folders.begin(), S(mine));
+        if (const fs::path used = data2_in_use(folders); !used.empty()) {
+            // first the recipe on that same data: it reruns nothing and carries the step records of the earlier importer
+            // over to this one's fingerprints (FP_VERSION 3), so the set of another server later reruns only what its
+            // data changes (an earlier record compared with other data would rerun every step that needs DATA2)
+            Args same = a;
+            same.ps3_u3 = folders;
+            const RecipeResult r0 = run_recipe(same, data, data / "tools" / "u3_ps4.elf", ps3_elf, std::nullopt);
+            if (r0.exit == 2) return done("failed", "the import's own game data could not be read (" + join(r0.problems, " / ") + ")");
+            capture_now(data, id, recipe_id, used);
+            act = servers::active(data);
+        }
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::string pending = ensure_data2(a, data, ps3_elf);
+    log(fmt("timing: server game data %.1f s", secs_since(t0)));
+    const fs::path usrdir = data2_in_use(a.ps3_u3);
+    if (usrdir.empty() || !data2_problems(a.ps3_u3).empty())
+        return done("failed", pending.empty() ? "no usable game data for this server" : pending);
+    const std::string digest = server_data_digest(usrdir);
+    const ServerPart part = server_part(out, known_actor_parts(data, usrdir));
+    log(fmt("timing: server part %.1f s", secs_since(t0)));
+    const std::optional<servers::Set> have = servers::load(data, id);
+    std::string why;
+    if (set_fits(have, recipe_id, digest, part, why)) {
+        if (act.id == id && act.state == "active") return done("ok", "server set " + id + " is in place");
+        try {
+            activate(data, *have);
+        } catch (const std::exception &e) {
+            return done("failed", std::string("the server set could not be put in place: ") + e.what());
+        }
+        return done("ok", fmt("server set %s put in place in %.1f s", id.c_str(), secs_since(t0)));
+    }
+    log("server phase: the set of " + id + " is made now (" + why + ")");
+    ev(obj({{"phase", str("server")}, {"status", str("running")}, {"id", str(id)}, {"note", str("Server data " + id + ": converting...")}}));
+    // the recipe on the import itself: only the steps whose inputs differ run again
+    const servers::Build b = servers::build_begin(data, out, out / "work", id, part.files);
+    const RecipeResult r = run_recipe(a, data, data / "tools" / "u3_ps4.elf", ps3_elf, std::nullopt);
+    std::vector<std::string> failed;
+    for (const auto &[sid, s] : r.steps)
+        if (s.status == "failed") failed.push_back(sid);
+    bool crit = r.exit == 2;
+    for (const auto &c : CRITICAL_STEPS) crit = crit || std::find(failed.begin(), failed.end(), c) != failed.end();
+    if (crit) {
+        // the import would not start with this server's game data: the previous set goes back
+        if (const auto prev = b.prev.empty() ? std::nullopt : servers::load(data, b.prev)) activate(data, *prev);
+        return done("failed", "the recipe failed for this server's game data (" + (failed.empty() ? std::string("inputs") : join(failed, ", ")) + ")");
+    }
+    const ServerPart now = server_part(out, known_actor_parts(data, usrdir));
+    std::vector<std::string> files = now.files, steps = now.steps;
+    files.insert(files.end(), part.files.begin(), part.files.end());
+    for (const auto &s : part.steps)
+        if (std::find(steps.begin(), steps.end(), s) == steps.end()) steps.push_back(s);
+    servers::build_end(data, out, id, b, files, recipe_id, digest, step_records(out, steps));
+    state.set("failed", strings(failed));
+    return done("ok", fmt("server set %s made in %.1f s%s", id.c_str(), secs_since(t0), failed.empty() ? "" : " (some steps failed)"));
+}
+
+
 // ------------------------------------------------------------------------------------------------ main
 int import_main(Args a) {
     std::error_code ec;
@@ -777,6 +992,11 @@ int import_main(Args a) {
         const Value *v = old.get(k);
         return v && v->kind == Value::String ? v->s : std::string();
     };
+    // a run whose recipe result is now the import (not an update left waiting or not applied): the set of the server
+    // whose game data it read is kept (servers.hpp)
+    bool keep_set = false;
+    std::string set_recipe;
+    const std::string server_id = servers::id_of(a.dns);
     auto finish = [&](const std::string &status, std::initializer_list<std::pair<std::string, Value>> kw = {}) {
         if (a.keep_ps3 && (status == "imported" || status == "partial") && a.only.empty() && !a.image_only) {
             try {
@@ -789,6 +1009,17 @@ int import_main(Args a) {
             }
         }
         for (const auto &[k, v] : kw) state.set(k, v);
+        if (keep_set && (status == "imported" || status == "partial") && a.only.empty() && !a.image_only) {
+            try {
+                const fs::path used = data2_in_use(a.ps3_u3);
+                if (!used.empty()) {
+                    capture_now(data, server_id, set_recipe, used);
+                    state.set("server", str(server_id));
+                }
+            } catch (const std::exception &e) {
+                log(std::string("server set: not kept: ") + e.what());
+            }
+        }
         state.set("status", str(status));
         state.set("last_status", str(status));   // stays when a later run is stopped part-way (status "running")
         state.set("finished", str(now_text()));
@@ -839,12 +1070,14 @@ int import_main(Args a) {
         return finish("failed", {{"error", str(why)}, {"failed_at", str("inputs")}});
     }
     t_phase = std::chrono::steady_clock::now();
+    if (a.only.empty()) migrate_data2(data, server_id);
     const std::string data2_pending = a.only.empty() ? ensure_data2(a, data, ps3_elf) : "";
     if (a.only.empty()) log(fmt("timing: game-data %.1f s", secs_since(t_phase)));
     if (!data2_pending.empty()) log("game data: " + data2_pending);
     state.set("data2_pending", str(data2_pending));   // why the game-data download failed ("" = no download or it worked)
     ev(obj({{"phase", str("recipe")}, {"status", str("running")}}));
     const std::string recipe_id = shipped_id();   // the recipe this run applies (the launcher updates when it changes)
+    set_recipe = recipe_id;
     const fs::path nxt = data / "recipe-next";
     if (present(nxt / ".stopped") || (interrupted && is_dir(nxt) && !present(nxt / ".ready"))) {
         // the launcher stopped this update to install its own update first (or it was cancelled or cut off): the
@@ -865,6 +1098,7 @@ int import_main(Args a) {
         const std::string prid = pr && pr->kind == Value::String ? pr->s : "";
         if (prid == recipe_id && try_swap(data)) {
             for (const auto &[k, v] : pending->fields) state.set(k, v);
+            keep_set = true;
             const Value *st = pending->get("status");
             return finish(st && st->kind == Value::String ? st->s : "imported");
         }
@@ -972,6 +1206,7 @@ int import_main(Args a) {
             return finish(old_status, {{"error", str("Update ready: it is applied the next time the launcher starts")}});
         }
         for (const auto &[k, v] : done.fields) state.set(k, v);
+        keep_set = true;
         return finish(done.get("status")->s);
     }
     state.set("recipe_version", str(r.recipe_version));
@@ -1009,6 +1244,7 @@ int import_main(Args a) {
                                                 " failed: the multiplayer files would not start. Open the import log, check the PS3 folders (Uncharted 3 Game of "
                                                 "the Year BCES01670, BCES01692, BCUS99086 or BCAS25014 with update 1.19) and press RE-IMPORT / UPDATE")},
                                  {"failed_at", str(critical[0])}});
+    keep_set = true;
     if (!failed.empty())
         return finish("partial", {{"error", str(fmt("%zu step(s) failed, first: ", failed.size()) + first_failed())}, {"failed_at", str(first_failed())}});
     return finish("imported");
@@ -1088,6 +1324,15 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
         }
         // the recipe step ps3-values: u3import --ps3-values --out <file> [--disc / --update / --data2 <USRDIR>] [--elf <EBOOT.elf>]
         if (!v.empty() && v[0] == "--ps3-values") return ps3values_main(v);
+        // maintainers: u3import --server-part <data folder> [<actor-parts-7.psarc> ...]: the import's server part
+        if (!v.empty() && v[0] == "--server-part" && v.size() >= 2) {
+            std::vector<fs::path> parts;
+            for (size_t i = 2; i < v.size(); i++) parts.push_back(P(v[i]));
+            const ServerPart sp = server_part(P(v[1]) / "recipe", parts);
+            log("steps: " + join(sp.steps, " "));
+            for (const auto &f : sp.files) log("file " + f);
+            return 0;
+        }
         for (size_t i = 0; i < v.size(); i++) {
             const std::string &k = v[i];
             auto val = [&]() -> std::string {
@@ -1109,9 +1354,13 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
             else if (k == "--keep-ps3") a.keep_ps3 = true;
             else if (k == "--keep-ps3-only") a.keep_ps3_only = true;
             else if (k == "--keep-ps3-off") a.keep_ps3_off = true;
+            else if (k == "--server-only") a.server_only = true;
+            else if (k == "--no-check") a.no_check = true;
+            else if (k == "--server-data-from") a.server_data = val();   // tests only: no download
             else throw u3::Stop("unrecognized argument: " + k);
         }
         if (a.ps4.empty() || a.data.empty() || a.port.empty()) throw u3::Stop("the following arguments are required: --ps4, --data, --port");
+        if (a.server_only) return server_main(a);
         return import_main(a);
     } catch (const std::exception &e) {
         log(std::string("u3import: error: ") + e.what());

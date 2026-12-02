@@ -26,7 +26,9 @@ inline const QColor transparent{Qt::transparent};
 constexpr int radiusCard = 16;
 constexpr int radiusField = 10;
 constexpr int gutter = 40;
-constexpr int windowWidth = 1180;
+constexpr int windowWidth = 1340;   // the side bar plus the page as wide as before
+constexpr int sidebarWidth = 236;
+inline const QColor green{"#5fb36a"};   // a good step's check
 
 inline const QString serif = QStringLiteral("Georgia");
 inline const QString sans = QStringLiteral("Segoe UI");

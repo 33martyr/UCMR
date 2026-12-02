@@ -6,7 +6,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 SOURCES=(session_value appimage steam hang memstat config display controls system gamepads patcher starter runtime_env starter_files
-         patch_tables prepare link start play updater gamefiles gameupdate pages shortcuts ps4save actions updates core apply)
+         patch_tables prepare link start play updater gamefiles gameupdate netcheck pages shortcuts ps4save actions updates core apply)
 # the same bytes on every processor (the game image this core prepares): no fused multiply-add (arm64 would round a*b+c
 # once, x86-64 twice) and a signed char (Linux on arm64 makes it unsigned); on x86-64 both change nothing
 EXACT=(-ffp-contract=off -fsigned-char)
@@ -74,7 +74,7 @@ winres build/uncharted_native.res.o uncharted_native.dll "UCMR launcher core"
 "${CXX[@]}" -shared -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp -Wl,--out-implib,build/libuncharted_native.dll.a \
     -o uncharted_native.dll \
     "${OBJECTS[@]}" build/uncharted_native.res.o \
-    -lole32 -lwindowscodecs -luuid -ladvapi32 -luser32 -ldbghelp -ldxgi -lgdi32 -lshell32 -lbcrypt -lwinhttp
+    -lole32 -lwindowscodecs -luuid -ladvapi32 -luser32 -ldbghelp -ldxgi -lgdi32 -lshell32 -lbcrypt -lwinhttp -lws2_32
 llvm-objdump -p uncharted_native.dll | grep "DLL Name" | sort -u
 sha256sum uncharted_native.dll
 # The game starter PLAY runs (game_starter.cpp: a console program; it imports un_start_game from uncharted_native.dll,

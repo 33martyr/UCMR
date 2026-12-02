@@ -181,6 +181,18 @@ std::vector<const Entry *> PS3::candidates(const std::string &key) const {
     return v;
 }
 
+std::vector<fs::path> PS3::files() const {
+    std::vector<fs::path> v;
+    for (const std::string &a : archives) v.push_back(P(a));
+    std::vector<fs::path> loose;
+    for (const auto &[k, es] : by_key)
+        for (const Entry &e : es)
+            if (!e.path.empty()) loose.push_back(e.path);
+    std::sort(loose.begin(), loose.end());
+    v.insert(v.end(), loose.begin(), loose.end());
+    return v;
+}
+
 PS4::PS4(const std::string &game) {
     const fs::path g = P(game);
     const fs::path u = isdir(g / "u2data") ? g / "u2data" : g;

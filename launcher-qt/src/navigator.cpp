@@ -320,6 +320,16 @@ void Navigator::move(const QString &dir)
     QQuickItem *pick = nullptr;
     if (!vertical) {
         pick = nearest(filtered([zone](const Target &t) { return t.zone == zone; }), 3);
+        // the side bar (zone 2) is left of the page (zone 3): left from the page goes to the shown tab, right from the
+        // side bar to the page
+        if (!pick && zone == 3 && sign < 0) {
+            for (const Target &t : filtered([](const Target &t) { return t.zone == 2; }))
+                if (navIdOf(t.item) == "tab:" + m_backend->tab()) pick = t.item;
+        } else if (!pick && zone == 2 && sign > 0) {
+            const QVector<Target> page = filtered([](const Target &t) { return t.zone == 3; });
+            pick = nearest(page, 0.3);
+            if (!pick && !page.isEmpty()) pick = page.first().item;
+        }
     } else {
         pick = nearest(filtered([zone, column](const Target &t) { return t.zone == zone && t.column == column; }), 3);
         if (!pick && column) {   // a full-width section over or under the column

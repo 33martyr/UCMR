@@ -13,8 +13,11 @@
 // so it prints RecompLauncher's progress lines and puts the verdict last; exit 0 when nothing is missing. A complete
 // copy leaves analysis/game-files-checked.txt (recomplauncher.json "prepare.done"); every check removes it first.
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <string>
 #include <system_error>
 
 namespace {
@@ -43,6 +46,49 @@ int game_files_verdict(int status, const char *report, const std::filesystem::pa
     return status == 0 ? 0 : status == 1 ? 1 : 2;
 }
 
+// After a complete game, update 1.02 (the launcher's SETUP step 2): in the game folder already (version 01.02 or
+// later), or RecompLauncher's update input, which it copies to <install>/update; that one must be version 01.02 with
+// every file and archive good (gameupdate.cpp check_update). version(folder): the folder's APP_VER, "" when it has
+// none; problems(folder, out): 0 with one problem per line in out ("" when good), else not 0 with why.
+int update_verdict(const std::function<std::string(const std::filesystem::path &)> &version,
+                   const std::function<int(const std::filesystem::path &, std::string &)> &problems,
+                   const std::filesystem::path &root, const std::filesystem::path &game)
+{
+    std::puts("progress 0 Checking update 1.02");
+    const std::string v = version(game);
+    int status = 0;
+    if (!v.empty() && v >= "01.02") {
+        std::printf("Update 1.02 is in the game folder (version %s).\n", v.c_str());
+    } else {
+        const std::filesystem::path update = root / "update";
+        std::error_code ec;
+        const bool there = std::filesystem::is_directory(update, ec);
+        const std::string uv = there ? version(update) : "";
+        std::string out;
+        if (!there) {   // RecompLauncher may place its update input only before the start: the launcher's SETUP asks
+            std::printf("Note: the game folder is version %s and no update 1.02 is placed yet. Add your own extracted "
+                        "update 1.02 folder (the update input); the launcher's Setup checks it before the first game.\n",
+                        v.empty() ? "?" : v.c_str());
+        } else if (uv != "01.02") {
+            std::printf("The update folder is version %s; the port needs update 1.02.\n", uv.empty() ? "?" : uv.c_str());
+            status = 1;
+        } else if (problems(update, out) != 0 || !out.empty()) {
+            std::fputs(out.c_str(), stdout);
+            std::puts("\nBad update dump (listed above): extract update 1.02 again.");
+            status = 1;
+        } else {
+            std::puts("Update 1.02 is good.");
+        }
+    }
+    if (status == 0) std::puts("progress 1 Update 1.02 is there");
+    else {   // the setup is not complete: no mark
+        std::error_code ec;
+        std::filesystem::remove(checked_mark(root), ec);
+    }
+    std::fflush(stdout);
+    return status;
+}
+
 }  // namespace
 
 #ifdef _WIN32
@@ -54,6 +100,9 @@ int game_files_verdict(int status, const char *report, const std::filesystem::pa
 extern "C" __declspec(dllimport) long long un_start_game(const wchar_t *root, const char *args_json);   // start.cpp
 extern "C" __declspec(dllimport) int un_apply_update(int argc, const char *const *argv);              // apply.cpp
 extern "C" __declspec(dllimport) int un_check_game_files(const wchar_t *root, const wchar_t *game, char *out, int cap);
+extern "C" __declspec(dllimport) int un_system(const char *what, const wchar_t *arg, char *out, int cap);   // system.cpp
+extern "C" __declspec(dllimport) int un_game_update(const char *what, const wchar_t *root, const char *args_json, char *out,
+                                                    int cap);   // gameupdate.cpp
 
 namespace {
 
@@ -113,7 +162,20 @@ int wmain(int argc, wchar_t **argv) {
             report.assign((size_t)-status, '\0');
             status = un_check_game_files(root.c_str(), argv[2], &report[0], (int)report.size());
         }
-        return game_files_verdict(status, report.c_str(), std::filesystem::path(root));
+        const int files = game_files_verdict(status, report.c_str(), std::filesystem::path(root));
+        if (files != 0) return files;
+        auto version = [](const std::filesystem::path &f) {
+            char out[256] = {0};
+            return un_system("app_version", f.wstring().c_str(), out, (int)sizeof out) >= 0 ? std::string(out) : std::string();
+        };
+        auto problems = [&root](const std::filesystem::path &f, std::string &out) {
+            const std::string args = "[" + quoted(utf8(f.wstring().c_str())) + "]";
+            out.assign(1 << 16, '\0');
+            const int s = un_game_update("check_update", root.c_str(), args.c_str(), &out[0], (int)out.size());
+            out.resize(std::strlen(out.c_str()));
+            return s;
+        };
+        return update_verdict(version, problems, std::filesystem::path(root), std::filesystem::path(argv[2]));
     }
     std::string args = "[";
     for (int i = 1; i < argc; ++i) args += (i > 1 ? "," : "") + quoted(utf8(argv[i]));
@@ -131,6 +193,7 @@ int wmain(int argc, wchar_t **argv) {
 #endif
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -198,7 +261,25 @@ int main(int argc, char **argv) {
             report.assign((size_t)-status, '\0');
             status = check(root.c_str(), argv[2], &report[0], (int)report.size());
         }
-        return game_files_verdict(status, report.c_str(), std::filesystem::path(root));
+        const int files = game_files_verdict(status, report.c_str(), std::filesystem::path(root));
+        if (files != 0) return files;
+        using SystemFn = int (*)(const char *, const char *, char *, int);
+        using UpdateFn = int (*)(const char *, const char *, const char *, char *, int);
+        auto sys = reinterpret_cast<SystemFn>(::dlsym(library, "un_system"));
+        auto upd = reinterpret_cast<UpdateFn>(::dlsym(library, "un_game_update"));
+        if (!sys || !upd) { std::fprintf(stderr, "game_starter: %s has no un_system / un_game_update\n", core); return 2; }
+        auto version = [sys](const std::filesystem::path &f) {
+            char out[256] = {0};
+            return sys("app_version", f.c_str(), out, (int)sizeof out) >= 0 ? std::string(out) : std::string();
+        };
+        auto problems = [upd, &root](const std::filesystem::path &f, std::string &out) {
+            const std::string args = "[" + quoted(f.string()) + "]";
+            out.assign(1 << 16, '\0');
+            const int s = upd("check_update", root.c_str(), args.c_str(), &out[0], (int)out.size());
+            out.resize(std::strlen(out.c_str()));
+            return s;
+        };
+        return update_verdict(version, problems, std::filesystem::path(root), std::filesystem::path(argv[2]));
     }
     using StartFn = long long (*)(const char *, const char *);
     auto start = reinterpret_cast<StartFn>(::dlsym(library, "un_start_game"));

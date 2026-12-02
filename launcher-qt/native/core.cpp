@@ -21,6 +21,7 @@
 #include "log_history.h"
 #include "port.h"
 #include "ps3titles.h"   // the PS3 releases' installs in dev_hdd0/game (Uncharted 2 and 3 DLC)
+#include "sha256.h"   // the server sets' ids
 
 #ifdef _WIN32
 #include <windows.h>
@@ -34,13 +35,16 @@ extern char **environ;
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -62,6 +66,9 @@ UN_API int un_action_poll(char *out, int cap);
 UN_API int un_updates(const char *request_json, char *out, int cap);
 UN_API void un_update_cleanup(const un_path_char *root);
 UN_API int un_shortcuts(const un_path_char *root, const char *request_json, char *out, int cap);
+UN_API int un_check_game_files(const un_path_char *root, const un_path_char *game, char *out, int cap);
+UN_API int un_dns_probe(const char *ipv4, int timeout_ms);
+UN_API int un_game_update(const char *what, const un_path_char *root, const char *args_json, char *out, int cap);
 #ifndef _WIN32
 UN_API int un_menu_entry(const un_path_char *root, const un_path_char *user_dir);
 UN_API int un_appimage_offer(const char *data, const char *user_dir, char *out, int cap);
@@ -814,7 +821,11 @@ std::string update_dir() {
     const std::string chosen = chosen_update();
     if (!chosen.empty()) return chosen;
     const std::string found = sys("update_dir", game_dir());
-    return found.empty() ? "" : as_path(found);
+    if (!found.empty()) return as_path(found);
+    // RecompLauncher's update input: it copies the player's update 1.02 into the install's "update" folder
+    for (const std::string &candidate : {join(g.root, "update"), join(join(g.root, "update"), "uroot")})
+        if (is_game_dir(candidate)) return candidate;
+    return "";
 }
 
 // TOOLS' lines: the game folder, the game update and the settings file (an install shows its step instead)
@@ -831,14 +842,196 @@ std::string update_text() {
            ", and no update was found. To get the 1.02 fixes, add your update 1.02 folder in "
            "step 2 on the Setup tab.";
 }
-// SETUP's first two steps: a game folder the starter accepts, and update 1.02 (a chosen or found update folder, or a
-// game folder that is already 01.02 or later)
+// ------------------------------------------------------------------------------------------------ setup checks
+// SETUP's first two steps are checked, not only found: the game dump (its title, then every file of the retail
+// listing by name and size, gamefiles.cpp) and update 1.02 (in the game folder already, or a chosen / found update
+// folder: its version and title, then its files and archives, gameupdate.cpp). A step is "ok" (a green check),
+// "bad" (a red X with the reason and what to do) or "none" (nothing chosen yet). The result is kept until a folder
+// changes or the player asks to check again: the file comparison reads the size of every game file.
+
+const char *const COLLECTION_IDS[] = {"CUSA02320", "CUSA02343", "CUSA02344", "CUSA02826"};
+
+struct StepCheck { std::string state = "none", reason, detail; };
+struct SetupCheck {
+    std::string game_dir, update_dir;
+    bool valid = false;
+    StepCheck game, update;
+    std::string title, version;
+};
+SetupCheck g_check;
+
+std::string sfo_text(const std::string &folder, const char *key) {
+    Value sfo;
+    const std::string t = sys("sfo", folder);
+    if (t.empty() || !json::parse(t, sfo)) return "";
+    return text(sfo, key);
+}
+
+StepCheck check_game(const std::string &dir, std::string &title, bool full) {
+    StepCheck c;
+    if (dir.empty() || !exists(dir)) {
+        c.reason = dir.empty() || text(g.config, "game_dir").empty()
+                       ? "Choose the folder of your own PS4 or PS5 dump of the Collection: the one that holds eboot.bin and sce_sys."
+                       : "This folder is not there any more: " + dir + ". Choose your game folder again.";
+        c.state = text(g.config, "game_dir").empty() ? "none" : "bad";
+        return c;
+    }
+    c.state = "bad";
+    if (!is_file(join(dir, "eboot.bin")) && !is_dir(join(dir, "uroot"))) {
+        c.reason = "There is no eboot.bin in this folder. Choose the dump's folder that holds eboot.bin and sce_sys "
+                   "(CUSA02320, CUSA02343, CUSA02344 or CUSA02826, or the uroot folder inside it).";
+        return c;
+    }
+    const std::string root = is_file(join(dir, "eboot.bin")) ? dir : join(dir, "uroot");
+    title = sfo_text(root, "TITLE_ID");
+    if (title.empty()) {
+        c.reason = "sce_sys/param.sfo is missing or unreadable, so this dump is incomplete. Dump the game again.";
+        return c;
+    }
+    bool known = false;
+    for (const char *id : COLLECTION_IDS) known = known || title == id;
+    if (!known) {
+        c.reason = "This dump is " + title + ", not Uncharted: The Nathan Drake Collection. The port takes CUSA02320, "
+                   "CUSA02343, CUSA02344 or CUSA02826.";
+        return c;
+    }
+    if (!is_game_dir(dir)) {
+        c.reason = "The starter does not accept this folder as a game (" + title + "): eboot.bin or sce_sys is damaged.";
+        return c;
+    }
+    // the full comparison (every file's size, a few seconds on a slow drive) only for a folder not compared before, or
+    // when the player asks (Check again); launcher.json remembers the folder and title that passed (setup_verified)
+    const Value *seen = g.config.get("setup_verified");
+    if (!full && seen && text(*seen, "game_dir") == dir && text(*seen, "title") == title) {
+        c.state = "ok";
+        c.reason = "Good dump: " + title + ", every file checks out.";
+        return c;
+    }
+    const port::arg_string r = port::arg(g.root), d = port::arg(dir);
+    auto t = text_call([&](char *o, int cap) { return un_check_game_files(r.c_str(), d.c_str(), o, cap); });
+    const std::string first = t.second.substr(0, t.second.find('\n'));
+    if (t.first == 1) {
+        // "<folder>: N files compared, M not found, K with a different size", then a line per file
+        const size_t colon = first.rfind(": ");
+        c.reason = "Bad dump: " + (colon == std::string::npos ? first : first.substr(colon + 2)) +
+                   ". The game would stop where a missing file is needed. Dump the game again from your console.";
+        size_t at = t.second.find('\n');
+        int lines = 0;
+        while (at != std::string::npos && lines < 6) {
+            const size_t next = t.second.find('\n', at + 1);
+            const std::string line = t.second.substr(at + 1, next == std::string::npos ? std::string::npos : next - at - 1);
+            if (!line.empty()) { c.detail += (lines ? "\n" : "") + line; lines++; }
+            at = next;
+        }
+        return c;
+    }
+    c.state = "ok";
+    if (t.first == 0) {
+        Value v = Value::object();
+        v.set("game_dir", Value::text(dir));
+        v.set("title", Value::text(title));
+        change_config("setup_verified", v);
+    }
+    c.reason = t.first == 0 ? "Good dump: " + title + ", every file checks out."
+                            : "Good dump: " + title + " (the file list could not be compared: " + first + ").";
+    return c;
+}
+
+StepCheck check_update(const std::string &dir, const std::string &update, const std::string &title, std::string &version) {
+    StepCheck c;
+    version = dir.empty() ? "" : sys("app_version", dir);
+    if (!version.empty() && version >= "01.02") {
+        c.state = "ok";
+        c.reason = "Already in your game folder (version " + version + ").";
+        return c;
+    }
+    if (update.empty()) {
+        c.reason = "Your game folder is version " + (version.empty() ? std::string("?") : version) +
+                   ". Choose the folder of your own extracted update 1.02 (it holds eboot.bin and sce_sys).";
+        return c;
+    }
+    c.state = "bad";
+    if (!exists(update)) {
+        c.reason = "The update folder is not there any more: " + update + ". Choose it again.";
+        return c;
+    }
+    const std::string v = sys("app_version", update), id = sfo_text(update, "TITLE_ID");
+    if (v.empty()) {
+        c.reason = "This folder has no readable sce_sys/param.sfo, so it is not an extracted update. Choose the folder "
+                   "that holds eboot.bin and sce_sys of update 1.02.";
+        return c;
+    }
+    if (v != "01.02") {
+        c.reason = "This update is version " + v + "; the port needs update 1.02.";
+        return c;
+    }
+    if (!id.empty() && !title.empty() && id != title) {
+        c.reason = "This update is for " + id + " but your game is " + title + ": use the update of the same region.";
+        return c;
+    }
+    Value list = array();
+    list.items.push_back(Value::text(update));
+    const std::string args = json::dump(list, false);
+    const port::arg_string r = port::arg(g.root);
+    auto t = text_call([&](char *o, int cap) { return un_game_update("check_update", r.c_str(), args.c_str(), o, cap); });
+    if (t.first != 0 || !t.second.empty()) {
+        const std::string first = t.second.substr(0, t.second.find('\n'));
+        c.reason = "Bad update dump: " + (first.empty() ? std::string("it could not be read") : first) +
+                   ". Extract update 1.02 again.";
+        c.detail = t.second.size() > first.size() ? t.second.substr(first.size() + 1, 600) : "";
+        return c;
+    }
+    c.state = "ok";
+    c.reason = "Good update: 1.02" + (id.empty() ? std::string() : " (" + id + ")") + ".";
+    return c;
+}
+
+const SetupCheck &setup_check(bool again = false) {
+    static long long probed = 0;
+    static std::string config_key;
+    const std::string key = text(g.config, "game_dir") + "\n" + text(g.config, "update_dir");
+    if (!again && g_check.valid && key == config_key && now_ms() - probed < 2000) return g_check;
+    probed = now_ms();
+    config_key = key;
+    const std::string dir = game_dir(), update = update_dir();
+    if (again || !g_check.valid || g_check.game_dir != dir || g_check.update_dir != update) {
+        g_check = SetupCheck();
+        g_check.game_dir = dir;
+        g_check.update_dir = update;
+        g_check.game = check_game(dir, g_check.title, again);
+        if (g_check.game.state == "ok") g_check.update = check_update(dir, update, g_check.title, g_check.version);
+        else g_check.update.reason = "First the game dump of step 1.";
+        g_check.valid = true;
+    }
+    return g_check;
+}
+
+// the game and update 1.02 are good (the other tabs open only then)
+bool setup_ready() {
+    const SetupCheck &c = setup_check();
+    return c.game.state == "ok" && c.update.state == "ok";
+}
+// the whole first-run setup is done: both checks good, and the player finished the steps (an install from before the
+// steps gets setup_done at start, see start_setup_state)
+bool setup_complete() { return setup_ready() && truthy(g.config.get("setup_done")); }
+
+Value step_value(const StepCheck &c) {
+    Value v = Value::object();
+    v.set("state", Value::text(c.state));
+    v.set("reason", Value::text(c.reason));
+    v.set("detail", Value::text(c.detail));
+    return v;
+}
+
 Value setup_steps() {
+    const SetupCheck &c = setup_check();
     Value s = Value::object();
-    const std::string dir = game_dir();
-    s.set("game", Value::boolean(!dir.empty() && is_game_dir(dir)));
-    const std::string version = dir.empty() ? "" : sys("app_version", dir);
-    s.set("update", Value::boolean(!update_dir().empty() || (!version.empty() && version >= "01.02")));
+    s.set("game", Value::boolean(c.game.state == "ok"));
+    s.set("update", Value::boolean(c.update.state == "ok"));
+    s.set("game_check", step_value(c.game));
+    s.set("update_check", step_value(c.update));
+    s.set("ready", Value::boolean(setup_ready()));
+    s.set("complete", Value::boolean(setup_complete()));
     return s;
 }
 Value tools_lines() {
@@ -887,9 +1080,26 @@ std::string u3_data() {
     const std::string chosen = text(g.config, "u3mp_data");
     return as_path(!chosen.empty() ? chosen : sys("u3mp_default_data", g.data));
 }
+// A JSON file read again only when it changed (its size or time): the imports' state.json files are read many times
+// for each model (Uncharted 2's is about 1 MB), five models a second.
 Value read_json(const std::string &path) {
+    struct Entry { std::filesystem::file_time_type time; std::uintmax_t size = 0; Value value; };
+    static std::mutex lock;
+    static std::map<std::string, Entry> cache;
+    std::error_code ec;
+    const std::filesystem::path p = port::path_utf8(path);
+    const auto time = std::filesystem::last_write_time(p, ec);
+    const std::uintmax_t size = ec ? 0 : std::filesystem::file_size(p, ec);
+    if (!ec) {
+        std::lock_guard<std::mutex> hold(lock);
+        auto it = cache.find(path);
+        if (it != cache.end() && it->second.time == time && it->second.size == size) return it->second.value;
+    }
     Value v;
-    if (!json::parse(read_file(path), v) || !v.is_object()) return Value::object();
+    if (!json::parse(read_file(path), v) || !v.is_object()) v = Value::object();
+    std::lock_guard<std::mutex> hold(lock);
+    if (ec) cache.erase(path);
+    else cache[path] = Entry{time, size, v};
     return v;
 }
 Value u3_state() { return read_json(join(u3_data(), "state.json")); }
@@ -983,8 +1193,56 @@ std::string u3_dns() {   // the Multiplayer tab's DNS, else the in-game RPCN set
         if (line.compare(0, 4, "dns=") == 0) return strip(line.substr(4));
     return "";
 }
+// Uncharted 2's community server DNS: its own, else the one under RPCN online play (one sign-in and one DNS for both)
+std::string u2_dns() {
+    const std::string own = strip(text(g.config, "u2mp_dns"));
+    return own.empty() ? strip(text(g.config, "u3mp_dns")) : own;
+}
 
-void u3_import(bool silent, bool image_only = false, const std::string &reason = "", const std::string &keep = "");
+// ------------------------------------------------------------------------------------------------ server sets
+// The imports keep the files made from the community server's game data once per server (<data>/servers/<id>,
+// u3mp/patcher/importer/servers.hpp), so switching the DNS back and forth downloads nothing and imports nothing. The
+// launcher has the importer put the set of the server its DNS names in place (--server-only; a set that is missing is
+// made then, in seconds): at its start (which checks that server's game data once per launcher start), when the DNS
+// changes, and before PLAY. The id is the importer's: "s" + 10 hex digits of the SHA-256 of the DNS text, "local"
+// without a DNS; no address is written anywhere.
+std::string server_id(const std::string &dns) {
+    const std::string d = strip(dns);
+    if (d.empty()) return "local";
+    sha256::Hash h;
+    h.update(d.data(), d.size());
+    uint8_t o[32];
+    h.finish(o);
+    static const char *hex = "0123456789abcdef";
+    std::string id = "s";
+    for (int i = 0; i < 5; i++) id += std::string(1, hex[o[i] >> 4]) + hex[o[i] & 15];
+    return id;
+}
+struct ServerPhase {
+    std::string done;                // the server whose set this launcher had put in place last ("" none yet)
+    std::set<std::string> checked;   // servers whose game data was checked since the launcher started
+};
+ServerPhase g_u3srv, g_u2srv;
+// the Multiplayer tab's line: whose set the import holds
+std::string server_line(const std::string &folder) {
+    const Value a = read_json(join(join(folder, "servers"), "active.json"));
+    const std::string id = text(a, "id");
+    if (id.empty()) return "";
+    return "Server data: set " + id + (text(a, "state") == "active" ? " in place." : " being put in place.");
+}
+// does the import hold that server's set? (PLAY waits only when it does not: the check at the launcher's start runs
+// in the background)
+bool server_in_place(const std::string &folder, const std::string &id) {
+    const Value a = read_json(join(join(folder, "servers"), "active.json"));
+    return text(a, "id") == id && text(a, "state") == "active";
+}
+// the server whose set the import holds ("" none, or while it is being replaced)
+std::string active_server(const std::string &folder) {
+    const Value a = read_json(join(join(folder, "servers"), "active.json"));
+    return text(a, "state") == "active" ? text(a, "id") : "";
+}
+
+void u3_import(bool silent, bool image_only = false, const std::string &reason = "", const std::string &keep = "", bool server = false);
 
 // the gold banner and PLAY follow the multiplayer updates (every second, and when the game changes)
 std::string u3_block_reason();
@@ -1013,6 +1271,9 @@ std::string u3_block_reason() {
     if (u3_running()) return s.get("image") && s.get("image")->truthy() ? "running" : "";
     const std::string status = text(s, "status");
     if ((status == "imported" || status == "partial") && !u3_pending(s).empty()) return "pending";
+    // the DNS names a server whose set is not in place yet: servers_watch starts the server phase within a second
+    if ((status == "imported" || status == "partial") && g_u3srv.done != server_id(u3_dns()) && !server_in_place(u3_data(), server_id(u3_dns())))
+        return "server";
     return "";
 }
 
@@ -1112,7 +1373,7 @@ std::vector<std::string> u3_import_folders(const std::vector<std::string> &roots
     return goty ? keep : roots;
 }
 
-void u3_import(bool silent, bool image_only, const std::string &reason, const std::string &keep) {
+void u3_import(bool silent, bool image_only, const std::string &reason, const std::string &keep, bool server) {
     if (u3_running()) {
         if (!silent) tell("info", "The import is already running.");
         return;
@@ -1153,7 +1414,7 @@ void u3_import(bool silent, bool image_only, const std::string &reason, const st
         free_bytes.QuadPart = (unsigned long long)room.available;
     }
 #endif
-    auto start = [silent, image_only, reason, keep, game, folders, data]() {
+    auto start = [silent, image_only, reason, keep, server, game, folders, data]() {
         std::vector<std::string> cmd = {u3import_exe(), "--ps4", game, "--data", data, "--port", g.root};
         const std::string update = update_dir();
         if (!update.empty()) { cmd.push_back("--ps4-update"); cmd.push_back(update); }
@@ -1163,11 +1424,17 @@ void u3_import(bool silent, bool image_only, const std::string &reason, const st
         if (!u3_dns().empty()) { cmd.push_back("--dns"); cmd.push_back(u3_dns()); }
         if (image_only) cmd.push_back("--image-only");
         if (!keep.empty()) cmd.push_back("--keep-ps3-" + keep);
-        else if (truthy(g.config.get("u3mp_keep_ps3"))) cmd.push_back("--keep-ps3");
+        else if (truthy(g.config.get("u3mp_keep_ps3")) && !server) cmd.push_back("--keep-ps3");
+        const std::string sid = server_id(u3_dns());
+        if (server) {   // the server phase (servers_watch): it adds to the import log
+            cmd.push_back("--server-only");
+            if (g_u3srv.checked.count(sid)) cmd.push_back("--no-check");
+        }
         const std::string log = join(data, "import.log");
-        const long long log_start = !keep.empty() && is_file(log) ? size_of_file(log) : 0;
+        const bool append = !keep.empty() || server;
+        const long long log_start = append && is_file(log) ? size_of_file(log) : 0;
         std::string error;
-        ProcessHandle proc = spawn_logged(cmd, g.u3mp_dir, log, !keep.empty(), error);
+        ProcessHandle proc = spawn_logged(cmd, g.u3mp_dir, log, append, error);
         if (!proc) {
             if (!silent) tell("error", "Could not start the import:\n" + error);
             return;
@@ -1177,12 +1444,13 @@ void u3_import(bool silent, bool image_only, const std::string &reason, const st
         g.u3.automatic = silent ? reason : "";
         g.u3.log_pos = log_start;   // a keep run appends to the import log: only its lines
         g.u3.n = g.u3.total = 0;
-        g.u3.step = silent ? "Updating the multiplayer files: " + reason + "..."
+        g.u3.step = server ? "Server data: putting the set of " + sid + " in place..."
+                  : silent ? "Updating the multiplayer files: " + reason + "..."
                            : keep == "only" ? "Keeping the PS3 files..." : !keep.empty() ? "Removing the kept PS3 files..."
                                                                                        : "Starting the import...";
     };
     const double free_gb = (double)free_bytes.QuadPart / (1024.0 * 1024.0 * 1024.0);
-    if (free_gb < 12 && !image_only && keep.empty()) {
+    if (free_gb < 12 && !image_only && keep.empty() && !server) {
         const std::string anchor = data.size() >= 3 && data[1] == ':' ? data.substr(0, 3) : data;
         if (silent) return;   // an update never starts without the room
         ask("yesno", anchor + " has " + fixed(free_gb, 0) + " GB free; the import needs about 12 GB. Start anyway?",
@@ -1369,10 +1637,17 @@ void u3_poll() {
                         ": " + text(ev, "title").substr(0, 90);
         } else if (phase == "ps3keep" || (phase == "data2" && !text(ev, "note").empty())) {
             g.u3.step = text(ev, "note");   // data2: the game-data download through the community server DNS
+        } else if (phase == "server") {   // the server phase (--server-only): its line, and the server counts as checked
+            g.u3.step = "Server data: " + text(ev, "note");
+            if (text(ev, "status") == "ok") g_u3srv.checked.insert(text(ev, "id"));
         } else if (phase == "done") {
             g.u3.n = g.u3.total;
             const std::string status = text(ev, "status");
             g.u3.step = status == "imported" || status == "partial" ? "Import finished." : "Import failed: " + text(ev, "error");
+            if (status == "imported" || status == "partial") {   // it checked the server and kept its set
+                g_u3srv.done = active_server(u3_data());   // the server it ran for (the DNS may have changed meanwhile)
+                g_u3srv.checked.insert(g_u3srv.done);
+            }
         }
     });
     if (g.u3.proc && !process_running(g.u3.proc)) {
@@ -1430,6 +1705,10 @@ std::string u2_block_reason() {
     const Value s = u2_state();
     if (u2_running()) return truthy(s.get("recipe_id")) || truthy(s.get("updating")) ? "running" : "";
     if (u2_pending(s)) return "pending";
+    // the DNS names a server whose set is not in place yet: servers_watch starts the server phase within a second
+    const std::string status = text(s, "status");
+    if ((status == "imported" || status == "partial") && g_u2srv.done != server_id(u2_dns()) && !server_in_place(u2_dir(), server_id(u2_dns())))
+        return "server";
     return "";
 }
 
@@ -1523,7 +1802,10 @@ U2Dlc u2_dlc_source() {
 // the Uncharted 2 import (u2mp/patcher/importer, C++): u2mp/bin/u2import.exe of the package
 std::string u2import_exe() { return join(join(join(g.root, "u2mp"), "bin"), port::program_name("u2import.exe")); }
 
-void u2_import(bool silent, const std::string &reason = "") {
+// keep: "" (an import or update; with u2mp_keep_ps3 on it also keeps the PS3 files), "only" (just keep them now),
+// "off" (delete the kept copies): u2import.exe --keep-ps3 / --keep-ps3-only / --keep-ps3-off, as for Uncharted 3
+// server: the server phase (servers_watch), which puts the DNS's server set in place
+void u2_import(bool silent, const std::string &reason = "", const std::string &keep = "", bool server = false) {
     if (u2_running()) {
         if (!silent) tell("info", "The import is already running.");
         return;
@@ -1553,13 +1835,23 @@ void u2_import(bool silent, const std::string &reason = "") {
     const U2Dlc dlc = u2_dlc_source();
     if (!dlc.folder.empty()) { cmd.push_back("--ps3-dlc"); cmd.push_back(dlc.folder); }
     // the Uncharted 2 community server DNS: the import downloads the game data (NPUA80698DATA2) through it
-    const std::string dns = strip(text(g.config, "u2mp_dns"));
+    // its own DNS, else the one under RPCN online play (u3mp_dns: one sign-in and one DNS for both games)
+    const std::string dns = u2_dns();
     if (!dns.empty()) { cmd.push_back("--dns"); cmd.push_back(dns); }
     const std::string elf = text(g.config, "u2mp_ps3_elf");   // else the import looks for USRDIR/EBOOT.elf
     if (!elf.empty()) { cmd.push_back("--ps3-elf"); cmd.push_back(elf); }
-    if (silent) cmd.push_back("--update");
+    if (server) {   // the server phase (servers_watch): it adds to the run log
+        cmd.push_back("--server-only");
+        if (g_u2srv.checked.count(server_id(dns))) cmd.push_back("--no-check");
+    } else {
+        if (silent) cmd.push_back("--update");
+        if (!keep.empty()) cmd.push_back("--keep-ps3-" + keep);
+        else if (truthy(g.config.get("u2mp_keep_ps3"))) cmd.push_back("--keep-ps3");
+    }
+    const std::string run_log = join(out, "launcher-run.log");
+    const long long log_start = server && is_file(run_log) ? size_of_file(run_log) : 0;
     std::string error;
-    ProcessHandle proc = spawn_logged(cmd, join(join(g.root, "u2mp"), "bin"), join(out, "launcher-run.log"), false, error);
+    ProcessHandle proc = spawn_logged(cmd, join(join(g.root, "u2mp"), "bin"), run_log, server, error);
     if (!proc) {
         if (!silent) tell("error", "Could not start the import:\n" + error);
         return;
@@ -1567,9 +1859,39 @@ void u2_import(bool silent, const std::string &reason = "") {
     if (g.u2.proc) close_process(g.u2.proc);
     g.u2.proc = proc;
     g.u2.automatic = silent ? reason : "";
-    g.u2.log_pos = 0;
+    g.u2.log_pos = log_start;
     g.u2.n = g.u2.total = 0;
-    g.u2.step = silent ? "Updating the multiplayer files: " + reason + "..." : "Starting the import...";
+    g.u2.step = server ? "Server data: putting the set of " + server_id(dns) + " in place..."
+                : silent ? "Updating the multiplayer files: " + reason + "..."
+                : keep == "only" ? "Keeping the PS3 files..." : !keep.empty() ? "Removing the kept PS3 files..."
+                                                                : "Starting the import...";
+}
+// the Uncharted 2 Storage option: keep only the PS3 files updates need (the import does the work)
+void u2_keep_ps3(bool on) {
+    const Value s = u2_state();
+    const Value *kept_v = s.get("ps3_kept");
+    const bool kept = kept_v && truthy(kept_v->get("complete"));
+    std::string ps3 = text(g.config, "u2mp_ps3");
+    if (ps3.empty()) ps3 = text(g.config, "u3mp_ps3_u2");
+    const bool folder = !ps3.empty() && is_dir(ps3);
+    auto apply = [on]() {
+        if (u2_running()) {
+            tell("info", "The import is running. Change this when it has finished.");
+            return;
+        }
+        change_config("u2mp_keep_ps3", Value::boolean(on));
+        const std::string status = text(u2_state(), "status");
+        if (on && (status == "imported" || status == "partial")) u2_import(false, "", "only");
+        else if (!on && exists(join(u2_dir(), "ps3-kept"))) u2_import(false, "", "off");
+    };
+    if (!on && kept && !folder) {
+        ask("yesno", "Your PS3 Uncharted 2 folder is not there any more, so the kept PS3 files are the only copy the "
+                     "import has. Turning this off deletes them, and the next update will need your PS3 folder again. "
+                     "Turn it off?",
+            [apply](const Value &yes) { if (yes.truthy()) apply(); });
+        return;
+    }
+    apply();
 }
 
 void u2_cancel() {
@@ -1606,10 +1928,18 @@ void u2_poll() {
                         ": " + text(ev, "key").substr(0, 80);
         } else if (phase == "data2" && !text(ev, "note").empty()) {
             g.u2.step = text(ev, "note");   // the game-data download through the U2 community server DNS
+        } else if (phase == "server") {   // the server phase (--server-only): its line, and the server counts as checked
+            g.u2.step = "Server data: " + text(ev, "note");
+            if (text(ev, "status") == "ok") g_u2srv.checked.insert(text(ev, "id").empty() ? server_id(u2_dns()) : text(ev, "id"));
         } else if (phase == "done") {
             g.u2.n = g.u2.total = 1;
             const std::string status = text(ev, "status");
+            if (g.u2.automatic == "server data") return;   // its own line stays (the run ends with the import's status)
             g.u2.step = status == "imported" || status == "partial" ? "Import finished." : "Import failed: " + text(ev, "error");
+            if (status == "imported" || status == "partial") {   // it checked the server and kept its set
+                g_u2srv.done = active_server(u2_dir());
+                g_u2srv.checked.insert(g_u2srv.done);
+            }
         }
     });
     if (g.u2.proc && !process_running(g.u2.proc)) {
@@ -1622,10 +1952,39 @@ void u2_poll() {
     }
 }
 
+// Every second: when the DNS names a server whose set this launcher has not put in place yet (its start, a changed
+// DNS), the importer's server phase runs, never while a game runs or an update of the import is due or running (the
+// update keeps the set of its own server).
+void servers_watch() {
+    if (g.playing || g.closing || g.hold_imports) return;
+    if (u3_on() && !u3_running() && u3_pending(u3_state()).empty()) {
+        const std::string id = server_id(u3_dns());
+        if (g_u3srv.done != id) {
+            g_u3srv.done = id;
+            u3_import(true, false, "server data", "", true);
+        }
+    }
+    const Value s2 = u2_state();
+    const std::string st2 = text(s2, "status");
+    if ((st2 == "imported" || st2 == "partial") && !u2_running() && !u2_pending(s2)) {
+        const std::string id = server_id(u2_dns());
+        if (g_u2srv.done != id) {
+            g_u2srv.done = id;
+            u2_import(true, "server data", "", true);
+        }
+    }
+}
+
 // PLAY: Uncharted 3 / 2 do not start while their multiplayer update is pending or running (a pending one starts now)
 bool u3_confirm_play() {
     if (game_key() == "u2") return u2_confirm_play();
     if (game_key() != "u3" || u3_block_reason().empty()) return true;
+    if (u3_block_reason() == "server" || g.u3.automatic == "server data") {
+        gate();
+        tell("info", "Uncharted 3 is putting the game data of the community server your DNS names in place.\n\nIt can be "
+                     "played in a few seconds (progress on the Multiplayer tab).");
+        return false;
+    }
     const std::string pending = u3_pending(u3_state());
     if (!pending.empty() && !u3_running())
         u3_import(true, pending == "image",
@@ -1637,6 +1996,12 @@ bool u3_confirm_play() {
 }
 bool u2_confirm_play() {
     if (u2_block_reason().empty()) return true;
+    if (u2_block_reason() == "server" || g.u2.automatic == "server data") {
+        gate();
+        tell("info", "Uncharted 2 is putting the game data of the community server your DNS names in place.\n\nIt can be "
+                     "played in a few seconds (progress on the Multiplayer tab).");
+        return false;
+    }
     if (!u2_running() && u2_pending(u2_state())) u2_import(true, "the launcher update changed the Uncharted 2 multiplayer files");
     gate();
     tell("info", "Uncharted 2 is updating its multiplayer files after the launcher update.\n\nIt can be played as soon as the "
@@ -2240,8 +2605,13 @@ void finished_game(long long code, bool known) {
 
 // ------------------------------------------------------------------------------------------------ games and tabs
 
+bool setup_complete();
+// until SETUP's steps are done only SETUP and LAUNCHER open (the side bar shows the others locked)
+bool tab_locked(const std::string &name) { return name != "setup" && name != "launcher" && !setup_complete(); }
+
 void show_tab(std::string name, bool save) {
-    if (name == "multiplayer" && game_key() != "u2") name = "setup";
+    if (tab_locked(name)) name = "setup";
+    if (name == "multiplayer" && game_key() != "u2") name = "u3mp";
     if (name == "u3mp" && game_key() == "u2") name = "multiplayer";
     g.tab = name;
     if (save && text(g.config, "tab") != name) change_config("tab", Value::text(name));
@@ -2262,7 +2632,7 @@ void select_game(std::string key, bool save) {
 
 // ------------------------------------------------------------------------------------------------ the model
 
-const char *const TABS[][2] = {{"setup", "SETUP"}, {"graphics", "GRAPHICS"}, {"controls", "CONTROLS"}, {"game", "GAME"},
+const char *const TABS[][2] = {{"overview", "OVERVIEW"}, {"setup", "SETUP"}, {"graphics", "VIDEO"}, {"audio", "AUDIO"}, {"controls", "CONTROLS"}, {"game", "GAME"},
                                {"cheats", "CHEATS"}, {"experimental", "EXPERIMENTAL"}, {"tools", "TOOLS"},
                                {"u3mp", "MULTIPLAYER"}, {"multiplayer", "MULTIPLAYER"}, {"launcher", "LAUNCHER"}};
 
@@ -2285,9 +2655,12 @@ Value chrome() {
         const std::string name = t[0];
         e.set("visible", Value::boolean(name == "u3mp" ? game_key() != "u2" : name == "multiplayer" ? game_key() == "u2" : true));
         e.set("selected", Value::boolean(name == g.tab));
+        e.set("locked", Value::boolean(tab_locked(name)));
         tabs.items.push_back(std::move(e));
     }
     c.set("tabs", tabs);
+    c.set("setup_required", Value::boolean(!setup_complete()));
+    c.set("mp_setup", Value::text(text(g.config, "mp_setup")));
     Value status = Value::object();
     status.set("text", Value::text(g.status));
     status.set("detail", Value::text(g.detail));
@@ -2347,6 +2720,247 @@ Value progress_pair(const Import &imp) {
     return p;
 }
 
+// the community server DNS (u3mp_dns): whether it answers a question from this PC (netcheck.cpp), asked again every
+// minute while OVERVIEW is shown, on a thread
+struct DnsCheck { std::string ip, state; long long at = 0; bool busy = false; } g_dns;
+void dns_refresh() {
+    std::string ip = text(g.config, "u3mp_dns");
+    ip.erase(std::remove_if(ip.begin(), ip.end(), [](char c) { return c == ' ' || c == '\t'; }), ip.end());
+    if (ip.empty()) { g_dns = DnsCheck(); g_dns.state = "unset"; return; }
+    if (g_dns.busy || (ip == g_dns.ip && now_ms() - g_dns.at < 60000)) return;
+    if (ip != g_dns.ip) g_dns.state = "checking";
+    g_dns.ip = ip;
+    g_dns.busy = true;
+    auto result = std::make_shared<int>(0);
+    background([ip, result]() { *result = un_dns_probe(ip.c_str(), 2500); },
+               [ip, result]() {
+                   g_dns.busy = false;
+                   g_dns.at = now_ms();
+                   if (ip == g_dns.ip) g_dns.state = *result == 1 ? "ok" : *result < 0 ? "invalid" : "no_answer";
+               });
+}
+// ------------------------------------------------------------------------------------------------ short-lived cache
+// The window asks for its model 5 times a second; the checks that look at folders (the multiplayer steps, the saves)
+// are kept for a few seconds instead of being redone each time, and redone at once when a setting they read changes.
+struct Cached { std::string key; long long at = 0; Value value; };
+std::map<std::string, Cached> g_cache;   // emptied by "Check again" (call mp_recheck)
+Value cached(const char *name, const std::string &key, long long ms, const std::function<Value()> &make) {
+    Cached &c = g_cache[name];
+    if (c.at && c.key == key && now_ms() - c.at < ms) return c.value;
+    c.key = key;
+    c.at = now_ms();
+    c.value = make();
+    return c.value;
+}
+std::string config_key(std::initializer_list<const char *> keys) {
+    std::string k;
+    for (const char *name : keys)
+        if (const Value *v = g.config.get(name)) k += std::string(name) + "=" + json::dump(*v, false) + ";";
+    return k;
+}
+
+// ------------------------------------------------------------------------------------------------ multiplayer checks
+// The Multiplayer tabs' steps, checked before Next opens (pages.cpp mp_wizard): the PS3 folders hold what the import
+// reads, the DNS is an address that answers (or the game data is in the folders), the chosen EBOOT is a decrypted
+// one (an ELF file, not the console's encrypted SELF), and the place for the files has room.
+
+bool ps3_has_disc(const std::string &folder) {   // a disc dump's PS3_GAME/USRDIR (Uncharted 3: build/main/pak23.psarc)
+    return is_file(join(join(join(folder, "build"), "main"), "pak23.psarc")) || is_file(join(folder, "EBOOT.BIN"));
+}
+// the PS3 title folders in an RPCS3 dev_hdd0/game (or the folder itself when it is one): those with USRDIR
+std::vector<std::string> ps3_titles(const std::string &folder) {
+    std::vector<std::string> found;
+    if (is_dir(join(folder, "USRDIR"))) found.push_back(folder);
+    std::error_code ec;
+    for (auto &e : port::fs::directory_iterator(port::path_utf8(folder), ec)) {
+        const std::string p = port::utf8(e.path());
+        if (e.is_directory(ec) && is_dir(join(p, "USRDIR"))) found.push_back(p);
+    }
+    return found;
+}
+StepCheck elf_check(const std::string &chosen, const std::vector<std::string> &folders, const char *game) {
+    StepCheck c;
+    std::string path = chosen;
+    if (path.empty())   // looked for as EBOOT.elf in the folders and their title folders' USRDIR
+        for (auto &f : folders) {
+            for (const std::string &dir : std::vector<std::string>{f, join(f, "USRDIR")})
+                if (path.empty() && is_file(join(dir, "EBOOT.elf"))) path = join(dir, "EBOOT.elf");
+            for (auto &t : ps3_titles(f))
+                if (path.empty() && is_file(join(join(t, "USRDIR"), "EBOOT.elf"))) path = join(join(t, "USRDIR"), "EBOOT.elf");
+        }
+    if (path.empty()) {
+        c.state = "bad";
+        c.reason = std::string("No decrypted EBOOT found. In RPCS3: Utilities > Decrypt PS3 Binaries, pick ") + game +
+                   "'s USRDIR/EBOOT.BIN (of the update), then choose the EBOOT.elf it writes.";
+        return c;
+    }
+    // the first 4 bytes only (port::read refuses a file bigger than its limit: an 18 MB EBOOT read as "unreadable")
+    std::string head(4, ' ');
+    std::ifstream in(port::path_utf8(path), std::ios::binary);
+    if (!in || !in.read(&head[0], 4)) {
+        c.state = "bad";
+        c.reason = "This file cannot be read: " + path;
+    } else if (head.compare(0, 4, "\x7f" "ELF") == 0) {
+        c.state = "ok";
+        c.reason = "Decrypted EBOOT: " + path + (chosen.empty() ? " (found by itself)" : "");
+    } else if (head.compare(0, 3, "SCE") == 0) {
+        c.state = "bad";
+        c.reason = "This EBOOT is still encrypted. Decrypt it in RPCS3 (Utilities > Decrypt PS3 Binaries) and choose the "
+                   ".elf it writes.";
+    } else {
+        c.state = "bad";
+        c.reason = "This is not an EBOOT (no ELF header): " + path;
+    }
+    return c;
+}
+StepCheck space_check(const std::string &folder, double need_gb) {
+    StepCheck c;
+    std::string at = folder;
+    while (!at.empty() && !exists(at)) {   // the nearest folder that is there (the data folder is made by the import)
+        const size_t cut = at.find_last_of("\\/");
+        if (cut == std::string::npos) { at.clear(); break; }
+        at = at.substr(0, cut);
+    }
+    std::error_code ec;
+    const auto space = port::fs::space(port::path_utf8(at.empty() ? folder : at), ec);
+    if (ec) { c.state = "bad"; c.reason = "This place cannot be used: " + folder; return c; }
+    const double gb = (double)space.available / (1024.0 * 1024.0 * 1024.0);
+    c.state = gb >= need_gb ? "ok" : "bad";
+    c.reason = folder + ": " + fixed(gb, 0) + " GB free" +
+               (gb >= need_gb ? "." : "; the import needs about " + fixed(need_gb, 0) + " GB. Free some space or choose another place.");
+    return c;
+}
+StepCheck dns_check(const std::string &key, bool data_there) {
+    StepCheck c;
+    std::string ip = text(g.config, key.c_str());
+    ip.erase(std::remove_if(ip.begin(), ip.end(), [](char ch) { return ch == ' ' || ch == '\t'; }), ip.end());
+    if (ip.empty()) {
+        c.state = data_there ? "ok" : "bad";
+        c.reason = data_there ? "Not set; the game data is in your RPCS3 folder, so the import does not need it."
+                              : "Enter the community server DNS (four numbers with dots), or run the game once online in "
+                                "RPCS3 so its game data is in dev_hdd0/game.";
+        return c;
+    }
+    int parts = 0, value = -1;
+    bool good = true;
+    for (size_t i = 0; i <= ip.size(); ++i) {
+        if (i == ip.size() || ip[i] == '.') { good = good && value >= 0 && value <= 255; parts++; value = -1; }
+        else if (ip[i] >= '0' && ip[i] <= '9') value = (value < 0 ? 0 : value * 10) + (ip[i] - '0');
+        else good = false;
+    }
+    if (!good || parts != 4) { c.state = "bad"; c.reason = ip + " is not an IPv4 address (four numbers with dots, e.g. 10.0.0.1)."; return c; }
+    if (key == "u3mp_dns") {
+        dns_refresh();
+        if (g_dns.state == "no_answer") { c.state = "bad"; c.reason = ip + " does not answer from this PC: check the address, your network or firewall."; return c; }
+        if (g_dns.state == "checking") { c.state = "now"; c.reason = "Asking " + ip + "..."; return c; }
+    }
+    c.state = "ok";
+    c.reason = ip + (key == "u3mp_dns" && g_dns.state == "ok" ? " answers from this PC." : " is set.");
+    return c;
+}
+Value list_of(const Value *v) { return v && v->kind == Value::Array ? *v : array(); }
+
+// a folder the player chose for Uncharted 3's import: the disc dump (its PS3_GAME/USRDIR, or the disc's root) or
+// RPCS3's dev_hdd0/game (title folders with USRDIR: the update, the DLC, the game data)
+bool u3_disc_folder(const std::string &f) { return ps3_has_disc(f) || ps3_has_disc(join(join(f, "PS3_GAME"), "USRDIR")); }
+
+// With the Storage option's kept PS3 files complete (state.json "ps3_kept"), a PS3 folder or EBOOT that is gone is no
+// longer needed: the import reads the kept copy, so that step stays done.
+void kept_ok(StepCheck &c, const Value &state) {
+    const Value *k = state.get("ps3_kept");
+    if (c.state == "ok" || !k || !truthy(k->get("complete"))) return;
+    c.state = "ok";
+    c.reason = "Not needed any more: the import uses the kept PS3 files in " + text(*k, "folder") + ".";
+}
+Value u3_checks(const Value &state) {
+    std::vector<std::string> folders;
+    for (auto &f : list_of(g.config.get("u3mp_ps3_u3")).items) if (!text(&f).empty()) folders.push_back(text(&f));
+    StepCheck disc, rpcs3;
+    std::string disc_at, update_at, missing;
+    bool data2 = false;
+    for (auto &f : folders) {
+        if (!exists(f)) { missing = f; continue; }
+        if (u3_disc_folder(f) && disc_at.empty()) disc_at = f;
+        for (auto &t : ps3_titles(f)) {
+            const std::string name = port::utf8(port::path_utf8(t).filename());
+            if (name.find("DATA") != std::string::npos) data2 = true;
+            else if (!u3_disc_folder(f) && is_file(join(join(t, "USRDIR"), "EBOOT.BIN")) && update_at.empty()) update_at = f;
+        }
+    }
+    // the disc dump
+    if (!disc_at.empty()) { disc.state = "ok"; disc.reason = "Disc dump found: " + disc_at; }
+    else if (!missing.empty()) { disc.state = "bad"; disc.reason = "This folder is not there any more: " + missing + ". Choose it again."; }
+    else if (!folders.empty()) {
+        disc.state = "bad";
+        disc.reason = "No Uncharted 3 disc dump in the chosen folders: choose the disc's PS3_GAME/USRDIR (it holds "
+                      "build/main/pak23.psarc).";
+    } else disc.reason = "Choose your disc dump's PS3_GAME/USRDIR (it holds build/main/pak23.psarc).";
+    // RPCS3's game folder with update 1.19
+    const bool dns_set = dns_check("u3mp_dns", false).state == "ok";
+    if (!update_at.empty() && (data2 || dns_set)) {
+        rpcs3.state = "ok";
+        rpcs3.reason = "Update found in " + update_at + (data2 ? ", with the online game data." : "; the online game data "
+                                                                 "comes with the DNS under RPCN online play.");
+    } else if (!update_at.empty()) {
+        rpcs3.state = "bad";
+        rpcs3.reason = "Update found, but not the online game data (BCES01670DATA2): enter the community server DNS under "
+                       "RPCN online play below, or go online once in RPCS3.";
+    } else if (folders.size() > (disc_at.empty() ? 0u : 1u)) {
+        rpcs3.state = "bad";
+        rpcs3.reason = "No game update in the chosen folder: choose RPCS3's dev_hdd0/game, which holds update 1.19 "
+                       "(e.g. BCES01670).";
+    } else rpcs3.reason = "Choose RPCS3's dev_hdd0/game: it holds update 1.19 (e.g. BCES01670) and your DLC map packs.";
+    Value c = Value::object();
+    c.set("disc", step_value(disc));
+    c.set("rpcs3", step_value(rpcs3));
+    c.set("dns", step_value(dns_check("u3mp_dns", data2)));
+    std::string elf = text(g.config, "u3mp_ps3_elf");
+    if (elf.empty()) elf = text(state, "ps3_elf");
+    StepCheck elf_step = elf_check(elf, folders, "Uncharted 3");
+    kept_ok(disc, state);
+    kept_ok(rpcs3, state);
+    kept_ok(elf_step, state);
+    c.set("disc", step_value(disc));
+    c.set("rpcs3", step_value(rpcs3));
+    c.set("elf", step_value(elf_step));
+    c.set("data", step_value(space_check(u3_data(), 12)));
+    return c;
+}
+Value u2_checks() {
+    std::string ps3 = text(g.config, "u2mp_ps3");
+    if (ps3.empty()) ps3 = text(g.config, "u3mp_ps3_u2");
+    StepCheck folder;
+    if (ps3.empty()) folder.reason = "Choose your PS3 Uncharted 2 folder (the disc dump's PS3_GAME/USRDIR).";
+    else if (!exists(ps3)) { folder.state = "bad"; folder.reason = "This folder is not there any more: " + ps3; }
+    else if (!ps3_has_disc(ps3) && !ps3_has_disc(join(join(ps3, "PS3_GAME"), "USRDIR")) && ps3_titles(ps3).empty()) {
+        folder.state = "bad";
+        folder.reason = "No Uncharted 2 game found here: choose the disc dump's PS3_GAME/USRDIR (it holds EBOOT.BIN).";
+    } else { folder.state = "ok"; folder.reason = "Uncharted 2 found: " + ps3; }
+    Value c = Value::object();
+    // RPCS3 game data (dev_hdd0/game): found by itself or chosen; without it the community server DNS is needed
+    const std::string found = u2_data_folder();
+    StepCheck rdata;
+    const bool dns_set = dns_check("u2mp_dns", false).state == "ok" || dns_check("u3mp_dns", false).state == "ok";
+    rdata.state = !found.empty() || dns_set ? "ok" : "bad";
+    rdata.reason = !found.empty() ? "Game data found: " + found
+                   : dns_set ? "Not in your RPCS3 folder: the import downloads it with the DNS under RPCN online play."
+                             : "Not found: enter the community server DNS under RPCN online play below, or start Uncharted 2 "
+                               "GOTY once in RPCS3 and enter multiplayer, then check again.";
+    c.set("ps3", step_value(folder));
+    c.set("rdata", step_value(rdata));
+    c.set("dns", step_value(dns_check("u2mp_dns", !found.empty())));
+    StepCheck elf_step = elf_check(text(g.config, "u2mp_ps3_elf"), {ps3}, "Uncharted 2");
+    const Value kept_state = u2_state();
+    kept_ok(folder, kept_state);
+    kept_ok(elf_step, kept_state);
+    kept_ok(rdata, kept_state);
+    c.set("rdata", step_value(rdata));
+    c.set("ps3", step_value(folder));
+    c.set("elf", step_value(elf_step));
+    c.set("data", step_value(space_check(u2_dir(), 4)));
+    return c;
+}
+
 // what the Multiplayer tab's native page shows (pages.cpp page_u3mp / page_u2mp)
 Value mp_state(const std::string &tab) {
     Value mp = Value::object();
@@ -2365,11 +2979,14 @@ Value mp_state(const std::string &tab) {
         u3.set("state", trimmed);
         u3.set("running", Value::boolean(u3_running()));
         u3.set("auto", Value::text(g.u3.automatic));
-        u3.set("step", Value::text(g.u3.step));
+        // the import's line, else whose server set is in place
+        u3.set("step", Value::text(!g.u3.step.empty() ? g.u3.step : server_line(u3_data())));
         u3.set("progress", progress_pair(g.u3));
         u3.set("ready", Value::boolean(ready.first));
         u3.set("why", Value::text(ready.second));
         u3.set("data", Value::text(u3_data()));
+        u3.set("checks", cached("u3_checks", config_key({"u3mp_ps3_u3", "u3mp_ps3_elf", "u3mp_data", "u3mp_dns"}) +
+                                                 json::dump(s, false), 3000, [&] { return u3_checks(s); }));
         mp.set("u3", u3);
     } else {
         const Value s = u2_state();
@@ -2379,14 +2996,94 @@ Value mp_state(const std::string &tab) {
         u2.set("state", trimmed);
         u2.set("running", Value::boolean(u2_running()));
         u2.set("auto", Value::text(g.u2.automatic));
-        u2.set("step", Value::text(g.u2.step));
+        u2.set("step", Value::text(!g.u2.step.empty() ? g.u2.step : server_line(u2_dir())));
         u2.set("progress", progress_pair(g.u2));
         u2.set("found", Value::text(u2_data_folder()));
         u2.set("dlc", Value::text(u2_dlc_source().id));   // the title id the map packs come from, "" when none
         u2.set("dir", Value::text(u2_dir()));
+        u2.set("checks", cached("u2_checks", config_key({"u2mp_ps3", "u3mp_ps3_u2", "u2mp_ps3_data", "u2mp_ps3_elf", "u2mp_dir",
+                                                         "u2mp_dns"}), 3000, [] { return u2_checks(); }));
         mp.set("u2", u2);
     }
     return mp;
+}
+
+// ------------------------------------------------------------------------------------------------ OVERVIEW
+// Each game's campaign saves, as the save list shows them: the runtime's <dir>.sce_sys/param.bin per save (title 128
+// bytes, subtitle 128, detail 1024, user parameter 4, 4 unused, time 8; ps4save.cpp). The three games share one
+// title and are told apart by the save's name: SAVEDATA01.. Drake's Fortune, 02.. Among Thieves, 03.. Drake's
+// Deception; SAVEDATA0<n>P (the game's profile) and SAVEDATA0CC (the shared profile) are not campaigns.
+std::string fixed_text(const std::string &b, size_t at, size_t room) {
+    if (b.size() < at + room) return "";
+    const size_t end = b.find('\0', at);
+    return b.substr(at, std::min(room, (end == std::string::npos ? b.size() : end) - at));
+}
+Value saves_overview() {
+    namespace fs = port::fs;
+    struct Found { int game; std::string slot, subtitle, detail; long long time; };
+    std::vector<Found> found;
+    std::error_code ec;
+    const fs::path saves = port::path_utf8(join(g.user_dir, "savedata"));
+    for (auto &profile : fs::directory_iterator(saves, ec)) {
+        if (!profile.is_directory(ec)) continue;
+        for (auto &title : fs::directory_iterator(profile.path(), ec)) {
+            if (!title.is_directory(ec)) continue;
+            for (auto &meta : fs::directory_iterator(title.path(), ec)) {
+                const std::string name = port::utf8(meta.path().filename());
+                const std::string tail = ".sce_sys";
+                if (name.size() < 11 + tail.size() || name.compare(0, 9, "SAVEDATA0") != 0 ||
+                    name.compare(name.size() - tail.size(), tail.size(), tail) != 0)
+                    continue;
+                const int game = name[9] - '0';
+                const std::string slot = name.substr(10, name.size() - 10 - tail.size());
+                if (game < 1 || game > 3 || slot == "P" || slot.empty()) continue;
+                std::string b;
+                if (!port::read(meta.path() / "param.bin", b, 4096) || b.size() < 1296) continue;
+                long long t = 0;
+                for (int i = 7; i >= 0; --i) t = (t << 8) | (unsigned char)b[1288 + i];
+                found.push_back({game, slot, fixed_text(b, 128, 128), fixed_text(b, 256, 1024), t});
+            }
+        }
+    }
+    std::sort(found.begin(), found.end(), [](const Found &a, const Found &b) { return a.time > b.time; });
+    Value games = array();
+    for (int n = 1; n <= 3; ++n) {
+        Value list = array();
+        for (auto &f : found) {
+            if (f.game != n) continue;
+            Value s = Value::object();
+            s.set("slot", Value::text(f.slot));
+            s.set("subtitle", Value::text(f.subtitle));
+            s.set("detail", Value::text(f.detail));
+            s.set("time", Value::integer(f.time));
+            list.items.push_back(std::move(s));
+        }
+        Value e = Value::object();
+        e.set("game", Value::text("u" + std::to_string(n)));
+        e.set("saves", std::move(list));
+        games.items.push_back(std::move(e));
+    }
+    return games;
+}
+
+Value overview_state() {
+    dns_refresh();
+    Value o = Value::object();
+    o.set("saves", cached("saves", g.user_dir, 5000, [] { return saves_overview(); }));
+    Value dns = Value::object();
+    dns.set("ip", Value::text(g_dns.ip));
+    dns.set("state", Value::text(g_dns.state));
+    o.set("dns", dns);
+    o.set("mp_setup", Value::text(text(g.config, "mp_setup")));
+    o.set("online", Value::boolean(g.online));
+    Value names = array();
+    for (auto &game : g.games.items) {
+        Value e = Value::object();
+        for (const char *k : {"key", "title", "subtitle"}) e.set(k, Value::text(text(game, k)));
+        names.items.push_back(std::move(e));
+    }
+    o.set("games", names);
+    return o;
 }
 
 Value model() {
@@ -2395,12 +3092,28 @@ Value model() {
     native.set("ini", g.ini);
     native.set("gpu", gpu_state());
     native.set("game_dir", Value::text(game_dir()));
-    native.set("tools", tools_lines());
+    native.set("tools", cached("tools", config_key({"game_dir", "update_dir", "game"}) + g.progress_game_dir + g.progress_update,
+                                2000, [] { return tools_lines(); }));   // reads the games' param.sfo: not 5 times a second
     if (g.tab == "u3mp" || g.tab == "multiplayer") native.set("mp", mp_state(g.tab));
+    const std::string mp_setup = text(g.config, "mp_setup");
+    if (g.tab == "overview") {   // both games' multiplayer, the saves, and the online part when multiplayer is set up
+        Value both = mp_state("u3mp");
+        const Value two = mp_state("multiplayer");
+        if (const Value *u2 = two.get("u2")) both.set("u2", *u2);
+        native.set("mp", both);
+        native.set("overview", overview_state());
+    }
     Value m = Value::object();
     m.set("chrome", chrome());
     m.set("tab", Value::text(g.tab));
-    m.set("page", g.tab == "u3mp" ? online_page("u3") : g.tab == "multiplayer" ? online_page("u2") : array());
+    const bool mp_tab = g.tab == "u3mp" || g.tab == "multiplayer";
+    Value online = mp_tab ? online_page(g.tab == "u3mp" ? "u3" : "u2")
+                   : g.tab == "overview" && (mp_setup == "done" || mp_setup == "wanted") ? online_page("u3") : array();
+    if (mp_tab || g.tab == "overview") {   // a part of the page (Multiplayer: its RPCN part; OVERVIEW: account and friends)   // the Multiplayer setup's account step, or a panel of OVERVIEW
+        native.set("online_page", online);
+        online = array();
+    }
+    m.set("page", online);
     m.set("native", native);
     return m;
 }
@@ -2437,6 +3150,31 @@ void call(const std::string &name, const Value *value) {
     else if (name == "reset") reset_settings();
     else if (name == "update_mode") { change_config("update_mode", v); update_op("mode"); }
     else if (name == "reset_controls") reset_controls();
+    // the step-by-step setup (SETUP, then MULTIPLAYER) and OVERVIEW
+    else if (name == "setup_recheck") setup_check(true);
+    else if (name == "mp_recheck") g_cache.clear();   // the multiplayer steps' Check again: look at the folders now
+    else if (name == "setup_finish") {
+        if (!setup_ready()) return;   // the steps' checks again: a page is never the only gate
+        change_config("setup_done", Value::boolean(true));
+        if (!text(g.config, "mp_setup").empty()) { show_tab("overview", true); return; }
+        ask("yesno", "Your game is set up and ready to play.\n\nDo you also want to set up multiplayer now? It takes "
+                     "your own PS3 copy of Uncharted 3 (and of Uncharted 2 for its multiplayer) and runs a few "
+                     "steps; you can also do it later from the Multiplayer tab.",
+            [](const Value &yes) {
+                change_config("mp_setup", Value::text(yes.truthy() ? "wanted" : "skipped"));
+                show_tab(yes.truthy() ? (game_key() == "u2" ? "multiplayer" : "u3mp") : "overview", true);
+            });
+    } else if (name == "mp_start") {   // OVERVIEW's "Set up multiplayer"
+        change_config("mp_setup", Value::text("wanted"));
+        show_tab(game_key() == "u2" ? "multiplayer" : "u3mp", true);
+    } else if (name == "mp_finish") {
+        change_config("mp_setup", Value::text("done"));
+        show_tab("overview", true);
+    } else if (name == "show_tab") show_tab(text(&v), true);
+    else if (name == "play_game") {   // OVERVIEW's Play on a game's campaign
+        select_game(text(&v), true);
+        if (!g.playing) play();
+    }
     // the Multiplayer tabs
     else if (name == "u3mp_ps3_u3_add")
         ask_path("directory", "Pick a PS3 Uncharted 3 folder (game disc or RPCS3 dev_hdd0/game)", "", array(), [](const Value &a) {
@@ -2449,6 +3187,24 @@ void call(const std::string &name, const Value *value) {
             change_config("u3mp_ps3_u3", list);
         });
     else if (name == "u3mp_ps3_u3_clear") change_config("u3mp_ps3_u3", array());
+    // the Multiplayer setup's own steps: the disc dump and RPCS3's game folder, each chosen on its own; a choice
+    // replaces the earlier folder of its kind in the import's list (u3mp_ps3_u3)
+    else if (name == "u3mp_disc_choose" || name == "u3mp_rpcs3_choose") {
+        const bool disc = name == "u3mp_disc_choose";
+        ask_path("directory", disc ? "Pick your Uncharted 3 disc dump's PS3_GAME/USRDIR" : "Pick RPCS3's dev_hdd0/game folder",
+                 "", array(), [disc](const Value &a) {
+                     const std::string folder = text(&a);
+                     if (folder.empty()) return;
+                     Value list = array();
+                     if (const Value *old = g.config.get("u3mp_ps3_u3"))
+                         for (auto &f : old->items) {
+                             const std::string o = text(&f);
+                             if (o != folder && exists(o) && u3_disc_folder(o) != disc) list.items.push_back(f);
+                         }
+                     list.items.push_back(Value::text(folder));
+                     change_config("u3mp_ps3_u3", list);
+                 });
+    }
     else if (name == "u3mp_ps3_elf_choose") {
         Value types = array();
         types.items = {pair("Decrypted PS3 executable", "*.elf"), pair("All files", "*.*")};
@@ -2475,6 +3231,7 @@ void call(const std::string &name, const Value *value) {
     else if (name == "u3mp_cancel") u3_cancel();
     else if (name == "u3mp_log") action("open_folder", Value::text(join(u3_data(), "import.log")));
     else if (name == "u3mp_keep_ps3") u3_keep_ps3(v.truthy());
+    else if (name == "u2mp_keep_ps3") u2_keep_ps3(v.truthy());
     else if (name == "u2mp_ps3_choose")
         ask_path("directory", "Pick the PS3 Uncharted 2 folder", "", array(), [](const Value &a) {
             if (!text(&a).empty()) change_config("u2mp_ps3", a);
@@ -2793,16 +3550,21 @@ void start(const std::string &root, const Value &args) {
     if (saved == "advanced") saved = "game";
     bool known = false;
     for (auto &t : TABS) known = known || saved == t[0];
-    // until the game folder and update 1.02 are set up, the launcher opens on SETUP's steps
-    const Value steps = setup_steps();
-    const bool set_up = truthy(steps.get("game")) && truthy(steps.get("update"));
-    show_tab(known && set_up ? saved : "setup", false);
+    // an install from before the step-by-step setup (a game folder chosen and a tab saved) counts as set up when its
+    // game and update check out; its multiplayer as set up when Uncharted 3's import is there
+    if (known && !g.config.get("setup_done") && !text(g.config, "game_dir").empty() && setup_ready()) {
+        change_config("setup_done", Value::boolean(true));
+        if (text(g.config, "mp_setup").empty() && u3_ready(u3_state()).first) change_config("mp_setup", Value::text("done"));
+    }
+    // until the game dump and update 1.02 check out and the steps are done, the launcher opens on SETUP; after that
+    // it always opens on OVERVIEW
+    show_tab(setup_complete() ? "overview" : "setup", false);
     u3_session_value();
     online_open();
     every(150, []() { poll_game(); if (++g.poll_count % 7 == 0) follow_ini(); });
     every(200, []() { update_op("tick"); });
     every(200, []() { online_tick(); });
-    every(1000, []() { u3_poll(); u2_poll(); write_voice_settings(); });   // voice: a missing or unwritten file again
+    every(1000, []() { u3_poll(); u2_poll(); servers_watch(); write_voice_settings(); });   // voice: a missing or unwritten file again
     every(2000, record_settings);   // the game's in-game menu and the online section change their own files
     after(4000, auto_updates_after_launcher);
     after(3000, []() { un_update_cleanup(port::arg(g.data).c_str()); });

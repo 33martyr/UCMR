@@ -3,6 +3,7 @@
 // the window. It compares two builds of the window pixel by pixel. Run it on a test copy of the launcher
 // (UNCHARTED_LAUNCHER_ROOT) with its own empty settings: it clicks through the tabs as a player would.
 #include "shots.h"
+#include "theme.h"
 
 #include "backend.h"
 #include "navigator.h"
@@ -115,7 +116,7 @@ void tabSteps(Run &r, const QString &game, const QString &name, std::deque<std::
         if (findWith(r.window->contentItem(), "navCount"))
             r.save(base + "-list");
     }});
-    out.push_back({0, [&r] { click(r.window, QPointF(1172, 300)); }});   // outside the list: it closes
+    out.push_back({0, [&r] { click(r.window, QPointF(120, r.window->height() - 170)); }});   // outside the list: it closes
     out.push_back({300, [&r] {   // a text box being typed in
         if (QQuickItem *input = findWith(r.window->contentItem(), "echoMode"))
             input->forceActiveFocus();
@@ -129,7 +130,7 @@ void tabSteps(Run &r, const QString &game, const QString &name, std::deque<std::
     for (int i = 0; i < 4; ++i)
         out.push_back({i ? 100 : 400, [&r] { r.navigator->act("down"); }});
     out.push_back({600, [&r, base] { r.save(base + "-focus"); }});
-    out.push_back({0, [&r] { click(r.window, QPointF(1172, 300)); }});   // the mouse: the outline goes
+    out.push_back({0, [&r] { click(r.window, QPointF(120, r.window->height() - 170)); }});   // the mouse: the outline goes
 }
 
 } // namespace
@@ -143,17 +144,23 @@ void startScreenshots(QQuickWindow *window, Backend *backend, Navigator *navigat
     run->navigator = navigator;
     run->dir = dir;
     window->setVisible(false);
-    window->resize(1180, 940);
+    window->resize(qEnvironmentVariableIntValue("UCMR_SHOT_W") > 0 ? qEnvironmentVariableIntValue("UCMR_SHOT_W") : theme::windowWidth,
+                   qEnvironmentVariableIntValue("UCMR_SHOT_H") > 0 ? qEnvironmentVariableIntValue("UCMR_SHOT_H") : 776);
     auto plan = [run] {
         Run &r = *run;
         r.steps.push_back({2500, [&r] { r.save("start"); }});   // the first model and the background picture first
+        // UCMR_SHOT_GAMES / UCMR_SHOT_TABS (comma lists, e.g. "u2" / "multiplayer"): only those, for a quick check
+        const QStringList onlyGames = qEnvironmentVariable("UCMR_SHOT_GAMES").split(QLatin1Char(','), Qt::SkipEmptyParts);
+        const QStringList onlyTabs = qEnvironmentVariable("UCMR_SHOT_TABS").split(QLatin1Char(','), Qt::SkipEmptyParts);
         for (const QVariant &game : r.backend->chrome().value("games").toList()) {
             const QString key = keyOf(game, "key");
+            if (!onlyGames.isEmpty() && !onlyGames.contains(key))
+                continue;
             r.steps.push_back({0, [&r, key] { r.backend->selectGame(key); }});
-            r.steps.push_back({1200, [&r, key] {   // this game's tabs, then the next game
+            r.steps.push_back({1200, [&r, key, onlyTabs] {   // this game's tabs, then the next game
                 std::deque<std::pair<int, std::function<void()>>> more;
                 for (const QVariant &tab : r.backend->chrome().value("tabs").toList())
-                    if (tab.toMap().value("visible", true).toBool())
+                    if (tab.toMap().value("visible", true).toBool() && (onlyTabs.isEmpty() || onlyTabs.contains(keyOf(tab, "name"))))
                         tabSteps(r, key, keyOf(tab, "name"), more);
                 r.steps.insert(r.steps.begin(), more.begin(), more.end());
             }});
@@ -167,6 +174,10 @@ void startScreenshots(QQuickWindow *window, Backend *backend, Navigator *navigat
         r.steps.push_back({0, [] { QCoreApplication::exit(0); }});
         r.go();
     };
+    if (!backend->chrome().value("games").toList().isEmpty()) {   // the first model came already
+        QTimer::singleShot(0, plan);
+        return;
+    }
     auto connection = std::make_shared<QMetaObject::Connection>();
     *connection = QObject::connect(backend, &Backend::chromeChanged, window, [connection, plan] {
         QObject::disconnect(*connection);

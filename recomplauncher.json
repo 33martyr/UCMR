@@ -13,6 +13,18 @@
         "file": "eboot.bin",
         "ids": ["CUSA02320", "CUSA02343", "CUSA02344", "CUSA02826"]
       }
+    },
+    {
+      "id": "update",
+      "label": "Update 1.02 of the same game (your own extracted update folder, with eboot.bin in it). Leave it out when your game folder already has update 1.02.",
+      "role": "update",
+      "optional": true,
+      "formats": [{ "type": "folder" }],
+      "check": {
+        "file": "eboot.bin",
+        "ids": ["CUSA02320", "CUSA02343", "CUSA02344", "CUSA02826"]
+      },
+      "into": "update"
     }
   ],
   "start": {
@@ -25,7 +37,7 @@
       "UCMR.app/Contents/Resources/UCMR/launcher/native/game_starter"
     ],
     "args": ["--check-game-files", "{input:game}"],
-    "label": "Checking that every game file is there",
+    "label": "Checking the game files and update 1.02",
     "done": ["{install}/analysis/game-files-checked.txt"]
   },
   "config": [
