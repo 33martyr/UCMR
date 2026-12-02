@@ -80,7 +80,10 @@ int update_verdict(const std::function<std::string(const std::filesystem::path &
             std::puts("Update 1.02 is good.");
         }
     }
-    if (status == 0) std::puts("progress 1 Update 1.02 is there");
+    if (status == 0) {   // the step's line: an update that is not placed yet is not "there"
+        const bool placed = (!v.empty() && v >= "01.02") || std::filesystem::is_directory(root / "update");
+        std::puts(placed ? "progress 1 Update 1.02 is there" : "progress 1 Update 1.02 is not placed yet (Setup asks for it)");
+    }
     else {   // the setup is not complete: no mark
         std::error_code ec;
         std::filesystem::remove(checked_mark(root), ec);

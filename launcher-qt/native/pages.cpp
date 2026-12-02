@@ -1086,7 +1086,7 @@ Value page_setup(const State &state) {
     const std::vector<StepLine> lines = {
         {"Game dump", str_or(game_check.get("state"), "none"), str_or(game_check.get("reason"), "")},
         {"Update 1.02", str_or(update_check.get("state"), "none"), str_or(update_check.get("reason"), "")},
-        {"Quality level", quality_done ? "ok" : "none", ""},
+        {"Quality level", quality_done && game_done && update_done ? "ok" : "none", ""},   // done once the steps before it are
     };
     // Back / Next (Finish on the last step); Next stays off until the step is good
     const bool step_ok = now == 1 ? game_done : now == 2 ? update_done : quality_done;

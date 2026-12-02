@@ -433,7 +433,12 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
     setColor(theme::bg);
     setTitle(QStringLiteral("UCMR"));
     setFlags(flags() | Qt::FramelessWindowHint);   // the title buttons are the window's own (buildTitleButtons)
-    setMinimumSize(QSize(1180, 640));
+    // 1180 x 640, or the screen's free area when that is smaller (a 1280 x 800 screen at 125%: the title buttons and
+    // PLAY stay on the screen; this window has no system frame to fall back on)
+    if (QScreen *s = screen())
+        setMinimumSize(QSize(std::min(1180, s->availableGeometry().width()), std::min(640, s->availableGeometry().height())));
+    else
+        setMinimumSize(QSize(1180, 640));
     const int available = screen() ? screen()->availableVirtualGeometry().height() : 980;
     resize(theme::windowWidth, std::min(940, available - 40));
     const QColor backgroundTint("#9a0b0b0d");   // over the frosted picture
@@ -1002,6 +1007,7 @@ void LauncherWindow::restoreGeometry(bool show)
         // screen's free area, and all of it on that screen (an edge off the screen cannot be dragged)
         if (QScreen *s = screen()) {
             const QRect a = s->availableGeometry();
+            setMinimumSize(QSize(std::min(1180, a.width()), std::min(640, a.height())));   // the screen it is on
             const int w = std::clamp(width(), minimumWidth(), std::max(minimumWidth(), a.width()));
             const int h = std::clamp(height(), minimumHeight(), std::max(minimumHeight(), a.height()));
             const int x = std::clamp(this->x(), a.left(), std::max(a.left(), a.right() + 1 - w));
