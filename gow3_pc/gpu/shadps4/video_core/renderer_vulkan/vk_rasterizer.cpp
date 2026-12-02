@@ -142,6 +142,9 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     camera_motion->SetObjectMotion(object_motion.get());
     upscaler = std::make_unique<TemporalUpscaler>(instance, scheduler, texture_cache, runtime,
                                                   *camera_motion, *scene_targets);
+    if (!instance.IsNullDescriptorSupported()) {
+        null_resources = std::make_unique<NullResources>(instance, scheduler);
+    }
     if (!EmulatorSettings.IsNullGPU()) {
         liverpool->BindRasterizer(this);
         // gow3: compute shaders seen ahead of this thread compile on the compiler workers.
@@ -5113,6 +5116,13 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
             host_buffers.emplace_back(host_buffer_info->buffer->Handle());
             host_offsets.push_back(host_buffer_info->offset + buffer.base_address -
                                    host_buffer_info->base_address);
+        } else if (null_resources) {
+            // gow3: no null descriptors (MoltenVK): the zero buffer, every vertex at offset 0.
+            host_buffers.emplace_back(null_resources->Buffer());
+            host_offsets.push_back(0);
+            host_sizes.push_back(VK_WHOLE_SIZE);
+            host_strides.push_back(0);
+            continue;
         } else {
             host_buffers.emplace_back(VK_NULL_HANDLE);
             host_offsets.push_back(0);
@@ -5667,7 +5677,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                 // Permutations compiled without enabled planes never read the buffer, so the
                 // declared binding is satisfied with a null descriptor instead of a copy.
                 if (Regs().clipper_control.user_clip_plane_enable == 0) {
-                    buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
+                    buffer_infos.emplace_back(NullBuffer(), 0, VK_WHOLE_SIZE);
                 } else {
                     auto& vk_buffer = buffer_cache.GetStreamBuffer();
                     std::array<float, AmdGpu::NUM_CLIP_PLANES * 4> planes{};
@@ -5759,7 +5769,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                 }
             }
             if (unbound || garbage) {
-                buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
+                buffer_infos.emplace_back(NullBuffer(), 0, VK_WHOLE_SIZE);
             } else {
                 const u64 size = mapped_size; // the clamp above (same range)
                 // gow3 diagnostics (GOW3_TRACE_BIND_RANGE=<lo>:<hi> hex): bindings that overlap
@@ -6100,6 +6110,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
         BindTexturesFromSet(stage, prepared, first_image_idx, barrier, set_slot)) {
         // Descriptor writes: one per image (no mip arrays in a memoized set).
         for (u32 i = 0; i < stage.images.size(); ++i) {
+            FillNullImages(stage, i, &image_infos[first_image_idx + i], 1, false);
             auto& set_write = set_writes[write_index++];
             set_write.dstSet = VK_NULL_HANDLE;
             set_write.dstBinding = binding.unified++;
@@ -6449,9 +6460,11 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
 
     u32 image_info_idx = first_image_idx;
     u32 image_binding_idx = 0;
+    u32 image_index = 0; // one array size per stage.images entry
     for (u32 array_size : image_descriptor_array_sizes) {
         const auto& desc = *image_bindings[image_binding_idx].second;
         const bool is_storage = desc.type == VideoCore::TextureCache::BindingType::Storage;
+        FillNullImages(stage, image_index++, &image_infos[image_info_idx], array_size, is_storage);
         auto& set_write = set_writes[write_index++];
         set_write.dstSet = VK_NULL_HANDLE;
         set_write.dstBinding = binding.unified;
@@ -6467,6 +6480,27 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
     }
 
     BindSamplers(stage, prepared, binding, write_index);
+}
+
+void Rasterizer::FillNullImages(const Shader::Info& stage, u32 image_index,
+                                vk::DescriptorImageInfo* infos, u32 count, bool storage) const {
+    if (!null_resources || image_index >= stage.images.size()) {
+        return;
+    }
+    vk::ImageView view{};
+    for (u32 i = 0; i < count; ++i) {
+        if (infos[i].imageView) {
+            continue;
+        }
+        if (!view) {
+            // The T# the shader was compiled with decides the declared type (GetSharp, as in
+            // spirv_emit_context.cpp DefineImagesAndSamplers).
+            const auto& image_desc = stage.images[image_index];
+            view = null_resources->ImageView(image_desc.GetSharp(stage), image_desc, storage);
+        }
+        infos[i].imageView = view;
+        infos[i].imageLayout = vk::ImageLayout::eGeneral;
+    }
 }
 
 void Rasterizer::BindSamplers(const Shader::Info& stage, const PreparedStage* prepared,

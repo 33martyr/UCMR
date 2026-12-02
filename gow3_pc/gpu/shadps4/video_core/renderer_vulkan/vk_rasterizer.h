@@ -21,6 +21,7 @@
 #include "video_core/renderer_vulkan/vk_object_motion.h"
 #include "video_core/renderer_vulkan/vk_draw_pipe.h"
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
+#include "video_core/renderer_vulkan/vk_null_resources.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -389,6 +390,13 @@ private:
     u64 motion_geometry{};    ///< vertex-stream identity of the current direct draw
     bool gbuffer_draw = false;
     std::unique_ptr<TemporalUpscaler> upscaler; // gow3: FSR (docs/upscaler.md)
+    /// gow3: stand-ins for empty bindings on devices without null descriptors (MoltenVK).
+    std::unique_ptr<NullResources> null_resources;
+    vk::Buffer NullBuffer() const {
+        return null_resources ? null_resources->Buffer() : vk::Buffer{};
+    }
+    void FillNullImages(const Shader::Info& stage, u32 image_index, vk::DescriptorImageInfo* infos,
+                        u32 count, bool storage) const;
     std::array<float, 2> draw_jitter{};         ///< viewport offset of the current draw, pixels
     std::array<float, 2> target_scale{1.0f, 1.0f}; ///< pass drawn into the upscaler's output-size images
     const bool host_markers_enabled;

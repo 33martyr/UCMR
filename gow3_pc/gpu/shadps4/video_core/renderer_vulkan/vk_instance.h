@@ -231,6 +231,11 @@ public:
         return amd_shader_explicit_vertex_parameter;
     }
 
+    /// gow3: VK_EXT_robustness2 nullDescriptor (MoltenVK never has it; vk_null_resources.h).
+    bool IsNullDescriptorSupported() const {
+        return null_descriptor;
+    }
+
     /// Returns true when VK_EXT_primitive_topology_list_restart is supported for regular lists.
     bool IsListRestartSupported() const {
         return list_restart && list_restart_features.primitiveTopologyListRestart;
@@ -627,6 +632,7 @@ private:
     bool depth_range_unrestricted{};
     bool vertex_input_dynamic_state{};
     bool list_restart{};
+    bool null_descriptor{};
     bool provoking_vertex{};
     bool shader_stencil_export{};
     bool image_load_store_lod{};

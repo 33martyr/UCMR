@@ -452,7 +452,7 @@ bool Instance::CreateDevice() {
 
     const auto robustness2_features = feature_chain.get<vk::PhysicalDeviceRobustness2FeaturesEXT>();
 #if defined(__APPLE__)
-    // gow3: MoltenVK (Vulkan on Metal) offers the null descriptor but not robustBufferAccess2 / robustImageAccess2:
+    // gow3: MoltenVK (Vulkan on Metal) lacks robustBufferAccess2 (and robustImageAccess2 on non-Apple GPUs):
     // on macOS the device's own robust access (core robustBufferAccess) stands in, and the parts it lacks are named
     if (!robustness2_features.robustBufferAccess2 || !robustness2_features.robustImageAccess2) {
         LOG_WARNING(Render_Vulkan, "Robustness2 on this device: robustBufferAccess2 {}, robustImageAccess2 {} "
@@ -465,8 +465,18 @@ bool Instance::CreateDevice() {
     ASSERT_MSG(robustness2_features.robustImageAccess2,
                "Required Vulkan feature unavailable: robustImageAccess2");
 #endif
-    ASSERT_MSG(robustness2_features.nullDescriptor,
-               "Required Vulkan feature unavailable: nullDescriptor");
+    // gow3 2 Dec 2026 (first macOS boot, Apple M1): MoltenVK never offers the null descriptor, so
+    // without it empty bindings get zero placeholders (vk_null_resources.h). GOW3_NULL_DESCRIPTOR=0
+    // takes that path on any GPU (to test it with the validation layers).
+    {
+        const char* env = std::getenv("GOW3_NULL_DESCRIPTOR");
+        null_descriptor = robustness2_features.nullDescriptor && !(env && env[0] == '0');
+        if (!null_descriptor) {
+            std::printf("GPU: null descriptors %s; empty bindings use placeholders\n",
+                        robustness2_features.nullDescriptor ? "off (GOW3_NULL_DESCRIPTOR=0)"
+                                                            : "not supported by this device");
+        }
+    }
 
     // Optional
     const char* diag=std::getenv("GOW3_GPU_CHECKPOINTS");
@@ -817,7 +827,7 @@ bool Instance::CreateDevice() {
             .robustBufferAccess2 = true,
             .robustImageAccess2 = true,
 #endif
-            .nullDescriptor = true,
+            .nullDescriptor = null_descriptor,
         },
         vk::PhysicalDeviceVertexInputDynamicStateFeaturesEXT{
             .vertexInputDynamicState = true,
