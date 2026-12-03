@@ -23,6 +23,7 @@
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 
 #include <mach-o/dyld.h>   // _NSGetExecutablePath
 #include <malloc/malloc.h>
@@ -34,7 +35,9 @@
 
 namespace {
 
-constexpr uintptr_t heap_low = uintptr_t(8) << 30, heap_high = uintptr_t(32) << 30;
+constexpr uintptr_t heap_first = uintptr_t(8) << 30, heap_high = uintptr_t(32) << 30;
+constexpr uintptr_t heap_min_bytes = uintptr_t(8) << 30;   // the least the heap may have (it starts later when something is there)
+uintptr_t heap_low = heap_first;   // where the reserved range starts: 8 GiB, or the first free GiB after what is there
 constexpr size_t page = 0x10000;               // the unit of runs and of the range made usable
 constexpr size_t grow_step = size_t(64) << 20;  // the usable part grows by this much at a time
 constexpr size_t header_bytes = 16;
@@ -65,7 +68,7 @@ uint8_t class_of_step[small_max / 16 + 1];  // block size in 16-byte steps -> cl
 struct Run { Run *next; size_t bytes; };       // a free run, kept in its own first page
 os_unfair_lock range_lock = OS_UNFAIR_LOCK_INIT;
 Run *free_runs;                                // in address order
-uintptr_t range_next = heap_low, range_usable = heap_low;  // never handed out above range_next
+uintptr_t range_next = heap_first, range_usable = heap_first;  // never handed out above range_next
 bool installed;
 malloc_zone_t zone;
 malloc_introspection_t introspection;
@@ -220,6 +223,7 @@ void release(void *p) {
     if (!p) return;
     p = real_block(p);
     Header *h = header_of(p);
+    if (h->magic != magic) return;   // not a live block of ours (freed twice, or not ours): left alone
     if (h->kind == kind_large) {
         const uintptr_t start = reinterpret_cast<uintptr_t>(h);
         const size_t bytes = h->value;
@@ -259,7 +263,21 @@ void *z_calloc(malloc_zone_t *, size_t count, size_t size) {
     return p;
 }
 void *z_valloc(malloc_zone_t *, size_t size) { return allocate_aligned(vm_page_size, size); }
-void z_free(malloc_zone_t *, void *p) { release(p); }
+// A block another zone gave out goes back to that zone: as the default zone this one is also handed the frees (and
+// sized frees) of memory the system's zones gave out before it was installed (Cocoa and CoreFoundation, Apple
+// silicon 2026-12-03: such a block read as ours took a lock at a wrong address)
+std::atomic<uint64_t> foreign_frees{0};   // reported once by the runtime (host_macos_foreign_frees)
+void give_back(malloc_zone_t *z, void *p) {
+    if (!p) return;
+    if (ours(p)) {
+        release(p);
+        return;
+    }
+    foreign_frees.fetch_add(1, std::memory_order_relaxed);
+    malloc_zone_t *other = malloc_zone_from_ptr(p);
+    if (other && other != z) malloc_zone_free(other, p);
+}
+void z_free(malloc_zone_t *z, void *p) { give_back(z, p); }
 void *z_realloc(malloc_zone_t *z, void *p, size_t size) {
     if (!p) return allocate(size);
     const size_t have = usable(p);
@@ -281,11 +299,11 @@ unsigned z_batch_malloc(malloc_zone_t *, size_t size, void **results, unsigned c
     while (n < count && (results[n] = allocate(size))) ++n;
     return n;
 }
-void z_batch_free(malloc_zone_t *, void **pointers, unsigned count) {
-    for (unsigned i = 0; i < count; ++i) release(pointers[i]);
+void z_batch_free(malloc_zone_t *z, void **pointers, unsigned count) {
+    for (unsigned i = 0; i < count; ++i) give_back(z, pointers[i]);
 }
 void *z_memalign(malloc_zone_t *, size_t alignment, size_t size) { return allocate_aligned(alignment, size); }
-void z_free_definite_size(malloc_zone_t *, void *p, size_t) { release(p); }
+void z_free_definite_size(malloc_zone_t *z, void *p, size_t) { give_back(z, p); }
 size_t z_pressure_relief(malloc_zone_t *, size_t) { return 0; }
 boolean_t z_claimed_address(malloc_zone_t *, void *p) { return ours(p); }
 
@@ -331,16 +349,31 @@ malloc_zone_t *first_zone() {
 
 extern "C" int host_macos_low_heap(void) {
     if (installed) return 1;
-    // the range, reserved (no access until it is used)
-    void *p = mmap(reinterpret_cast<void *>(heap_low), heap_high - heap_low, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p != reinterpret_cast<void *>(heap_low)) {
-        if (p != MAP_FAILED) munmap(p, heap_high - heap_low);
-        char what[96];
-        host_macos_first_mapping(heap_low, heap_high, what, sizeof(what));
+    // the range, reserved (no access until it is used): [8 GiB, 32 GiB), or from the first whole GiB after what is
+    // mapped there already (under Rosetta 2 a thread stack can sit just above 8 GiB), as long as 8 GiB of it stay
+    char what[96] = "nothing found";
+    bool reserved = false;
+    for (uintptr_t low = heap_first; heap_high - low >= heap_min_bytes;) {
+        void *p = mmap(reinterpret_cast<void *>(low), heap_high - low, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == reinterpret_cast<void *>(low)) {
+            heap_low = range_next = range_usable = low;
+            reserved = true;
+            break;
+        }
+        if (p != MAP_FAILED) munmap(p, heap_high - low);
+        host_macos_first_mapping(low, heap_high, what, sizeof(what));
+        const uintptr_t end = host_macos_mapping_end(low, heap_high);
+        if (end <= low) break;
+        low = round_up(end, uintptr_t(1) << 30);
+    }
+    if (!reserved) {
         std::fprintf(stderr, "Runtime: the low heap range (8-32 GiB) is taken (%s); host objects may not fit guest pointers\n",
                      what);
         return 0;
     }
+    if (heap_low != heap_first)
+        std::fprintf(stderr, "Runtime: the low heap starts at %llu GiB (below it: %s)\n",
+                     static_cast<unsigned long long>(heap_low >> 30), what);
     make_classes();
     introspection.enumerator = i_enumerator;
     introspection.good_size = i_good_size;
@@ -401,3 +434,5 @@ extern "C" void host_macos_rosetta_avx(char **argv) {
     std::fprintf(stderr, "Runtime: could not start again with ROSETTA_ADVERTISE_AVX=1 (errno %d)\n", errno);
 }
 
+
+extern "C" uint64_t host_macos_foreign_frees(void) { return foreign_frees.load(std::memory_order_relaxed); }

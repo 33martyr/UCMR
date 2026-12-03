@@ -1470,6 +1470,11 @@ static int probe_main(int argc, char **argv) {
     if (gpu_enabled) install_mouse_look(segments, ns, size);
     install_u1_physics(segments, ns);
     install_u3_anim_guard(segments, ns, size);
+    runtime_memory_fit_areas(image, size);   /* Apple silicon: the games' memory areas above the GPU's range */
+#ifdef __APPLE__
+    printf("Runtime: low heap: %llu frees of other zones' blocks passed on so far\n",
+           (unsigned long long)host_macos_foreign_frees());
+#endif
     u3fix_install(image, size);   /* src/u3fix (C++): Uncharted 3 fixes found by their bytes */
     debug_menus_install(image, size);   /* src/debug_menus.cpp (C++): U1/U2/U3 debug mode menu combos */
     sid_names_install(image, size);   /* src/sid_names.cpp (C++): U1/U2/U3 names for ids from the game data files */
@@ -1589,7 +1594,12 @@ static int probe_main(int argc, char **argv) {
 
 int main(int argc, char **argv) {
 #ifdef __APPLE__
-    /* Cocoa: the game window and its events only on the main thread; the runtime runs on a thread of its own */
+    /* Cocoa: the game window and its events only on the main thread; the runtime runs on a thread of its own. The low
+     * heap and the PS4 range are reserved first, before that thread's stack (or anything else) can land in them
+     * (probe_main's calls then find them done). */
+    host_macos_rosetta_avx(argv);
+    host_macos_low_heap();
+    runtime_memory_reserve();
     return gow3gpu_main_thread(probe_main, argc, argv);
 #else
     return probe_main(argc, argv);

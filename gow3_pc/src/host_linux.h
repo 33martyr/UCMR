@@ -44,9 +44,14 @@ int host_linux_fold_case(char *path, size_t fixed_length);
 /* macOS (host_macos.cpp): makes a heap in [8 GiB, 32 GiB) the default malloc zone, so host objects handed to the guest
  * fit its 40-bit pointers as on Linux and Windows. 1 when it is in place. Called first thing in main. */
 int host_macos_low_heap(void);
+/* (host_macos.cpp) how many frees that heap passed on to the zone that owns the block (memory the system's zones gave
+ * out before the heap became the default zone) */
+uint64_t host_macos_foreign_frees(void);
 /* (runtime_memory.cpp) the first mapping that overlaps [lo, hi), as "0x...-0x... (tag N)" in text, or "nothing found"; for
  * the messages when a range the runtime reserves is taken already (under Rosetta 2 something sits in both). */
 void host_macos_first_mapping(uintptr_t lo, uintptr_t hi, char *text, size_t size);
+/* (runtime_memory.cpp) where that first mapping ends; 0 when nothing overlaps [lo, hi) */
+uintptr_t host_macos_mapping_end(uintptr_t lo, uintptr_t hi);
 /* (host_macos.cpp) Apple silicon: Rosetta 2 runs AVX (macOS 15 and newer) but names it in CPUID only to a process
  * started with ROSETTA_ADVERTISE_AVX=1, and the games need AVX (cpu_check.cpp). Under Rosetta without that variable the
  * runtime starts itself again with it (execv: the same process id, arguments and files); elsewhere nothing happens.

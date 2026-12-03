@@ -144,6 +144,22 @@ static uint64_t live_bytes, flexible_bytes;
 
 static int valid_alignment(uint64_t a) { return a >= PAGE && a <= POOL_SIZE && !(a & (a-1)); }
 static uint64_t align_up(uint64_t n, uint64_t a) { return (n+a-1) & ~(a-1); }
+/* The lowest guest address the free-range search hands out: USER_MIN, or above a system range that starts there
+ * (macOS on Apple silicon, runtime_memory_reserve) */
+static uintptr_t user_floor=USER_MIN;
+/* GOW3_USER_FLOOR=0x7000000000 (a test of the Apple silicon layout on any system): the guest's memory, and the games'
+ * memory areas, from that address up. A multiple of 4 GiB in (USER_MIN, 0xf000000000); anything else is ignored. */
+static void user_floor_override(void) {
+    static int done;
+    if (done) return;
+    done=1;
+    const char *e=getenv("GOW3_USER_FLOOR");
+    if (!e || !*e) return;
+    const unsigned long long v=strtoull(e,NULL,0);
+    if (v<=USER_MIN || v>=UINT64_C(0xf000000000) || v%UINT64_C(0x100000000)) return;
+    if (v>user_floor) user_floor=(uintptr_t)v;
+    fprintf(stderr,"Runtime: GOW3_USER_FLOOR: guest memory goes from 0x%llx up\n",v);
+}
 static int host_prot(int prot) {
     /* GPU read/write bits (0x10/0x20) need host access for the future GPU backend. */
     return ((prot & 0x11) ? PROT_READ : 0) | ((prot & 0x22) ? PROT_WRITE|PROT_READ : 0) | ((prot & 4) ? PROT_EXEC|PROT_READ : 0);
@@ -187,6 +203,7 @@ static void region_erase(size_t at, size_t n) {
 }
 /* The guest range is reserved before anything else can be placed there (runtime_start). */
 void runtime_memory_reserve(void) {
+    user_floor_override();
     if (region_count) return;
     if (!VirtualAlloc2(NULL,(void *)USER_MIN,USER_MAX-USER_MIN,MEM_RESERVE|MEM_RESERVE_PLACEHOLDER,PAGE_NOACCESS,NULL,0))
         win_fail("reserving the PS4 address range (link with --disable-high-entropy-va)",USER_MIN,USER_MAX-USER_MIN);
@@ -440,18 +457,45 @@ extern "C" void host_macos_first_mapping(uintptr_t lo, uintptr_t hi, char *text,
     snprintf(text, size, "0x%llx-0x%llx (tag %u, protection %d)", static_cast<unsigned long long>(address),
                   static_cast<unsigned long long>(address + length), info.user_tag, info.protection);
 }
+extern "C" uintptr_t host_macos_mapping_end(uintptr_t lo, uintptr_t hi) {
+    mach_vm_address_t address = lo;
+    mach_vm_size_t length = 0;
+    natural_t depth = 0;
+    vm_region_submap_info_data_64_t info{};
+    mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+    if (mach_vm_region_recurse(mach_task_self(), &address, &length, &depth, reinterpret_cast<vm_region_recurse_info_t>(&info),
+                               &count) != KERN_SUCCESS ||
+        address >= hi)
+        return 0;
+    return static_cast<uintptr_t>(address + length);
+}
 
 void runtime_memory_reserve(void) {
     static int done;
     if (done) return;
     done=1;
+    user_floor_override();
     void *p=mmap((void *)USER_MIN,USER_MAX-USER_MIN,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
-    if (p!=(void *)USER_MIN) {
-        if (p!=MAP_FAILED) munmap(p,USER_MAX-USER_MIN);
-        char what[96];
-        host_macos_first_mapping(USER_MIN,USER_MAX,what,sizeof(what));
-        fprintf(stderr,"Runtime: the PS4 address range could not be reserved (mapped there already: %s)\n",what);
+    if (p==(void *)USER_MIN) return;
+    if (p!=MAP_FAILED) munmap(p,USER_MAX-USER_MIN);
+    char what[96];
+    host_macos_first_mapping(USER_MIN,USER_MAX,what,sizeof(what));
+    /* Apple silicon keeps [64 GiB, 448 GiB) for the GPU in every process (XNU's GPU carve-out, also under Rosetta 2):
+     * when that is what starts the range, the guest's memory goes above it (user_floor: the free-range search, and
+     * runtime_memory_fit_areas moves the games' area bases there) and the rest of the range is reserved */
+    const uintptr_t end=host_macos_mapping_end(USER_MIN,USER_MAX);
+    char at[24];
+    snprintf(at,sizeof(at),"0x%llx",(unsigned long long)USER_MIN);
+    if (!strncmp(what,at,strlen(at)) && what[strlen(at)]=='-' && end>USER_MIN && end+UINT64_C(0x1000000000)<=USER_MAX) {
+        user_floor=align_up(end,UINT64_C(0x100000000));
+        void *q=mmap((void *)user_floor,USER_MAX-user_floor,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+        if (q!=(void *)user_floor && q!=MAP_FAILED) munmap(q,USER_MAX-user_floor);
+        fprintf(stderr,"Runtime: the PS4 address range starts with a system range (%s, the GPU's on Apple silicon); guest "
+                "memory goes from 0x%llx up%s\n",what,(unsigned long long)user_floor,
+                q==(void *)user_floor ? "" : " (that part could not be reserved either)");
+        return;
     }
+    fprintf(stderr,"Runtime: the PS4 address range could not be reserved (mapped there already: %s)\n",what);
 }
 int runtime_memory_wait_carve(uintptr_t address) { (void)address; return 0; } /* mmap replaces in place */
 static int host_map(uintptr_t address, uint64_t size, int prot, int reserved, uint64_t phys) {
@@ -478,7 +522,7 @@ static int pool(void) {
     backing_base=(unsigned char *)view;
     return 0;
 }
-void runtime_memory_reserve(void) {}
+void runtime_memory_reserve(void) { user_floor_override(); }
 int runtime_memory_wait_carve(uintptr_t address) { (void)address; return 0; } /* mmap replaces in place */
 static int host_map(uintptr_t address, uint64_t size, int prot, int reserved, uint64_t phys) {
     void *mapped = !reserved
@@ -587,7 +631,7 @@ static int overlaps(uintptr_t start, uintptr_t end, int ignore_reserved) {
 }
 /* First-fit search in the PS4 user range, starting from the hint. */
 static uintptr_t find_free(uintptr_t hint, uint64_t size, uint64_t alignment) {
-    uintptr_t at=align_up(hint<USER_MIN ? USER_MIN : hint, alignment);
+    uintptr_t at=align_up(hint<user_floor ? user_floor : hint, alignment);
     for (size_t i=vma_index(at); at+size<=USER_MAX; ++i) {
         if (i==vma_count || vmas[i].start>=at+size) return at;
         at=align_up(vmas[i].end,alignment);
@@ -1258,5 +1302,41 @@ void runtime_memory_report(void) {
            allocations, maps, live_bytes, POOL_SIZE);
     printf("Runtime: flexible maps=%zu, in use=%" PRIu64 ", protects=%zu, queries=%zu, regions=%zu\n",
            flexible_maps, flexible_bytes, protects, queries, vma_count);
+}
+/* The games' memory areas ask for fixed bases from one global (Uncharted 2 and 3, 0x1000000000 on PS4): each area
+ * reads it, takes the next 0x10000000-aligned base and writes it back, and the game then checks that the area ends
+ * below 0xfc00000000 (shr 34, below 0x3f). Found by those instructions; when the system holds the range's start
+ * (user_floor above USER_MIN), the global starts at user_floor instead, so every area lies above that range (still
+ * below 1 TiB, as the game's 40-bit pointers need). */
+int runtime_memory_fit_areas(unsigned char *image, uint64_t size) {
+    user_floor_override();
+    if (user_floor==USER_MIN || !image) return 0;
+    static const unsigned char code[]={0x4c,0x8b,0x25,0,0,0,0,              /* mov r12, [rip+global] */
+                                       0x49,0x8d,0x84,0x24,0,0,0,0x10,      /* lea rax, [r12+0x10000000] */
+                                       0x48,0x89,0x05,0,0,0,0,              /* mov [rip+global], rax */
+                                       0x49,0x8d,0x84,0x24,0,0,0,0x20,      /* lea rax, [r12+0x20000000] */
+                                       0x48,0xc1,0xe8,0x22,0x48,0x83,0xf8}; /* shr rax, 34; cmp rax, ... */
+    for (uint64_t at=0; at+sizeof(code)<=size; ++at) {
+        int same=1;
+        for (size_t k=0; k<sizeof(code) && same; ++k)
+            if ((k<3 || k>=7) && (k<18 || k>=22) && image[at+k]!=code[k]) same=0;
+        if (!same) continue;
+        int32_t read_rel, write_rel;
+        memcpy(&read_rel,image+at+3,4);
+        memcpy(&write_rel,image+at+18,4);
+        const uint64_t global=at+7+(int64_t)read_rel;
+        if (global!=at+22+(int64_t)write_rel || global+8>size) continue;
+        uint64_t base;
+        memcpy(&base,image+global,8);
+        if (base>=user_floor) return 0;
+        memcpy(image+global,&user_floor,8);
+        printf("Runtime: the game's memory areas start at 0x%llx instead of 0x%llx (area base at image offset 0x%llx)\n",
+               (unsigned long long)user_floor,(unsigned long long)base,(unsigned long long)global);
+        fflush(stdout);
+        return 1;
+    }
+    fprintf(stderr,"Runtime: the game's memory area base was not found; its areas may not fit above 0x%llx\n",
+            (unsigned long long)user_floor);
+    return 0;
 }
 }  // extern "C"

@@ -97,6 +97,10 @@ int32_t runtime_guest_errno(int host_errno);
 void *runtime_low_map(size_t size, int prot);
 /* Windows: reserves the PS4 user address range as a placeholder (no-op elsewhere). */
 void runtime_memory_reserve(void);
+/* After the image is linked: when the system holds the start of the PS4 range (Apple silicon's GPU carve-out), the
+ * games' memory areas (Uncharted 2 and 3: one base the areas take in turn, 0x1000000000 on PS4) start above it.
+ * Nothing happens elsewhere. 1 when it moved them. */
+int runtime_memory_fit_areas(unsigned char *image, uint64_t size);
 uintptr_t runtime_ajm_resolve(const char *name);
 void runtime_ajm_report(void);
 /* AjmDecMp3ParseFrame (guest layout). */
