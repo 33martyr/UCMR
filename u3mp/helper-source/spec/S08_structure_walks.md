@@ -139,7 +139,7 @@ line)`.
 |---|---|---|
 | switches | u32 at `s` + 0x3d78 | bit 0x80000 solo co-op, bit 0x200000 "no map" (skip the list preset), bit 0x100000 store unlock |
 | debug-options byte | u8 at image 0x17d7a50 + 0x7d | PS3 keeps it 1 (its only reader prints debug text PS4 stripped) |
-| custom-game table | `u3h_nmh(base)` | u8 at +0 = number of games (0 = not built yet); game i at +8 + i * 0x308; u8 at game + 4 = mode count. The game's builder fills 11 games |
+| custom-game table | `u3h_nmh(base)` | u8 at +0 = number of games (0 = not built yet); game i at +8 + i * 0x488 (helper v7.286 on; 0x308 before, G37 3.3); u8 at game + 4 = mode count. The game's builder fills 11 games |
 | store flag | u8 at image 0x17b2a94 | store "all items unlocked" |
 | MP active | u8 at image 0x17d5c61 | non-zero while a net game runs |
 | local net player | pointer at image 0x17cb3d0 (net manager 0x17cb060 + 0x370) | record T: pointer at +0x10 = handle slot, u32 at +0x18 = handle id, s32 at +0x21c = team, s32 at +0x42c = co-op index |
@@ -163,7 +163,7 @@ four bytes of the name id, low byte first; bucket index = hash mod c (unsigned).
 **B.4.1 `u3x_solo_patch_tick`.** m = the switches word.
 1. If m has 0x80000: `sc[0]` += 1; run `u3x_mk02_tick(base, log)`; if the debug-options byte is 0: set it to 1,
    `sc[6]` += 1. Then, unless m has 0x200000: T = `u3h_nmh(base)`; if `sc[7]` is 0: `sc[7]` := 1 and, if the u8
-   at T + 0 is 0, set the mode count byte of games 0..10 (T + 0xc + i * 0x308) to 1, `sc[2]` += 1 for each. (So
+   at T + 0 is 0, set the mode count byte of games 0..10 (T + 0xc + i * 0x488) to 1, `sc[2]` += 1 for each. (So
    the preset is tried exactly once per load, on the first such tick, and only into an unbuilt table.)
 2. If m has 0x100000 and the store flag is 0: `sc[5]` := 0 (the value seen), flag := 1, `sc[4]` += 1.
 

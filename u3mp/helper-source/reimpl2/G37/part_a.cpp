@@ -24,8 +24,9 @@ constexpr uint32_t SYM_MAPS = 0x0dec97a4u;        // script symbol: the map tabl
 constexpr uintptr_t NET_GAME_SIZE = 0xd0;         // a net game record: +4 map id, +8 name text id, +0xc game type
 constexpr uintptr_t MAP_ENTRY_SIZE = 0x98;        // a map entry: +0 map id, +0x94 non-zero = not listed
 
-constexpr uint32_t MAX_TYPES = 11, MAX_MAPS = 32, MAX_RECORDS = 8;
-constexpr uint32_t TYPE_SLOT_SIZE = 0x308, MAP_SLOT_SIZE = 0x18;
+constexpr uint32_t MAX_TYPES = 11, MAX_MAPS = 48, MAX_RECORDS = 8;   // MAX_MAPS: PS3 1.19's room (f_35593c)
+constexpr uint32_t TYPE_SLOT_SIZE = 0x488, MAP_SLOT_SIZE = 0x18;   // 8 + MAX_MAPS * MAP_SLOT_SIZE
+constexpr uint32_t HIGH_PER_TYPE = MAX_MAPS * MAX_RECORDS;   // high bytes of one game type slot
 
 constexpr uintptr_t IMG_SELECTED_NET_GAME = 0x17d167c;   // s16
 constexpr uintptr_t IMG_COOP_BYTE = 0x17d6065;           // u8
@@ -39,8 +40,8 @@ template <typename T> [[gnu::always_inline]] inline void wr(uint8_t *p, uintptr_
 }
 
 // the helper's table T, its high bytes H, and the switch "the helper's table is in use"
-[[gnu::always_inline]] inline uint8_t *table() { return u3h_ext() + 0xed000; }
-[[gnu::always_inline]] inline uint8_t *high_bytes() { return u3h_ext() + 0xef200; }
+[[gnu::always_inline]] inline uint8_t *table() { return u3h_ext() + 0x13c000; }
+[[gnu::always_inline]] inline uint8_t *high_bytes() { return u3h_ext() + 0xed000; }
 [[gnu::always_inline]] inline bool table_on() { return !(ext_eb()[2] & 0x8000u); }
 
 [[gnu::always_inline]] inline void count_up(int word) {
@@ -186,7 +187,7 @@ extern "C" U3X_FN void u3x_m04_refresh(uintptr_t base, void *s) {
 
     u3h_m04_diag()[M_BIG_RECORDS] = 0;
     for (uint32_t k = 0; k < count; k++)
-        u3x_m04_info(s, t + 8 + static_cast<uintptr_t>(TYPE_SLOT_SIZE) * k, types[k], rec, n, h + 0x100 * k);
+        u3x_m04_info(s, t + 8 + static_cast<uintptr_t>(TYPE_SLOT_SIZE) * k, types[k], rec, n, h + HIGH_PER_TYPE * k);
 
     wr<uint8_t>(t, 0, static_cast<uint8_t>(count));
     u3h_m04_diag()[M_TYPES] = count;
@@ -197,7 +198,7 @@ extern "C" U3X_FN int32_t u3x_m04_rec(const uint8_t *t, uint32_t k, uint32_t j, 
     using namespace g37a;
     uint32_t number = rd<uint8_t>(t, record_at(k, j, i));   // the whole offset is a 32-bit unsigned sum
     if (table_on() && t == table() && k < MAX_TYPES && j < MAX_MAPS && i < MAX_RECORDS)
-        number |= static_cast<uint32_t>(high_bytes()[0x100 * k + 8 * j + i]) << 8;
+        number |= static_cast<uint32_t>(high_bytes()[HIGH_PER_TYPE * k + MAX_RECORDS * j + i]) << 8;
     return static_cast<int32_t>(number);
 }
 

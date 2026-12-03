@@ -3158,8 +3158,8 @@ static void oasis_tick(uintptr_t base,ProfileState *s){
  *  - debug-options struct (PS3 1.10 0x1230704 = PS4 0x17d7a50,
  *    static ctor PS4 0x7501d8) keeps +0x7d = 1. Its only reader (1.10 f_31af40 0x31b084 -> PS4 net task 0x724956) prints net
  *    object counts as debug text; PS4 stripped the prints, so this has no visible effect. Kept for 1:1.
- *  - static init (PS3 1.10 f_32aac0): the 11 custom-game list entries (table 1.10 0x1230810 / PS4 0x17d7b30, stride 776, built by PS4 0x7503c0 = f_32ada0 when byte +0 is 0) start with a mode
- *    count of 1 instead of 0. PS4 has no static init (bss): set the count byte (PS4 entry +8 = T+0xc+i*0x308) while the table
+ *  - static init (PS3 1.10 f_32aac0): the 11 custom-game list entries (table 1.10 0x1230810 / PS4 0x17d7b30, stride 776, 0x488 in the helper's table from v7.286, built by PS4 0x7503c0 = f_32ada0 when byte +0 is 0) start with a mode
+ *    count of 1 instead of 0. PS4 has no static init (bss): set the count byte (PS4 entry +8 = T+0xc+i*0x488) while the table
  *    is still unbuilt (once, at the first tick). U3MP_SOLO_COOP_NOMAP=1 (RS2 bit 0x200000) leaves this and the map-index stubs out.
  * U3MP_UNLOCK_STORE (RS2 bit 0x100000): PS3 bss byte (1.10 0x11ce9e4, PS4 0x17b2a94) is the store "all items
  *  unlocked" flag read by the store/loadout datasources (1.10 f_33090c / f_3338f8 / f_38b390 / f_29cde8 / f_14989c ... ->
@@ -9411,10 +9411,13 @@ EXT static void h05_playlist_img(uintptr_t base,int32_t *ev,ProfileState *s){
  *         (Elimination is online only); PS4 tested 11 / 17 only, so LAN co-op lacked Shade Survival (8);
  *       - LAN byte clear (online, and here also offline mode's online lobby, as in (1)): every type;
  *       - up to 11 game types (PS3 traps at 12; PS4 asserts above 10 and its table 0x17d7b30 holds 10, the next global starts
- *         at 0x17d9988), so the table moves to rw2+0xed000 (0x3000, right after the film buffers; the builder grows the data
- *         segment and points PS4's 11 'lea r,[0x17d7b30]' at it);
+ *         at 0x17d9988), so the table moves to the helper's data segment (the builder grows the data segment and points
+ *         PS4's 11 'lea r,[0x17d7b30]' and the pointer at 0x16e3140 at it): rw2+0xed000 until v7.285, rw2+0x13c000 (0x4000,
+ *         below the D segment) from v7.286 on;
  *       - per type, its maps in record order (map entry from DC 0xdec97a4 by id; 1.19 skips maps whose entry +0x54, PS4 +0x94,
- *         is set; at most 32 maps = PS4's room, PS3 48), per map the records of that type and map (at most 8). v7.100: the
+ *         is set; at most 48 maps = PS3 1.19's room; until v7.285 32 = PS4's room, so the Lab maps 33 and 34 of Team
+ *         Deathmatch were cut. v7.286: type slots of 0x488 bytes as on PS3, the builder changes every 0x308 stride of PS4's
+ *         table code to 0x488), per map the records of that type and map (at most 8). v7.100: the
  *         record index is u16 (PS3 1.19 order has 271 records): low byte in PS4's slot (map +9+i), high byte in M04_HI;
  *         every PS4 reader of those bytes is replaced (kinds 256..260, see edits_v7100_u16_records.py).
  *     One deviation: 1.19's net.bin lists the Elimination netgames after the Classic (19) ones; batch95 appends them, so the
@@ -9425,8 +9428,9 @@ EXT static void h05_playlist_img(uintptr_t base,int32_t *ev,ProfileState *s){
  * Diagnostics m04_d: [0] refreshes, [1] game types, [2] maps, [3] playlist asks with the LAN byte cleared, [4] widgets retagged,
  * [5] records >= 256 listed by the last refresh, [6] variations selected (kind 257), [7] variation rows named (kind 258). */
 #define M04_ON() (!(X.eb[2]&0x8000u))
-#define M04_NMH ((uint8_t*)&X+0xed000u)
-#define M04_HI ((uint8_t*)&X+0xef200u)   /* v7.100: u8 [11][32][8] high bytes of the record indices (to 0xefd00, in m004's 0x3000) */
+#define M04_NMH ((uint8_t*)&X+0x13c000u)   /* v7.286: 8 + 11 type slots of 0x488 bytes = 0x31e0, room to the D segment 0x140000 */
+#define M04_HI ((uint8_t*)&X+0xed000u)   /* v7.286: u8 [11][48][8] high bytes of the record indices (0x1080, in m004's old 0x3000) */
+#define M04_SLOT 0x488u   /* game type slot: 8 + 48 maps of 0x18 bytes */
 static volatile uint32_t m04_d[8] EXT_BSS __attribute__((used));
 EXT static uint8_t *m04_nmh(uintptr_t base){return M04_ON()?M04_NMH:(uint8_t*)(base+0x17d7b30u);}
 EXT static int m04_lan(uintptr_t base){return *(uint8_t*)(base+0x17d5c60u)&&!onb_rows_online();}
@@ -9466,10 +9470,10 @@ EXT static int m04_kind(uintptr_t base,int kind,ProfileState *s,uint64_t *r){
  if(kind==256){if(!M04_ON()||(uint8_t*)r[4]!=M04_NMH)return 0;   /* 0x7508f0 entry: rax = selected map slot */
   int32_t cur=*(int16_t*)(base+0x17cb060u+0x661c);r[8]=m04_cur_map(M04_NMH,m04_cur_type(M04_NMH,sym_table(s,0x3b9a067du),cur),cur);return 1;}
  if(kind==257){if(!M04_ON()||(uint8_t*)r[4]!=M04_NMH)return 0;m04_select_var(base,s,(int32_t)r[5]);return 1;}   /* 0x750db0 entry */
- if(kind==258){   /* 0x7539aa (mid-function, always 0): rcx = table + k*0x308, rsi = 3*j, rax = row -> rax = record index */
+ if(kind==258){   /* 0x7539aa (mid-function, always 0): rcx = table + k*M04_SLOT, rsi = 3*j, rax = row -> rax = record index */
   uint8_t *T=(uint8_t*)r[7];uint64_t j3=r[5];int64_t row=(int64_t)r[8];uint32_t v=T[j3*8+0x19+row];
   uint64_t o=(uint64_t)(T-M04_NMH);
-  if(M04_ON()&&T>=M04_NMH&&o%0x308==0&&o/0x308<11&&j3%3==0&&j3/3<32&&row>=0&&row<8)v=(uint32_t)m04_rec(M04_NMH,(uint32_t)(o/0x308),(uint32_t)(j3/3),(uint32_t)row);
+  if(M04_ON()&&T>=M04_NMH&&o%M04_SLOT==0&&o/M04_SLOT<11&&j3%3==0&&j3/3<48&&row>=0&&row<8)v=(uint32_t)m04_rec(M04_NMH,(uint32_t)(o/M04_SLOT),(uint32_t)(j3/3),(uint32_t)row);
   r[8]=v;m04_d[7]++;return 0;}
  if(kind==259||kind==260){r[4]=m04_var_value(base,kind==260);return 0;}   /* 0x753a36 (mid-function): rdi -> ebx */
  return 0;}

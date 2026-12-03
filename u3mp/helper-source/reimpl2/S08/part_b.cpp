@@ -137,7 +137,7 @@ extern "C" U3X_FN void u3x_solo_patch_tick(uintptr_t base, const uint8_t *s, Log
                 w[7] = 1;   // set even when the table is already built: the preset is tried once per load
                 if (t[0] == 0) {
                     for (int i = 0; i < 11; ++i) {
-                        t[0xc + i * 0x308] = 1;   // mode count of game i
+                        t[0xc + i * 0x488] = 1;   // mode count of game i (type slots of 0x488 bytes, G37 3.3)
                         w[2] += 1;
                     }
                 }

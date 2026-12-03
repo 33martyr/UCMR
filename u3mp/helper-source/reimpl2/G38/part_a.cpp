@@ -136,7 +136,7 @@ U3X_FN uint8_t *u3x_custom_map(uintptr_t base, void *s, int32_t *gametype) {
     if (net && sel >= 0 && static_cast<uint32_t>(sel) < rd<uint32_t>(net, 0)) {
         const uint32_t type = rd<uint32_t>(rd<const uint8_t *>(net, 8) + static_cast<uintptr_t>(sel) * 0xd0, 0xc);
         for (uint32_t i = 0; i < games; i++) {
-            if (rd<uint32_t>(menu, 8 + i * 0x308) == type) {
+            if (rd<uint32_t>(menu, 8 + i * 0x488) == type) {   // type slots of 0x488 bytes (G37 3.3)
                 game = i;
                 break;
             }
@@ -147,7 +147,7 @@ U3X_FN uint8_t *u3x_custom_map(uintptr_t base, void *s, int32_t *gametype) {
     if (const auto chosen = native<int32_t (*)(uint8_t *)>(s, 44)) map = chosen(menu);
     if (map < 0) map = 0;
 
-    uint8_t *const entry = menu + 8 + game * 0x308;
+    uint8_t *const entry = menu + 8 + game * 0x488;
     if (gametype) *gametype = rd<int32_t>(entry, 0);
     return rd<uint8_t *>(entry, 8 + static_cast<uintptr_t>(map) * 0x18);
 }

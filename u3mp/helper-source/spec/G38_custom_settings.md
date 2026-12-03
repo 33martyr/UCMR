@@ -231,8 +231,8 @@ As G19 3.4 / G27 3.4, with the fields this group adds:
 
 ### 3.6 The custom-game menu table ("NetMenuHost")
 
-At the address `u3h_nmh(base)` returns: u8 at +0 = number of games (0 = not filled yet); from +8 the games, 0x308
-bytes each: s32 at +0 = game type number; from +8 of a game its maps, one every 0x18 bytes, each starting with a
+At the address `u3h_nmh(base)` returns: u8 at +0 = number of games (0 = not filled yet); from +8 the games, 0x488
+bytes each (helper v7.286 on, 48 maps; 0x308 and 32 maps before, G37 3.3): s32 at +0 = game type number; from +8 of a game its maps, one every 0x18 bytes, each starting with a
 pointer to a map entry (3.4).
 
 ### 3.7 Menu page records and items
@@ -308,10 +308,10 @@ The map entry of the map chosen for the custom game, and the game type of the ch
    is read again; null when n is still 0.
 4. T = `u3x_sym_table(s, 0x3b9a067d)` again (a second lookup). The game number g starts as 0. When T is not null,
    SEL ≥ 0 and SEL (as u32) is below the u32 at T + 0: type = the u32 at (pointer at T + 8) + SEL · 0xd0 + 0xc, and
-   g becomes the lowest i in 0 .. n − 1 whose game (N + 8 + i · 0x308) has that u32 at +0; it stays 0 when no game
+   g becomes the lowest i in 0 .. n − 1 whose game (N + 8 + i · 0x488) has that u32 at +0; it stays 0 when no game
    has it. (The records pointer is not tested.)
 5. m = 0 when native 44 is null, else native 44(N) as s32; a negative m becomes 0. (No upper limit.)
-6. G = N + 8 + g · 0x308. When `gametype` is not null: `*gametype` = the s32 at G + 0.
+6. G = N + 8 + g · 0x488. When `gametype` is not null: `*gametype` = the s32 at G + 0.
 7. Result = the pointer at G + 8 + m · 0x18 (it may be null; `*gametype` is then already written).
 
 In the cases 1 to 3 `*gametype` is not written.

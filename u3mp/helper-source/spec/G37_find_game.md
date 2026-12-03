@@ -144,8 +144,8 @@ Game functions called directly: 3.7.
 | eb[171] | counter: vote list requests that passed the gate |
 | eb[172] | counter: vote list requests answered |
 | eb[173] | the operation of the last vote list request answered |
-| E + 0xed000 | the helper's record table "T" (3.3), 0x2200 bytes reserved |
-| E + 0xef200 | the high bytes "H" of the record numbers: 11 × 32 × 8 bytes; the byte of game type slot k, map slot j, record slot i is at H + 0x100·k + 8·j + i |
+| E + 0x13c000 | the helper's record table "T" (3.3): 8 + 11 × 0x488 = 0x31e0 bytes, 0x4000 reserved (up to the D segment at E + 0x140000). Until helper v7.285 it was at E + 0xed000 with type slots of 0x308 bytes (32 maps) |
+| E + 0xed000 | the high bytes "H" of the record numbers: 11 × 48 × 8 = 0x1080 bytes (0x3000 reserved); the byte of game type slot k, map slot j, record slot i is at H + 0x180·k + 8·j + i |
 
 eb[] is the u32 array at E + 0x4050 (`ext_eb()`). Counters are plain 32-bit increments (wrapping).
 
@@ -160,20 +160,22 @@ Only the script symbol lookup at offset 656 is used, through `u3x_sym_table`.
 
 ### 3.3 The record table
 
-One layout for the helper's table T and the game's own (image 0x17d7b30, 10 game types, not touched by this
-group).
+The helper's table T has PS3 1.19's layout: 11 game type slots of 0x488 bytes, 48 map slots each. The game's own
+table (image 0x17d7b30, 10 game types) has slots of 0x308 bytes (32 maps) and is not used: the image points every
+reader of it at T and changes its 0x308 strides to 0x488 (helper v7.286 on; until v7.285 T kept the 0x308 layout).
+This group never touches the game's table.
 
 | Offset | Type | Meaning |
 |---|---|---|
 | 0 | u8 | number of game type slots in use (0 = the table is empty / being built) |
-| 8 + 0x308·k | 0x308 bytes | game type slot k (k = 0 .. 10 in the helper's table) |
+| 8 + 0x488·k | 0x488 bytes | game type slot k (k = 0 .. 10 in the helper's table) |
 
 A game type slot (address G):
 
 | Offset | Type | Meaning |
 |---|---|---|
 | 0 | u32 | the game type number |
-| 4 | u8 | number of map slots in use (at most 32) |
+| 4 | u8 | number of map slots in use (at most 48, PS3 1.19's room) |
 | 8 + 0x18·j | 0x18 bytes | map slot j (j = 0 .. 31) |
 
 A map slot (address M):
@@ -184,8 +186,8 @@ A map slot (address M):
 | 8 | u8 | number of record slots in use (at most 8) |
 | 9 + i | u8 | record slot i (i = 0 .. 7): the low 8 bits of a net game index |
 
-Seen from the table address t: the map count of type slot k is the u8 at t + 0xc + 0x308·k; the record count of
-map slot j is the u8 at t + 0x18 + 0x308·k + 0x18·j; record slot i is the u8 at t + 0x19 + 0x308·k + 0x18·j + i.
+Seen from the table address t: the map count of type slot k is the u8 at t + 0xc + 0x488·k; the record count of
+map slot j is the u8 at t + 0x18 + 0x488·k + 0x18·j; record slot i is the u8 at t + 0x19 + 0x488·k + 0x18·j + i.
 
 A net game index of the helper's table has 16 bits: the low 8 in the record slot, the high 8 in H (3.1). The
 records of one map slot are the "variations" of that map for that game type (same type, same map, different
@@ -320,7 +322,7 @@ Writes the game type slot at `info` and the high bytes at `hi` from the `n` net 
       record is passed over (each map is listed once). No lookup is made for it.
    b. Otherwise the map entry is looked up: `u3x_m04_map(s, D)` (one lookup per such record).
    c. When the entry exists and its "not listed" word (+0x94) is non-zero, the record is passed over.
-   d. When the map count is already 32, the visit ends here (no further record is looked at).
+   d. When the map count is already 48, the visit ends here (no further record is looked at).
    e. The map slot at index "map count" gets: pointer = the entry (also when it is null), record count = 0.
    f. When the entry is null, the record is passed over: the map count is **not** raised, so the slot just written
       stays outside the count (and is written again by the next map).
@@ -335,7 +337,7 @@ Nothing else is written: record slots and high bytes beyond the counts keep thei
 
 ### 4.3 `u3x_m04_refresh(base, s)`: build the table
 
-T = E + 0xed000, H = E + 0xef200. The helper's table is built whatever the switch eb[2] bit 15 says.
+T = E + 0x13c000, H = E + 0xed000 (3.1). The helper's table is built whatever the switch eb[2] bit 15 says.
 
 1. T's type count (u8 at +0) = 0; m[0] goes up by one.
 2. N = `u3x_sym_table(s, 0x3b9a067d)`. Return when N is null, when its record pointer is null or when its record
@@ -351,17 +353,17 @@ T = E + 0xed000, H = E + 0xef200. The helper's table is built whatever the switc
    directly after 19 (the types between them move one place back; everything else keeps its order). In every
    other case the list stays as it is.
 6. m[5] = 0.
-7. For k = 0 .. (number of types − 1), in order: `u3x_m04_info(s, T + 8 + 0x308·k, type k, the records, n,
-   H + 0x100·k)`.
+7. For k = 0 .. (number of types − 1), in order: `u3x_m04_info(s, T + 8 + 0x488·k, type k, the records, n,
+   H + 0x180·k)`.
 8. T's type count = the number of types; m[1] = the number of types.
 
 The type count is 0 while the slots are being written and gets its value last.
 
 ### 4.4 `u3x_m04_rec(t, k, j, i)`: a record number
 
-The value is the u8 at t + 0x19 + 0x308·k + 0x18·j + i (the sum of the three products is formed in 32-bit
+The value is the u8 at t + 0x19 + 0x488·k + 0x18·j + i (the sum of the three products is formed in 32-bit
 unsigned arithmetic; callers pass small numbers). When all of these hold: eb[2] bit 15 is clear, `t` is the
-helper's table address (E + 0xed000), k < 11, j < 32 and i < 8, the byte at H + 0x100·k + 8·j + i is added as
+helper's table address (E + 0x13c000), k < 11, j < 48 and i < 8, the byte at H + 0x180·k + 8·j + i is added as
 bits 8 .. 15. The result is that number (0 .. 0xffff) as s32. No test of counts: a slot beyond the counts returns
 whatever is stored there.
 
@@ -369,12 +371,12 @@ whatever is stored there.
 
 0 when `ng` is null, when the table's type count (u8 at t + 0) is 0, when ng's record pointer is null, or when
 `cur` is negative or not below ng's record count. Otherwise g = the game type of record `cur`; the result is the
-lowest slot index k below the type count whose type (u32 at t + 8 + 0x308·k) is g, and 0 when there is none. (0
+lowest slot index k below the type count whose type (u32 at t + 8 + 0x488·k) is g, and 0 when there is none. (0
 therefore means "slot 0" as well as "not found". The type count is used as stored, not limited to 11.)
 
 ### 4.6 `u3x_m04_cur_map(t, k, cur)`: the map slot that lists a net game
 
-The map slots j of type slot k are visited in order, j below the slot's map count and below 32; in each, the
+The map slots j of type slot k are visited in order, j below the slot's map count and below 48; in each, the
 record slots i in order, i below the map slot's record count and below 8. The result is the first j for which
 `u3x_m04_rec(t, k, j, i)` equals `cur`; 0 when there is none (0 again means both).
 
@@ -397,7 +399,7 @@ Always works on the helper's table T.
 
 b = 1 when `solo` is non-zero, else 0. cur = the selected net game index (s16 at image 0x17d167c, sign-extended).
 The helper's table T is searched completely: type slots k in order (below T's type count and below 11), map slots
-j in order (below the type's map count and below 32), record slots i in order (below the map slot's record count
+j in order (below the type's map count and below 48), record slots i in order (below the map slot's record count
 and below 8). The result is i + b for the first slot whose `u3x_m04_rec(T, k, j, i)` equals cur; b when there is
 none. (It does not start from the selected game type: the first match in table order counts.)
 
@@ -556,7 +558,7 @@ Part A:
    ignored); the same map in records that are not adjacent (listed once, records collected over the whole table);
    a hidden map (skipped, lookup made for each of its records); a map id missing from the map table (slot written
    with a null pointer and count 0, map count not raised, the next map overwrites it; the last slot left behind
-   when it is the last record); 32 maps and a 33rd (visit ends: no lookup after it); records with index 255, 256,
+   when it is the last record); 48 maps and a 49th; 34 maps (Team Deathmatch with the Lab maps) (visit ends: no lookup after it); records with index 255, 256,
    257 and above (high bytes, m[5]); stale bytes beyond the counts stay; m[2] per map.
 3. `u3x_m04_refresh`: net game table null / record pointer null / count 0 (T count 0, m[0] up, m[1] and m[5]
    unchanged, `u3h_m04_lan` not called); online (lan 0): every type but 16, in first-appearance order; lan with
@@ -565,9 +567,9 @@ Part A:
    directly behind 19, 10 before 19, 10 without 19, 19 without 10 (all unchanged); m[5] reset and counted; the
    switch eb[2] bit 15 set (the table is built all the same).
 4. `u3x_m04_rec`: the helper's table with the switch clear (16 bits) and set (8 bits); another table address (8
-   bits); k = 11, j = 32, i = 8 on the helper's table (8 bits, read at the computed offset).
+   bits); k = 11, j = 48, i = 8 on the helper's table (8 bits, read at the computed offset).
 5. `u3x_m04_cur_type` / `u3x_m04_cur_map`: every early 0; found in slot 0, in a later slot; not found; a record
-   number above 255 found through the high byte; counts above the limits (map count 40: only 32 looked at; record
+   number above 255 found through the high byte; counts above the limits (map count 56: only 48 looked at; record
    count 9: only 8).
 6. `u3x_m04_select_var`: each return of steps 1, 2, 4 and 5 (no game call, no refresh, m[6] unchanged); a valid
    selection (the three key words; m[6]; the refresh after the game call); v = 0 and v = count − 1; the switch
@@ -604,15 +606,15 @@ Part B:
 17. `u3x_vote_query`: both queries over closed 0 / 1, my_vote −1, 0, 1, 2, selected equal / different; another
     query. `u3x_icon_answer` / `u3x_icon_tinted`: a request filled with a pattern, every word compared.
 
-Mutation ideas: the limits 8, 11, 32 and 0xffff; "more than one place after"; the three LAN co-op types; the test
+Mutation ideas: the limits 8, 11, 48 and 0xffff; "more than one place after"; the three LAN co-op types; the test
 of the map count before or after the hidden test; signed against unsigned reading of V + 4.
 
 ## 7. Behaviour to keep although it looks odd
 
 1. 4.2 f: a map id that is not in the map table writes a map slot (null pointer, count 0) without counting it,
    and looks the id up again for every further record of that map.
-2. 4.2 c before d: a hidden map is skipped even when the 32 slots are full, so the visit goes on past hidden maps
-   and ends only at the first 33rd map that is not hidden.
+2. 4.2 c before d: a hidden map is skipped even when the 48 slots are full, so the visit goes on past hidden maps
+   and ends only at the first 49th map that is not hidden.
 3. 4.3: the helper's table is built even when the switch says the game uses its own table; 4.7 and 4.8 also
    always read the helper's table.
 4. 4.3: the old notes say Elimination (10) is never listed on LAN; the code lists it on the competitive side
@@ -668,10 +670,10 @@ leaves open and settle the open questions.
 2. **Open question 2 (V + 4).** Only the tests of 5.9 exist: query 0xe87f9498 compares the word unsigned with 1
    (0xffffffff and 0x80000000 count as "above 1"), query 0x7bc431fb returns it unchanged as s32.
 3. **4.4, the offset arithmetic.** In the old code the constant 0x19 is inside the 32-bit unsigned sum too (the
-   whole offset 0x19 + 0x308·k + 0x18·j + i wraps at 2^32); the text has it outside. The two differ only when
+   whole offset 0x19 + 0x488·k + 0x18·j + i wraps at 2^32); the text has it outside. The two differ only when
    the three products add up to 0xffffffe7 or more. Likewise the old code addresses the counts of 4.5 to 4.8
-   (0xc + 0x308·k, 0x18 + 0x308·k + 0x18·j, 8 + 0x308·k) with 32-bit unsigned wrap. No caller passes such
-   numbers (k comes from a u8 count, j is below 32, i below 8), and either form reads far outside the table
+   (0xc + 0x488·k, 0x18 + 0x488·k + 0x18·j, 8 + 0x488·k) with 32-bit unsigned wrap. No caller passes such
+   numbers (k comes from a u8 count, j is below 48, i below 8), and either form reads far outside the table
    there, so this was not run.
 4. **4.2 a.** The "already listed" test looks only at map slots below the map count; those never hold a null
    pointer (a slot with a null pointer is never counted). A slot's records are numbered in the order of the net
