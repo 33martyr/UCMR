@@ -13,6 +13,11 @@ fs::path recipe_dir();
 fs::path tools_dir();
 std::string recipe_version();   // recipe/VERSION
 
+// u3import notes the decrypted PS3 EBOOT it reads once, before any folder scan: an EBOOT.elf with 1.19's exact size
+// (known_builds.h) lets add_ps3_u3 take Uncharted 3 folders whose title is in a language it does not read
+extern bool g_ps3_elf_119;
+void note_ps3_elf(const std::string &path);
+
 std::map<std::string, Value> parse_sfo(const fs::path &path);
 std::optional<fs::path> find_sfo(const fs::path &folder);
 

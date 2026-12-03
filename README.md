@@ -68,11 +68,11 @@ See [Controls and PC setup](tools/README-Windows.txt) for more help.
 
 Competitive, co-op and LAN party modes are restored through the **MULTIPLAYER** tab. Import requires your own copies and:
 
-- **PS4 Collection 1.02 . Any game region is supported!
-- **PS3 Uncharted 3 GOTY:** BCES01670, BCES01692, BCUS99086 or BCAS25014.
-- **PS3 Uncharted 2 GOTY:** At the moment, just NPUA80698.
-- **PS3 data:** The game folder and RPCS3's `dev_hdd0/game` folder with Uncharted 2 GOTY update **1.10** and Uncharted 3 GOTY update **1.19**, the game data install and DLC map packs.
-- **Executable:** Your Uncharted 2 decrypted 1.10 `EBOOT.elf` and Uncharted 3 decrypted 1.19 `EBOOT.elf`.
+- **PS4 Collection:** Version **1.00** or **1.02**, from any region.
+- **PS3 Uncharted 3:** Update **1.19**, from any region.
+- **PS3 Uncharted 2:** Update **1.09** or **1.10**, from any region.
+- **PS3 data:** The game folder and RPCS3's `dev_hdd0/game` folder with those updates, the game data install and DLC map packs.
+- **Executable:** Your decrypted Uncharted 2 `EBOOT.elf` (1.09 or 1.10) and Uncharted 3 `EBOOT.elf` (1.19).
 - **Storage:** About **12 GB free**.
 
 Press **IMPORT** and follow the progress log.  Conversion takes approximately 12 minutes, depending on the type of drive (SSD or HDD), and resumes if the launcher is closed. Map and character conversions are still being completed; failed steps appear in the log.

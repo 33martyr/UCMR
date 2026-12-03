@@ -19,6 +19,7 @@
 #include "inflate.h"   // launcher-qt/native/inflate.h
 #include "log_history.h"   // launcher-qt/native/log_history.h
 #include "ps3titles.h"   // launcher-qt/native/ps3titles.h: the PS3 releases' installs in dev_hdd0/game
+#include "known_builds.h"   // launcher-qt/native/known_builds.h: the game builds by their executables' byte counts
 #include "psarc.hpp"   // dctools
 #include "u3fix.hpp"   // dctools: the PS4 manifest resolver
 
@@ -344,6 +345,11 @@ std::vector<fs::path> scan_dirs(const std::vector<fs::path> &roots, int max_dept
     return out;
 }
 
+bool g_ps3_elf_119 = false;
+void note_ps3_elf(const std::string &path) {
+    g_ps3_elf_119 = !path.empty() && known_builds::bytes_of(P(path)) == known_builds::U3_PS3_119_ELF;
+}
+
 void Inputs::set_ps4(const fs::path &folder0, const fs::path &update0) {
     const fs::path folder = absp(folder0);
     std::vector<std::string> missing;
@@ -396,6 +402,13 @@ void Inputs::add_ps3_u3(const std::vector<fs::path> &folders, bool scan) {
             const std::string title = sfo_title_lower(info);
             bool u3 = title.empty();
             for (const char *w : U3_WORDS) u3 = u3 || title.find(w) != std::string::npos;
+            // a title in another language: a listed Uncharted 3 release (ps3titles.h), or any release when the import's
+            // decrypted EBOOT is 1.19 by its exact size (known_builds.h; note_ps3_elf)
+            if (!u3) {
+                const std::string id = ps3titles::key(sget(info, "TITLE_ID"));
+                for (const std::string &k : ps3titles::u3_ids()) u3 = u3 || id == k;
+                u3 = u3 || g_ps3_elf_119;
+            }
             if (!u3) {
                 notes.push_back(S(d) + ": PARAM.SFO title '" + sget(info, "TITLE") + "' is not Uncharted 3, folder skipped");
                 continue;

@@ -1360,6 +1360,7 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
             else throw u3::Stop("unrecognized argument: " + k);
         }
         if (a.ps4.empty() || a.data.empty() || a.port.empty()) throw u3::Stop("the following arguments are required: --ps4, --data, --port");
+        note_ps3_elf(a.ps3_elf.empty() ? find_ps3_elf(a.ps3_u3, a.ps3_elf) : a.ps3_elf);   // before any folder scan
         if (a.server_only) return server_main(a);
         return import_main(a);
     } catch (const std::exception &e) {

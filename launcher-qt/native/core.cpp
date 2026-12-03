@@ -21,6 +21,7 @@
 #include "log_history.h"
 #include "port.h"
 #include "ps3titles.h"   // the PS3 releases' installs in dev_hdd0/game (Uncharted 2 and 3 DLC)
+#include "known_builds.h"   // the game builds by their executables' byte counts (other regions)
 #include "sha256.h"   // the server sets' ids
 
 #ifdef _WIN32
@@ -904,9 +905,14 @@ StepCheck check_game(const std::string &dir, std::string &title, bool full) {
     }
     bool known = false;
     for (const char *id : COLLECTION_IDS) known = known || title == id;
-    if (!known) {
-        c.reason = "This dump is " + title + ", not Uncharted: The Nathan Drake Collection. The port takes CUSA02320, "
-                   "CUSA02343, CUSA02344 or CUSA02826.";
+    // another region: taken when its eboot.bin, big2 and big3 have the exact sizes of a version the port is made for
+    // (known_builds.h: byte counts only)
+    const char *same_as = known ? nullptr : known_builds::ps4_version(port::path_utf8(root));
+    if (!known && !same_as) {
+        c.reason = "This dump is " + title + " (eboot.bin " + std::to_string(known_builds::bytes_of(port::path_utf8(join(root, "eboot.bin")))) +
+                   " bytes): neither a listed release of Uncharted: The Nathan Drake Collection (CUSA02320, CUSA02343, "
+                   "CUSA02344 or CUSA02826) nor a dump whose eboot.bin, big2-ps4_Shipping.elf and big3-ps4_Shipping.elf "
+                   "have the sizes of version 1.00 or 1.02. Report this title and size if it is the Collection.";
         return c;
     }
     if (!is_game_dir(dir)) {
@@ -2870,16 +2876,21 @@ bool title_of(const std::string &title_folder, const std::vector<std::string> &i
         if (k == id || k.find("[" + id + "]") != std::string::npos) return true;
     return false;
 }
-StepCheck elf_check(const std::string &chosen, const std::vector<std::string> &folders, const char *game) {
-    StepCheck c;
+// the decrypted EBOOT the import reads: the chosen one, else EBOOT.elf in the folders and their title folders' USRDIR
+std::string elf_path(const std::string &chosen, const std::vector<std::string> &folders) {
     std::string path = chosen;
-    if (path.empty())   // looked for as EBOOT.elf in the folders and their title folders' USRDIR
+    if (path.empty())
         for (auto &f : folders) {
             for (const std::string &dir : std::vector<std::string>{f, join(f, "USRDIR")})
                 if (path.empty() && is_file(join(dir, "EBOOT.elf"))) path = join(dir, "EBOOT.elf");
             for (auto &t : ps3_titles(f))
                 if (path.empty() && is_file(join(join(t, "USRDIR"), "EBOOT.elf"))) path = join(join(t, "USRDIR"), "EBOOT.elf");
         }
+    return path;
+}
+StepCheck elf_check(const std::string &chosen, const std::vector<std::string> &folders, const char *game) {
+    StepCheck c;
+    const std::string path = elf_path(chosen, folders);
     if (path.empty()) {
         c.state = "bad";
         c.reason = std::string("No decrypted EBOOT found. In RPCS3: Utilities > Decrypt PS3 Binaries, pick ") + game +
@@ -2970,13 +2981,19 @@ Value u3_checks(const Value &state) {
     StepCheck disc, rpcs3;
     std::string disc_at, update_at, missing;
     bool data2 = false;
+    std::string chosen_elf = text(g.config, "u3mp_ps3_elf");
+    if (chosen_elf.empty()) chosen_elf = text(state, "ps3_elf");
+    // a release the launcher does not list counts when its update install holds update 1.19 (dlc-patch18.psarc) and the
+    // decrypted EBOOT has 1.19's exact size (known_builds.h)
+    const bool elf_119 = known_builds::bytes_of(port::path_utf8(elf_path(chosen_elf, folders))) == known_builds::U3_PS3_119_ELF;
     for (auto &f : folders) {
         if (!exists(f)) { missing = f; continue; }
         if (u3_disc_folder(f) && disc_at.empty()) disc_at = f;
         for (auto &t : ps3_titles(f)) {   // Uncharted 3's own folders only (another game's update or data is no use)
+            const std::string usrdir = join(t, "USRDIR");
             if (title_of(t, {"BCES01670DATA2"})) data2 = true;   // the online game data (u3import.cpp DATA2_ID)
-            else if (!u3_disc_folder(f) && title_of(t, ps3titles::u3_ids()) && is_file(join(join(t, "USRDIR"), "EBOOT.BIN")) &&
-                     update_at.empty())
+            else if (!u3_disc_folder(f) && is_file(join(usrdir, "EBOOT.BIN")) && update_at.empty() &&
+                     (title_of(t, ps3titles::u3_ids()) || (elf_119 && is_file(join(usrdir, "dlc-patch18.psarc")))))
                 update_at = f;
         }
     }
@@ -3024,7 +3041,12 @@ Value u2_checks() {
     if (ps3.empty()) ps3 = text(g.config, "u3mp_ps3_u2");
     StepCheck folder;
     const std::vector<std::string> titles = ps3_titles(ps3);   // Uncharted 2's own install folders count, no other game's
-    const bool u2_title = std::any_of(titles.begin(), titles.end(), [](const std::string &t) { return title_of(t, ps3titles::u2_ids()); });
+    // a listed release, or one whose decrypted EBOOT has the exact size of 1.10 or 1.09 (known_builds.h: another
+    // region's copy)
+    const uint64_t u2_elf = known_builds::bytes_of(port::path_utf8(elf_path(text(g.config, "u2mp_ps3_elf"), {ps3})));
+    const bool u2_title =
+        std::any_of(titles.begin(), titles.end(), [](const std::string &t) { return title_of(t, ps3titles::u2_ids()); }) ||
+        (!titles.empty() && (u2_elf == known_builds::U2_PS3_110_ELF || u2_elf == known_builds::U2_PS3_109_ELF));
     if (ps3.empty()) folder.reason = "Choose your PS3 Uncharted 2 folder (the disc dump's PS3_GAME/USRDIR).";
     else if (!exists(ps3)) { folder.state = "bad"; folder.reason = "This folder is not there any more: " + ps3; }
     else if (!ps3_has_disc(ps3) && !ps3_has_disc(join(join(ps3, "PS3_GAME"), "USRDIR")) &&
