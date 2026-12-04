@@ -39,14 +39,8 @@ uint32_t halves(uint32_t v) { return v >> 16 | v << 16; }   // a big-endian u16 
 uint32_t bytes(uint32_t v) { return __builtin_bswap32(v); }  // a 4-byte field copied byte by byte
 uint32_t two_bytes_pair(uint32_t v) { return (v >> 24 & 0xff) | (v >> 16 & 0xff) << 8 | (v & 0xffff) << 16; }   // 2 x u8, then a u16
 
-// a converted object: words, the offsets (in the object) of 8-byte pointer slots to another object, alignment, and an
-// optional type header written right before it
-struct Obj {
-    std::vector<uint32_t> w;
-    std::vector<std::pair<size_t, size_t>> ptrs;   // (byte offset in w, index of the target object)
-    size_t align = 8, phase = 0;                   // start % align == phase
-    std::vector<uint32_t> header;                  // words right before the object
-};
+// a converted object (dctools DcObj): words, the 8-byte pointer slots to another object, alignment, type header
+using Obj = DcObj;
 
 // one PS3 symbol in the PS4 layout: objects[0] is the symbol's value; nullopt for a type this step does not add
 std::optional<std::vector<Obj>> convert(const Dc &a, const Sym &s, std::string &why) {
@@ -104,76 +98,8 @@ Bytes words_le(const std::vector<uint32_t> &w) {
     return b;
 }
 
-// the PS4 module rebuilt with `add` (sid, type, objects) inserted into the symbol table
-Bytes rebuild(const Dc &b, const std::vector<std::tuple<uint32_t, uint32_t, std::vector<Obj>>> &add) {
-    const uint64_t n = b.syms.size(), tab_end = 0x18 + 16 * n, delta = 16 * add.size();
-    for (size_t i = 0; i < n; i++)
-        if (b.u32(0x18 + 16 * i) != b.syms[i].sid || !b.isptr(0x18 + 16 * i + 8)) throw Stop("audio.bin: unexpected symbol table");
-    if (b.syms.empty() || b.syms[0].off != tab_end) throw Stop("audio.bin: the data does not start after the symbol table");
-    Bytes d(b.d.begin(), b.d.begin() + std::ptrdiff_t(b.reloc));   // header + table + objects, without the bitmap
-    d.insert(d.begin() + std::ptrdiff_t(tab_end), size_t(delta), 0);
-    std::set<uint64_t> ptrs;
-    for (uint64_t p : b.ptrs) {
-        if (p >= b.reloc) continue;
-        const uint64_t t = b.ptr(p);
-        if (t && t < tab_end) throw Stop(fmt("audio.bin: pointer at %llx into the header", (unsigned long long)p));
-        const uint64_t np = p < tab_end ? p : p + delta;
-        if (t) wr64le(&d[np], t + delta);
-        ptrs.insert(np);
-    }
-    // the added objects after the old ones
-    std::vector<std::pair<uint32_t, uint32_t>> ids;   // sid, type
-    std::vector<uint64_t> value_at;
-    for (const auto &[sid, type, objs] : add) {
-        std::vector<uint64_t> at(objs.size());
-        for (size_t k = 0; k < objs.size(); k++) {
-            const Obj &o = objs[k];
-            uint64_t start = d.size() + 4 * o.header.size();
-            while (start % o.align != o.phase) start += 4;
-            d.resize(start - 4 * o.header.size(), 0);
-            for (uint32_t h : o.header) { d.resize(d.size() + 4); wr32le(&d[d.size() - 4], h); }
-            at[k] = d.size();
-            const Bytes wb = words_le(o.w);
-            d.insert(d.end(), wb.begin(), wb.end());
-        }
-        for (size_t k = 0; k < objs.size(); k++)
-            for (const auto &[off, tgt] : objs[k].ptrs) {
-                if ((at[k] + off) % 8) throw Stop("internal: unaligned pointer slot");
-                wr64le(&d[at[k] + off], at[tgt]);
-                ptrs.insert(at[k] + off);
-            }
-        ids.push_back({sid, type});
-        value_at.push_back(at[0]);
-    }
-    // the symbol table, sorted by sid
-    std::vector<std::tuple<uint32_t, uint32_t, uint64_t>> tab;
-    for (const Sym &s : b.syms) tab.push_back({s.sid, s.type, s.off + delta});
-    for (size_t i = 0; i < ids.size(); i++) tab.push_back({ids[i].first, ids[i].second, value_at[i]});
-    std::sort(tab.begin(), tab.end());
-    for (size_t i = 0; i + 1 < tab.size(); i++)
-        if (std::get<0>(tab[i]) == std::get<0>(tab[i + 1])) throw Stop("internal: duplicate symbol");
-    for (size_t i = 0; i < tab.size(); i++) {
-        const uint64_t e = 0x18 + 16 * i;
-        wr32le(&d[e], std::get<0>(tab[i]));
-        wr32le(&d[e + 4], std::get<1>(tab[i]));
-        wr64le(&d[e + 8], std::get<2>(tab[i]));
-        ptrs.insert(e + 8);
-    }
-    wr32le(&d[0x14], uint32_t(tab.size()));
-    // the relocation bitmap (DcEdit's format)
-    while (d.size() % 16) d.push_back(0);
-    const uint64_t r = d.size(), nbytes = (r + 63) / 64;
-    Bytes bm(nbytes, 0);
-    for (uint64_t p : ptrs) {
-        if (p % 8 || p >= r) throw Stop(fmt("internal: pointer slot %llx", (unsigned long long)p));
-        bm[p / 64] |= uint8_t(1u << (p / 8 % 8));
-    }
-    wr64le(&d[8], r);
-    d.resize(d.size() + 4);
-    wr32le(&d[d.size() - 4], uint32_t(nbytes));
-    d.insert(d.end(), bm.begin(), bm.end());
-    return d;
-}
+// the PS4 module rebuilt with `add` (sid, type, objects) inserted into the symbol table (dctools dc_add_symbols)
+Bytes rebuild(const Dc &b, const std::vector<DcSymbolAdd> &add) { return dc_add_symbols(b, add); }
 
 // --verify: every disc symbol of the added types converted and compared with the PS4 module's own object bytes
 int verify(const Dc &a, const Dc &b) {

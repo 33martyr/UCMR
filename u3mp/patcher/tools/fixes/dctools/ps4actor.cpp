@@ -126,11 +126,11 @@ Artgroup ps3_artgroup(const Pak &p) {
 }  // namespace
 
 // ------------------------------------------------------------------------------------------------ the PS4 template
-std::vector<TMat> tmpl_materials(const Pak &q) {
+std::vector<TMat> tmpl_materials(const Pak &q, size_t geometry) {
     const auto gs = q.items_of("GEOMETRY_1");
-    if (gs.empty()) throw Stop("IndexError: no GEOMETRY_1");
-    const uint32_t pg = gs[0].page;
-    const uint64_t b = gs[0].data_off();
+    if (gs.size() <= geometry) throw Stop("IndexError: no GEOMETRY_1");
+    const uint32_t pg = gs[geometry].page;
+    const uint64_t b = gs[geometry].data_off();
     const uint32_t n = q.pu32(pg, b + 0x48);
     const Ref mr = bg::need(q, pg, b + 0x50);
     const uint32_t mp = mr.first;
@@ -155,7 +155,7 @@ std::vector<TMat> tmpl_materials(const Pak &q) {
             const Ref nm = bg::need(q, pr->first, po);
             const uint64_t va = q.pbase(vr.first) + vr.second;
             m.params.push_back({q.pstr(nm.first, nm.second), q.pu32(pr->first, po + 0x10),
-                                Bytes(q.d.begin() + std::ptrdiff_t(std::min<uint64_t>(va, q.d.size())), q.d.begin() + std::ptrdiff_t(std::min<uint64_t>(va + 16, q.d.size())))});
+                                Bytes(q.d.begin() + std::ptrdiff_t(std::min<uint64_t>(va, q.d.size())), q.d.begin() + std::ptrdiff_t(std::min<uint64_t>(va + 16, q.d.size()))), va});
         }
         const ORef br = bg::res(q, mp, o + 0x28);
         for (uint32_t k = 0; k < nb; k++) {
@@ -2151,6 +2151,67 @@ Bytes vdesc_fix(const Bytes &d0, const std::string &what) {
         } else if (typ == 1 && (u20 >> 24) == 6)
             set32(d, db + 0x18, 2);
     }
+    return d;
+}
+
+// ------------------------------------------------------------------------------------------------ ps3_values
+Bytes ps3_values(const fs::path &ps4, const fs::path &ps3, std::vector<std::string> *log) {
+    const Pak q(ps4);
+    if (q.ps3) throw Stop("AssertionError: expected a PS4 pak");
+    const Pak p3(ps3);
+    if (!p3.ps3) throw Stop("AssertionError: expected a PS3 pak");
+    // PS3 names a material 'folder/name', PS4 'folder:name,<id>,<shader>'
+    std::map<std::string, bg::Params> want;
+    for (const auto &[name, params] : bg::all_material_params(p3))
+        if (name.find('/') != std::string::npos) want[ps4key(name)] = params;
+    // every constant of every material (all GEOMETRY_1 items): the place of its values, and PS3's values when both name it
+    struct Slot {
+        std::string what;
+        uint32_t cnt;
+        const std::vector<double> *ps3;
+    };
+    std::map<uint64_t, std::vector<Slot>> slots;
+    for (size_t g = 0; g < q.items_of("GEOMETRY_1").size(); g++)
+        for (const TMat &m : tmpl_materials(q, g)) {
+            const std::string key = before(m.name, ",");
+            const auto w = want.find(key);
+            for (const TMat::Param &p : m.params)
+                slots[p.at].push_back({key + " " + p.name, p.cnt, w == want.end() ? nullptr : bg::param(w->second, p.name)});
+        }
+    Bytes d = q.d;
+    size_t changed = 0;
+    for (const auto &[at, users] : slots) {
+        const Slot *first = nullptr;
+        for (const Slot &s : users)
+            if (s.ps3 && !first) first = &s;
+        if (!first) continue;
+        const size_t n = std::min<size_t>({first->cnt, first->ps3->size(), 4});
+        if (at + 4 * n > d.size()) throw Stop("ValueError: " + first->what + " has its values outside the file");
+        Bytes now(d.begin() + std::ptrdiff_t(at), d.begin() + std::ptrdiff_t(at + 4 * n));
+        std::string from, to;
+        for (size_t k = 0; k < n; k++) {
+            float v = float((*first->ps3)[k]), old;
+            std::memcpy(&old, now.data() + 4 * k, 4);
+            // the same value rounded differently in its last digit (colours): PS4's own bits stay
+            if (std::fabs(old - v) <= 1e-6f * std::max(std::fabs(old), std::fabs(v))) v = old;
+            std::memcpy(now.data() + 4 * k, &v, 4);
+            char t[40];
+            std::snprintf(t, sizeof t, "%s%g", k ? " " : "", double(old));
+            from += t;
+            std::snprintf(t, sizeof t, "%s%g", k ? " " : "", double(v));
+            to += t;
+        }
+        if (std::equal(now.begin(), now.end(), d.begin() + std::ptrdiff_t(at))) continue;
+        // the same place may serve several materials: all of them must be getting these same PS3 values
+        for (const Slot &s : users)
+            if (!s.ps3 || s.cnt != first->cnt || *s.ps3 != *first->ps3)
+                throw Stop("ValueError: " + first->what + " shares its values with " + s.what + ", which keeps or gets other values");
+        std::copy(now.begin(), now.end(), d.begin() + std::ptrdiff_t(at));
+        changed++;
+        if (log)
+            for (const Slot &s : users) log->push_back(s.what + ": " + from + " -> " + to);
+    }
+    if (!changed) throw Stop("ValueError: no material constant of " + utf8(ps4.filename()) + " differs from PS3's");
     return d;
 }
 

@@ -4,6 +4,7 @@
 #include "../../gpu/shim/gow3_netgame.h"
 
 #include <climits>
+#include <cstdio>
 #include <cstring>
 
 #ifdef _WIN32
@@ -93,6 +94,22 @@ bool jump_to(unsigned char *image, uint64_t at, unsigned length, const unsigned 
     return true;
 }
 
+void guest_text(const char *p, char *text, size_t max) {
+    bool ok = p != nullptr;
+#ifdef _WIN32
+    MEMORY_BASIC_INFORMATION info;
+    ok = ok && VirtualQuery(p, &info, sizeof info) && info.State == MEM_COMMIT && !(info.Protect & (PAGE_NOACCESS | PAGE_GUARD));
+#endif
+    if (!ok) {
+        std::snprintf(text, max + 1, "(?)");
+        return;
+    }
+    const uintptr_t page_end = (reinterpret_cast<uintptr_t>(p) | 0xfff) + 1;
+    size_t n = 0;
+    for (; n < max && reinterpret_cast<uintptr_t>(p) < page_end && *p; p++) text[n++] = *p;
+    text[n] = 0;
+}
+
 }  // namespace u3fix
 
 extern "C" int u3fix_install(unsigned char *image, uint64_t size) {
@@ -121,6 +138,9 @@ extern "C" int u3fix_install(unsigned char *image, uint64_t size) {
     applied += u3fix::exposure_filter_at_least_one(image, size) ? 1 : 0;
     applied += u3fix::install_ps3_lut_grading(image, size) ? 1 : 0;
     applied += u3fix::install_hudnet_text_canvas(image, size) ? 1 : 0;
+    applied += u3fix::install_hudnet_fade_colour(image, size) ? 1 : 0;
+    applied += u3fix::install_sound_errors_log(image, size) ? 1 : 0;
+    applied += u3fix::install_animate_log(image, size) ? 1 : 0;
     applied += u3fix::install_split_pad(image, size) ? 1 : 0;
     applied += u3fix::install_pickup_log(image, size) ? 1 : 0;
     applied += u3fix::install_match_settings_netgame(image, size) ? 1 : 0;

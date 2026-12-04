@@ -92,6 +92,12 @@ Bytes vdesc_fix(const Bytes &d, const std::string &what);
 // texture and effect tables; the PACKAGE_ITEM_LOOKUP id and the ARTGROUP_DATA buckets (re-hashed) follow.
 Bytes rename(const fs::path &ps4, const std::string &old_name, const std::string &new_name);
 
+// a retail PS4 actor pak with PS3 1.19's material constants: the pak is kept byte for byte, and in each material the
+// PS3 pak has under the same name ('folder/name' there, 'folder:name' here), every constant both name gets PS3's values (for actors PS4 only has in an older
+// state of their materials: the co-op Syria helicopters' hull). Stops when nothing changes or a value's place in the
+// file is shared with a constant that keeps its value. log: one line per changed constant.
+Bytes ps3_values(const fs::path &ps4, const fs::path &ps3, std::vector<std::string> *log = nullptr);
+
 // the actor-materials choice of template materials for the PS3 materials without an exact match: by role (eyes, mouth,
 // hair, head / arm skin, cloth), then the most texture kinds in common with the fewest missing; tint: a PS3 material
 // with a tint mask gets a template material that applies the instance tint, one without does not; overlay: no
@@ -115,6 +121,7 @@ struct TMat {
         std::string name;
         uint32_t cnt;
         Bytes vals;
+        uint64_t at = 0;   // where the values are in the file
     };
     std::vector<Param> params;
     struct Bind {
@@ -123,7 +130,7 @@ struct TMat {
     std::vector<Bind> binds;
     uint32_t x3, tail;
 };
-std::vector<TMat> tmpl_materials(const Pak &q);
+std::vector<TMat> tmpl_materials(const Pak &q, size_t geometry = 0);   // of the pak's n-th GEOMETRY_1
 // a PS3 pak's MATERIAL_TABLE_1: each material's texture names in table order (missing textures left out; a repeated
 // material name: the last). Read only, for the Uncharted 2 twin skins (u2mp twin.cpp) and the maintainers.
 std::map<std::string, std::vector<std::string>> ps3_material_texture_names(const Pak &p);

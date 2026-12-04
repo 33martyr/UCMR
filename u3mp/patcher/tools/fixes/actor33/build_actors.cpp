@@ -247,7 +247,7 @@ Bytes build(const Job &r) {
         o.mat_choice = actor::am_choice(p3, tpl, md != "retail-mats", md == "tint");
         return actor::cb3fix(stage::cubefix_pak(actor::convert(p3, tpl, kw, o), p3));
     }
-    if (m != "ps4actor" && m != "anim" && m != "rename") throw Stop("method " + m + " is not supported");
+    if (m != "ps4actor" && m != "anim" && m != "rename" && m != "ps3values") throw Stop("method " + m + " is not supported");
     const std::string &source = r.at("source");
     const size_t slash = source.find('/');
     const std::string src = source.substr(0, slash), other = slash == std::string::npos ? "" : source.substr(slash + 1);
@@ -260,6 +260,13 @@ Bytes build(const Job &r) {
     } else if (m == "rename") {   // a retail PS4 actor under the MP name
         prefetch_read(upath(ret()) / upath(r.at("template") + ".pak"));
         d = actor::rename(upath(ret()) / upath(r.at("template") + ".pak"), r.at("template"), r.at("name").substr(0, r.at("name").size() - 4));
+    } else if (m == "ps3values") {   // a retail PS4 actor with PS3 1.19's material constants
+        prefetch_read(upath(ret()) / upath(r.at("template") + ".pak"));
+        std::vector<std::string> log;
+        d = actor::ps3_values(upath(ret()) / upath(r.at("template") + ".pak"), ps3, &log);
+        std::string text;
+        for (const std::string &l : log) text += "  " + r.at("name") + ": " + l + "\n";
+        std::fputs(text.c_str(), stdout);
     } else {   // dctools/ps4actor.cpp
         actor::Kw kw;
         actor::Options o;
@@ -517,7 +524,7 @@ int actors(const std::vector<std::string> &argv) {
         for (size_t i = start; i < end; i++) {
             const Job &r = todo[i].r;
             const std::string &m = r.at("method");
-            if ((m == "ps4actor" || m == "rename") && r.at("template") != "-") tpls.insert(r.at("template"));
+            if ((m == "ps4actor" || m == "rename" || m == "ps3values") && r.at("template") != "-") tpls.insert(r.at("template"));
         }
         for (const std::string &t : tpls) prefetch_read(upath(ret()) / upath(t + ".pak"));
         std::vector<Bytes> bout(end - start);

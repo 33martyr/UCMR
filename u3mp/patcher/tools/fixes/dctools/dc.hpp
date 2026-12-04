@@ -17,6 +17,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -117,5 +118,20 @@ private:
 // file offset of the u64 .bin size word of module `name` in modules.bin (by name: list type 0x61183179,
 // entries 0x28 bytes: name pointer +0, size +0x10)
 uint64_t module_size_slot(const Dc &modules, const std::string &name);
+
+// an object of a symbol added to a PS4 module: its words, its 8-byte pointer slots to other objects of the same symbol
+// (byte offset in the words, index of the target object), alignment (start % align == phase) and the type header words
+// right before it
+struct DcObj {
+    std::vector<uint32_t> w;
+    std::vector<std::pair<size_t, size_t>> ptrs;
+    size_t align = 8, phase = 0;
+    std::vector<uint32_t> header;
+};
+using DcSymbolAdd = std::tuple<uint32_t, uint32_t, std::vector<DcObj>>;   // sid, type, objects (objects[0]: the value)
+// a PS4 module rebuilt with symbols added: the symbol table stays sorted by sid, the old objects move by the table
+// growth (pointers and the relocation bitmap follow), the added objects go after them. With nothing added a module of
+// the expected layout rebuilds to itself: callers check that first, so an unknown layout stops.
+Bytes dc_add_symbols(const Dc &b, const std::vector<DcSymbolAdd> &add);
 
 }  // namespace u3

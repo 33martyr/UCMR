@@ -15,6 +15,9 @@ unsigned char *stub_page_near(const unsigned char *image, uint64_t size);
 bool finish_stub(unsigned char *stub);
 // writes jmp rel32 to stub at image+at, the rest of the replaced length as nops (the image is still writable then)
 bool jump_to(unsigned char *image, uint64_t at, unsigned length, const unsigned char *stub);
+// a short copy of a guest string for the log: at most max characters, never past the end of its memory page; "(?)"
+// when the pointer is null or its memory cannot be read. text must hold max + 1 bytes.
+void guest_text(const char *p, char *text, size_t max);
 
 // the general malloc pool (0x15, Wrapped Malloc) raised to 3 MiB; its use printed every 30 s (net_pool.cpp)
 bool raise_net_process_pool(unsigned char *image, uint64_t size);
@@ -86,6 +89,13 @@ bool install_improved_tonemap_curve(unsigned char *image, uint64_t size);
 bool exposure_filter_at_least_one(unsigned char *image, uint64_t size);
 // names and point popups above players use the HUD's 1280x720 canvas, as on PS3 (hudnet_text_canvas.cpp, issue 64)
 bool install_hudnet_text_canvas(unsigned char *image, uint64_t size);
+// the multiplayer HUD's centred messages keep their colour while they fade (co-op "Checkpoint" light grey, not cyan),
+// as on PS3 (hudnet_fade_colour.cpp)
+bool install_hudnet_fade_colour(unsigned char *image, uint64_t size);
+// the sound system's error messages ("Unable to locate sound reference ...") go to the log (sound_errors_log.cpp)
+bool install_sound_errors_log(unsigned char *image, uint64_t size);
+// diagnostic: each script animate call (object, animation, script function) printed into the log (animate_log.cpp)
+bool install_animate_log(unsigned char *image, uint64_t size);
 // in splitscreen the second local player's pad feeds the game's pad port 1 (split_pad.cpp, issue 31)
 bool install_split_pad(unsigned char *image, uint64_t size);
 // diagnostic: each step of a weapon pickup in a net game printed into the log (pickup_log.cpp)

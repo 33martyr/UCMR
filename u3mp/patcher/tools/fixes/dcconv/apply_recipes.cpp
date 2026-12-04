@@ -89,6 +89,70 @@ int option_boxes(Bytes &menu) {
     return changed;
 }
 
+// Converter rule for looks.bin (overlay-r3), 3 Dec 2026: the co-op adventure characters that wear a campaign skin get
+// the skin's colours. A character's look record (type a399fa92) names a colour list (+8, a symbol of type 290349e3:
+// {count, pointer to count x (r, g, b)}); each part of the look gets one entry (part k: entry k % count when +0x24 is
+// 0, a random one when it is 1) as the colour its instance-tint materials use. The co-op Monastery Drake (look
+// hero-french-coop: mp-hero-french-hair-coop / -legs-coop / -torso-coop, the import's copies of the PS4 skin parts
+// mp-hero-french-hair / -legs / -torso) names none, so his shirt and jeans drew black; PS3 1.19 gave its own co-op torso
+// a fixed shirt colour instead, which PS4 has no material for. General rule: a look that names no colour list and has a
+// part named <store part>-coop, where <store part> is a skin part of bp-store.bin with a colour list, gets a new list
+// in part order: that part's first colour (the skin's default, as the campaign shows it), white for the other parts;
+// the look takes it in order (+0x24 = 0). The symbol table grows (dctools dc_add_symbols), and modules.bin's looks size
+// word follows (below). Returns the looks given a list.
+const char *LOOKS_KEY = "overlay-r3/dc1/ps4/looks.bin", *MODULES_KEY = "overlay-r3/dc1/ps4/modules.bin";
+int coop_look_colours(Bytes &looks, const Bytes &store_bytes) {
+    constexpr uint32_t T_LOOK = 0xa399fa92, T_COLOURS = 0x290349e3;
+    const Dc store(store_bytes, "bp-store.bin");
+    // skin parts: a record {name pointer, u32 sid(name), 0, colour list pointer}; by sid(name + "-coop")
+    std::map<uint32_t, std::array<uint32_t, 3>> colour;
+    std::set<uint32_t> ambiguous;
+    for (const uint64_t p : store.ptrs) {
+        if (p + 0x18 > store.reloc || !store.isptr(p + 0x10)) continue;
+        const auto name = store.cstr(store.ptr(p));
+        if (!name || name->empty() || store.u32(p + 8) != sid(*name)) continue;
+        const uint64_t list = store.ptr(p + 0x10);
+        if (list < 4 || store.u32(list - 4) != T_COLOURS || store.u32(list) == 0 || !store.isptr(list + 8)) continue;
+        const uint64_t first = store.ptr(list + 8);
+        const std::array<uint32_t, 3> rgb{store.u32(first), store.u32(first + 4), store.u32(first + 8)};
+        const uint32_t key = sid(*name + "-coop");
+        if (auto it = colour.find(key); it != colour.end() && it->second != rgb) ambiguous.insert(key);
+        colour[key] = rgb;
+    }
+    for (uint32_t key : ambiguous) colour.erase(key);
+    const Dc in(looks, "looks.bin");
+    if (dc_add_symbols(in, {}) != in.d) throw Fail("looks.bin: unknown layout (it does not rebuild to itself)");
+    Bytes edited = looks;
+    std::vector<DcSymbolAdd> add;
+    for (const Sym &s : in.syms) {
+        if (s.type != T_LOOK || in.u32(s.off + 8) != 0 || !in.isptr(s.off + 0x10)) continue;
+        const uint32_t parts = in.u32(s.off + 0x20);
+        const uint64_t table = in.ptr(s.off + 0x10);
+        std::vector<uint32_t> w{parts, 0, 0, 0}, rgb;
+        bool any = false;
+        for (uint32_t k = 0; k < parts; k++) {
+            const uint32_t part = in.isptr(table + 8ull * k) ? in.u32(in.ptr(table + 8ull * k) + 4) : 0;
+            const auto it = colour.find(part);
+            any = any || it != colour.end();
+            const std::array<uint32_t, 3> c = it != colour.end() ? it->second : std::array<uint32_t, 3>{0x3f800000, 0x3f800000, 0x3f800000};
+            rgb.insert(rgb.end(), c.begin(), c.end());
+        }
+        if (!any) continue;
+        const uint32_t list_sid = sid(fmt("look-colours-%08x", s.sid));
+        DcObj value, entries;
+        value.w = w;
+        value.ptrs.push_back({8, 1});
+        value.header = {0, T_COLOURS};
+        entries.w = rgb;
+        add.push_back({list_sid, T_COLOURS, {value, entries}});
+        wr32le(&edited[s.off + 8], list_sid);
+        wr32le(&edited[s.off + 0x24], 0);
+    }
+    if (add.empty()) return 0;
+    looks = dc_add_symbols(Dc(edited, "looks.bin"), add);
+    return int(add.size());
+}
+
 // rebuild a recipe's file; accepted: other accepted versions (sha256) per source name
 Bytes apply(const json::Value &rec, std::map<std::string, std::optional<Bytes>> &sources, const std::map<std::string, std::set<std::string>> &accepted,
             const std::map<int, int> &opmap) {
@@ -257,6 +321,7 @@ int dc_recipes(const std::vector<std::string> &argv) {
     for (const auto &f : R.fields) recs.push_back(&f);
     std::stable_sort(recs.begin(), recs.end(), [](const auto *x, const auto *y) { return x->first < y->first; });
     const std::string only = a.get("--only", "");
+    uint64_t looks_size = 0;   // the looks.bin this step built (its modules.bin size word)
     for (const auto *kv : recs) {
         const std::string &key = kv->first;
         const json::Value &rec = kv->second;
@@ -268,7 +333,8 @@ int dc_recipes(const std::vector<std::string> &argv) {
         const size_t sl = key.find('/');
         const fs::path dst = upath(project + "/work/" + key.substr(0, sl) + "/u3data/build/main/" + key.substr(sl + 1));
         const std::string want = rec.get("sha256")->s;
-        const bool menu = key == MENU_KEY;   // the recipe's bytes plus the option-box rule: compared with dst below
+        // the recipe's bytes plus a converter rule (option boxes, co-op look colours, the looks size): compared with dst below
+        const bool menu = key == MENU_KEY || key == LOOKS_KEY || key == MODULES_KEY;
         if (!menu && fs::exists(dst) && sha_file(dst) == want) {
             count("already");
             continue;
@@ -280,7 +346,20 @@ int dc_recipes(const std::vector<std::string> &argv) {
             for (const auto &[n, h] : rec.get("sources")->fields) s[n] = src(n);
             out = apply(rec, s, accepted, opmap);
             reference = sha256_hex(out) == want;
-            if (menu) std::printf("menu.bin: %d Custom Game option rows open a drop-down box\n", option_boxes(out));
+            if (key == MENU_KEY) std::printf("menu.bin: %d Custom Game option rows open a drop-down box\n", option_boxes(out));
+            if (key == LOOKS_KEY) {
+                const std::optional<Bytes> store = src("ps4:dc1/ps4/bp-store.bin");
+                if (!store) throw Fail("bp-store.bin not found");
+                std::printf("looks.bin: %d co-op looks take their skin's colours\n", coop_look_colours(out, *store));
+                looks_size = out.size();
+            }
+            if (key == MODULES_KEY) {   // the looks module's size word: the looks.bin this step writes
+                if (!looks_size) {
+                    const fs::path lk = upath(project + "/work/overlay-r3/u3data/build/main/dc1/ps4/looks.bin");
+                    if (fs::exists(lk)) looks_size = fs::file_size(lk);
+                }
+                if (looks_size) wr64le(&out[module_size_slot(Dc(out, "modules.bin"), "looks")], looks_size);
+            }
         } catch (const Fail &ex) {
             count("failed");
             std::printf("FAILED %s %s\n", key.c_str(), ex.what());

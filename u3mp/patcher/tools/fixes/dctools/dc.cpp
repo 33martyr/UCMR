@@ -399,4 +399,82 @@ uint64_t module_size_slot(const Dc &m, const std::string &name) {
     return hits[0];
 }
 
+Bytes dc_add_symbols(const Dc &b, const std::vector<DcSymbolAdd> &add) {
+    const std::string &nm = b.name;
+    const uint64_t n = b.syms.size(), tab_end = 0x18 + 16 * n, delta = 16 * add.size();
+    for (size_t i = 0; i < n; i++)
+        if (b.u32(0x18 + 16 * i) != b.syms[i].sid || !b.isptr(0x18 + 16 * i + 8)) throw Stop(nm + ": unexpected symbol table");
+    // the data starts right after the table, or less than 16 bytes later (the first object's type header): those bytes
+    // move with the data, so they may hold no pointer
+    uint64_t data = ~uint64_t(0);
+    for (const Sym &s : b.syms) data = std::min(data, s.off);
+    if (b.syms.empty() || data < tab_end || data - tab_end >= 16) throw Stop(nm + ": the data does not start after the symbol table");
+    for (uint64_t o = tab_end; o < data; o += 8)
+        if (b.isptr(o)) throw Stop(nm + ": a pointer between the symbol table and the data");
+    Bytes d(b.d.begin(), b.d.begin() + std::ptrdiff_t(b.reloc));   // header + table + objects, without the bitmap
+    d.insert(d.begin() + std::ptrdiff_t(tab_end), size_t(delta), 0);
+    std::set<uint64_t> ptrs;
+    for (uint64_t p : b.ptrs) {
+        if (p >= b.reloc) continue;
+        const uint64_t t = b.ptr(p);
+        if (t && t < tab_end) throw Stop(fmt("%s: pointer at %llx into the header", nm.c_str(), (unsigned long long)p));
+        const uint64_t np = p < tab_end ? p : p + delta;
+        if (t) wr64le(&d[np], t + delta);
+        ptrs.insert(np);
+    }
+    // the added objects after the old ones
+    std::vector<std::tuple<uint32_t, uint32_t, uint64_t>> tab;
+    for (const Sym &s : b.syms) tab.push_back({s.sid, s.type, s.off + delta});
+    for (const auto &[sid, type, objs] : add) {
+        std::vector<uint64_t> at(objs.size());
+        for (size_t k = 0; k < objs.size(); k++) {
+            const DcObj &o = objs[k];
+            uint64_t start = d.size() + 4 * o.header.size();
+            while (start % o.align != o.phase) start += 4;
+            d.resize(start - 4 * o.header.size(), 0);
+            for (uint32_t h : o.header) {
+                d.resize(d.size() + 4);
+                wr32le(&d[d.size() - 4], h);
+            }
+            at[k] = d.size();
+            for (uint32_t w : o.w) {
+                d.resize(d.size() + 4);
+                wr32le(&d[d.size() - 4], w);
+            }
+        }
+        for (size_t k = 0; k < objs.size(); k++)
+            for (const auto &[off, tgt] : objs[k].ptrs) {
+                if ((at[k] + off) % 8) throw Stop("internal: unaligned pointer slot");
+                wr64le(&d[at[k] + off], at[tgt]);
+                ptrs.insert(at[k] + off);
+            }
+        tab.push_back({sid, type, at[0]});
+    }
+    // the symbol table, sorted by sid
+    std::sort(tab.begin(), tab.end());
+    for (size_t i = 0; i + 1 < tab.size(); i++)
+        if (std::get<0>(tab[i]) == std::get<0>(tab[i + 1])) throw Stop(fmt("%s: symbol %08x added twice", nm.c_str(), std::get<0>(tab[i])));
+    for (size_t i = 0; i < tab.size(); i++) {
+        const uint64_t e = 0x18 + 16 * i;
+        wr32le(&d[e], std::get<0>(tab[i]));
+        wr32le(&d[e + 4], std::get<1>(tab[i]));
+        wr64le(&d[e + 8], std::get<2>(tab[i]));
+        ptrs.insert(e + 8);
+    }
+    wr32le(&d[0x14], uint32_t(tab.size()));
+    // the relocation bitmap (DcEdit's format)
+    while (d.size() % 16) d.push_back(0);
+    const uint64_t r = d.size(), nbytes = (r + 63) / 64;
+    Bytes bm(nbytes, 0);
+    for (uint64_t p : ptrs) {
+        if (p % 8 || p >= r) throw Stop(fmt("internal: pointer slot %llx", (unsigned long long)p));
+        bm[p / 64] |= uint8_t(1u << (p / 8 % 8));
+    }
+    wr64le(&d[8], r);
+    d.resize(d.size() + 4);
+    wr32le(&d[d.size() - 4], uint32_t(nbytes));
+    d.insert(d.end(), bm.begin(), bm.end());
+    return d;
+}
+
 }  // namespace u3

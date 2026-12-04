@@ -369,6 +369,25 @@ static File *get(int fd) {
 }
 /* GOW3_AUDIO_TRACE=1: sound file opens and failed reads (missing game sounds). */
 static int audio_trace(void) { static int v=-1; if (v<0) { const char *e=getenv("GOW3_AUDIO_TRACE"); v=e && e[0]=='1'; } return v; }
+/* The first open of each sound effect stream (".../streams/sfx/..."), at most 400 lines: shows whether a sound that
+ * is never heard got as far as its file. Called with lock held. */
+static void note_sfx_stream(const char *guest) {
+    static uint64_t seen[1024];
+    static unsigned lines;
+    if (!strstr(guest,"streams/sfx/") || lines>=400) return;
+    uint64_t h=1469598103934665603ull;
+    for (const char *c=guest; *c; ++c) h=(h^(unsigned char)*c)*1099511628211ull;
+    if (!h) h=1;
+    for (unsigned k=0; k<1024; ++k) {
+        uint64_t *slot=&seen[(h+k)%1024];
+        if (*slot==h) return;
+        if (*slot) continue;
+        *slot=h;
+        ++lines;
+        printf("Runtime: sound stream %s opened (first time)\n",guest);
+        return;
+    }
+}
 /* GOW3_FILE_TRACE=<text>: opens, reads and seeks of files whose guest path contains <text>
  * (at most 200000 lines, with monotonic time), to follow streaming I/O. */
 static const char *file_trace_match(void) {
@@ -459,6 +478,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
                      .traced=file_trace_match() && strstr(guest,file_trace_match()),.dir=dir};
     snprintf(files[fd].path,sizeof(files[fd].path),"%s",guest);
     ++opens;
+    note_sfx_stream(guest);
     pthread_mutex_unlock(&lock);
     if (files[fd].traced && file_trace_line())
         printf("File trace: open(%s) -> fd %d, %lld bytes\n",guest,fd,(long long)s.st_size);

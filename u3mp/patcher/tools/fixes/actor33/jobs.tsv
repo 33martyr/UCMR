@@ -515,14 +515,11 @@ overlay-port	mp-hero-flynn-coop.pak	3a39b8ad12507bcffd689b99daf9c0aeff6a1052bea7
 overlay-port	mp-hero-flynn-hair.pak	d86cf96564906fa0494dc8e122f31bf34cb01e9af033e128875a9d0836d81e04	identical	ps4actor	f525859	dlc-patch13	mp-hero-fat-sullivan-hair	mp	128	{}	
 overlay-port	mp-hero-flynn-jak-goggles.pak	df4110ab86e5fcb52486f82939b1540d5dfd40c53452f00a4ea1b3c3b5ef27a9	identical	ps4actor	f525859	dlc-patch13	mp-hero-rescuer-hair	kit-spread	128	{"PS4ACTOR_SPREAD_MATS": "1"}	|solo
 overlay-port	mp-hero-flynn-mask.pak	877028ff074d9cf0c709cf97e1ccae14e16c7bbb78f3d6155d902b354c263e1f	identical	ps4actor	f525859	dlc-patch13	mp-hero-ramses-bandana	mp	256	{"PS4ACTOR_DONORS": "mp-hero-fat-torso-extra-4"}	
-overlay-port	mp-hero-french-hair-coop.pak	7f15387fe40c2a866426c4bb934af7738def44037c5a80d0b9621647b65e1b1c	identical	ps4actor	f525859	disc	mp-hero-sullivan-hair	mp	256	{}	
-overlay-port	mp-hero-french-legs-coop.pak	1ee4324b122ef8668cc01aee45345689f9eeca9fd8acc960b1141223e0e478e9	identical	ps4actor	f525859	disc	mp-hero-london-legs	mp	256	{}	
 overlay-port	mp-hero-french-part-goggles.pak	2bbe2ad729affeed95eb6876a28ae73cb2923ab1cb405bda7716285bc7d5ead0	identical	ps4actor	f525859	disc	mp-hero-ramses-bandana	mp	256	{"PS4ACTOR_DONORS": "mp-hero-fat-torso-extra-4"}	
 overlay-port	mp-hero-french-part-hat-a.pak	f944a297776be9a5feb8f006ce35e88c94768416623a78c9e5d8c2951553a0b1	identical	ps4actor	f525859	disc	mp-hero-ramses-bandana	mp	256	{"PS4ACTOR_DONORS": "mp-hero-fat-torso-extra-4"}	
 overlay-port	mp-hero-french-part-hat-top.pak	9557e9e87f015f450fdef4ea41134c3b62c76782220926f187a445f5c1cbf1ab	identical	ps4actor	f525859	disc	mp-hero-ramses-bandana	mp	256	{"PS4ACTOR_DONORS": "mp-hero-fat-torso-extra-4"}	|solo
 overlay-port	mp-hero-french-part-monocle.pak	d1549a4f4619873fc3fd876e1e5430290534a24912d071e1189c8bf89e4f319a	identical	ps4actor	f525859	disc	mp-hero-ramses-bandana	mp	256	{"PS4ACTOR_DONORS": "mp-hero-fat-torso-extra-4"}	
 overlay-port	mp-hero-french-part-sunglasses.pak	a84a779c1721d9b2d41b52eaf134261778f2b4c89969bb71f42afb5af0283591	identical	ps4actor	f525859	disc	mp-hero-ramses-bandana	mp	256	{}	
-overlay-port	mp-hero-french-torso-coop.pak	374464fed6a1c3de1bc0553e6e419862127b0c5fde8f73f49560d24822d9445e	identical	ps4actor	f525859	disc	mp-hero-london-torso	mp	64	{}	
 overlay-port	mp-hero-guerro-jak-goggles.pak	931572ed0d8dd44000b95ba1d226f33c5f64b6001e098f3f1732bee9e25ec4be	identical	ps4actor	f525859	dlc-patch13	mp-hero-ramses-bandana	mp	256	{}	
 overlay-port	mp-hero-guerro-legs.pak	ea95e331d755889af0efaaa0614b5d58cdb8330251115cd8bcb86ef53bd64d7a	identical	ps4actor	f525859	dlc-patch13	mp-hero-london-legs	mp	64	{"PS4ACTOR_DONORS": "mp-chloe-elena-u1-legs"}	
 overlay-port	mp-hero-guerro-torso.pak	9beb3bc1849dbe9e9b3e4214dfa922d4d41bbc4fb2a3353988f1193ebc8e783e	identical	ps4actor	f525859	dlc-patch13	mp-hero-london-torso	mp	64	{"PS4ACTOR_DONORS": "hero-desert-head-dust"}	
@@ -961,6 +958,9 @@ overlay-r3	mp-hero-fat-talbot-torso.pak	dd9fc072a7e5f2c704a68218e1efa78f91a33054
 overlay-r3	mp-hero-flynn-coop.pak	c7e5f35e9266cceb10aac3fe3feab53681ee93f3d6a949d1b37ed11a5c229f38	identical	am	f525859	newest	hero-london	tint	128	{}	-
 overlay-r3	mp-hero-french-hair-coop.pak	2e425316d33ef43489f43650aa7db9ecb48ff36b7657e07cc87cf50415bbaf98	identical	rename	f525859	-	mp-hero-french-hair	rename	0	{}	cb3fix
 overlay-r3	mp-hero-french-torso-coop.pak	a099af8fd6ed474f706a2e549bc4d91654e8d242beb2197abd9bef11a8e9b3b2	identical	rename	f525859	-	mp-hero-french-torso	rename	0	{}	cb3fix
+overlay-r3	mp-hero-french-legs-coop.pak	5d078517f12b8fcf75da014f085e00409f43d46f0190c647741a057d7a33ad2e	identical	rename	f525859	-	mp-hero-french-legs	rename	0	{}	cb3fix
+overlay-r3	coop-syr-alou-heli.pak	f972a4b955fe1374c8fd78973e7b883ceefaa988c0552598ade6cd819bacf276	identical	ps3values	f525859	disc	coop-syr-alou-heli	ps3values	0	{}	
+overlay-r3	alouhette-helicopter-pirate-crash.pak	6d3c7cdcc0400d211273fc2cc84adeea368a5aa9a2073a1978c8befa0a5f0ad1	identical	ps3values	f525859	disc	alouhette-helicopter-pirate-crash	ps3values	0	{}	
 overlay-r3	mp-hero-guerro-torso.pak	b69521aadc485b14d763e9dcfe7d795bfb8c3ac2ea31b89b787b438a632f202e	identical	am	f525859	newest	mp-hero-french-torso	retail-mats	256	{}	-
 overlay-r3	mp-hero-lazarevic-coop.pak	bf110af4ece8067b554d89755a8925c41882755de0222c50645f2fee9a5eb5de	identical	am	f525859	newest	mp-hero-lazarevic-torso	retail-mats	256	{}	-
 overlay-r3	mp-hero-make-believe-torso.pak	51e89732575cc849ee69cc9eb9e24a2cc43d80123ec12a85b2569337743667a6	identical	am	f525859	newest	mp-hero-french-torso	retail-mats	256	{}	-
