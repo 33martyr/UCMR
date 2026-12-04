@@ -929,7 +929,7 @@ Result run_game(const Args &args, const std::wstring &game, const std::string &e
             size_t b = list.find(L';', a);
             if (b == std::wstring::npos) b = list.size();
             const std::wstring folder = list.substr(a, b - a);
-            if (!folder.empty() && is_dir(folder)) command.insert(command.end(), {L"--app0-overlay", folder});
+            if (!folder.empty() && is_dir(folder)) command.insert(command.end(), {L"--app0-overlay", path_str(folder)});
             a = b + 1;
         }
     }

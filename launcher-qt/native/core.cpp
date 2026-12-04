@@ -209,10 +209,18 @@ std::string parent_of(std::string p) {
     if (cut == std::string::npos) return p;
     return cut <= 2 && p.size() > 1 && p[1] == ':' ? p.substr(0, cut + 1) : p.substr(0, cut);
 }
-// Path(text) as Python shows it: forward slashes become backslashes, no trailing separator
+// Path(text) as Python shows it: the system's separator (Windows "\", Linux and macOS "/"), no trailing separator.
+// Linux and macOS: these paths also go to other programs (the imports' arguments, the runtime's overlay folders), which
+// take them as they are, so a "\" left in them named a folder that does not exist (Uncharted 2's converted maps were
+// not laid over the game).
 std::string as_path(std::string p) {
+#ifdef _WIN32
     for (auto &c : p) if (c == '/') c = '\\';
     while (p.size() > 3 && p.back() == '\\') p.pop_back();
+#else
+    for (auto &c : p) if (c == '\\') c = '/';
+    while (p.size() > 1 && p.back() == '/') p.pop_back();
+#endif
     return p;
 }
 std::string lower(std::string s) {
