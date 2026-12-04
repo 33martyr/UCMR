@@ -93,6 +93,10 @@ int run_split(const std::vector<std::string> &argv, const fs::path &cwd, const s
 // on_line; returns its exit code (0 complete), or -1 with `why` when the library is missing or has no download
 int online_fetch(const fs::path &library, const std::vector<std::string> &args,
                  const std::function<void(const std::string &)> &on_line, std::string &why);
+// What the download's failures mean for the player: the game's own online hosts answer HTTP 403 to every request, so a
+// file refused with 403 means the DNS server sent the game there instead of to the community server (a public DNS or
+// the router's). Returns the failures, joined with "; ", with that explanation first.
+std::string explain_fetch_fails(const std::vector<std::string> &fails);
 fs::path exe_dir();                 // the folder of u3import.exe
 std::string find_program(const std::vector<fs::path> &dirs, const std::string &name, const std::vector<std::string> &extra = {});
 

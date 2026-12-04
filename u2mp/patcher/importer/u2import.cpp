@@ -1448,9 +1448,8 @@ std::string Importer::fetch_data2(const std::string &elf, const fs::path &target
     }
     if (rc == 0) return "";
     if (rc < 0) return why;
-    std::string f;
-    for (const std::string &x : fails) f += (f.empty() ? "" : "; ") + x;
-    return f.empty() ? fmt("the game-data download ended with code %d", rc) : cut(f, 400);
+    const std::string f = u3imp::explain_fetch_fails(fails);
+    return f.empty() ? fmt("the game-data download ended with code %d", rc) : cut(f, 600);
 }
 
 // The game data the net steps read (net-patch9.bin and the maps' spawn packages: what Uncharted 2 GOTY writes to
@@ -1540,7 +1539,7 @@ void Importer::ensure_data2(const std::string &elf) {
     data2_fail = failed;
     fs::remove_all(fresh, ec);
     event(obj({{"phase", str("data2")}, {"status", str("failed")}, {"note", str(cut(failed, 300))}}));
-    lg("game data: the download gave no usable folder (" + cut(failed, 500) + "); using what is on this PC");
+    lg("game data: the download gave no usable folder (" + cut(failed, 700) + "); using what is on this PC");
 }
 
 // The DATA2 folders in `base`: the GOTY's NPUA80698DATA2 first, then every other title's (other regions) sorted.

@@ -233,7 +233,7 @@ std::string fetch_data2(const std::string &dns, const std::string &ps3_elf, cons
     }
     if (rc == 0) return "";
     if (rc < 0) return why;
-    const std::string f = cut(join(fails, "; "), 400);
+    const std::string f = cut(explain_fetch_fails(fails), 600);
     return f.empty() ? fmt("the game-data download ended with code %d", rc) : f;
 }
 
@@ -322,7 +322,7 @@ std::string ensure_data2(Args &a, const fs::path &data, const std::string &ps3_e
         }
         fs::remove_all(fresh, ec);
         ev(obj({{"phase", str("data2")}, {"status", str("failed")}, {"note", str(cut(failed, 300))}}));
-        log("game data: the download gave no usable folder (" + cut(failed, 500) + "); using what is on this PC");
+        log("game data: the download gave no usable folder (" + cut(failed, 700) + "); using what is on this PC");
     }
     if (present(usrdir / "net18.bin")) {
         const std::vector<std::string> stale = data2_problems({S(own)});
@@ -338,7 +338,7 @@ std::string ensure_data2(Args &a, const fs::path &data, const std::string &ps3_e
     if (problems.empty()) return "";
     log("game data: " + join(problems, " / "));
     if (dns.empty()) return "";
-    return "the game data download through the community server DNS did not give a usable folder (" + cut(failed, 500) +
+    return "the game data download through the community server DNS did not give a usable folder (" + cut(failed, 700) +
            "). Check the DNS in \"Set up multiplayer\" and import again";
 }
 

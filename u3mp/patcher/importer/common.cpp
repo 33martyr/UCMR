@@ -751,4 +751,17 @@ int online_fetch(const fs::path &library, const std::vector<std::string> &args,
     return fetch((int)argv.size(), argv.data(), line, (void *)&on_line);
 }
 
+std::string explain_fetch_fails(const std::vector<std::string> &fails) {
+    std::string f;
+    bool refused = false;
+    for (const std::string &x : fails) {
+        f += (f.empty() ? "" : "; ") + x;
+        refused |= x.find(" HTTP 403") != std::string::npos;
+    }
+    if (!refused) return f;
+    return "the DNS server sent the game to its original online host, which refuses every request (HTTP 403), not to the "
+           "community server: enter the community server's DNS in \"Set up multiplayer\", not a public one or the "
+           "router's (" + f + ")";
+}
+
 }  // namespace u3imp
