@@ -249,8 +249,27 @@ void fault_level(int sig, siginfo_t *info, void *context) {
         // GPU page tracking (write-protected guest pages) first, except during a speculative read (draw preparation
         // workers): resolving a GPU-modified page there waits for the GPU thread, which may wait for a lock that
         // worker holds. Such a fault takes the recovery path; the GPU thread does that draw.
-        if (gpu_enabled() && sig == SIGSEGV && !runtime_fault_recover && gow3gpu_handle_fault(context, info->si_addr))
+        // gow3 3 Dec 2026: macOS reports an access to a protected page of guest memory (a shared memory mapping) as
+        // SIGBUS, not SIGSEGV: a Mac stopped at its first GPU-tracked page (a write by memmove in the menu load).
+        // On Linux SIGBUS means memory without backing, which no tracker can fix.
+#ifdef __APPLE__
+        const bool access_fault = sig == SIGSEGV || sig == SIGBUS;
+#else
+        const bool access_fault = sig == SIGSEGV;
+#endif
+        if (gpu_enabled() && access_fault && !runtime_fault_recover && gow3gpu_handle_fault(context, info->si_addr)) {
+            static int logged;
+            if (sig == SIGBUS && logged < 4) {
+                ++logged;
+                char line[160];
+                const int n = std::snprintf(line, sizeof line,
+                                            "Runtime: GPU-tracked page fault (SIGBUS) at %p handled (%s, error code %#lx)\n",
+                                            info->si_addr, (CTX_ERR(uc) & 2) ? "write" : "read",
+                                            static_cast<unsigned long>(CTX_ERR(uc)));
+                if (n > 0 && write(1, line, static_cast<size_t>(n) < sizeof line ? n : sizeof line - 1) < 0) {}
+            }
             return;
+        }
         // a speculative guest memory read (runtime_memory.c) failed: resume at its recovery point
         if (runtime_fault_recover) {
             sigjmp_buf *recover = runtime_fault_recover;

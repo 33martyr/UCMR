@@ -105,8 +105,12 @@ class BufferCache {
     // Windows driver: 2 GiB); an arena spans up to two pages, so they shrink to half the limit.
     static constexpr u64 MAX_ARENA_PAGE_BITS = 32;
     static constexpr u64 MIN_ARENA_PAGE_BITS = 30;
-    static constexpr u64 MAX_ARENA_PAGES = u64{1} << (ADDRESS_SPACE_BITS - MIN_ARENA_PAGE_BITS);
     static constexpr u64 MIN_BLOCK_SIZE = 16_KB;
+    /// gow3 3 Dec 2026: drivers without sparse binding (MoltenVK): arenas are ordinary buffers
+    /// with all their memory, over pages of GOW3_ARENA_PAGE_MB (default 8; 4-1024), in blocks
+    /// of at least 64 KiB (the page table: 8 bytes per block of the 1 TiB address space).
+    static constexpr u64 FULL_ARENA_PAGE_MB = 8;
+    static constexpr u64 FULL_ARENA_BLOCK_SIZE = 64_KB;
 
 public:
     /// Read-only bindings up to this size are copied into a stream buffer (gow3: public for
@@ -316,6 +320,15 @@ public:
     /// (does its work every 2 s).
     void ReclaimArenaMemory();
 
+    /// gow3 3 Dec 2026: changes when arenas are merged (drivers without sparse binding); a
+    /// draw's descriptors gathered before a merge then name an arena about to be freed.
+    u64 ArenaGeneration() const noexcept {
+        return arena_generation;
+    }
+    /// The arena a merge moved `handle`'s contents to, and the offset there (unchanged when none).
+    void RemapMergedArena(vk::Buffer& handle, u64& offset) const;
+    void RemapMergedArena(const Buffer*& buffer, u64& offset) const;
+
 private:
     struct ArenaBinds {
         const Buffer* arena;
@@ -331,6 +344,15 @@ private:
     }
 
     const Buffer* GetArena(u64 first_block, u64 last_block);
+
+    /// gow3 3 Dec 2026: GetArena on drivers without sparse binding, and its helpers.
+    const Buffer* GetFullArena(u64 first_block, u64 last_block);
+    void MoveIntoArena(const Buffer* arena, std::span<const Buffer* const> old);
+    void RetireArena(const Buffer* arena, const Buffer* into);
+    void ReclaimFullArenas(u64 limit, u16 age_epochs);
+    void ReleaseFullArena(const Buffer* arena);
+    /// Writes the page table entries of blocks [first, end): their address in `arena`, or 0.
+    void WritePageTable(const Buffer* arena, std::span<const std::pair<u64, u64>> ranges);
 
     void EnsureResident(const Buffer* arena, u64 first_block, u64 last_block);
 
@@ -546,7 +568,14 @@ private:
     u64 pagetable_chunk_capacity = 0;
     static constexpr u64 PageTableFirstChunk = u64{16} << 20;
 
-    std::array<const Buffer*, MAX_ARENA_PAGES> address_space{};
+    std::vector<const Buffer*> address_space; ///< one entry per arena page
+    /// gow3 3 Dec 2026: false on drivers without sparse binding (see GetFullArena).
+    bool sparse_arenas = true;
+    u64 full_arena_bytes = 0; ///< memory of the live arenas without sparse binding
+    u64 arena_generation = 0; ///< counts merges of arenas without sparse binding
+    /// Arenas merged into another (the value), or given back (nullptr); freed once the GPU has
+    /// finished the work recorded before.
+    std::unordered_map<const Buffer*, const Buffer*> retired_arenas;
     u64 arena_page_bits{MAX_ARENA_PAGE_BITS};
     u64 arena_page_size{u64{1} << MAX_ARENA_PAGE_BITS};
     u64 num_arena_pages{u64{1} << (ADDRESS_SPACE_BITS - MAX_ARENA_PAGE_BITS)};

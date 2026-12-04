@@ -570,11 +570,15 @@ template void GraphicsPipeline::GetVertexInputs(
 void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
     boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;
     u32 binding{};
+    u32 stage_buffers{};  // the most buffers / samplers of one stage (FitsPushDescriptors)
+    u32 stage_samplers{};
 
     for (const auto* stage : stages) {
         if (!stage) {
             continue;
         }
+        stage_buffers = std::max(stage_buffers, static_cast<u32>(stage->buffers.size()));
+        stage_samplers = std::max(stage_samplers, static_cast<u32>(stage->samplers.size()));
         const auto stage_bit = LogicalStageToStageBit[u32(stage->sw_stage)];
         for (const auto& buffer : stage->buffers) {
             const auto sharp =
@@ -607,7 +611,7 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
             });
         }
     }
-    uses_push_descriptors = binding < instance.MaxPushDescriptors();
+    uses_push_descriptors = instance.FitsPushDescriptors(binding, stage_buffers, stage_samplers);
     const auto flags = uses_push_descriptors
                            ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
                            : vk::DescriptorSetLayoutCreateFlagBits{};

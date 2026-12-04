@@ -423,6 +423,9 @@ private:
         bool is_written;
     };
     boost::container::static_vector<BoundBuffer, Shader::NUM_BUFFERS> bound_buffers;
+    /// gow3 3 Dec 2026: BufferCache::ArenaGeneration when this draw's binding began.
+    u64 bind_arena_generation = 0;
+    void RemapMergedArenas();
     /// gow3: arenas the current draw's DMA reads (SyncDmaMemory windows), for barriers.
     boost::container::small_vector<const VideoCore::Buffer*, 4> dma_read_arenas;
 

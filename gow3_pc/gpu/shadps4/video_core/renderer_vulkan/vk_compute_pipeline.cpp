@@ -74,7 +74,8 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
         .size = sizeof(Shader::PushData),
     };
 
-    uses_push_descriptors = binding < instance.MaxPushDescriptors();
+    uses_push_descriptors = instance.FitsPushDescriptors(
+        binding, static_cast<u32>(info->buffers.size()), static_cast<u32>(info->samplers.size()));
     const auto flags = uses_push_descriptors
                            ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
                            : vk::DescriptorSetLayoutCreateFlagBits{};
@@ -110,8 +111,10 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
     };
     auto [pipeline_result, pipe] =
         instance.GetDevice().createComputePipelineUnique(pipeline_cache, compute_pipeline_ci);
-    ASSERT_MSG(pipeline_result == vk::Result::eSuccess, "Failed to create compute pipeline: {}",
-               vk::to_string(pipeline_result));
+    ASSERT_MSG(pipeline_result == vk::Result::eSuccess,
+               "Failed to create compute pipeline {}: {} ({} buffers, {} images, {} samplers, {})",
+               debug_str, vk::to_string(pipeline_result), info->buffers.size(), info->images.size(),
+               info->samplers.size(), uses_push_descriptors ? "push descriptors" : "descriptor set");
     pipeline = std::move(pipe);
     SetObjectName(device, *pipeline, "Compute Pipeline {}", debug_str);
 }

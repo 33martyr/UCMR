@@ -1118,6 +1118,8 @@ jobs:
           [[ $status == 1 ]] && grep -q 'cannot open boot file' missing.log || { echo "::error title=gow3-probe::missing boot file check failed ($status)"; exit 1; }
           "$probe" --vulkan-only | tee vulkan.log
           grep -q 'readback PASS' vulkan.log || { echo "::error title=gow3-probe::Vulkan check failed"; exit 1; }
+          # the buffer arenas of drivers without sparse binding (MoltenVK): ordinary buffers with device addresses
+          ! grep -q 'arena buffers.*FAIL' vulkan.log || { echo "::error title=gow3-probe::arena buffer check failed"; exit 1; }
 
       - name: Unit tests
         run: bash gow3_pc/tests/run_unit_tests.sh out/gpu   # the build folder relative to gow3_pc (the script works from there)

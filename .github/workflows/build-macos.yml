@@ -312,6 +312,8 @@ jobs:
           cat vulkan.log
           if grep -q 'readback PASS' vulkan.log; then echo "Vulkan on Metal: PASS"
           else echo "::warning title=gow3-probe::no Vulkan device on this runner ($status): the GPU check is left out"; fi
+          # the buffer arenas without sparse binding (MoltenVK has none): ordinary buffers with device addresses
+          ! grep -q 'arena buffers.*FAIL' vulkan.log || { echo "::error title=gow3-probe::arena buffer check failed on Metal"; exit 1; }
 
       # The runner is a virtual Mac: its Metal device (paravirtual) stops the process when MoltenVK probes Metal argument
       # buffers (Metal's newIndirectArgumentEncoderWithLayout aborts); MoltenVK is told not to use them here. Players'
@@ -596,6 +598,8 @@ jobs:
           cat vulkan.log
           grep -q 'readback PASS' vulkan.log && echo "Vulkan on Metal under Rosetta 2: PASS" ||
             echo "::warning title=gow3-probe::no Vulkan device on this runner ($status)"
+          ! grep -q 'arena buffers.*FAIL' vulkan.log ||
+            { echo "::error title=gow3-probe::arena buffer check failed on Metal under Rosetta 2"; exit 1; }
 
   # Apple silicon natively: the same sources built for arm64 on the runner's arm64 Mac, UCMR_macos_arm64.dmg / .zip. The
   # game runtime runs the PS4's x86-64 code directly, so it stays x86-64 and Rosetta 2 runs it (macOS starts it so); it

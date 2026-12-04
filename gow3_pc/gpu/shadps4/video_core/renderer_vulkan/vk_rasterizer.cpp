@@ -2669,6 +2669,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         EmitIndexBuffer();
     }
 
+    RemapMergedArenas();
     if (needs_barrier) {
         runtime.FlushBarriers();
     }
@@ -3039,6 +3040,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         needs_barrier |= runtime.IsBufferAccessed(count_buffer, count_offset, 4);
     }
 
+    RemapMergedArenas();
     if (needs_barrier) {
         runtime.FlushBarriers();
     }
@@ -3453,6 +3455,7 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
     }
     const auto phase_t1 = g_dispatch_phases ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 
+    RemapMergedArenas();
     if (needs_barrier) {
         runtime.FlushBarriers();
     }
@@ -3587,6 +3590,7 @@ void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr a
     const auto [buffer, base] = buffer_cache.ObtainBuffer(address + offset, size, false);
     needs_barrier |= runtime.IsBufferAccessed(buffer, base, size);
 
+    RemapMergedArenas();
     if (needs_barrier) {
         runtime.FlushBarriers();
     }
@@ -4530,6 +4534,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     set_writes.clear();
     buffer_infos.clear();
     image_infos.clear();
+    bind_arena_generation = buffer_cache.ArenaGeneration();
     const bool bind_timed = g_dispatch_phases && pipeline->IsCompute();
     const auto bt0 = bind_timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     buffer_cache.PollReadbacks();
@@ -5162,6 +5167,35 @@ void Rasterizer::ResolveIndexBuffer(u32 index_offset) {
         buffer_cache.ObtainBuffer(index_address, index_buffer_size, false);
     needs_barrier |= runtime.IsBufferAccessed(buffer, offset, index_buffer_size);
     index_bind = {buffer->Handle(), offset, index_type};
+}
+
+// gow3 3 Dec 2026 (drivers without sparse binding): an arena merged into another while this
+// draw's buffers were gathered is freed after this submission and no longer gets the game's data:
+// the descriptors and tracked ranges naming it move to the merged arena, behind a barrier (after
+// the merge's copy). Never on the sparse path (no merges change the generation there).
+void Rasterizer::RemapMergedArenas() {
+    if (buffer_cache.ArenaGeneration() == bind_arena_generation) {
+        return;
+    }
+    bind_arena_generation = buffer_cache.ArenaGeneration();
+    u32 moved = 0;
+    for (auto& info : buffer_infos) {
+        vk::Buffer handle = info.buffer;
+        u64 offset = info.offset;
+        buffer_cache.RemapMergedArena(handle, offset);
+        moved += handle != info.buffer;
+        info.buffer = handle;
+        info.offset = offset;
+    }
+    for (auto& bound : bound_buffers) {
+        buffer_cache.RemapMergedArena(bound.buffer, bound.offset);
+    }
+    needs_barrier = true;
+    static u32 logged = 0;
+    if (moved && ++logged <= 20) {
+        std::printf("GPU: %u buffer binding(s) of a draw moved to a merged arena\n", moved);
+        std::fflush(stdout);
+    }
 }
 
 void Rasterizer::ResetBindings(bool is_compute) {

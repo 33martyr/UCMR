@@ -111,6 +111,13 @@ public:
         return sparse_queue;
     }
 
+    /// gow3 3 Dec 2026: sparse buffers can be made and bound (sparseBinding, sparseResidencyBuffer
+    /// and a queue family with sparse binding). False on MoltenVK (Apple): the buffer arenas and
+    /// the page table are then ordinary buffers. GOW3_NO_SPARSE=1: false on any GPU (a test).
+    bool HasSparseBuffers() const {
+        return sparse_buffers;
+    }
+
     /// Array layers one image may have (Vulkan guarantees 256; 2048 on most GPUs).
     u32 GetMaxImageArrayLayers() const {
         return properties.limits.maxImageArrayLayers;
@@ -461,6 +468,17 @@ public:
         return push_descriptor_props.maxPushDescriptors;
     }
 
+    /// gow3 3 Dec 2026: whether a descriptor set of `bindings` bindings, with at most `buffers`
+    /// buffers and `samplers` samplers in one stage, may be a push descriptor set. MoltenVK binds a
+    /// push set straight to the stage's Metal slots (31 buffers, push constants and its own
+    /// buffers among them; 16 samplers), not through argument buffers like other sets: a Mac
+    /// stopped on a compute shader with 31 buffers. There, at most 16 of each.
+    /// GOW3_PUSH_DESCRIPTOR_SLOTS=N: that limit on any GPU (a test).
+    bool FitsPushDescriptors(u32 bindings, u32 buffers, u32 samplers) const {
+        return bindings < MaxPushDescriptors() && buffers <= push_slot_limit &&
+               samplers <= push_slot_limit;
+    }
+
     /// Returns the maximum size of a single VkDeviceMemory
     vk::DeviceSize MaxMemoryAllocationSize() const {
         return vk11_props.maxMemoryAllocationSize;
@@ -618,6 +636,8 @@ private:
     vk::Queue copy_queue;
     vk::Queue sparse_queue;
     u32 sparse_queue_family_index{0};
+    bool sparse_buffers{false};
+    u32 push_slot_limit{~0u}; ///< see FitsPushDescriptors
     std::vector<vk::PhysicalDevice> physical_devices;
     std::vector<std::string> available_extensions;
     std::unordered_map<vk::Format, vk::FormatProperties3> format_properties;

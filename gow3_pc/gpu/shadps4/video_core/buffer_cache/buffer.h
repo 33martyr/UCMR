@@ -68,8 +68,11 @@ struct UniqueBuffer {
         return *this;
     }
 
+    /// `name` (gow3): the buffer's debug name, for the error messages. `memory_type_index` (gow3):
+    /// that memory type, memory of its own, mapped when `map`; ~0u: chosen by `mem_type`.
     void Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
-                VmaAllocationInfo* out_alloc_info);
+                VmaAllocationInfo* out_alloc_info, std::string_view name = {},
+                u32 memory_type_index = ~0u, bool map = false);
 
     void Destroy();
 
@@ -82,7 +85,8 @@ struct UniqueBuffer {
 
 struct Buffer {
     explicit Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes_,
-                    MemoryType mem_type, std::string_view debug_name = "");
+                    MemoryType mem_type, std::string_view debug_name = "",
+                    u32 memory_type_index = ~0u, bool map = false);
 
     Buffer& operator=(const Buffer&) = delete;
     Buffer(const Buffer&) = delete;
@@ -114,6 +118,10 @@ struct Buffer {
         ASSERT_MSG(buffer.bda_addr != 0, "Can't get BDA from a non BDA buffer");
         return buffer.bda_addr;
     }
+
+    /// gow3: the memory a buffer with an allocation of its own (not sparse) is bound to, and
+    /// where in it the buffer starts.
+    std::pair<vk::DeviceMemory, u64> Memory() const;
 
     /// Makes host writes in provided range visible to the device.
     void Flush(u64 offset, u64 size);

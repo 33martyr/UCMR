@@ -391,19 +391,33 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
       gds_buffer{instance, 0, GDS_BUFFER_SIZE, MemoryType::Stream, "GDS Buffer"},
       memory_semaphore{instance} {
     page_manager = &tracker;
-    while (arena_page_bits > MIN_ARENA_PAGE_BITS &&
-           (u64{2} << arena_page_bits) > instance.GetMaxBufferSize()) {
-        --arena_page_bits;
+    sparse_arenas = instance.HasSparseBuffers();
+    if (sparse_arenas) {
+        while (arena_page_bits > MIN_ARENA_PAGE_BITS &&
+               (u64{2} << arena_page_bits) > instance.GetMaxBufferSize()) {
+            --arena_page_bits;
+        }
+    } else {
+        u64 mb = FULL_ARENA_PAGE_MB;
+        if (const char* env = std::getenv("GOW3_ARENA_PAGE_MB"); env && env[0]) {
+            mb = std::bit_floor(std::clamp<u64>(std::strtoull(env, nullptr, 10), 4, 1024));
+        }
+        arena_page_bits = 20 + std::bit_width(mb) - 1;
+        while (arena_page_bits > 22 && (u64{1} << arena_page_bits) > instance.GetMaxBufferSize()) {
+            --arena_page_bits;
+        }
     }
     arena_page_size = u64{1} << arena_page_bits;
     num_arena_pages = u64{1} << (ADDRESS_SPACE_BITS - arena_page_bits);
+    address_space.assign(num_arena_pages, nullptr);
     if (arena_page_bits != MAX_ARENA_PAGE_BITS) {
         LOG_INFO(Render_Vulkan, "Buffer arenas of {} MiB (driver buffer limit {} MiB)",
                  arena_page_size >> 20, instance.GetMaxBufferSize() >> 20);
     }
     const vk::BufferCreateInfo probe_ci = {
-        .flags =
-            vk::BufferCreateFlagBits::eSparseBinding | vk::BufferCreateFlagBits::eSparseResidency,
+        .flags = sparse_arenas ? vk::BufferCreateFlagBits::eSparseBinding |
+                                     vk::BufferCreateFlagBits::eSparseResidency
+                               : vk::BufferCreateFlags{},
         .size = arena_page_size,
         .usage = ARENA_USAGE,
         .sharingMode = vk::SharingMode::eExclusive,
@@ -413,7 +427,15 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     };
     const auto device = instance.GetDevice();
     const auto reqs = device.getBufferMemoryRequirements(req_info).memoryRequirements;
-    block_size = Common::AlignUp(std::max<u64>(reqs.alignment, MIN_BLOCK_SIZE), reqs.alignment);
+    block_size = Common::AlignUp(
+        std::max<u64>(reqs.alignment, sparse_arenas ? MIN_BLOCK_SIZE : FULL_ARENA_BLOCK_SIZE),
+        reqs.alignment);
+    if (!sparse_arenas) {
+        std::printf("GPU: buffer arenas are buffers with all their memory, over %llu MiB pages "
+                    "(the driver has no sparse binding; GOW3_ARENA_PAGE_MB), %llu KiB blocks\n",
+                    static_cast<unsigned long long>(arena_page_size >> 20),
+                    static_cast<unsigned long long>(block_size >> 10));
+    }
     ASSERT_MSG(std::popcount(block_size) == 1, "Sparse block size {} is not a power of 2",
                block_size);
     block_shift = std::bit_width(block_size) - 1;
@@ -439,7 +461,8 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
                           vk::MemoryPropertyFlagBits::eHostCoherent;
         const auto avoid = vk::MemoryPropertyFlagBits::eDeviceCoherentAMD |
                            vk::MemoryPropertyFlagBits::eDeviceUncachedAMD;
-        for (u32 i = 0; wanted && i < props.memoryTypeCount; ++i) {
+        // (Arenas without sparse binding: device-local, never mapped.)
+        for (u32 i = 0; wanted && sparse_arenas && i < props.memoryTypeCount; ++i) {
             const auto flags = props.memoryTypes[i].propertyFlags;
             if (((reqs.memoryTypeBits >> i) & 1) && (flags & need) == need && !(flags & avoid) &&
                 props.memoryTypes[i].heapIndex == heap) {
@@ -460,7 +483,7 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
         // subtitle / pause menu flicker the user saw in Uncharted 2 on the 780M is not this: it
         // shows with local arenas and with the build from before 20 Oct as well.)
         if (const char* env = std::getenv("GOW3_IGPU_ARENAS");
-            instance.IsIntegrated() && !(env && std::string_view{env} == "local")) {
+            sparse_arenas && instance.IsIntegrated() && !(env && std::string_view{env} == "local")) {
             const auto host = vk::MemoryPropertyFlagBits::eHostVisible |
                               vk::MemoryPropertyFlagBits::eHostCoherent;
             const auto avoid = vk::MemoryPropertyFlagBits::eDeviceCoherentAMD |
@@ -505,6 +528,34 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
                             best_cached ? ", CPU-cached" : "");
             }
         }
+        // gow3 4 Dec 2026 (no sparse binding; Apple silicon: one memory for CPU and GPU): the
+        // arenas go to a CPU-mappable type of the video memory heap when the device has one, so
+        // finished GPU data is read in place (ReadFinishedGpuPage) instead of a download that
+        // waits for all queued GPU work (M1, Uncharted 3: ~50 ms per read fault, 2.4 s of 5 s).
+        // GOW3_HOST_ARENAS=0: device-local only; =system: system memory on any GPU (a test of
+        // this path on a discrete GPU).
+        if (!sparse_arenas) {
+            const char* env = std::getenv("GOW3_HOST_ARENAS");
+            const bool system = env && std::string_view{env} == "system";
+            const auto host = vk::MemoryPropertyFlagBits::eHostVisible |
+                              vk::MemoryPropertyFlagBits::eHostCoherent;
+            for (u32 i = 0; wanted && i < props.memoryTypeCount; ++i) {
+                const auto flags = props.memoryTypes[i].propertyFlags;
+                const bool device_heap = bool(props.memoryHeaps[props.memoryTypes[i].heapIndex].flags &
+                                              vk::MemoryHeapFlagBits::eDeviceLocal);
+                if (!((reqs.memoryTypeBits >> i) & 1) || (flags & host) != host || (flags & avoid)) {
+                    continue;
+                }
+                if (system ? device_heap
+                           : !(flags & vk::MemoryPropertyFlagBits::eDeviceLocal) ||
+                                 props.memoryTypes[i].heapIndex != heap) {
+                    continue;
+                }
+                arena_memory_type_index = i;
+                arena_host_mapped = true;
+                break;
+            }
+        }
         std::printf("GPU: buffer arenas in memory type %u (heap %u, %s)\n", arena_memory_type_index,
                     props.memoryTypes[arena_memory_type_index].heapIndex,
                     arena_host_mapped ? "CPU-mappable: finished GPU data is read directly"
@@ -526,7 +577,8 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
             scheduler.EnableHostReadBarrier();
         }
     }
-    if (const char* env = std::getenv("GOW3_RESIDENCY_CHUNKS"); !(env && env[0] == '0')) {
+    if (const char* env = std::getenv("GOW3_RESIDENCY_CHUNKS");
+        sparse_arenas && !(env && env[0] == '0')) {
         residency_pool = std::make_unique<ResidencyPool>(instance.GetDevice(),
                                                          arena_memory_type_index, arena_host_mapped,
                                                          instance.IsLowVideoMemory());
@@ -545,8 +597,8 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     {
         const char* env = std::getenv("GOW3_SPARSE_PAGE_TABLE");
         const bool wanted = env && env[0] ? env[0] == '1' : instance.IsLowVideoMemory();
-        sparse_pagetable = wanted && instance.IsSparseResidencyStrict();
-        if (wanted && !sparse_pagetable) {
+        sparse_pagetable = wanted && instance.IsSparseResidencyStrict() && sparse_arenas;
+        if (wanted && !sparse_pagetable && sparse_arenas) {
             std::printf("GPU: page table stays in full (the driver does not read unbound sparse "
                         "memory as zeros)\n");
         }
@@ -606,6 +658,9 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     // Diagnostics: name the arena and guest address of a GPU fault address.
     Vulkan::g_describe_gpu_address = [this](u64 gpu_address) {
         for (const Buffer& arena : arenas) {
+            if (!arena.Handle()) {
+                continue; // freed (merged or given back; drivers without sparse binding)
+            }
             const u64 base = arena.BufferDeviceAddress();
             if (gpu_address < base || gpu_address >= base + arena.SizeBytes()) {
                 continue;
@@ -3708,6 +3763,9 @@ void BufferCache::SynchronizeDmaRange(VAddr address, u64 size) {
 
 const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
     TouchArenaWindows(first_block, last_block);
+    if (!sparse_arenas) {
+        return GetFullArena(first_block, last_block);
+    }
     const u64 first_page = first_block >> blocks_per_arena_page_shift;
     const u64 last_page = last_block >> blocks_per_arena_page_shift;
     ASSERT_MSG(last_page - first_page <= 1,
@@ -3761,6 +3819,159 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
     return new_arena;
 }
 
+// gow3 3 Dec 2026 (MoltenVK on Apple silicon has no sparse binding): an arena is an ordinary
+// buffer with all its memory, over whole arena pages (8 MiB; GOW3_ARENA_PAGE_MB). Uncharted 3
+// measured on Windows: 793 MiB resident in a level, spread over 6.4 GiB of guest addresses: 1.5 GiB
+// in 16 MiB pages, 5 GiB in the sparse path's 1 GiB ones. A request over pages of another arena, or
+// of none, gets one new arena over all of them: the old arenas' resident data is copied into it,
+// the page table and the resident ranges point to it, and the old arenas are freed once the GPU
+// has finished the work recorded so far (descriptors gathered before still name them: see
+// Rasterizer::RemapMergedArenas).
+const Buffer* BufferCache::GetFullArena(u64 first_block, u64 last_block) {
+    const u64 first_page = first_block >> blocks_per_arena_page_shift;
+    const u64 last_page = last_block >> blocks_per_arena_page_shift;
+    const Buffer* first_arena = address_space[first_page];
+    u64 page = first_page + 1;
+    while (page <= last_page && address_space[page] == first_arena) {
+        ++page;
+    }
+    if (first_arena && page > last_page) {
+        return first_arena;
+    }
+    // The request's pages and the whole of every arena in them (an arena's pages are contiguous).
+    u64 lo = first_page;
+    u64 hi = last_page + 1;
+    boost::container::small_vector<const Buffer*, 4> old;
+    for (u64 p = first_page; p <= last_page; ++p) {
+        const Buffer* arena = address_space[p];
+        if (arena && std::ranges::find(old, arena) == old.end()) {
+            old.push_back(arena);
+            lo = std::min(lo, arena->cpu_addr >> arena_page_bits);
+            hi = std::max(hi, (arena->cpu_addr + arena->size_bytes) >> arena_page_bits);
+        }
+    }
+    const Buffer* arena = &arenas.emplace_back(instance, lo << arena_page_bits,
+                                               (hi - lo) << arena_page_bits,
+                                               MemoryType::DeviceLocal, "Buffer arena",
+                                               arena_memory_type_index, arena_host_mapped);
+    full_arena_bytes += arena->size_bytes;
+    Gow3Stats::arena_memory_bytes += arena->size_bytes;
+    for (u64 p = lo; p < hi; ++p) {
+        address_space[p] = arena;
+    }
+    if (!old.empty()) {
+        MoveIntoArena(arena, old);
+    }
+    return arena;
+}
+
+void BufferCache::MoveIntoArena(const Buffer* arena, std::span<const Buffer* const> old) {
+    const u64 first_block = arena->cpu_addr >> block_shift;
+    const u64 end_block = (arena->cpu_addr + arena->size_bytes) >> block_shift;
+    boost::container::small_vector<std::pair<u64, u64>, 16> resident;
+    resident_ranges.ForEachInRange(first_block, end_block, [&](const Backing& backing) {
+        resident.emplace_back(std::max(first_block, backing.start), std::min(end_block, backing.end));
+    });
+    u64 moved = 0;
+    for (const Buffer* from : old) {
+        boost::container::small_vector<vk::BufferCopy, 16> copies;
+        for (const auto& [start, end] : resident) {
+            const VAddr lo = std::max<VAddr>(start << block_shift, from->cpu_addr);
+            const VAddr hi = std::min<VAddr>(end << block_shift, from->cpu_addr + from->size_bytes);
+            if (lo < hi) {
+                copies.push_back({lo - from->cpu_addr, lo - arena->cpu_addr, hi - lo});
+                moved += hi - lo;
+            }
+        }
+        if (!copies.empty()) {
+            runtime.CopyBuffer(from, arena, copies);
+        }
+        RetireArena(from, arena);
+    }
+    const auto [memory, base] = arena->Memory();
+    resident_ranges.Remove(first_block, end_block, [](const Backing& backing, u64 a, u64 b) {
+        return backing.SubRange(a, b);
+    });
+    for (const auto& [start, end] : resident) {
+        Backing backing;
+        backing.start = start;
+        backing.end = end;
+        backing.memory = memory;
+        backing.offset = base + ((start << block_shift) - arena->cpu_addr);
+        backing.mapped = arena->mapped_data.empty() ? nullptr : arena->mapped_data.data() - base;
+        resident_ranges.Add(backing);
+    }
+    WritePageTable(arena, resident);
+    ++arena_generation;
+    static u32 logged = 0;
+    if (++logged <= 40) {
+        std::printf("GPU: %zu buffer arena(s) merged into %#llx+%llu MiB (%llu MiB copied); arenas "
+                    "hold %llu MiB\n",
+                    old.size(), static_cast<unsigned long long>(arena->cpu_addr),
+                    static_cast<unsigned long long>(arena->size_bytes >> 20),
+                    static_cast<unsigned long long>(moved >> 20),
+                    static_cast<unsigned long long>(full_arena_bytes >> 20));
+        std::fflush(stdout);
+    }
+}
+
+void BufferCache::WritePageTable(const Buffer* arena, std::span<const std::pair<u64, u64>> ranges) {
+    u64 blocks = 0;
+    for (const auto& [start, end] : ranges) {
+        blocks += end - start;
+    }
+    if (!blocks) {
+        return;
+    }
+    boost::container::small_vector<vk::BufferCopy, 16> copies;
+    const auto staging =
+        staging_pool.Request(blocks * sizeof(vk::DeviceAddress), MemoryType::HostUncached);
+    auto* entries = reinterpret_cast<vk::DeviceAddress*>(staging.mapped);
+    u64 offset = staging.offset;
+    for (const auto& [start, end] : ranges) {
+        for (u64 block = start; block < end; ++block) {
+            *(entries++) = arena ? arena->BufferDeviceAddress() + ((block << block_shift) - arena->cpu_addr)
+                                 : 0;
+        }
+        const u64 size = (end - start) * sizeof(vk::DeviceAddress);
+        copies.emplace_back(offset, start * sizeof(vk::DeviceAddress), size);
+        offset += size;
+    }
+    staging.Flush();
+    runtime.CopyBuffer(staging.buffer, bda_pagetable_buffer.get(), copies);
+}
+
+void BufferCache::RetireArena(const Buffer* arena, const Buffer* into) {
+    retired_arenas.emplace(arena, into);
+    full_arena_bytes -= arena->size_bytes;
+    Gow3Stats::arena_memory_bytes -= arena->size_bytes;
+    // The Buffer stays in `arenas` (pointers to it stay valid); its memory goes once the GPU has
+    // finished what was recorded so far, this submission included.
+    scheduler.DeferOperation([buffer = const_cast<Buffer*>(arena)] { buffer->buffer.Destroy(); });
+}
+
+void BufferCache::RemapMergedArena(const Buffer*& buffer, u64& offset) const {
+    for (auto it = retired_arenas.find(buffer); it != retired_arenas.end() && it->second;
+         it = retired_arenas.find(buffer)) {
+        offset += buffer->cpu_addr - it->second->cpu_addr;
+        buffer = it->second;
+    }
+}
+
+void BufferCache::RemapMergedArena(vk::Buffer& handle, u64& offset) const {
+    if (!handle) {
+        return; // a null descriptor (an arena already freed has a null handle too)
+    }
+    for (const auto& [arena, into] : retired_arenas) {
+        if (into && arena->Handle() == handle) {
+            const Buffer* buffer = arena;
+            RemapMergedArena(buffer, offset);
+            handle = buffer->Handle();
+            return;
+        }
+    }
+}
+
 void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_block) {
     u32 resident_blocks{};
     IntervalList bind_ranges;
@@ -3787,6 +3998,15 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
     boost::container::small_vector<std::pair<u64, u64>, 8> fresh;
     u64 fresh_blocks = 0;
     for (const auto& range : bind_ranges) {
+        if (!sparse_arenas) {
+            // The arena has all its memory: the range only becomes resident (uploads, page table).
+            const auto [memory, base] = arena->Memory();
+            // (`mapped` is the mapping of the memory's start: Backing adds its offset.)
+            u8* const mapped = arena->mapped_data.empty() ? nullptr : arena->mapped_data.data() - base;
+            pieces.push_back({range.start, range.end, memory,
+                              base + ((range.start << block_shift) - arena->cpu_addr), mapped});
+            continue;
+        }
         if (has_pending_unbinds) {
             TrimPendingUnbinds(arena, range.start, range.end);
         }
@@ -3845,7 +4065,7 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
     boost::container::small_vector<vk::BufferCopy, 8> copies;
     const auto staging =
         staging_pool.Request(resident_blocks * sizeof(vk::DeviceAddress), MemoryType::HostUncached);
-    ArenaBinds* binds = BindsForArena(arena);
+    ArenaBinds* binds = sparse_arenas ? BindsForArena(arena) : nullptr;
     auto* bda_addrs = reinterpret_cast<vk::DeviceAddress*>(staging.mapped);
     u64 offset = staging.offset;
     for (const auto& piece : pieces) {
@@ -3859,12 +4079,15 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
 
         LOG_INFO(Render, "Making range start={}, end={} resident", backing.start, backing.end);
 
-        const auto& bind = binds->binds.emplace_back(vk::SparseMemoryBind{
+        const vk::SparseMemoryBind bind{
             .resourceOffset = (piece.start << block_shift) - arena->cpu_addr,
             .size = (piece.end - piece.start) << block_shift,
             .memory = piece.memory,
             .memoryOffset = piece.offset,
-        });
+        };
+        if (binds) {
+            binds->binds.push_back(bind);
+        }
 
         for (u32 block = 0; block < bind.size; block += block_size) {
             *(bda_addrs++) = arena->BufferDeviceAddress() + bind.resourceOffset + block;
@@ -4077,6 +4300,12 @@ void BufferCache::ReclaimArenaMemory() {
             if (!(props.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal)) {
                 mib = std::max<u64>(768, std::min<u64>(2048, (props.memoryHeaps[heap].size >> 20) / 8));
             }
+            // gow3 4 Dec 2026 (no sparse binding): the arenas' whole memory counts, about twice
+            // what is in use (M1, 8 GB, one memory for all: 1.5 GiB held, 740 MiB in use, 2 GiB
+            // limit, nothing ever given back): an eighth of the heap, at least 768 MiB.
+            if (!sparse_arenas) {
+                mib = std::max<u64>(768, (props.memoryHeaps[heap].size >> 20) / 8);
+            }
         }
         std::printf("GPU: buffer arenas give back memory unused for a while above %llu MiB "
                     "(GOW3_ARENA_LIMIT_MB; GOW3_ARENA_RECLAIM=0: off)\n",
@@ -4089,6 +4318,10 @@ void BufferCache::ReclaimArenaMemory() {
         const int seconds = env && env[0] ? std::atoi(env) : 60;
         return static_cast<u16>(std::clamp(seconds, 6, 2 * (int(ReclaimEpochRing) - 4)) / 2);
     }();
+    if (!sparse_arenas) {
+        ReclaimFullArenas(limit, age_epochs);
+        return;
+    }
     if ((resident_in_use_blocks << block_shift) <= limit) {
         return;
     }
@@ -4160,6 +4393,104 @@ void BufferCache::ReclaimArenaMemory() {
                     static_cast<unsigned long long>(limit >> 20));
         std::fflush(stdout);
     }
+}
+
+// gow3 3 Dec 2026 (drivers without sparse binding): memory only comes back with a whole arena.
+// Above the limit, arenas none of whose 1 MiB windows were used for the reclaim age, with no
+// GPU-written data, pending readbacks or lazy pages, whose last use the GPU has finished, are
+// freed, the longest unused first, until the arenas hold 3/4 of the limit. Their guest copy is
+// complete: the next use makes a new arena and uploads it.
+void BufferCache::ReclaimFullArenas(u64 limit, u16 age_epochs) {
+    if (full_arena_bytes <= limit) {
+        return;
+    }
+    const u64 target = limit / 4 * 3;
+    auto* semaphore = scheduler.GetWorkSemaphore();
+    semaphore->Refresh();
+    std::vector<std::pair<u16, const Buffer*>> candidates;
+    u32 busy = 0;
+    for (const Buffer& arena : arenas) {
+        if (retired_arenas.contains(&arena)) {
+            continue;
+        }
+        const VAddr lo = arena.cpu_addr;
+        const u64 size = arena.size_bytes;
+        u16 youngest = 0xFFFF;
+        bool idle = true;
+        for (u64 w = lo >> ReclaimWindowBits; idle && w < (lo + size) >> ReclaimWindowBits; ++w) {
+            const u16 epoch = window_epoch[w].load(std::memory_order_relaxed);
+            if (!epoch) {
+                continue;
+            }
+            const u16 age = static_cast<u16>(reclaim_epoch - epoch);
+            idle = age >= age_epochs &&
+                   !(age < ReclaimEpochRing - 2 &&
+                     !semaphore->IsFree(epoch_start_tick[static_cast<u16>(epoch + 1) % ReclaimEpochRing]));
+            youngest = std::min(youngest, age);
+        }
+        if (idle) {
+            std::shared_lock lock{gpu_ranges_mutex};
+            idle = !gpu_modified_ranges.Intersects(lo, size);
+        }
+        if (idle) {
+            const auto lazy = lazy_pages.lower_bound(lo);
+            idle = !memory_tracker->IsRegionGpuModified(lo, size) &&
+                   !PendingReadbackTick(lo, size, false) &&
+                   !(lazy != lazy_pages.end() && lazy->first < lo + size);
+        }
+        if (idle) {
+            candidates.emplace_back(youngest, &arena);
+        } else {
+            ++busy;
+        }
+    }
+    std::ranges::sort(candidates, std::greater{});
+    u64 freed = 0;
+    u32 count = 0;
+    for (const auto& [age, arena] : candidates) {
+        if (full_arena_bytes <= target) {
+            break;
+        }
+        freed += arena->size_bytes;
+        ++count;
+        ReleaseFullArena(arena);
+    }
+    if (count) {
+        std::printf("GPU: buffer arenas gave back %llu MiB (%u arenas unused for %u s or more; %u "
+                    "kept: in use or GPU data); arenas hold %llu MiB, limit %llu MiB\n",
+                    static_cast<unsigned long long>(freed >> 20), count, u32(age_epochs) * 2, busy,
+                    static_cast<unsigned long long>(full_arena_bytes >> 20),
+                    static_cast<unsigned long long>(limit >> 20));
+        std::fflush(stdout);
+    }
+}
+
+void BufferCache::ReleaseFullArena(const Buffer* arena) {
+    const u64 first_block = arena->cpu_addr >> block_shift;
+    const u64 end_block = (arena->cpu_addr + arena->size_bytes) >> block_shift;
+    boost::container::small_vector<std::pair<u64, u64>, 16> resident;
+    resident_ranges.ForEachInRange(first_block, end_block, [&](const Backing& backing) {
+        resident.emplace_back(std::max(first_block, backing.start), std::min(end_block, backing.end));
+    });
+    resident_ranges.Remove(first_block, end_block, [](const Backing& backing, u64 a, u64 b) {
+        return backing.SubRange(a, b);
+    });
+    u64 blocks = 0;
+    for (const auto& [start, end] : resident) {
+        blocks += end - start;
+        // The guest copy is the only one now: the next use uploads it.
+        memory_tracker->MarkRegionAsCpuModified(start << block_shift, (end - start) << block_shift);
+    }
+    // Their page table entries become 0, as for memory never made resident.
+    WritePageTable(nullptr, resident);
+    resident_in_use_blocks -= blocks;
+    Gow3Stats::arena_in_use_bytes = resident_in_use_blocks << block_shift;
+    Gow3Stats::arena_released_bytes += blocks << block_shift;
+    for (u64 p = arena->cpu_addr >> arena_page_bits;
+         p < (arena->cpu_addr + arena->size_bytes) >> arena_page_bits; ++p) {
+        address_space[p] = nullptr;
+    }
+    RetireArena(arena, nullptr);
 }
 
 bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size,
