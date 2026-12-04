@@ -35,6 +35,7 @@
 #include "core/libraries/videoout/driver.h"
 #include "core/memory.h"
 #include "core/platform.h"
+#include "video_core/amdgpu/fence_parts.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "gow3_write_log.h"
 #include "video_core/amdgpu/pm4_cmds.h"
@@ -782,15 +783,17 @@ void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
     }();
     auto& cache = rasterizer.GetBufferCache();
     const bool wait_readbacks = defer && (results_pending || cache.HasDeferredSignals());
-    // GOW3_EOP_NOWAIT=1: a fence after readbacks no longer stops the draw recording thread until
-    // the copies before it are done (the path below waits there, ~40 times a frame in Uncharted
-    // 3's co-op London, ~30 ms a frame in its slow parts). It is written once both are done: the
-    // copies queued before it (as the recorder fences above) and the newest pending readback (as
-    // the fences below). Fences stay in order: each part completes in order on its own thread,
-    // so a later fence's last part never comes before an earlier fence's. Off by default.
+    // A fence after readbacks does not stop the draw recording thread until the copies before it
+    // are done (the last path below waits there: ~40 times a frame in Uncharted 3's co-op London,
+    // ~30 ms a frame in its slow parts). It is written once both are done: the copies queued
+    // before it (as the recorder fences above) and the newest pending readback (as the fences
+    // below), never sooner than the waiting path wrote it. Fences stay in order: each part
+    // completes in order on its own thread, so a later fence's last part never comes before an
+    // earlier fence's (fence_parts.h). On by default; Gow3Toggle::EopNoWait (live) or
+    // GOW3_EOP_NOWAIT=0 switches back to the waiting path.
     static const bool no_wait = [] {
         const char* env = std::getenv("GOW3_EOP_NOWAIT");
-        return env && env[0] == '1';
+        return !(env && env[0] == '0');
     }();
     // GOW3_RAYCAST_FLUSH=lazy: see the readback fences below.
     static const bool lazy_flush = [] {
@@ -807,14 +810,10 @@ void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
         // floated again with multithreaded rendering (16 Oct).
         rasterizer.SignalAfterHostCopies([eop] { SignalEop(eop); });
     } else if (no_wait && Vulkan::DrawPipe::OnStageB() &&
-               !Gow3Toggle::Disabled(Gow3Toggle::RecorderFences)) {
+               !Gow3Toggle::Disabled(Gow3Toggle::RecorderFences) &&
+               !Gow3Toggle::Disabled(Gow3Toggle::EopNoWait)) {
         // Two parts, the second to finish writes the fence.
-        auto parts = std::make_shared<std::atomic<int>>(2);
-        const auto part_done = [parts, eop] {
-            if (parts->fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                SignalEop(eop);
-            }
-        };
+        const auto part_done = FenceAfterParts(2, [eop] { SignalEop(eop); });
         const VAddr label =
             eop.data_sel.Value() == DataSelect::None ? 0 : reinterpret_cast<VAddr>(eop.Address<u32>());
         u64 value = 0;

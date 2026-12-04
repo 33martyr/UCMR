@@ -73,6 +73,9 @@ enum : std::uint64_t {
     OneFrameStart = 1ull << 59,
     /// Upscaler jitter for the full-screen passes in GOW3_JITTER_PS (the sun shadow pass).
     FullScreenPassJitter = 1ull << 60,
+    /// On by default (bit set: off): an end-of-pipe fence after ray-cast readbacks does not stop
+    /// the draw recording thread for the copies before it (liverpool.cpp RunEventWriteEop).
+    EopNoWait = 1ull << 61,
     // Bits 20-29 are used as raw debug toggles by the camera/object motion and the upscaler.
 };
 inline bool Disabled(std::uint64_t bit) {
