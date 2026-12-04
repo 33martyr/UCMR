@@ -7,7 +7,7 @@ project(UCMRLauncherQt VERSION 1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Network Quick Widgets)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Quick Widgets)
 # Qt Quick's item classes (QQuickRectangle, QQuickText, ...) are in its private headers; since Qt 6.9 they are a
 # package of their own
 if (Qt6_VERSION VERSION_GREATER_EQUAL 6.9)
@@ -34,8 +34,6 @@ qt_add_executable(UCMRLauncher
     src/window.h
     src/shots.cpp
     src/shots.h
-    src/single.cpp
-    src/single.h
     src/startup.cpp
     src/startup.h
 )
@@ -69,6 +67,6 @@ endif()
 # the window's icon (QApplication::setWindowIcon)
 qt_add_resources(UCMRLauncher "assets" PREFIX "/" FILES assets/UCMR.ico)
 
-target_link_libraries(UCMRLauncher PRIVATE Qt6::Core Qt6::Gui Qt6::Network Qt6::Quick Qt6::QuickPrivate Qt6::Widgets)
+target_link_libraries(UCMRLauncher PRIVATE Qt6::Core Qt6::Gui Qt6::Quick Qt6::QuickPrivate Qt6::Widgets)
 
 install(TARGETS UCMRLauncher RUNTIME DESTINATION . BUNDLE DESTINATION .)   # (BUNDLE: the macOS app)
