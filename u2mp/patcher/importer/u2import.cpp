@@ -178,7 +178,7 @@ fs::path launcher_root() { return exe_dir().parent_path().parent_path(); }
 
 namespace {
 
-const char *CONV_VERSION = "5";        // bump when a converter changes its output: those files are converted again
+const char *CONV_VERSION = "6";        // bump when a converter changes its output: those files are converted again
 const char *SKIN_VERSION = "twin3";    // mp-hero skins: PS4-twin build first, re-textured materials kept from PS3; older builds are redone
 const char *ACTOR_VERSION = "u2ag5";   // actor27 paks: U2 artgroup / lookup / LEVEL_PATS layout, props, anims; same-object template materials; ag4: retail textures by path; ag5: skeleton group table (two u16)
 // PS3 speech language -> PS4 speech archive (<name>_ps4.psarc). NPUA80698 is the North American release: its Spanish /

@@ -43,7 +43,7 @@ struct Options {
     size_t *approx = nullptr;
     // the plan's summary line: '<stage>: N materials, N exact, N fallback; N source paks; N textures requested'
     std::string *plan_summary = nullptr;
-    std::vector<std::string> exclude;   // retail paks the plan takes nothing from (besides the stage's own name)
+    std::vector<std::string> exclude;   // retail paks the plan takes nothing from (U3: besides the stage's own name)
     // wall emblems (U3 '<map>-multi' levels): the triangles of the emblem materials that carry the emblem
     // (bg::emblem_triangles) are left out of the level; the wall-emblem actors the levels driver builds hold them
     bool emblem_walls = false;

@@ -46,6 +46,53 @@ bool shadow_only_name(const std::string &s) {
     const std::string l = lower(s);
     return has(l, "shadowblocker") || has(l, "shadow-blocker") || has(l, "canopy-shadow");
 }
+// whether a material path has one of the words W as a whole word (split at / - _ : . and space, lower case)
+bool has_word(const std::string &s, const std::set<std::string> &W) {
+    std::string cur;
+    for (char ch : lower(s) + "/") {
+        if (ch == '/' || ch == '-' || ch == '_' || ch == ':' || ch == '.' || ch == ' ') {
+            if (W.count(cur)) return true;
+            cur.clear();
+        } else
+            cur += ch;
+    }
+    return false;
+}
+// U2: the kind of surface a retail template is made for when no other surface may take it: "ice" (frosty.fx or an
+// ND_ICE* / ND_SNOW* / ND_FROSTY* feature: an ice body with its own interior colour, snow sparkle, frost blend), "water"
+// (water.fx, waterfall-parallax.fx: a scrolling, refracting water surface or falling sheet), "glass" (glass.fx: a
+// see-through pane), "sky" (sky-clouds.fx), "decal" (decal.fx, screen-space-decal.fx) or "effect" (rain.fx, the
+// particle and HUD shaders: camera-facing sprites and 2D, never level geometry); "" for an ordinary surface template
+std::string special_kind(const std::string &shader, const std::vector<std::string> &feats) {
+    if (shader == "frosty.fx") return "ice";
+    for (const std::string &x : feats)
+        if (starts_with(x, "ND_ICE") || starts_with(x, "ND_SNOW") || starts_with(x, "ND_FROSTY")) return "ice";
+    if (shader == "water.fx" || shader == "waterfall-parallax.fx") return "water";
+    if (shader == "glass.fx") return "glass";
+    if (shader == "sky-clouds.fx") return "sky";
+    if (shader == "decal.fx" || shader == "screen-space-decal.fx") return "decal";
+    if (shader == "rain.fx" || starts_with(shader, "particles/") || starts_with(shader, "u2parts") || starts_with(shader, "hud/")) return "effect";
+    return "";
+}
+// U2: whether PS3 material n may take a template of that special kind: its path names the kind (a water material also
+// when it runs a PS3 water program, waterprog). Without this the fallback scored such templates like any other and
+// drew ordinary surfaces with them: map pack 1's rain-soaked Ruins (Flooded) had 37 stone, plaster, wood, statue and
+// helicopter-wreck materials on ice and snow templates (flat cyan ice), Museum's tower glass and Museum (Eva)'s dirt
+// and bronze on ice too, a Facility crate and window mask and a Ruins statue on water, Museum's bougainvillea on a
+// waterfall, Facility's metal grates on glass. Rain, particle and HUD templates take no level material (Museum's
+// bougainvillea went to a rain template, a sewer grate to a particle one, once the ice and waterfall ones were refused)
+bool fits_special(const std::string &kind, const std::string &n, bool waterprog) {
+    const std::string l = lower(n);
+    if (kind == "ice") return has_word(l, {"ice", "icy", "iced", "icicle", "icicles", "snow", "snowy", "frost", "frosty", "frozen", "glacier"});
+    if (kind == "water")
+        return waterprog || has(l, "water") || has(l, "wateq") ||
+               has_word(l, {"river", "ocean", "sea", "lake", "pond", "pool", "puddle", "puddles", "stream", "fountain"});
+    if (kind == "glass") return has(l, "glass") || has(l, "window");
+    if (kind == "sky") return starts_with(l, "levels/sky/") || has_word(l, {"sky"});
+    if (kind == "decal") return has(l, "decal");
+    if (kind == "effect") return false;
+    return true;
+}
 
 std::vector<std::string> split(const std::string &s, char c) {
     std::vector<std::string> v;
@@ -300,6 +347,7 @@ struct SMat {
     // derived (the fallback scoring)
     bool prime = false, water = false;
     bool u2bg = false;   // U2 fallback candidate: a background material (GEOMETRY_1 flag bit 0 clear), not hair / eye / skin
+    std::string special;   // U2: the only kind of surface this template may draw (special_kind), "" for any
     unsigned r4 = 0, c4 = 0;   // role / class bits
     bool tmus1a = false, wind = false, leaf = false;
     size_t fsid = 0;   // feature set id
@@ -512,6 +560,7 @@ std::shared_ptr<Survey> load_survey(const fs::path &res) {
             sm->water = sm->s == "water.fx";
             const json::Value *fl = m.get("fl");
             sm->u2bg = !(fl && (fl->i & 1)) && sm->s != "hair.fx" && sm->s != "eye.fx" && sm->s != "skin.fx";
+            sm->special = special_kind(sm->s, sm->f);
             for (const auto &bd : sm->b)
                 if (auto r = param_role(bd.first); r && *r != "lightmap" && *r != "env") sm->r4 |= role_bit(*r);
             std::set<std::string> fset(sm->f.begin(), sm->f.end());
@@ -1098,8 +1147,11 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
     std::string stage = utf8(ps3path.filename());
     stage = stage.substr(0, stage.size() - 4);
     plan.stage = stage;
-    std::set<std::string> exclude(also_exclude.begin(), also_exclude.end());   // and the stage itself
-    exclude.insert(stage + ".pak");
+    std::set<std::string> exclude(also_exclude.begin(), also_exclude.end());
+    // the retail pak of the stage's own name: U3 takes nothing from it; U2 does. Map pack 1's Ruins (Flooded) replaces the
+    // PS4 base Ruins, whose retail materials are the same customs-house and ruins materials with their PS4 shaders and
+    // textures: 42 of the 193 Flooded materials match one exactly (7 without it), and the PS4 assets come first
+    if (!g_u2) exclude.insert(stage + ".pak");
     const std::shared_ptr<Survey> S = load_survey(res);
     const std::vector<bg::Proto> C = bg::collection(p);
     std::vector<std::string> names;
@@ -1673,6 +1725,12 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 if (auto ki = S->key_at.find(pt->second); ki != S->key_at.end())
                     for (const SEnt &c : S->keys[ki->second].ents)
                         if (c.m->prime) tw_fs.insert(c.m->fsid);
+        std::map<std::string, bool> fits;   // U2: which special template kinds this material may take (fits_special)
+        auto may_take = [&](const std::string &kind) {
+            auto [it, added] = fits.try_emplace(kind);
+            if (added) it->second = fits_special(kind, n, waterprog);
+            return it->second;
+        };
         for (int pass = waterprog ? 0 : scroll_first ? 1 : 2; pass < 3 && !best; pass++)
         for (const SKey &k : S->keys) {
             if (auto pin = pins.find(n); pin != pins.end() && k.k != pin->second) continue;   // a pinned material: its pinned key only
@@ -1694,6 +1752,8 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
             for (const SEnt &c : k.ents) {
                 // U3: prime-shader materials only; U2 PS4 level materials mostly keep their own shaders
                 if (exclude.count(c.pak) || !(g_u2 ? c.m->u2bg : c.m->prime)) continue;
+                // U2: an ice, water, glass or sky template only for a material of that kind (a pinned material keeps its pinned key)
+                if (g_u2 && !c.m->special.empty() && !pins.count(n) && !may_take(c.m->special)) continue;
                 if (pass == 0 && std::find(c.m->f.begin(), c.m->f.end(), "ND_WATER_FLOW") == c.m->f.end()) continue;
                 if (pass == 1 && (!scroll_first || !carries(S->fsets[c.m->fsid]))) continue;
                 const SMat &sm = *c.m;

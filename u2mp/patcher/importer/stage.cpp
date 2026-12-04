@@ -439,7 +439,7 @@ std::vector<std::string> convert_stage(const Context &c, const Pak &p, const fs:
     std::string summary;
     o.approx = &approx;
     o.plan_summary = &summary;
-    o.exclude = {S(out.filename())};   // the retail pak of the output's name
+    // (no o.exclude: the retail pak of the output's name is a template source too, see make_plan)
     const Bytes data = u3::stage::stage_convert(src, o);
     const fs::path tmp = S(out) + ".tmp";
     write_bytes(tmp, data);

@@ -50,7 +50,7 @@ struct Plan {
     const PlanMat *get(const std::string &n) const;
 };
 // water_templates: the sky converter's retail water.fx templates (water_templates.json); empty = the old water rule
-// also_exclude: more retail paks (file names) the plan takes nothing from; the stage's own name is always left out
+// also_exclude: more retail paks (file names) the plan takes nothing from; U3 also leaves out the stage's own name
 // pak_dir: the retail paks; given (U3), a PS3 material of another shader family than prime-shader (water meshes,
 // waterfall sheets and foam) is planned on the retail non-prime material whose constants match it
 Plan make_plan(const fs::path &ps3, const fs::path &res, const fs::path &water_templates = {}, const std::vector<std::string> &also_exclude = {},
