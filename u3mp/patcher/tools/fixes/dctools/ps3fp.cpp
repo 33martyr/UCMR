@@ -960,6 +960,101 @@ std::optional<std::vector<std::string>> node_lines(const Pak &p, const Ref &node
     const uint64_t a = std::min<uint64_t>(B + off, p.d.size()), e = std::min<uint64_t>(B + off + size, p.d.size());
     return dis(Bytes(p.d.begin() + std::ptrdiff_t(a), p.d.begin() + std::ptrdiff_t(std::max(a, e))), 4000);
 }
+// detect environment cubemap sampling and whether it is equalized by local ambient light (f[TEX5] * SSAO):
+// NV40 register packing can emit 3-channel masks other than .xyz (e.g. MUL H0.xzw, H3.xyyz, {K}.xxxx followed by
+// MAD H1.xyz, H1, H0.xzww, H2), which the single-line token matcher missed.
+struct EnvInfo {
+    bool has_env = false, amb_eq = false;
+};
+
+EnvInfo env_info(const std::vector<std::string> &L) {
+    auto mask_of = [](const std::string &s) -> uint8_t {
+        uint8_t m = 0;
+        for (char c : s) {
+            if (c == 'x') m |= 1u;
+            else if (c == 'y') m |= 2u;
+            else if (c == 'z') m |= 4u;
+            else if (c == 'w') m |= 8u;
+        }
+        return m;
+    };
+    auto popc4 = [](uint8_t m) -> int {
+        return int((m & 1u) + ((m >> 1) & 1u) + ((m >> 2) & 1u) + ((m >> 3) & 1u));
+    };
+    auto parse_reg = [](const std::string &tok, std::string &reg, std::string &swz) -> bool {
+        const std::string t = rstrip(lstrip(tok, "-|"), "|");
+        const size_t dot = t.find('.');
+        reg = dot == std::string::npos ? t : t.substr(0, dot);
+        swz = dot == std::string::npos ? "xyzw" : t.substr(dot + 1);
+        return reg.size() >= 2 && (reg[0] == 'H' || reg[0] == 'R') && isdigits(reg.substr(1));
+    };
+    auto src_uses = [&](const std::string &tok, const std::map<std::string, uint8_t> &mp) -> bool {
+        std::string r, sw;
+        if (!parse_reg(tok, r, sw)) return false;
+        auto it = mp.find(r);
+        if (it == mp.end()) return false;
+        const uint8_t used = mask_of(sw.substr(0, std::min<size_t>(3, sw.size())));
+        return popc4(uint8_t(used & it->second)) >= 2;
+    };
+    auto is_wwww = [&](const std::string &tok) -> bool {
+        std::string r, sw;
+        return parse_reg(tok, r, sw) && sw == "wwww";
+    };
+    auto is_scalar_const = [](const std::string &tok) -> bool {
+        const std::string t = lstrip(tok, "-");
+        if (!starts(t, "{")) return false;
+        const size_t p = t.find("}.");
+        if (p == std::string::npos) return false;
+        const std::string sw = t.substr(p + 2);
+        return sw.size() == 4 && sw.find_first_not_of(sw[0]) == std::string::npos && std::strchr("xyzw", sw[0]) != nullptr;
+    };
+
+    EnvInfo out;
+    std::map<std::string, uint8_t> amb, env, scaled;
+    for (const std::string &l : L) {
+        const Op o = parse_op(l);
+        if (!o.ok || o.d.empty()) continue;
+        std::string dst, dsw;
+        if (!parse_reg(o.d, dst, dsw)) continue;
+        const uint8_t dmask = o.d.find('.') == std::string::npos ? 0xfu : mask_of(dsw);
+        const int dn = popc4(dmask);
+
+        if ((o.op == "MAD" || o.op == "MUL") && o.a.size() >= 2 && dn >= 3) {
+            if ((src_uses(o.a[0], scaled) && src_uses(o.a[1], amb)) || (src_uses(o.a[1], scaled) && src_uses(o.a[0], amb))) out.amb_eq = true;
+        }
+
+        uint8_t new_amb = 0, new_env = 0, new_scaled = 0;
+        if (o.op == "MOV" && !o.a.empty()) {
+            if (starts(o.a[0], "f[TEX5]")) new_amb = uint8_t(dmask & 7u);
+            else if (dn >= 3) {
+                if (src_uses(o.a[0], amb)) new_amb = uint8_t(dmask & 7u);
+                if (src_uses(o.a[0], env)) new_env = dmask;
+                if (src_uses(o.a[0], scaled)) new_scaled = dmask;
+            }
+        } else if (o.op == "MUL" && o.a.size() >= 2) {
+            if ((src_uses(o.a[0], amb) && is_wwww(o.a[1])) || (src_uses(o.a[1], amb) && is_wwww(o.a[0]))) new_amb = dmask;
+            if (dn == 3 && ((src_uses(o.a[0], env) && is_scalar_const(o.a[1])) || (src_uses(o.a[1], env) && is_scalar_const(o.a[0])))) new_scaled = dmask;
+        } else if (starts(o.op, "TEX") && o.a.size() >= 2 && dn == 3) {
+            std::string r, sw;
+            if (auto u = tex_unit(o.l); u && *u < 12 && parse_reg(o.a[0], r, sw) && r[0] == 'H') {
+                new_env = dmask;
+                out.has_env = true;
+            }
+        }
+
+        auto upd = [&](std::map<std::string, uint8_t> &mp, uint8_t nm) {
+            if (nm) mp[dst] = nm;
+            else if (auto it = mp.find(dst); it != mp.end()) {
+                it->second = uint8_t(it->second & ~dmask);
+                if (popc4(it->second) < 2) mp.erase(it);
+            }
+        };
+        upd(amb, new_amb);
+        upd(env, new_env);
+        upd(scaled, new_scaled);
+    }
+    return out;
+}
 }  // namespace
 
 std::set<std::string> program_tokens(Ps3Programs &P, const std::string &name) {
@@ -1027,7 +1122,6 @@ std::vector<FeatureNeed> program_features(Ps3Programs &P, const std::string &nam
         {"SPECULAR_LIGHT_ADD_ENVIRONMENT", "TEX H.xyz, H, tex3", true},                          // 903, 1.000
         {"SPECULAR_LIGHT_APPLY_METALNESS", "@8:ADD H.xyz, R, {K}.xxxx", true},                   // 123, 1.000
         {"SPECULAR_LIGHT_APPLY_METALNESS", "MUL H.xyz, H, H", false},                            // 1630, 1.000
-        {"SPECULAR_LIGHT_ENVIRONMENT_AMBIENT_EQUALIZATION", "MUL H.xyz, H, {K}.xxxx", false},    // 17080, 0.991
         {"SPECULAR_LIGHT_ADD_AMBIENT_SPEC", "@5:TEX R, R, tex15", true},                         // 3297, 1.000
         {"SPECULAR_LIGHT_ADD_RUNTIME_LIGHTS", "@5:TEX R, R, tex15", true},                       // 3297, 1.000
         {"FINAL_COLOR_ADD_SPECULAR_LIGHT", "@5:TEX R, R, tex14", true},                          // 4408, 1.000
@@ -1040,10 +1134,19 @@ std::vector<FeatureNeed> program_features(Ps3Programs &P, const std::string &nam
     std::vector<FeatureNeed> out;
     const std::set<std::string> T = program_tokens(P, name);
     if (T.empty()) return out;
+    auto push = [&](const std::string &feat, bool need) {
+        if (std::none_of(out.begin(), out.end(), [&](const FeatureNeed &x) { return x.feat == feat; })) out.push_back({feat, need});
+    };
+    if (!P.table) build_table(P);
+    if (auto e = P.table->find(name); e != P.table->end()) {
+        const EnvInfo ei = env_info(e->second.first);
+        if (ei.has_env) push("SPECULAR_LIGHT_ADD_ENVIRONMENT", true);
+        push("SPECULAR_LIGHT_ENVIRONMENT_AMBIENT_EQUALIZATION", ei.amb_eq);
+    }
     for (const Rule &r : R) {
         const bool t = T.count(r.tok) != 0;
         if (r.need != t) continue;   // the rule does not apply
-        if (std::none_of(out.begin(), out.end(), [&](const FeatureNeed &x) { return x.feat == r.feat; })) out.push_back({r.feat, r.need});
+        push(r.feat, r.need);
     }
     return out;
 }
