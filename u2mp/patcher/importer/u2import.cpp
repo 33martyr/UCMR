@@ -916,7 +916,7 @@ int Importer::run() {
     std::string gl;
     for (char g : groups) gl += (gl.empty() ? "" : ",") + std::string(1, g);
     lg(fmt("%zu import-list rows in groups %s", rows.size(), gl.c_str()));
-    exe_digest = sha256_file(exe_dir() / "u2import.exe");
+    exe_digest = sha256_file(exe_dir() / port::program_name("u2import.exe"));   // Linux and macOS: "u2import"
     const auto t0 = std::chrono::steady_clock::now();
     struct Step {
         std::string id, title;

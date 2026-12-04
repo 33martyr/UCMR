@@ -78,8 +78,11 @@ Only the paks whose hash changed are rebuilt on the players' update.
 Later steps edit files earlier steps made (net.bin, level and actor paks): a file counts as unchanged when it has the
 hash the last step writing it recorded. A step that runs again first gets fresh copies of its files: the first step
 writing each of them runs again too, and the steps between rerun when they find the file changed (an unchanged step
-finds its own edit already made). The log says for each step why it runs ("runs because its code changed (u3fix
-levels)") or that it is "already applied, unchanged". Records of the previous fingerprint (step file + all files of
+finds its own edit already made). A file every step writing it recorded with the same hash was never edited after
+its first writer made it, so it already is a fresh copy and reruns nothing (a script step that changes nothing
+records every file its `writes` patterns match: each rerun of `coop-voice-fort` used to re-copy all ~47 000
+speech files through `copy-ps3-speech`, ten minutes on a hard disk). The log says for each step why it runs ("runs
+because its code changed (u3fix levels)") or that it is "already applied, unchanged". Records of the previous fingerprint (step file + all files of
 its job folders) are carried over once when that one covered all the code the step runs; otherwise the step runs once.
 With a community server DNS the import downloads the server's current game data (DATA2) when its net18.bin changed,
 so every PC converts the same version (same net game order, issue 92).

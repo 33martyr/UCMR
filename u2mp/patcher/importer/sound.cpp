@@ -15,6 +15,7 @@
 #include "u2import.hpp"
 #include "u3fix.hpp"   // u3::sound_bank_convert, u3::find_ffmpeg
 #include "u2conv.hpp"
+#include "port.h"   // launcher-qt/native/port.h: program names
 
 #include <map>
 
@@ -105,7 +106,7 @@ Bytes xvag_convert(const Bytes &d, uint32_t interleave) {
 // --ffmpeg, the package's u3mp/bin/ffmpeg.exe, then RECIPE_FFMPEG, msys2 and PATH (as the U3 recipe looks)
 std::string find_ffmpeg(const std::string &arg) {
     if (!arg.empty() && fs::is_regular_file(P(arg))) return S(fs::absolute(P(arg)));
-    const fs::path bin = launcher_root() / "u3mp" / "bin" / "ffmpeg.exe";
+    const fs::path bin = launcher_root() / "u3mp" / "bin" / port::program_name("ffmpeg.exe");   // Linux and macOS: "ffmpeg"
     std::error_code ec;
     if (fs::is_regular_file(bin, ec)) return S(fs::absolute(bin));
     return u3::find_ffmpeg("");

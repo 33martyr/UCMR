@@ -18,6 +18,8 @@
 
 #include <QPainterPath>
 #include <QRegion>
+#include <QSurfaceFormat>
+#include <QtQuick/private/qquickclipnode_p.h>   // Linux and macOS: the rounded corners (ownCorners)
 
 #include <algorithm>
 #include <cmath>
@@ -91,11 +93,12 @@ void systemFrame(QWindow *w)
 #endif
 }
 
-// Rounded window corners, the one platform call here: Windows 11 rounds a window's corners itself when asked
-// (DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND: smooth edges, square again when maximized).
-// Asked each time the window is shown (LauncherWindow::event: the native window must exist by then). Returns false
-// where the system does not (Windows 10, Linux, macOS): the corners stay square there. No window shape (mask) is
-// used: a shape kept the size it was made at, and a resized window was then drawn only inside it.
+// Rounded window corners. Windows 11 rounds a window's corners itself when asked (DwmSetWindowAttribute,
+// DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND: smooth edges, square again when maximized). Asked each time the
+// window is shown (LauncherWindow::event: the native window must exist by then). Returns false where the system does
+// not (Windows 10, Linux, macOS). Linux and macOS round them in the window itself instead (ownCorners). No window
+// shape (mask) is used: a shape kept the size it was made at, a resized window was then drawn only inside it, and
+// Wayland takes a shape for input only.
 bool systemRoundsCorners(QWindow *w)
 {
 #ifdef _WIN32
@@ -107,6 +110,39 @@ bool systemRoundsCorners(QWindow *w)
 #else
     (void)w;
     return false;
+#endif
+}
+
+// Linux and macOS (X11, Wayland, Cocoa): the corners Windows 11 draws, made by the window itself. The window is
+// transparent (an alpha channel, the background colour drawn by an item instead) and its whole content is clipped to
+// a rounded rectangle: Qt Quick's own clip node of the root item, given a radius (QQuickDefaultClipNode::setRadius),
+// which the scene graph then clips with through the stencil buffer. Square while maximized or full screen, as on
+// Windows 11. Must run before the native window exists (the constructor): the alpha channel is part of its format.
+void ownCorners(QQuickWindow *w, qreal *radius)
+{
+#ifndef _WIN32
+    QSurfaceFormat f = w->format();
+    f.setAlphaBufferSize(8);
+    w->setFormat(f);
+    w->setColor(Qt::transparent);
+    w->contentItem()->setClip(true);
+    // the scene graph is synchronized with the window's items here (the window's thread waits meanwhile): the root
+    // item's clip node exists by then, and its rectangle (kept up to date by Qt Quick) is made again with the radius
+    QObject::connect(w, &QQuickWindow::afterSynchronizing, w, [w, radius] {
+        if (QQuickDefaultClipNode *n = QQuickItemPrivate::get(w->contentItem())->clipNode(); n && n->radius() != *radius) {
+            n->setRadius(*radius);
+            n->update();
+        }
+    }, Qt::DirectConnection);
+    auto square = [w, radius] {
+        *radius = w->visibility() == QWindow::Maximized || w->visibility() == QWindow::FullScreen ? 0 : 8;   // DWM's 8 px
+        w->update();
+    };
+    QObject::connect(w, &QWindow::visibilityChanged, w, square);
+    square();
+#else
+    (void)w;
+    (void)radius;
 #endif
 }
 
@@ -443,6 +479,10 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
     resize(theme::windowWidth, std::min(940, available - 40));
     const QColor backgroundTint("#9a0b0b0d");   // over the frosted picture
     QQuickItem *root = contentItem();
+#ifndef _WIN32
+    ownCorners(this, &m_cornerRadius);   // the window is transparent now: its colour is drawn here, under everything
+    fill(rect(root, theme::bg), root);
+#endif
 
     // Frosted background: the cover art across the whole window (cropped, top-aligned), blurred and darkened, so text on
     // it stays readable (FrostedImage: effects.cpp). The page's rounded edges draw it again (PageView).

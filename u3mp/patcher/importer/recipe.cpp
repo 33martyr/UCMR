@@ -1922,6 +1922,23 @@ int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::st
     // A step that runs again works on fresh copies of the files it wrote: the first step that writes each of them runs
     // again too (and the steps in between, when they find the file changed). Unchanged steps rerun safely: each one
     // finds its own edit already made.
+    // A file every writer recorded with the same hash was never edited after the first writer made it: it already is
+    // the fresh copy, so it forces nothing. (A script step that changes nothing records every file its "writes"
+    // patterns match: coop-voice-fort's speech/*/* named all ~47 000 speech files, and each rerun of it re-copied
+    // them all through copy-ps3-speech. Whether the file on disk still has that hash is checked as before:
+    // changed_output reruns the first writer when it does not.)
+    auto never_edited = [&](const std::string &rel) {
+        const Value *first = nullptr;
+        for (const size_t w : writers[rel]) {
+            const Value *r = records.get(val_s(steps[w], "id"));
+            const Value *o = r ? r->get("outputs") : nullptr;
+            const Value *h = o ? o->get(rel) : nullptr;
+            if (!h || h->kind != Value::String) return false;
+            if (!first) first = h;
+            else if (h->s != first->s) return false;
+        }
+        return first != nullptr;
+    };
     std::map<size_t, std::string> forced;
     for (size_t i = 0; i < steps.size(); i++) {
         if (plan[i].reason.empty()) continue;
@@ -1929,7 +1946,7 @@ int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::st
         if (const Value *o = rec ? rec->get("outputs") : nullptr)
             for (const auto &[rel, hv] : o->fields) {
                 const size_t w = writers[rel].front();
-                if (w != i && plan[w].reason.empty() && !forced.count(w))
+                if (w != i && plan[w].reason.empty() && !forced.count(w) && !never_edited(rel))
                     forced[w] = "it makes " + rel + ", which " + val_s(steps[i], "id") + " (running again) edits";
             }
     }
