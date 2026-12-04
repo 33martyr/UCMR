@@ -729,6 +729,7 @@ private:
     bool step_outputs_ok(const std::string &sid);
     void step_items();
     fs::path data2;   // <out>/servers/<id>/data2/NPUA80698DATA2 when it holds usable game data (downloaded): read first
+    std::string data2_fail;   // why this run's game-data download gave nothing usable ("" when it did, or none ran)
     std::string fetch_data2(const std::string &elf, const fs::path &target, const fs::path &same_as, bool &same);
     void ensure_data2(const std::string &elf);
     std::string data2_digest();
@@ -1536,6 +1537,7 @@ void Importer::ensure_data2(const std::string &elf) {
     } else if (failed.empty()) {
         failed = "the download has no net-patch9.bin or no spawn packages";
     }
+    data2_fail = failed;
     fs::remove_all(fresh, ec);
     event(obj({{"phase", str("data2")}, {"status", str("failed")}, {"note", str(cut(failed, 300))}}));
     lg("game data: the download gave no usable folder (" + cut(failed, 500) + "); using what is on this PC");
@@ -1703,6 +1705,10 @@ void Importer::net_patch() {
     sha1_memo_load(work);
     const std::string key = "dc1/net-patch9.bin", rel = "dc1/ps4/net-patch9.bin";
     const auto src = ps3_data_file("net-patch9.bin");
+    // For the launcher's warning: without the online game data the multiplayer has no skins, boosters or co-op upgrades
+    // to choose (their tables are in net-patch9) and its maps have no spawn packages. "download" says why the community
+    // server DNS gave none this run (empty when it did, or when no DNS is set).
+    state.set("game_data", obj({{"status", str(src ? "ok" : "missing")}, {"download", str(cut(data2_fail, 300))}}));
     if (!src) {
         set_item(key, "missing", "A", {{"note", str("no PS3 game-data folder with net-patch9.bin (NPUA80698DATA2; set --dns or --ps3-data)")}});
         lg("MISSING " + key + ": no PS3 game-data folder with net-patch9.bin (set --dns, or start the PS3 GOTY once in RPCS3 and set --ps3-data): match start asserts on weapon set 0x8cf8e1cc");

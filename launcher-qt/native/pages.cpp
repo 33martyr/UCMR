@@ -2978,6 +2978,25 @@ Value page_u2mp(const State &state) {
         colour = MUTED;
     }
     if (!imported && !running) text += " Uncharted 2 starts without multiplayer until then.";
+    // Imported without the online game data (NPUA80698DATA2: net-patch9 and the maps' spawn packages): the import says so
+    // in "game_data" (imports before that: the net-patch9 row is not "ok")
+    if (imported && !running) {
+        const Value *gd = s.get("game_data");
+        const Value *items = s.get("items");
+        const Value *n9 = items && items->is_object() ? items->get("dc1/net-patch9.bin") : nullptr;
+        const bool missing = gd && gd->is_object() ? str_or(gd->get("status"), "") == "missing"
+                                                  : !n9 || !n9->is_object() || str_or(n9->get("status"), "") != "ok";
+        if (missing) {
+            const std::string why = gd && gd->is_object() ? str_or(gd->get("download"), "") : "";
+            text += " Warning: Uncharted 2's online game data (NPUA80698DATA2) is missing, so there are no skins, boosters "
+                    "or co-op upgrades to choose and the multiplayer maps lack their spawn data. " +
+                    (why.empty() ? std::string("No community server DNS gave it")
+                                 : "The community server DNS gave none (" + why + ")") +
+                    ": enter a DNS that serves Uncharted 2's game data (step 1b), or start Uncharted 2 GOTY once in RPCS3 "
+                    "and enter multiplayer (step 1c), then import again.";
+            colour = STOP_RED_MP;
+        }
+    }
     setup.push_back(bold_label(p + "status", text, colour));
     setup.push_back(label(p + "note", "Takes a few minutes and keeps running when the launcher is closed. After a launcher "
                                       "update only what changed is redone.", DIM, CARD, 9));
