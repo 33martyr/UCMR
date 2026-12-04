@@ -6095,7 +6095,8 @@ U3X_FN static void list_entered(uintptr_t base, const int32_t *ev, void *s) {
     u3h_fi_refresh(base, s, 0);
 }
 
-// the questions about one row (n = number of invites listed): only a friend's invite gets a name, an icon and an age
+// the questions about one row (n = number of invites listed): invites from non-friends (or while the friend list is
+// busy) still show the inviter's name, online icon and age
 U3X_FN static void row_answer(uintptr_t base, int32_t *ev, void *s, int32_t operation, int32_t n) {
     const int32_t i = ev[1];
     if (i < 0 || i >= 10) return;
@@ -6106,16 +6107,17 @@ U3X_FN static void row_answer(uintptr_t base, int32_t *ev, void *s, int32_t oper
         if (operation == 2 && static_cast<uint32_t>(ev[0x15]) == 0) answer_text(ev, u3h_text(base, s, TEXT_NO_INVITES));
         return;
     }
+    if (i >= n) return;
 
     char name[NAME_BYTES + 1];
     name_text(name, invite_row(base, i) + 0x10);
+    if (!name[0]) return;
     uint8_t *inviter = friend_named(base, name);
     log_row(ev, operation, i, name, inviter != nullptr);
-    if (!inviter) return;
 
     if (operation == 4) {
         if (static_cast<uint32_t>(ev[0x14]) == ROW_ICON_SLOT)
-            u3h_fr_icon22(ev, u3h_fr_state_icon(base, inviter));
+            u3h_fr_icon22(ev, inviter ? u3h_fr_state_icon(base, inviter) : 1);
         return;
     }
     if (operation != 2) return;
@@ -6191,7 +6193,8 @@ U3X_FN int u3x_invite_tab_rows(uintptr_t base, int32_t *ev, void *s) {
     case 10: *u3h_fi_list_selection() = ev[1]; break;
     case 8: ev[1] = 1; break;
     case 0x17: list_entered(base, ev, s); break;
-    default: row_answer(base, ev, s, operation, n); break;
+    case 2:
+    case 4: row_answer(base, ev, s, operation, n); break;
     }
     return 1;
 }
@@ -6223,7 +6226,7 @@ U3X_FN void u3x_invite_click(uintptr_t base, void *s, const int32_t *ev) {
     ext_ea()[111]++;
 }
 
-// 4.3: Accept on the clicked invite: ask the inviter (when a friend) to let us in, then delete the invite
+// 4.3: Accept on the clicked invite: ask the inviter to let us in (friend or non-friend), then delete the invite
 U3X_FN void u3x_invite_accept(uintptr_t base, void *s, uintptr_t callback) {
     using namespace g20a;
     const int32_t row = u3h_fi_selected();
@@ -6234,9 +6237,17 @@ U3X_FN void u3x_invite_accept(uintptr_t base, void *s, uintptr_t callback) {
     if (u3h_key_ok(base, rd<uint32_t>(invite, 0))) {
         char name[NAME_BYTES + 1];
         name_text(name, invite + 0x10);
-        if (name[0] && friends_busy(base)) return;   // the friend list is being rebuilt: the invite stays
-        const uint8_t *inviter = friend_named(base, name);
-        if (inviter) u3x_send_join(base, inviter + 1, rd<uint64_t>(invite, 8), callback);
+        if (name[0]) {
+            const uint8_t *inviter = friend_named(base, name);
+            if (inviter) {
+                u3x_send_join(base, inviter + 1, rd<uint64_t>(invite, 8), callback);
+            } else {
+                uint8_t id[0x24];
+                for (int k = 0; k < 0x24; k++) id[k] = 0;
+                for (int k = 0; k < NAME_BYTES && name[k]; k++) id[k] = static_cast<uint8_t>(name[k]);
+                u3x_send_join(base, id, rd<uint64_t>(invite, 8), callback);
+            }
+        }
     }
 
     at<uint8_t>(base + INVITES_BUSY) = 1;
