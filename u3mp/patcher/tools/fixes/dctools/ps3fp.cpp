@@ -444,11 +444,13 @@ std::string second_last(const std::string &full) {   // full.split('/')[-2] if '
 
 // the program text of a material's first pass node; throws when something on the way is missing
 std::optional<std::pair<std::vector<std::string>, Ref>> program(const Pak &p, const Ref &m, const ORef &sr) {
-    // ps3params._walk: the first node of the 8 technique passes
+    // ps3params._walk: the first node of the technique passes (count at +0xc on U3)
     const ORef pl = bg::res(p, m.first, m.second + 0x10);
+    const uint32_t c = g_u2 ? 8u : p.pu32(m.first, m.second + 0xc);
+    const uint32_t npass = c > 0 && c <= 32 ? std::min<uint32_t>(c, 8u) : 8u;
     std::optional<Ref> node;
     if (pl)
-        for (uint32_t k = 0; k < 8 && !node; k++) {
+        for (uint32_t k = 0; k < npass && !node; k++) {
             const ORef ps = bg::res(p, pl->first, pl->second + 4 * k);
             if (!ps) continue;
             if (p.pu32(ps->first, ps->second) != 0) continue;
@@ -977,8 +979,10 @@ std::set<std::string> program_tokens(Ps3Programs &P, const std::string &name) {
                     const std::string nm = p.pstr(nmr.first, nmr.second);
                     if (P.tokens->count(nm)) continue;
                     const ORef pl = bg::res(p, m.first, m.second + 0x10);
+                    const uint32_t c = g_u2 ? 8u : p.pu32(m.first, m.second + 0xc);
+                    const uint32_t npass = c > 0 && c <= 32 ? std::min<uint32_t>(c, 8u) : 8u;
                     std::optional<Ref> node;   // the main pass: the first technique pass of kind 0
-                    for (uint32_t k = 0; pl && k < 8 && !node; k++) {
+                    for (uint32_t k = 0; pl && k < npass && !node; k++) {
                         const ORef ps = bg::res(p, pl->first, pl->second + 4 * k);
                         if (!ps || p.pu32(ps->first, ps->second) != 0) continue;
                         if (const ORef nd = bg::res(p, ps->first, ps->second + 0x10)) node = *nd;
@@ -988,7 +992,7 @@ std::set<std::string> program_tokens(Ps3Programs &P, const std::string &name) {
                     if (!L) continue;
                     std::set<std::string> tok;
                     for (const std::string &l : *L) tok.insert(norm_line(l));
-                    for (uint32_t k = 0; pl && k < 8; k++) {
+                    for (uint32_t k = 0; pl && k < npass; k++) {
                         const ORef ps = bg::res(p, pl->first, pl->second + 4 * k);
                         if (!ps) continue;
                         const ORef nd = bg::res(p, ps->first, ps->second + 0x10);

@@ -952,10 +952,10 @@ std::set<std::string> split_names(const std::vector<std::string> &names) {
     return out;
 }
 
-// U3: a PS3 water program reflects the material's own env cube (it samples the '-env-reflection' .dds with the reflected
-// view vector and adds it to the refraction); a water.fx template without an env-cube slot (g_tNdFetchEnvCubeMap)
-// drops that reflection, and the surface draws as its dark refraction colour (Museum's fountain basin: flat black).
-// Such a PS3 material takes a template with the slot first (ps4stage binds the PS3 cube to it)
+// U3: a PS3 water program either reflects its own '-env-reflection' .dds env cube (ND_SPECULAR_ENVMAP,
+// g_tNdFetchEnvCubeMap) or uses real-time planar reflections without an env cube (ND_REFLECTION_TEXTURE, tex12).
+// Matching the two prevents an env-cube water from drawing flat dark (Museum's fountain basin) and prevents a
+// real-time-reflection water from reflecting a foreign bright-sky env cube (Fort's cistern water)
 bool water_env_ok(const std::vector<std::string> &texnames, const std::set<std::string> &tbinds) {
     if (g_u2) return true;
     bool env3 = false;
@@ -963,7 +963,7 @@ bool water_env_ok(const std::vector<std::string> &texnames, const std::set<std::
         const std::string n = lower(n0);
         env3 = env3 || (ends_with(n, ".dds") && has(n, "env"));
     }
-    return !env3 || tbinds.count("g_tNdFetchEnvCubeMap") != 0;
+    return env3 == (tbinds.count("g_tNdFetchEnvCubeMap") != 0);
 }
 // a PS3 water material with a diffuse colour layer (the algae of Oasis' and Dig's pools: a '<stem>-color' map with its
 // '<stem>-mask') keeps a template with g_tDiffuseColorMap before the env cube (no retail water template has both; the
@@ -1011,6 +1011,7 @@ int water_score(const std::vector<std::string> &p3names, const std::vector<std::
                         f.count("ND_SPECULAR_ENVMAP") != 0, f.count("ND_WATER_TEXTURE_SHADOWS") != 0};
     const int wt[5] = {8, 5, 4, 3, 2};
     for (int k = 0; k < 5; k++) s += ti[k] == tt[k] ? wt[k] : -wt[k];
+    if (!g_u2 && P.count("g_cRefracDepthColor")) s += f.count("ND_WATER_REFRACTIONS_DEPTH") ? 8 : -8;
     if (!f.count("ND_WATER_REFRACTIONS")) s -= 100;   // not a water surface program
     return s;
 }
@@ -1234,6 +1235,28 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 if (!cands.empty()) {
                     std::vector<std::string> p3names;
                     for (const auto &[k, v] : p3_of(n)) p3names.push_back(k);
+                    // U3: a PS3 water whose foam is off (no foam texture scale, no foam amount) draws no foam: its foam
+                    // constants and foam maps do not ask for a foam template. Counted, they drew Fort's water (the old
+                    // program: g_cRefracDepthColor, Fresnel incidence amounts) on a Chateau river template of the newer
+                    // program, whose own colour and reflection made it an opaque pale-green sheet
+                    if (!g_u2) {
+                        const bg::Params ps = p3_of(n);
+                        // a constant by its name or as one part of a packed name ('g_fFoamAmount_fFoamDensity_...')
+                        auto val = [&](const std::string &k) {
+                            for (const auto &[pk, pv] : ps) {
+                                if (pk == k) return pv.empty() ? 0.0 : pv[0];
+                                if (!starts_with(pk, "g_")) continue;
+                                const std::vector<std::string> parts = split(pk.substr(2), '_');
+                                for (size_t j = 0; j < parts.size() && j < pv.size(); j++)
+                                    if ("g_" + parts[j] == k) return pv[j];
+                            }
+                            return 0.0;
+                        };
+                        if (val("g_fFoamTextureScale") == 0 && val("g_fFoamAmount") == 0) {
+                            p3names.erase(std::remove_if(p3names.begin(), p3names.end(), [](const std::string &x) { return has(x, "Foam"); }), p3names.end());
+                            tx3.erase(std::remove_if(tx3.begin(), tx3.end(), [](const std::string &x) { return has(lower(x), "foam"); }), tx3.end());
+                        }
+                    }
                     const std::string *bestk = nullptr;
                     std::tuple<bool, bool, bool, bool, bool, int, int, int, int64_t, std::string> bestkey;
                     const auto wk = wkind.find(n);
