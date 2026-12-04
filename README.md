@@ -51,7 +51,7 @@ Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000
 
 ## Install and update
 
-1. Download **[Windows](../../releases/latest/download/UCMR_windows_x64.zip)**, **[Linux](../../releases/latest/download/UCMR_linux_x64.tar.gz)** or **[macOS](../../releases/latest/download/UCMR_macos_x64.dmg)** (preview: drag UCMR to Applications) from **[releases](../../releases/)** and extract it. On an arm64 machine, take the arm64 package (`UCMR_windows_arm64.zip`, `UCMR_linux_arm64.tar.gz`, `UCMR_macos_arm64.dmg`).
+1. Download **[Windows](../../releases/latest/download/UCMR_windows_x64.zip)**, **[Linux](../../releases/latest/download/UCMR_linux_x64.tar.gz)** or **[macOS](../../releases/latest/download/UCMR_macos_x64.dmg)** (preview: drag UCMR to Applications) from **[releases](../../releases/)** and extract it. On an arm64 machine, take the arm64 package (`UCMR_windows_arm64.zip`, `UCMR_linux_arm64.tar.gz`, `UCMR_macos_arm64.dmg`). On Linux you can take the single-file `UCMR_linux_x64.AppImage` instead: a downloaded AppImage is not allowed to run until you make it executable once (right-click, **Properties**, **Allow executing as program**, or `chmod +x UCMR_linux_x64.AppImage`). The `.zsync` files in a release are for AppImage update tools only; you don't need them.
 2. Open **UCMR_Launcher** and select your dumped game folder.
 3. Add update **1.02** through **SETUP → step 2**.
 4. Choose a game and preset, then press **PLAY**. First launch compiles shaders, so loading and stutter are expected.

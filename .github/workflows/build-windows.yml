@@ -233,7 +233,21 @@ jobs:
           $notes = Join-Path $env:RUNNER_TEMP "release-notes.md"
           $text = (git for-each-ref "refs/tags/$env:TAG" --format="%(contents)") -join "`n"
           if (-not $text.Trim()) { throw "The tag $env:TAG has no release notes (an annotated tag made by tools/release.sh)" }
-          Set-Content -Path $notes -Value $text -Encoding utf8
+          # Every release ends with how to start the Linux AppImage: a downloaded file is never executable (a
+          # release asset carries no permission bits), and the .zsync beside it is only for update tools.
+          $linux = @'
+
+          ## Linux: starting the AppImage
+
+          - Download `UCMR_linux_x64.AppImage` (`UCMR_linux_arm64.AppImage` on an arm64 machine). A downloaded file
+            is not allowed to run yet: right-click it, **Properties**, turn on **Allow executing as program** (or
+            **Executable as Program**), or run `chmod +x UCMR_linux_x64.AppImage` in its folder. The launcher's own
+            updates keep it executable, so this is needed once.
+          - The `.zsync` files are not needed to play: they let update tools (Gear Lever, AppImageUpdate,
+            AppImageLauncher) download only what changed. The launcher updates the AppImage itself.
+          - The `UCMR_linux_x64.tar.gz` package is the same launcher in a folder, already executable after unpacking.
+          '@
+          Set-Content -Path $notes -Value ($text + "`n" + $linux) -Encoding utf8
           Copy-Item dist/UCMR_windows.zip dist/UCMR_windows_x64.zip
           gh release create $env:TAG dist/UCMR_windows_x64.zip --verify-tag --title "UCMR $version" --notes-file $notes --latest
 
