@@ -526,11 +526,19 @@ void read_materials(const Pak &p, std::vector<Material3> &out, std::vector<Textu
             }
         } catch (const std::exception &) {
         }
-        // the exact set: the binding blocks of the material's 8 technique passes (textures at +0x50, stride 0x10)
+        // U3: the material's own technique-pass count at +0xc (6 for water.fx, 5 for cgfxshader, 8 for prime-shader.fx).
+        // Walking 8 passes regardless ran past a 6-pass water material's pointer array into the next water material's
+        // passes (fort-multi-water stole fort-multi-ocean's env cube, foam textures and foam constants)
+        const uint32_t npass = [&] {
+            if (g_u2) return 8u;
+            const uint32_t c = p.pu32(m.first, m.second + 0xc);
+            return c > 0 && c <= 32 ? std::min<uint32_t>(c, 8u) : 8u;
+        }();
+        // the exact set: the binding blocks of the material's technique passes (textures at +0x50, stride 0x10)
         std::vector<uint32_t> exact;
         try {
             const ORef pl = res(p, m.first, m.second + 0x10);
-            for (uint32_t k = 0; k < (pl ? 8u : 0u); k++) {
+            for (uint32_t k = 0; k < (pl ? npass : 0u); k++) {
                 const ORef r = res(p, pl->first, pl->second + 4 * k);
                 const ORef bb = r ? res(p, r->first, r->second + 0x10) : std::nullopt;
                 if (!bb) continue;
@@ -548,7 +556,7 @@ void read_materials(const Pak &p, std::vector<Material3> &out, std::vector<Textu
         // London's graffiti and paint walls carry an opaque overlay layer with its own -alpha mask (state 0x81800000)
         if (!g_u2) try {
             const ORef pl = res(p, m.first, m.second + 0x10);
-            for (uint32_t k = 0; k < (pl ? 8u : 0u); k++) {
+            for (uint32_t k = 0; k < (pl ? npass : 0u); k++) {
                 const ORef r = res(p, pl->first, pl->second + 4 * k);
                 const ORef nd = r ? res(p, r->first, r->second + 0x10) : std::nullopt;
                 if (!nd) continue;
@@ -623,7 +631,9 @@ std::vector<WalkNode> walk_passes(const Pak &p, const Ref &m) {
     std::vector<WalkNode> out;
     const ORef pl = res(p, m.first, m.second + 0x10);
     if (!pl) return out;
-    for (uint32_t k = 0; k < 8; k++) {
+    const uint32_t c = g_u2 ? 8u : p.pu32(m.first, m.second + 0xc);
+    const uint32_t npass = c > 0 && c <= 32 ? std::min<uint32_t>(c, 8u) : 8u;
+    for (uint32_t k = 0; k < npass; k++) {
         const ORef ps = res(p, pl->first, pl->second + 4 * k);
         if (!ps) continue;
         for (uint32_t e = 0; e < 32; e++) {
