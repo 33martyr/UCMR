@@ -26929,6 +26929,9 @@ constexpr uintptr_t SM = 0x17dd778;         // match score object
 constexpr uintptr_t WS = 0x17d3630;         // weapon statistics object
 constexpr uintptr_t BOOSTERS = 0x17c3b40;   // booster manager
 constexpr uintptr_t KICKBACKS = 0x17d79f0;  // argument block of the kickback query
+constexpr uintptr_t NET_CLOCK = 0x17c3580;  // pointer to the 300 Hz net clock object (+0xc = ticks)
+constexpr uintptr_t CLOCK7 = 0x17b4ca4;     // 300 Hz local match clock (0x17b4a90 + 0x214)
+constexpr uintptr_t MATCH_START = 0x17d5c64;   // round-0 match start timestamp on the 300 Hz clock
 constexpr uint32_t PLAYLIST_NO_RESULT = 0x5242014b;   // the playlist whose matches give no totals and no result
 
 U3X_RO const char weapon_stats_name[14] = {'_', 'w', 'e', 'a', 'p', 'o', 'n', '-', 's', 't', 'a', 't', 's', 0};
@@ -26966,9 +26969,24 @@ U3X_FN static Outcome outcome(int32_t n, uint32_t team, const uint8_t *mine, con
     return Outcome::none;
 }
 
+// seconds played in the match: PS4's ScoreManager::MatchEnd (0x7a653b) zeroes SM + 0xd4 (stubbed wall clock), leaving
+// member + 0x14 near 0. When SM + 0xd4 is 0, derive elapsed seconds from the 300 Hz match clock (net clock or clock 7
+// minus the round-0 start stored at MATCH_START).
+U3X_FN static uint32_t match_seconds(uintptr_t base, const uint8_t *member) {
+    const uint32_t v14 = rd<uint32_t>(member, 0x14);
+    if (at<uint32_t>(base + SM + 0xd4) != 0) return v14;
+    const int32_t start = at<int32_t>(base + MATCH_START);
+    if (start == 0) return v14;
+    const uint8_t *clk = at<const uint8_t *>(base + NET_CLOCK);
+    const int32_t now = clk ? rd<int32_t>(clk, 0xc) : at<int32_t>(base + CLOCK7);
+    const int32_t ticks = now - start;
+    if (ticks <= 0 || ticks >= 86400 * 300) return v14;
+    return static_cast<uint32_t>(ticks) / 300u;
+}
+
 // the totals of a co-op match
 U3X_FN static void coop_match(uintptr_t base, void *s, uint32_t u, const uint8_t *stat, const uint8_t *member, uint32_t total) {
-    const uint32_t v14 = rd<uint32_t>(member, 0x14);
+    const uint32_t v14 = match_seconds(base, member);
     add(base, s, u, 0x5bc, total);
     add(base, s, u, 0x1f2c, total);
     add(base, s, u, 0x5c0, v14);
@@ -27015,7 +27033,7 @@ U3X_FN static void competitive_match(uintptr_t base, void *s, uint32_t u, const 
             add(base, s, u, 0x1c58, rd<uint16_t>(stat, 0xc));
         }
     }
-    const uint32_t v14 = rd<uint32_t>(m.member, 0x14);
+    const uint32_t v14 = match_seconds(base, m.member);
     add(base, s, u, 0x5b4, rd<uint16_t>(stat, 0x48));
     add(base, s, u, 0x5b8, v14);
     add(base, s, u, 0x1f30, v14);
