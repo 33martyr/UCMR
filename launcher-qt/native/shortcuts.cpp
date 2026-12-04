@@ -407,6 +407,29 @@ int menu_entry(const fs::path &root, const fs::path &user) {
     return 0;
 }
 
+// The game window's entry (Linux). The runtime's window has the app ID GAME_APP_ID (native.h; start.cpp gives the game
+// SDL_APP_ID): Wayland desktops (GNOME, KDE) show a window's icon only from the .desktop file named after its app ID,
+// X11 ones from the entry whose StartupWMClass matches. So before each start the launcher writes that entry, hidden from
+// the menu (NoDisplay), with the launcher's icon (icon_file), the icon the game window has on Windows and macOS (the
+// runtime's GOW3_WINDOW_ICON, launcher/assets/window_icon.bmp). Written only when missing or different.
+// 0 = the entry is there, 1 = no data folder, 2 = it could not be written.
+int game_entry(const fs::path &root) {
+#ifdef __APPLE__
+    (void)root;
+    return 0;   // the runtime's window icon is the Dock icon there
+#endif
+    const fs::path data = data_home();
+    if (data.empty()) return 1;
+    const fs::path dir = data / "applications", file = dir / (std::string(GAME_APP_ID) + ".desktop");
+    const std::string text = entry("Uncharted", "Uncharted: The Nathan Drake Collection (UCMR)", {port::utf8(starter_file(root))},
+                                   root, icon_file(root), std::string("NoDisplay=true\nStartupWMClass=") + GAME_APP_ID + "\n");
+    std::string there;
+    if (read_file(file, there) && there == text) return 0;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    return save_entry(file, text).empty() ? 0 : 2;
+}
+
 Value shortcuts(const fs::path &root, const Value &request) {
     auto text = [&](const char *key) { const Value *v = request.get(key); return v && v->kind == Value::String ? v->s : ""; };
     const std::string which = text("which");
@@ -522,6 +545,12 @@ UN_API int un_menu_entry(const un_path_char *root, const un_path_char *user_dir)
 // the launcher's icon where it stays (icon_file above: Add to Steam uses it too); Linux only
 UN_API int un_launcher_icon(const un_path_char *root, char *out, int cap) {
     return give(port::utf8(icon_file(port::path_utf8(root && *root ? root : "."))), out, cap);
+}
+
+// The game window's entry (Linux): see game_entry above
+UN_API int un_game_entry(const un_path_char *root) {
+    if (!root || !*root) return 1;
+    return game_entry(port::path_utf8(root));
 }
 
 }  // extern "C"

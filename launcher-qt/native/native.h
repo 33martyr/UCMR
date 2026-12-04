@@ -23,6 +23,9 @@ typedef char un_path_char;
 #define UN_ERR_BAD_FILE 2   /* a shortcuts.vdf that can't be read: out = "<file>: <reason>"; nothing was written */
 #define UN_ERR_OS 3         /* a file couldn't be written: out = the reason */
 
+/* Linux: the app ID of the game's window (SDL_APP_ID) and the name of its .desktop file (shortcuts.cpp game_entry) */
+#define GAME_APP_ID "io.github.uc_resurrected.UCMR.Game"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
