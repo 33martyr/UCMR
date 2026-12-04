@@ -5690,6 +5690,10 @@ void u3x_players_met_add(uintptr_t base, void *s, const uint8_t *names, uint32_t
 void u3x_players_met_fetch(uintptr_t base, void *s);
 void u3x_match_players(uintptr_t base, void *s);
 void u3x_friend_events(uintptr_t base);
+
+// the PC's stored players history (the "v7.254 recent" block): used when the platform has no players history
+int32_t u3x_history_count(void *s);
+int32_t u3x_history_entry(void *s, uint32_t i, uint8_t *id);
 }
 
 namespace g19p2 {
@@ -5831,11 +5835,18 @@ U3X_FN void u3x_players_met_add(uintptr_t base, void *s, const uint8_t *names, u
 // 5.4: the players-met list is read back from the players history
 U3X_FN void u3x_players_met_fetch(uintptr_t base, void *s) {
     using namespace g19p2;
+    // PC: the history is kept between runs (a file), so the first fetch of a run reads it even when no match has
+    // changed it yet
+    if (ext_ea()[EA_FETCHES] == 0) at<uint8_t>(base + NF_CHANGED) = 1;
     if (at<uint64_t>(base + NF_FETCH_BUSY) != 0 || at<uint8_t>(base + NF_CHANGED) == 0) return;
     at<uint32_t>(base + NF_MET_COUNT) = 0;
     at<uint64_t>(base + NF_FETCH_BUSY) = 1;
 
-    const int32_t available = u3h_pm_count(base);
+    // the platform's players history; where it has none (the PC), the stored one: the remote players of every online
+    // match, custom games and matchmaking alike, newest first
+    int32_t available = u3h_pm_count(base);
+    const bool stored = available < 0;
+    if (stored) available = u3x_history_count(s);
     uint32_t number = available < 0 ? 0 : uint32_t(available);
     const uint32_t room = at<uint32_t>(base + NF_MET_ROOM);
     if (number > room) number = room;
@@ -5843,7 +5854,11 @@ U3X_FN void u3x_players_met_fetch(uintptr_t base, void *s) {
     for (uint32_t i = 0; i < number; i++) {
         uint8_t id[ID_SIZE];
         clear_id(id);
-        u3h_pm_get(base, i, id);   // a failed read leaves the id empty, and an empty id is not listed
+        // a failed read leaves the id empty, and an empty id is not listed
+        if (stored)
+            u3x_history_entry(s, i, id);
+        else
+            u3h_pm_get(base, i, id);
         u3x_players_met_add(base, s, id, 1, 0);
     }
 
@@ -6085,6 +6100,13 @@ U3X_FN static void row_answer(uintptr_t base, int32_t *ev, void *s, int32_t oper
     const int32_t i = ev[1];
     if (i < 0 || i >= 10) return;
 
+    // no invites: the list still has row 0 (operation 6), and it says "No invites" as on the PS3. Its name field is
+    // empty, so it matches no friend: answered before the friend lookup (it was left blank behind that lookup)
+    if (n == 0) {
+        if (operation == 2 && static_cast<uint32_t>(ev[0x15]) == 0) answer_text(ev, u3h_text(base, s, TEXT_NO_INVITES));
+        return;
+    }
+
     char name[NAME_BYTES + 1];
     name_text(name, invite_row(base, i) + 0x10);
     uint8_t *inviter = friend_named(base, name);
@@ -6092,7 +6114,7 @@ U3X_FN static void row_answer(uintptr_t base, int32_t *ev, void *s, int32_t oper
     if (!inviter) return;
 
     if (operation == 4) {
-        if (static_cast<uint32_t>(ev[0x14]) == ROW_ICON_SLOT && n != 0)
+        if (static_cast<uint32_t>(ev[0x14]) == ROW_ICON_SLOT)
             u3h_fr_icon22(ev, u3h_fr_state_icon(base, inviter));
         return;
     }
@@ -6100,14 +6122,10 @@ U3X_FN static void row_answer(uintptr_t base, int32_t *ev, void *s, int32_t oper
 
     const uint32_t column = static_cast<uint32_t>(ev[0x15]);
     if (column == 0) {
-        if (n == 0) {
-            answer_text(ev, u3h_text(base, s, TEXT_NO_INVITES));
-        } else {
-            char *b = u3h_fr_buffer();
-            for (int k = 0; k <= NAME_BYTES; k++) b[k] = name[k];
-            answer_text(ev, b);
-        }
-    } else if (column == 1 && n != 0) {
+        char *b = u3h_fr_buffer();
+        for (int k = 0; k <= NAME_BYTES; k++) b[k] = name[k];
+        answer_text(ev, b);
+    } else if (column == 1) {
         // the age in whole seconds, 32-bit; an invite from the future counts as just sent
         const uint32_t now = static_cast<uint32_t>(u3x_network_usec() / 1000000u);
         const uint32_t sent = static_cast<uint32_t>(u3h_fi_time(i) / 1000000u);
@@ -55561,6 +55579,36 @@ RP_FN bool write_file(void *s, const Names &m) {
     return ok && to >= 0;
 }
 
+// The players history of the Friends page's "Players Met" tab. The PS3 kept it in the system (AddPlayersHistory and
+// its two readers); the PC has no such service, so the history is this file, which already gets every remote player
+// of an online match, custom games and matchmaking alike. walk() goes over the file's lines that are ours in form
+// (time, TAB, an RPCN name, nothing else) and returns how many there are; when `name` is given, the name of line
+// `pick` (oldest first) is copied there with its NUL.
+RP_FN uint32_t walk(void *s, uint32_t pick, char *name) {
+    char line[LINE + 1];
+    uint32_t len;
+    Reader in;
+    in.fd = f_open(s, path, 0);
+    in.have = in.at = 0;
+    if (in.fd < 0) return 0;
+    uint32_t n = 0;
+    while (next_line(s, in, line, len)) {
+        if (len >= LINE) continue;
+        uint32_t tab = 0;
+        while (tab < len && line[tab] != '\t') tab++;
+        if (tab == 0 || tab + 1 >= len) continue;
+        line[len] = 0;
+        const char *p = line + tab + 1;
+        const uint32_t pn = name_length(p);
+        if (pn == 0 || pn != len - tab - 1) continue;
+        if (name && n == pick)
+            for (uint32_t k = 0; k <= pn; k++) name[k] = p[k];
+        n++;
+    }
+    f_close(s, in.fd);
+    return n;
+}
+
 }  // namespace recent
 
 extern "C" {
@@ -55574,6 +55622,25 @@ RP_FN void u3x_recent_match(uintptr_t base, void *s) {
     if (m.count == 0) return;
     const bool ok = write_file(s, m);
     u3h_so_note(t_head, nullptr, static_cast<int32_t>(m.count), ok ? t_ok : t_bad);
+}
+
+// the number of players in the stored history (the recent players file); 0 when there is no file
+RP_FN int32_t u3x_history_count(void *s) {
+    return s ? static_cast<int32_t>(recent::walk(s, 0, nullptr)) : -1;
+}
+
+// history entry i, newest first, as a players-met id (the RPCN name, NUL-padded to 0x24 bytes); -1 when there is none
+RP_FN int32_t u3x_history_entry(void *s, uint32_t i, uint8_t *id) {
+    using namespace recent;
+    if (!s) return -1;
+    const uint32_t n = walk(s, 0, nullptr);
+    if (i >= n) return -1;
+    char name[LINE + 1];
+    name[0] = 0;
+    walk(s, n - 1 - i, name);
+    for (uint32_t k = 0; k < 0x24; k++) id[k] = 0;
+    for (uint32_t k = 0; k < NAME && name[k]; k++) id[k] = static_cast<uint8_t>(name[k]);
+    return id[0] ? 0 : -1;
 }
 
 }  // extern "C"
