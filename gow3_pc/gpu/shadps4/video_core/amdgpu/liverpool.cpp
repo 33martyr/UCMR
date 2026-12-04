@@ -6,6 +6,8 @@
 #include <windows.h>
 #endif
 #include <array>
+#include <atomic>
+#include <memory>
 #include <map>
 #include <string>
 #include <fmt/format.h>
@@ -780,6 +782,21 @@ void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
     }();
     auto& cache = rasterizer.GetBufferCache();
     const bool wait_readbacks = defer && (results_pending || cache.HasDeferredSignals());
+    // GOW3_EOP_NOWAIT=1: a fence after readbacks no longer stops the draw recording thread until
+    // the copies before it are done (the path below waits there, ~40 times a frame in Uncharted
+    // 3's co-op London, ~30 ms a frame in its slow parts). It is written once both are done: the
+    // copies queued before it (as the recorder fences above) and the newest pending readback (as
+    // the fences below). Fences stay in order: each part completes in order on its own thread,
+    // so a later fence's last part never comes before an earlier fence's. Off by default.
+    static const bool no_wait = [] {
+        const char* env = std::getenv("GOW3_EOP_NOWAIT");
+        return env && env[0] == '1';
+    }();
+    // GOW3_RAYCAST_FLUSH=lazy: see the readback fences below.
+    static const bool lazy_flush = [] {
+        const char* env = std::getenv("GOW3_RAYCAST_FLUSH");
+        return env && std::string_view{env} == "lazy";
+    }();
     if (async_fences && !Gow3Toggle::Disabled(Gow3Toggle::AsyncFences)) {
         Gow3Copy::AfterCopies([eop] { SignalEop(eop); });
     } else if (Vulkan::DrawPipe::OnStageB() && !Gow3Toggle::Disabled(Gow3Toggle::RecorderFences) &&
@@ -789,6 +806,37 @@ void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
         // on this thread too: signalled here, it overtook its readback and Uncharted 2's NPCs
         // floated again with multithreaded rendering (16 Oct).
         rasterizer.SignalAfterHostCopies([eop] { SignalEop(eop); });
+    } else if (no_wait && Vulkan::DrawPipe::OnStageB() &&
+               !Gow3Toggle::Disabled(Gow3Toggle::RecorderFences)) {
+        // Two parts, the second to finish writes the fence.
+        auto parts = std::make_shared<std::atomic<int>>(2);
+        const auto part_done = [parts, eop] {
+            if (parts->fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                SignalEop(eop);
+            }
+        };
+        const VAddr label =
+            eop.data_sel.Value() == DataSelect::None ? 0 : reinterpret_cast<VAddr>(eop.Address<u32>());
+        u64 value = 0;
+        u32 bytes = 0;
+        if (eop.data_sel.Value() == DataSelect::Data32Low) {
+            value = eop.DataDWord();
+            bytes = 4;
+        } else if (eop.data_sel.Value() == DataSelect::Data64) {
+            value = eop.DataQWord();
+            bytes = 8;
+        }
+        // The readback first: it is the newest one now, before later work adds others. With none
+        // pending (all landed already) that part is done.
+        const bool deferred = cache.DeferUntilLastReadback(part_done, label, value, bytes);
+        if (!deferred) {
+            part_done();
+        }
+        rasterizer.SignalAfterHostCopies(part_done);
+        // As below: the GPU starts on the ray casts now.
+        if (deferred && results_pending && !lazy_flush) {
+            rasterizer.Flush();
+        }
     } else {
         // Labels are written in order: not before the ones deferred to the recording thread.
         rasterizer.WaitHostCopies();
@@ -845,10 +893,6 @@ void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
             // Radeon iGPU the GPU idles ~0.4 ms at every submission boundary. When the guest
             // blocks on the fence before submitting more, the idle loop in Process flushes them
             // at once (HasUnsubmittedReadback); otherwise they go with the next submission.
-            static const bool lazy_flush = [] {
-                const char* env = std::getenv("GOW3_RAYCAST_FLUSH");
-                return env && std::string_view{env} == "lazy";
-            }();
             if (results_pending && !lazy_flush) {
                 rasterizer.Flush();
             }
