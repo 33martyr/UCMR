@@ -29,6 +29,7 @@
 #include "backend.h"
 #include "navigator.h"
 #include "shots.h"
+#include "single.h"
 #include "startup.h"
 #include "window.h"
 
@@ -107,9 +108,27 @@ int main(int argc, char *argv[])
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, QDir(shots).filePath("settings"));
     }
+    // One launcher per data folder (single.cpp): a second start shows the running one's window and ends, before its core
+    // starts (and signs in to RPCN a second time). The package checks (--self-check, --screenshots) run beside it.
+    ui::LauncherWindow *shown = nullptr;
+    if (shots.isEmpty() && !args.contains("--self-check") &&
+        single::alreadyRunning(&app, [&shown] {
+            if (!shown)
+                return;
+            if (shown->windowStates() & Qt::WindowMinimized)
+                shown->setWindowStates(shown->windowStates() & ~Qt::WindowMinimized);
+            shown->setVisible(true);
+            shown->raise();
+            shown->requestActivate();
+        })) {
+        startup::note("another launcher for this data folder is running: its window was brought to the front");
+        startup::finished(0);
+        return 0;
+    }
     Backend backend(direct);
     Navigator navigator(&backend);   // controller and keyboard navigation (navigator.cpp)
     ui::LauncherWindow window(&backend, &navigator);
+    shown = &window;
     startup::windowMade(&window);
     const auto coreState = [&backend] {   // the core's state into the start log
         static QString last;
