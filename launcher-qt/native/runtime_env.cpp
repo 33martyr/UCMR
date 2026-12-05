@@ -285,6 +285,18 @@ const std::map<std::string, std::vector<std::string>> &fix_pokes() {
     return t;
 }
 
+// EXPERIMENTAL -> Gameplay: switches the player turns on and off while the game runs (GOW3_LIVE_POKE, gow3_pc
+// pokes.cpp). Their values are held only while the live settings file (core.cpp write_voice_settings) says the switch is
+// on; the game's own value comes back when it goes off. Uncharted 3, no_camera_shake: the byte behind the debug menu's
+// "Enable Camera Shake" (1 from the game's start). The two functions that add the summed camera shakes to the camera's
+// place and to its field of view return the unshaken values while it is 0, for every kind of shake (explosions,
+// weapons, scripted and animated shakes); the shakes still run and time out as before.
+const std::map<std::string, std::vector<std::pair<std::string, std::vector<std::string>>>> &live_pokes() {
+    static const std::map<std::string, std::vector<std::pair<std::string, std::vector<std::string>>>> t = {
+        {"big3-ps4_Shipping.elf", {{"no_camera_shake", {"1ae9664=0"}}}}};
+    return t;
+}
+
 // ------------------------------------------------------------------------------------------------ environment
 
 struct Env {
@@ -522,6 +534,16 @@ Env build(const Inputs &in, std::vector<std::string> &prints, std::string &captu
         } else if (!wanted.empty() || rewards || !quality.empty() || !speed.empty()) {
             prints.push_back("Cheats, unlocked rewards and game speed skipped: they require update 1.02");
         }
+    }
+    // EXPERIMENTAL -> Gameplay: always passed (update 1.02); the live settings file decides which are on
+    if (auto lp = live_pokes().find(exe); lp != live_pokes().end() && !env.has("GOW3_LIVE_POKE") &&
+                                          game_version(in.game) >= "01.02") {
+        std::string v;
+        for (auto &[name, entries] : lp->second) {
+            v += (v.empty() ? "" : ";") + name + ":";
+            for (size_t i = 0; i < entries.size(); ++i) v += (i ? "," : "") + entries[i];
+        }
+        env.set("GOW3_LIVE_POKE", v);
     }
     // Advanced -> Texture filtering. With GOW3_ANISOTROPY set, sampler.cpp lifts the anisotropy of mipmapped colour
     // textures to at least the chosen ratio. Measured cost in Uncharted 2: about 0% FPS.

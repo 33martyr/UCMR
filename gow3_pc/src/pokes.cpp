@@ -6,12 +6,23 @@
 // such as a clock multiplier. Reads and
 // writes go through Read/WriteProcessMemory, so an address that is not mapped (yet) is skipped, and a value is only
 // written when it differs. The launcher builds the list (launcher-qt/native/runtime_env.cpp).
+//
+// GOW3_LIVE_POKE=<name>:<entry>[,<entry>...][;<name>:...]: switches the player turns on and off while the game runs.
+// The launcher's live settings file (UNCHARTED_VOICE_SETTINGS, rewritten whenever a setting changes; its time and size
+// looked at every 250 ms) says "<name>=1" while one is on: its entries are then held like GOW3_POKE's. Each value the
+// game had before the first write is kept, and written back once when the switch goes off, so the game's own value
+// returns.
 #include "pokes.h"
 
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <system_error>
 #include <thread>
 
 #ifdef _WIN32
@@ -111,19 +122,142 @@ void safe_write(uintptr_t address, const void *data, size_t size) {
 }
 #endif
 
-void hold() {
-    for (;;) {
-        for (const Poke &k : held) {
-            uintptr_t address = reinterpret_cast<uintptr_t>(base) + static_cast<uintptr_t>(k.offset);
-            if (k.deref) {
-                uint64_t pointer = 0;
-                if (!safe_read(address, &pointer, sizeof pointer) || !pointer) continue;
-                address = static_cast<uintptr_t>(pointer) + static_cast<uintptr_t>(k.add);
-            }
-            uint32_t current = 0;
-            if (safe_read(address, &current, k.width) && std::memcmp(&current, &k.value, k.width) != 0)
-                safe_write(address, &k.value, k.width);
+// where a poke's value lives now (0 when its pointer is not set or not readable)
+uintptr_t where(const Poke &k) {
+    uintptr_t address = reinterpret_cast<uintptr_t>(base) + static_cast<uintptr_t>(k.offset);
+    if (!k.deref) return address;
+    uint64_t pointer = 0;
+    if (!safe_read(address, &pointer, sizeof pointer) || !pointer) return 0;
+    return static_cast<uintptr_t>(pointer) + static_cast<uintptr_t>(k.add);
+}
+
+// sets the value where it differs; with `before`, the value found there the first time is kept in it
+void apply(const Poke &k, uint32_t *before = nullptr, bool *have_before = nullptr) {
+    const uintptr_t address = where(k);
+    uint32_t current = 0;
+    if (!address || !safe_read(address, &current, k.width)) return;
+    if (before && !*have_before) {
+        *before = current;
+        *have_before = true;
+    }
+    if (std::memcmp(&current, &k.value, k.width) != 0) safe_write(address, &k.value, k.width);
+}
+
+// a switch of GOW3_LIVE_POKE: its name in the settings file, its entries, the game's values from before
+struct Live {
+    std::string name;
+    std::vector<Poke> entries;
+    std::vector<uint32_t> before;
+    std::vector<bool> have_before;
+    bool on = false;
+};
+std::vector<Live> live;
+
+std::vector<Live> parse_live(const char *text) {
+    std::vector<Live> list;
+    std::string all = text ? text : "";
+    size_t start = 0;
+    while (start < all.size()) {
+        size_t end = all.find(';', start);
+        if (end == std::string::npos) end = all.size();
+        const std::string part = all.substr(start, end - start);
+        const size_t colon = part.find(':');
+        if (colon != std::string::npos && colon > 0) {
+            Live s;
+            s.name = part.substr(0, colon);
+            s.entries = parse(part.c_str() + colon + 1);
+            s.before.assign(s.entries.size(), 0);
+            s.have_before.assign(s.entries.size(), false);
+            if (!s.entries.empty()) list.push_back(std::move(s));
         }
+        start = end + 1;
+    }
+    return list;
+}
+
+// "<name>=1" (or "on" / "true") among the settings file's lines
+bool switched_on(const std::string &text, const std::string &name) {
+    size_t at = 0;
+    while (at < text.size()) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(at, end - at);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (line.compare(0, name.size() + 1, name + "=") == 0) {
+            const std::string v = line.substr(name.size() + 1);
+            return v == "1" || v == "on" || v == "true";
+        }
+        at = end + 1;
+    }
+    return false;
+}
+
+// The live settings file (UNCHARTED_VOICE_SETTINGS; the path in the system's own form), read again when its time or
+// size changed. changed() is true with the text when that differs from the last complete text (its last line "end").
+struct LiveFile {
+    std::filesystem::path path;
+    bool stamped = false;
+    std::filesystem::file_time_type time{};
+    uintmax_t size = 0;
+    std::string last;
+
+    LiveFile() {
+#ifdef _WIN32
+        const wchar_t *v = _wgetenv(L"UNCHARTED_VOICE_SETTINGS");
+#else
+        const char *v = std::getenv("UNCHARTED_VOICE_SETTINGS");
+#endif
+        if (v && *v) path = v;
+    }
+    bool changed(std::string &text) {
+        if (path.empty()) return false;
+        std::error_code ec;
+        const auto t = std::filesystem::last_write_time(path, ec);
+        if (ec) return false;
+        const uintmax_t s = std::filesystem::file_size(path, ec);
+        if (ec || (stamped && t == time && s == size)) return false;
+        std::ifstream in(path, std::ios::binary);
+        std::string read((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (read.find("\nend") == std::string::npos) return false;   // still being written: looked at again next time
+        stamped = true;
+        time = t;
+        size = s;
+        if (read == last) return false;
+        last = text = read;
+        return true;
+    }
+};
+
+void hold() {
+    LiveFile settings;
+    for (;;) {
+        for (const Poke &k : held) apply(k);
+        std::string text;
+        if (!live.empty() && settings.changed(text))
+            for (Live &s : live) {
+                const bool on = switched_on(text, s.name);
+                if (on == s.on) continue;
+                s.on = on;
+                if (!on)   // the game's own values back, once
+                    for (size_t i = 0; i < s.entries.size(); ++i) {
+                        if (!s.have_before[i]) continue;
+                        Poke back = s.entries[i];
+                        back.value = s.before[i];
+                        apply(back);
+                        s.have_before[i] = false;
+                    }
+                std::printf("Runtime: %s %s while the game runs\n", s.name.c_str(), on ? "on" : "off");
+                std::fflush(stdout);
+            }
+        for (Live &s : live)
+            if (s.on)
+                for (size_t i = 0; i < s.entries.size(); ++i) {
+                    uint32_t before = s.before[i];
+                    bool have = s.have_before[i];
+                    apply(s.entries[i], &before, &have);
+                    s.before[i] = before;
+                    s.have_before[i] = have;
+                }
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
 }
@@ -133,11 +267,14 @@ void hold() {
 }  // namespace pokes
 
 extern "C" void pokes_start(unsigned char *image) {
-    const char *env = std::getenv("GOW3_POKE");
-    if (!env || !*env || !image) return;
+    const char *env = std::getenv("GOW3_POKE"), *live = std::getenv("GOW3_LIVE_POKE");
+    if (!image || ((!env || !*env) && (!live || !*live))) return;
     pokes::base = image;
     pokes::held = pokes::parse(env);
-    std::printf("Runtime: %zu memory switches kept set (GOW3_POKE: %s)\n", pokes::held.size(), env);
+    pokes::live = pokes::parse_live(live);
+    if (!pokes::held.empty()) std::printf("Runtime: %zu memory switches kept set (GOW3_POKE: %s)\n", pokes::held.size(), env);
+    if (!pokes::live.empty()) std::printf("Runtime: %zu switches that change while the game runs (GOW3_LIVE_POKE: %s)\n",
+                                          pokes::live.size(), live);
     std::fflush(stdout);
     std::thread(pokes::hold).detach();
 }

@@ -688,17 +688,24 @@ bool write_text_file(const std::string &path, const std::string &text);
 // Multiplayer -> Voice chat of both games, also for a game that already runs: play.cpp passes the file's path as
 // UNCHARTED_VOICE_SETTINGS and the start values as environment variables; the game reads the file again whenever it
 // changes (gow3_pc u2mp/voice.h SettingsFile). Written when a voice setting changed or the file is missing.
+// EXPERIMENTAL -> Gameplay's switches ride along ("no_camera_shake=0/1"): the runtime holds or releases their game values
+// as they change (gow3_pc pokes.cpp GOW3_LIVE_POKE).
 std::string voice_settings_file() { return join(g.user_dir, "voice-settings.txt"); }
 void write_voice_settings() {
     static std::string written;
     if (g.user_dir.empty()) return;
-    std::string text = "# Multiplayer voice chat settings from the launcher; the running game reads them again when they change.\n";
+    std::string text = "# Settings from the launcher that a running game reads again when they change (voice chat, "
+                       "EXPERIMENTAL -> Gameplay).\n";
     for (const char *game : {"u2mp_", "u3mp_"})
         for (const auto &[key, fallback] : {std::pair<const char *, const char *>{"voice", "open"}, {"voice_key", "T"},
                                             {"voice_volume", "1"}}) {
             const Value *v = g.config.get(std::string(game) + key);
             text += std::string(game) + key + "=" + (v && v->kind == Value::String ? v->s : std::string(fallback)) + "\n";
         }
+    for (const char *key : {"no_camera_shake"}) {
+        const Value *v = g.config.get(key);
+        text += std::string(key) + "=" + (v && v->truthy() ? "1" : "0") + "\n";
+    }
     text += "end\n";
     const std::string file = voice_settings_file();
     if (text == written && is_file(file)) return;

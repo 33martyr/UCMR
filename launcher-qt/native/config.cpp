@@ -280,6 +280,7 @@ Value launcher_defaults() {
     d.set("unlock_rewards", Value::boolean(false));
     d.set("torch_forward", Value::boolean(true));
     d.set("no_dof", Value::boolean(false));
+    d.set("no_camera_shake", Value::boolean(false));
     d.set("hires_shadows", Value::boolean(false));
     d.set("full_res_textures", Value::boolean(false));
     d.set("movie_stretch", Value::boolean(false));

@@ -1270,6 +1270,12 @@ const ConfigToggle UNLOCKS[] = {
      "While on, all Bonuses rewards (skins, weapons, render modes, art galleries, gameplay tweaks) and all story "
      "cutscenes are available. None of this is saved, so switching it off brings back your actual progress in the "
      "menus. Requires update 1.02."}};
+// EXPERIMENTAL's gameplay switches: like the others in launcher.json, and also in the live settings file, so a game that
+// already runs follows them (core.cpp write_voice_settings, gow3_pc pokes.cpp GOW3_LIVE_POKE)
+const ConfigToggle EXPERIMENTAL_GAMEPLAY[] = {
+    {"no_camera_shake", false, "Turn off camera shake (Uncharted 3)",
+     "Keeps the camera steady: no shaking from explosions, gunfire or scripted moments. Switches on and off at once, "
+     "also while the game runs. Requires update 1.02."}};
 const ConfigToggle LAUNCHER_TOGGLES[] = {
     {"diagnostics", true, "Performance log",
      "Every 5 seconds, frame rate statistics go into the log; handy to include in a bug report."},
@@ -1343,6 +1349,7 @@ Value toggle_row(const State &state, const std::string &key) {
     for (auto &t : EXTRA_QUALITY) if (key == t.key) return make(t);
     for (auto &t : UNLOCKS) if (key == t.key) return make(t);
     for (auto &t : LAUNCHER_TOGGLES) if (key == t.key) return make(t);
+    for (auto &t : EXPERIMENTAL_GAMEPLAY) if (key == t.key) return make(t);
     return Value();
 }
 
@@ -1421,7 +1428,7 @@ bool act_advanced(const State &state, const std::string &id, const std::string &
             for (size_t i = 0; i < n; ++i) if (key == first[i].key) return true;
             return false;
         };
-        if (in(EXTRA_QUALITY, 4) || in(UNLOCKS, 2) || in(LAUNCHER_TOGGLES, 2)) {
+        if (in(EXTRA_QUALITY, 4) || in(UNLOCKS, 2) || in(LAUNCHER_TOGGLES, 2) || in(EXPERIMENTAL_GAMEPLAY, 1)) {
             changes.config.set(key, Value::boolean(value.truthy()));
             return true;
         }
@@ -3381,6 +3388,9 @@ Value page_experimental(const State &state) {
     quality.push_back(toggle_row(state, "hires_shadows"));
     quality.push_back(toggle_row(state, "full_res_textures"));
     page.items.push_back(section("native:experimental:quality", "Picture quality", with_separators(std::move(quality))));
+    std::vector<Value> gameplay;
+    gameplay.push_back(toggle_row(state, "no_camera_shake"));
+    page.items.push_back(section("native:experimental:gameplay", "Gameplay", with_separators(std::move(gameplay))));
     return page;
 }
 
