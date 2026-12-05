@@ -1006,11 +1006,6 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
             bpb = 16;
             approx();   // the PS3 remap applied (BC3 re-encode)
         }
-        Bytes tiled = tc::ps3_to_ps4_texels(texels, w_, h_, mips_, bpb);
-        if (invert) {   // the sky converter: a blend map of the opposite polarity (BC1 only)
-            if (kind != "DXT1") return nullptr;
-            tiled = bc1_invert(tiled);
-        }
         std::string role = tex_role_final(shrt).value_or("color");
         if ((opt.sky || opt.fixes) && role == "color") {   // retail keeps '-height' / '-inc' maps BC1 UNORM (linear)
             const auto xr = xrole(shrt);
@@ -1030,6 +1025,16 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
         const uint32_t hsh = sidu(after_prefix(path_ndb));
         const Bytes d = desc_bytes(hsh, 1, fmt4, sr ? 0x010f0000 : 0x01000000, mips_, w_, h_, flag);
         const uint32_t cls = (fmt4 == 0x47 || fmt4 == 0x48) ? 4 : 5;
+        // A missing resident donor can still have its exact colour or mask in the PS4 streaming dictionary.
+        // Keep this material's sampler, geometry entry and mip budget, and preserve authored transforms.
+        std::optional<Bytes> retail;
+        if (!g_u2 && opt.fixes && t.type == 1 && !invert && !srgb.has_value() && (kind == "DXT1" || rm_ == 0xaae4))
+            retail = dict_mips(opt.pak_dir, path_ndb, fmt4, w_, h_, mips_);
+        Bytes tiled = retail ? std::move(*retail) : tc::ps3_to_ps4_texels(texels, w_, h_, mips_, bpb);
+        if (invert) {   // the sky converter: a blend map of the opposite polarity (BC1 only)
+            if (kind != "DXT1") return nullptr;
+            tiled = bc1_invert(tiled);
+        }
         return add_texture_desc(path_ndb, d, tiled, gtex_bytes(hsh, starts_with(shrt, "lightmaps/") ? 0x1000 : 0x400, cls));
     };
     auto cap_raw_texture = [&](const Bytes &desc, const Bytes &texels, Bytes &d_out, Bytes &t_out) {

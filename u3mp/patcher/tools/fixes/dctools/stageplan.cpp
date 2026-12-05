@@ -2138,6 +2138,19 @@ bool dict_texture(const fs::path &pak_dir, const std::string &path, uint32_t max
     return true;
 }
 
+std::optional<Bytes> dict_mips(const fs::path &pak_dir, const std::string &path, uint32_t format, uint32_t w, uint32_t h, uint32_t mips) {
+    const auto &entries = texture_dicts(pak_dir.parent_path().parent_path() / "texturedict1" / "ps4").by_path;
+    const auto it = entries.find(path);
+    if (it == entries.end() || rd32le(&it->second.desc[0x1c]) != format) return std::nullopt;
+    auto t = dict_read(it->second, w, h);
+    if (!t || rd32le(&t->desc[0x28]) != w || rd32le(&t->desc[0x2c]) != h || rd32le(&t->desc[0x24]) != mips)
+        return std::nullopt;
+    const auto fmt = tc::DXGI.find(format);
+    if (fmt == tc::DXGI.end() || !fmt->second.first.starts_with("BC") ||
+        t->texels.size() != tc::ps4_tiled_size(w, h, mips, fmt->second.second, true)) return std::nullopt;
+    return std::move(t->texels);
+}
+
 std::optional<DictTexture> dict_texture_short(const fs::path &dict_dir, const std::string &shrt, uint32_t max_w, uint32_t max_h) {
     const Dicts &D = texture_dicts(dict_dir);
     auto it = D.by_short.find(shrt);
