@@ -21153,6 +21153,14 @@ U3X_RO const char plate_names[] =
     "general/net/mini-score:hud-round-score-fill\0"
     "general/net/message-back:default\0";
 
+// v7.287: the co-op statue meter (Monastery courtyard statue), slots of the score struct read by the counter draw:
+// +0x188 the statue icon, +0x190 a filled pip, +0x198 an empty pip.
+U3X_RO const char meter_names[] =
+    "general/net/hud-indicator:statue\0"
+    "general/net/hud-indicator:square\0"
+    "general/net/hud-indicator:empty-square\0";
+U3X_RO const uint16_t meter_slots[3] = {0x188, 0x190, 0x198};
+
 // The helper's own rank-up test words (4.25): ranks 10, 20, 30, 50, 80, then prestige 1, 2, 3.
 U3X_RO const uint32_t rank_test_words[8] = {9, 19, 29, 49, 79, 0x10000, 0x10001, 0x10002};
 
@@ -21283,6 +21291,58 @@ extern "C" U3X_FN void u3x_k47_hud(uintptr_t base, void *s, uint32_t *diag) {
             if (*tex == ids[k].ps4) { *tex = ids[k].ps3; diag[1] = diag[1] + 1; break; }
         }
     }
+    // v7.287: the statue meter's three slots, same rule with its own names
+    s06b::IdPair mids[3];
+    const int m = s06b::name_ids(s06b::meter_names, mids, 3);
+    for (int i = 0; i < 3; ++i) {
+        uint8_t *d = rd<uint8_t *>(score, s06b::meter_slots[i]);
+        if (!ptr_ok(d)) continue;
+        uint32_t *tex = reinterpret_cast<uint32_t *>(d);
+        for (int k = 0; k < m; ++k) {
+            if (*tex == mids[k].ps4) { *tex = mids[k].ps3; diag[1] = diag[1] + 1; break; }
+        }
+    }
+}
+
+// 4.26 (v7.287): the grenade throw-back triangle. The HUD's grenade icon cache entry for it (image 0x1805f38: u32 id,
+// u32 table selector, s32 index) is built from the program's slash-form name, which no PS4 material carries. While
+// multiplayer runs the entry names the colon-form material and its index in the HUD material table (checked every
+// pass); outside multiplayer the program's own entry is put back.
+namespace s06b {
+U3X_RO const char tri_name[] = "general/hud/buttons/triangle-button:default\0";
+constexpr uintptr_t IMG_TRI_ENTRY = 0x1805f38, IMG_MP = 0x17d5c61, IMG_UI = 0x1b24bc8;
+}  // namespace s06b
+U3X_BSS uint32_t u3x_tri_d[4];   // [0] passes that set the entry, [1] last index (-1: not found), [2] restores
+
+extern "C" U3X_FN void u3x_grenade_tri(uintptr_t base) {
+    using namespace s06b;
+    IdPair id[1];
+    name_ids(tri_name, id, 1);
+    uint32_t *e = &at<uint32_t>(base + IMG_TRI_ENTRY);
+    if (at<uint8_t>(base + IMG_MP) == 0) {
+        if (e[0] == id[0].ps4) {
+            e[0] = id[0].ps3;
+            e[1] = 0;
+            e[2] = 0xffffffffu;
+            u3x_tri_d[2] = u3x_tri_d[2] + 1;
+        }
+        return;
+    }
+    if (e[0] != id[0].ps3 && e[0] != id[0].ps4) return;
+    int32_t j = -1;
+    const uint8_t *ui = at<uint8_t *>(base + IMG_UI);
+    const uint8_t *t = ptr_ok(ui) ? rd<uint8_t *>(ui, 0x20) : nullptr;
+    const uint8_t *entries = ptr_ok(t) ? rd<uint8_t *>(t, 8) : nullptr;
+    if (ptr_ok(entries)) {
+        const uint32_t count = rd<uint16_t>(t, 2);
+        for (uint32_t k = 0; k < count; ++k)
+            if (rd<uint32_t>(entries, 0x28 * static_cast<uintptr_t>(k) + 8) == id[0].ps4) { j = static_cast<int32_t>(k); break; }
+    }
+    e[0] = id[0].ps4;
+    e[1] = 0;
+    e[2] = static_cast<uint32_t>(j);
+    u3x_tri_d[0] = u3x_tri_d[0] + 1;
+    u3x_tri_d[1] = static_cast<uint32_t>(j);
 }
 
 // 4.23: weapon panel origin from PS4's to PS3 1.19's (32-bit patterns only).
@@ -47193,9 +47253,10 @@ XP_RO const char xt_slash[] = "/";
 // image offsets of the hooked event functions, sub ids 10..23 (add_xp_hooks in the builder)
 // (24, 25: inside type 58's Write / Read, at their ends: the PC entries 18 / 19 already hold an older hook)
 // (v7.274: subs 39, 40 at entries 16, 17: type 16's Write / Read, the player state message, in D x-stub slots)
-XP_RO const uint32_t hook_sites[18] = {0x71c8b0, 0x71cd80, 0x6fa1c0, 0x6facb0, 0x6f7ee0, 0x6f8cd0, 0x710af0, 0x711670,
+// (v7.287: sub 41 at entry 18: the script net event sender 0x6b8890, in a D x-stub slot; see glass_local)
+XP_RO const uint32_t hook_sites[19] = {0x71c8b0, 0x71cd80, 0x6fa1c0, 0x6facb0, 0x6f7ee0, 0x6f8cd0, 0x710af0, 0x711670,
                                        0x709dc0, 0x70b3c0, 0x709740, 0x709890, 0x6c2b50, 0x707d40, 0x70b3b1, 0x70c5e4,
-                                       0x718a00, 0x71a010};
+                                       0x718a00, 0x71a010, 0x6b8890};
 XP_RO const char xt_bits_neg[] = ": the event read ran past the data by bits ";
 XP_RO const char xt_ev[] = "event type ";
 XP_RO const char xt_ev2[] = " queued for PS3 player ";
@@ -47290,9 +47351,9 @@ XP_FN uint8_t *leader_slot(uintptr_t base) {
 // ---- event level: the hooks the builder puts on the event functions (add_xp_hooks)
 constexpr uintptr_t XSTUB_AREA = 0x2110000, XSTUB_END = 0x2118000, TRAMPOLINE = 0x64;
 constexpr uintptr_t D_XSTUB_AREA = 0x2258000, D_XSTUB_END = 0x2260000;   // v7.274: the D segment's x-stub slots
-// the hook_sites entry of a sub: 10..25 in order, then v7.274's 39 / 40 (type 16); -1 for any other
+// the hook_sites entry of a sub: 10..25 in order, then v7.274's 39 / 40 (type 16), v7.287's 41; -1 for any other
 [[gnu::always_inline]] inline int site_index(uint32_t sub) {
-    return sub >= 10 && sub <= 25 ? static_cast<int>(sub - 10) : sub == 39 ? 16 : sub == 40 ? 17 : -1;
+    return sub >= 10 && sub <= 25 ? static_cast<int>(sub - 10) : sub == 39 ? 16 : sub == 40 ? 17 : sub == 41 ? 18 : -1;
 }
 constexpr uintptr_t SEND_MESSAGE = 0x6b85a0;   // (u32 connection id, u32 type, const void *data, u32 length), main thread
 constexpr uintptr_t TYPE0_TABLE = 0x16d5d70;   // type 0 StartConnection's function table (8 slots), 152's template
@@ -48665,6 +48726,35 @@ XP_FN int anim16(uintptr_t base, uint64_t *r, bool write) {
     return 1;
 }
 
+// v7.287 (spec coop_mon_glass.md): the co-op Monastery church windows. The level script sends the glass event
+// 0x7108e327 to the music script object (id 0x6849efd8) with net-send-event, which queues it for the other machines
+// only (0x6b8890 with flag 0), so the sending machine never plays the glass, and in a solo game nobody does. For exactly
+// that event and target the helper runs the sender as it is (the other machines get their copy as before), then hands
+// the same event to the local object the way the game's host delivery of net-send-event-to-host does: the object found
+// by its id, skipped when missing or when its flag word +0x40 has bit 4; current process = the object for the call of
+// its event handler (virtual +0x80, third argument 0), then the old one back. Every other call runs as it is.
+// r = the saved registers of the entry stub (sub 41): rdi = the script event (its event id at +0), rsi = the target id,
+// rdx = the flag (low byte; 0 = to the other machines).
+XP_FN int glass_local(uintptr_t base, uint64_t *r) {
+    constexpr uint32_t EVENT_GLASS = 0x7108e327u, TARGET_MUSIC = 0x6849efd8u;
+    constexpr uintptr_t FN_FIND_PROCESS = 0x11a30a0, PROCESS_ROOT = 0x1b37610, CURRENT_PROCESS = 0x1b3a838;
+    uint8_t *const ev = reinterpret_cast<uint8_t *>(r[4]);
+    const uint32_t target = static_cast<uint32_t>(r[5]);
+    if ((r[6] & 0xff) != 0 || target != TARGET_MUSIC || !ptr_ok(ev) || rd<uint32_t>(ev, 0) != EVENT_GLASS) return 0;
+    const uintptr_t own = xp::trampoline(base, 41);
+    if (!own) return 0;
+    r[8] = reinterpret_cast<uint64_t (*)(void *, uint32_t, uint32_t)>(own)(ev, target, static_cast<uint32_t>(r[6]));
+    uint8_t *const p = game_call<uint8_t *>(base + FN_FIND_PROCESS, reinterpret_cast<void *>(base + PROCESS_ROOT), target);
+    if (!ptr_ok(p) || (rd<uint16_t>(p, 0x40) & 4)) return 1;
+    const uintptr_t handler = rd<uintptr_t>(rd<uint8_t *>(p, 0), 0x80);
+    uint64_t &current = at<uint64_t>(base + CURRENT_PROCESS);
+    const uint64_t before = current;
+    current = reinterpret_cast<uint64_t>(p);
+    game_call<void>(handler, static_cast<void *>(p), static_cast<void *>(ev), uint32_t{0});
+    current = before;
+    return 1;
+}
+
 // kind 244 subs 10..23 (n_kind): the value stubs on the event functions (add_xp_hooks). r = the saved registers
 // {r11 = sub, r10, r9, r8, rdi, rsi, rdx, rcx, rax}: rdi = the event (the type for the factory), rsi = the stream.
 // 1 = done here (the function returns rax = r[8]), 0 = the function runs as it is. Nothing changes unless the
@@ -48695,6 +48785,7 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
         return 1;
     }
     if (sub == 22 && !st.peer) return u3x_v52_made(base, r);   // v7.252: a PC player's events (LoadLevel rules)
+    if (sub == 41) return glass_local(base, r);   // v7.287: the co-op Monastery window glass on the sending machine
     if (st.peer && (sub == 39 || sub == 40)) return anim16(base, r, sub == 39);   // v7.274: type 16 (builder subs 39 / 40)
     if (!st.peer || sub < 10 || sub > 25) return 0;
     if (sub == 24 || sub == 25) {   // Message (58), at the end of its Write / Read: r10 = the stream, r9 = the event

@@ -727,6 +727,7 @@ __attribute__((visibility("hidden"))) int u3x_link_timeout(uintptr_t base,uint8_
 __attribute__((visibility("hidden"))) void u3x_net_local_players_tick(uintptr_t base,uint8_t *mgr,void *s,int variant);
 __attribute__((visibility("hidden"))) void u3x_player_net_fill(uintptr_t base,uint8_t *player);
 __attribute__((visibility("hidden"))) void u3x_rank_popup_tick(uintptr_t base);
+__attribute__((visibility("hidden"))) void u3x_grenade_tri(uintptr_t base);   /* v7.287 r2 S06 4.26 */
 __attribute__((visibility("hidden"))) uint32_t u3x_weapon_fixed_id(uintptr_t base,uint32_t index);
 __attribute__((visibility("hidden"))) uint32_t u3x_weapon_item(uintptr_t base,uint32_t id);
 __attribute__((visibility("hidden"))) void u3x_weapons_fill(uintptr_t base,uint8_t *msg,uint8_t *pl);
@@ -5398,6 +5399,7 @@ typedef struct {
  uint8_t ivl[10][0x30];uint32_t ivl_n;                                    /* invites that came inside an 0x11d message (game thread) */
  volatile uint32_t so_c[24];char so_last[2][128];                         /* counters (SC_*), the last boot.log lines */
  char lg[16][200];volatile uint32_t lg_h,lg_t,lg_lock;char lg_last[8][200];uint32_t fr_ph[RC_MAXF];   /* v7.61 so02: boot.log lines (any thread -> so_log) */
+ volatile uint32_t up_ext;   /* v7.287: the external UDP port the UPnP mapping got (pl_lport, or 3659 when the router refused 3658) */
 } RcMem;
 static void so_fr_store(RcMem *m,int i,const char *name,int on,const uint8_t *com,const char *ti,const char *st,const uint8_t *data,uint32_t dl);
 static int so_tx_drain(RcMem *m);static void so_notify(RcMem *m,uint32_t type,uint32_t sz);static void so_reply(RcMem *m,uint32_t c,uint32_t sz);
@@ -5752,7 +5754,11 @@ EXT static const char *nl_fail_text(void){
  *   - lookups run on the RPCN thread: after the login it stays in pl_rc_idle (250 ms peeks, one queued cmd 27 at a time).
  *     A refused lookup (the other player has not probed yet / is offline) is retried every 3 s, ten times.
  *   - UPnP (cfg line "upnp=1"): a native thread does SSDP M-SEARCH, GETs the gateway description, POSTs AddPortMapping UDP
- *     3658 -> this PC (lease 0). Best effort, result reported only.
+ *     3658 -> this PC (lease 0). v7.287: when the router refuses it with error 718 (ConflictInMappingEntry: external 3658
+ *     already goes to another device on this LAN), it asks once more for external 3659 -> this PC's 3658. Joiners send
+ *     CONNECT to the host's public address at 3658 and at 3659, and the replies leave through the same router entry, so
+ *     the link works without touching the other device's mapping (never deleted or overwritten). Same-PC mode (local
+ *     3659) asks for 3659 only. Best effort, result reported only (with the external port that got mapped).
  * Report /data/u3-peer-link.txt (every 2 s while something changes, written by nl_flush's frame): addresses masked ("set" /
  * "lan" / "none"), never a ticket or a password. Buffers live in RcMem (VirtualAlloc). Timers: engine clock 3 (loc_now).
  * v7.245 (C++ "v7.245 pl2" block of u3x_fixes.cpp): PS3 players on RPCS3. The link also runs while the game socket pump
@@ -5888,7 +5894,7 @@ PLA static void pl_report(RcMem *m){
  pl_cat(m,X.ec[97]==2u?"off (cfg upnp=0)":u==0?"not started":u==1||u==2?"searching":u==3?"reading the gateway":u==4?"mapping":u==5?"mapped UDP ":
   u==9?"no thread":u==10?"no socket":u==11?"no gateway answered (SSDP)":u==12?"bad location":u==13?"description not read":u==14?"no WAN connection service":
   u==15?"no control URL":u==16?"no answer to AddPortMapping":"refused");
- if(u==5)pl_dec(m,m->pl_lport);if(u>=16){pl_cat(m," http ");pl_dec(m,m->up_http);pl_cat(m," error ");pl_dec(m,m->up_err);}
+ if(u==5)pl_dec(m,m->up_ext);if(u>=16){pl_cat(m," http ");pl_dec(m,m->up_http);pl_cat(m," error ");pl_dec(m,m->up_err);}
  pl_cat(m,"\ncounters: sig in ");pl_dec(m,m->pl_sig_in);pl_cat(m," bad ");pl_dec(m,m->pl_sig_bad);pl_cat(m," game in ");pl_dec(m,m->pl_rxc);pl_cat(m," out ");pl_dec(m,m->pl_txc);
  pl_cat(m," dropped ");pl_dec(m,m->pl_drop);pl_cat(m," lookups ");pl_dec(m,m->pl_lookups);pl_cat(m,"/");pl_dec(m,m->pl_lookups_ok);
  pl_cat(m,"\npeers:\n");
@@ -5948,20 +5954,24 @@ PLAT_THREAD_ATTR PLA static PLAT_THREAD_RET pl_upnp_thread(void *arg){
  uint32_t cip=m->up_ip,cport=m->up_port;char path[0x100];
  if(rp_starts(m->up_ctl,"http://")){if(!pl_up_url(m->up_ctl,&cip,&cport,path)){m->up_st=15;return 0;}}else{int k=0;for(;k<0xfe&&m->up_ctl[k];k++)path[k]=m->up_ctl[k];path[k]=0;}
  m->up_st=4;
- char body[0x300],*b=body,*be=body+sizeof(body)-1;
- b=fmt_append(b,be,"<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:AddPortMapping xmlns:u=\"urn:schemas-upnp-org:service:");
- b=fmt_append(b,be,svc);b=fmt_append(b,be,"\"><NewRemoteHost></NewRemoteHost><NewExternalPort>");b=pl_udec(b,be,m->pl_lport);
- b=fmt_append(b,be,"</NewExternalPort><NewProtocol>UDP</NewProtocol><NewInternalPort>");b=pl_udec(b,be,m->pl_lport);
- b=fmt_append(b,be,"</NewInternalPort><NewInternalClient>");b=pl_uip(b,be,m->lip);
- b=fmt_append(b,be,"</NewInternalClient><NewEnabled>1</NewEnabled><NewPortMappingDescription>U3MP</NewPortMappingDescription><NewLeaseDuration>0</NewLeaseDuration></u:AddPortMapping></s:Body></s:Envelope>");
- o=req;o=fmt_append(o,end,"POST ");o=fmt_append(o,end,path);o=fmt_append(o,end," HTTP/1.1\r\nHost: ");o=pl_uip(o,end,cip);if(o<end)*o++=':';o=pl_udec(o,end,cport);
- o=fmt_append(o,end,"\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"urn:schemas-upnp-org:service:");o=fmt_append(o,end,svc);o=fmt_append(o,end,"#AddPortMapping\"\r\nConnection: close\r\nContent-Length: ");
- o=pl_udec(o,end,(uint32_t)(b-body));o=fmt_append(o,end,"\r\n\r\n");
- for(char *q=body;q<b&&o<end;q++)*o++=*q;
- n=pl_up_http(m,cip,cport,req,(int)(o-req));if(n<=0){m->up_st=16;return 0;}
- {int h=pl_up_find(m->up_buf,n,"HTTP/1.",0);uint32_t code=0;if(h>=0)for(int k=h+9;k<n&&m->up_buf[k]>='0'&&m->up_buf[k]<='9';k++)code=code*10+(uint32_t)(m->up_buf[k]-'0');m->up_http=code;
+ /* external port: the local one; v7.287: on error 718 (external 3658 taken by another device) once more with 3659 */
+ for(uint32_t ext=m->pl_lport;;ext=3659){
+  char body[0x300],*b=body,*be=body+sizeof(body)-1;
+  b=fmt_append(b,be,"<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:AddPortMapping xmlns:u=\"urn:schemas-upnp-org:service:");
+  b=fmt_append(b,be,svc);b=fmt_append(b,be,"\"><NewRemoteHost></NewRemoteHost><NewExternalPort>");b=pl_udec(b,be,ext);
+  b=fmt_append(b,be,"</NewExternalPort><NewProtocol>UDP</NewProtocol><NewInternalPort>");b=pl_udec(b,be,m->pl_lport);
+  b=fmt_append(b,be,"</NewInternalPort><NewInternalClient>");b=pl_uip(b,be,m->lip);
+  b=fmt_append(b,be,"</NewInternalClient><NewEnabled>1</NewEnabled><NewPortMappingDescription>U3MP</NewPortMappingDescription><NewLeaseDuration>0</NewLeaseDuration></u:AddPortMapping></s:Body></s:Envelope>");
+  o=req;o=fmt_append(o,end,"POST ");o=fmt_append(o,end,path);o=fmt_append(o,end," HTTP/1.1\r\nHost: ");o=pl_uip(o,end,cip);if(o<end)*o++=':';o=pl_udec(o,end,cport);
+  o=fmt_append(o,end,"\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"urn:schemas-upnp-org:service:");o=fmt_append(o,end,svc);o=fmt_append(o,end,"#AddPortMapping\"\r\nConnection: close\r\nContent-Length: ");
+  o=pl_udec(o,end,(uint32_t)(b-body));o=fmt_append(o,end,"\r\n\r\n");
+  for(char *q=body;q<b&&o<end;q++)*o++=*q;
+  n=pl_up_http(m,cip,cport,req,(int)(o-req));if(n<=0){m->up_st=16;break;}
+  int h=pl_up_find(m->up_buf,n,"HTTP/1.",0);uint32_t code=0;if(h>=0)for(int k=h+9;k<n&&m->up_buf[k]>='0'&&m->up_buf[k]<='9';k++)code=code*10+(uint32_t)(m->up_buf[k]-'0');m->up_http=code;
   int ec=pl_up_find(m->up_buf,n,"<errorCode>",0);uint32_t e=0;if(ec>=0)for(int k=ec+11;k<n&&m->up_buf[k]>='0'&&m->up_buf[k]<='9';k++)e=e*10+(uint32_t)(m->up_buf[k]-'0');m->up_err=e;
-  m->up_st=code==200?5:17;}
+  if(code==200){m->up_ext=ext;m->up_st=5;break;}
+  if(e==718&&ext==3658&&m->pl_lport==3658)continue;
+  m->up_st=17;break;}
  m->pl_dirty=1;return 0;}
 /* ===== end pl01 ===== */
 /* ===== v7.60 so01: RPCN notifications, NP Basic messages, presence, Add Friend, Naughty Dog's invite-server =====
@@ -6329,7 +6339,7 @@ PLX static void pl_say(uintptr_t base,RcMem *m,PlPeer *p,int kind){
   t_p5[]="peer link: UPnP port mapping ",t_ok[]="made, UDP ",t_ht[]=", http ",t_er[]=", error ";
  char l[200];int n=0;int32_t now=loc_now(base);uint32_t u=m->up_st;
  so_c_(l,&n,so_pfx);
- if(kind==5){so_c_(l,&n,t_p5);if(u==5u){so_c_(l,&n,t_ok);so_cd(l,&n,m->pl_lport);}else{so_c_(l,&n,t_uf);so_cd(l,&n,u);so_c_(l,&n,t_ht);so_cd(l,&n,m->up_http);so_c_(l,&n,t_er);so_cd(l,&n,m->up_err);}
+ if(kind==5){so_c_(l,&n,t_p5);if(u==5u){so_c_(l,&n,t_ok);so_cd(l,&n,m->up_ext);}else{so_c_(l,&n,t_uf);so_cd(l,&n,u);so_c_(l,&n,t_ht);so_cd(l,&n,m->up_http);so_c_(l,&n,t_er);so_cd(l,&n,m->up_err);}
   so_lput(m,-1,l,n);return;}
  uint32_t sec=p->t_first?(uint32_t)(now-p->t_first)/OL_TICKS_S:0;
  so_c_(l,&n,t_a);so_cn(l,&n,p->name,16);
@@ -7720,6 +7730,10 @@ EXT static void cs_add(uintptr_t base,ProfileState *s,uint64_t *r){   /* kind 81
  * descriptors start with a float and never match). It is the PS3 data, nothing else changes.
  * Not changed: the text descriptor at PS4 +0x50 (PS3 +0x2c) has x 330 on PS4 vs 230 on PS3 (a text position, not part of
  * the backing; left as PS4 has it, noted for item 6's layout comparison).
+ * v7.287: the co-op statue meter (Monastery courtyard statue: an icon and six pips, drawn while the counter at +0x2c04
+ * of the HUD object is 0 or more, set every frame by the script's net-set-statue-counter) had the same mismatch: slots
+ * +0x188 (PS4 0x4279976b -> PS3 0xd2c0b545 "general/net/hud-indicator/statue"), +0x190 (0x8c9eba52 -> 0x1c27987c
+ * ".../square", filled pip) and +0x198 (0xd32f6eff -> 0x2292866d ".../empty-square") get the same rewrite.
  * Called from lnb_tick (per frame while MP is active); a patched struct is left alone (k47_d[1] = descriptors rewritten).
  * Switch U3MP_HUD_SCORE_TEX=0 (eb[1] bit13, byte 0x4055 bit5): no rewrite. Diagnostics k47_d: [0] passes that found the
  * struct, [1] descriptors rewritten, [2] last struct address (low). */
@@ -10020,6 +10034,7 @@ EXT static int n_kind(uintptr_t base,int kind,ProfileState *s,uint64_t *r){
  if(r[0]==30)return u3x_coop_vox(base,s,r,ol01_print);   /* v7.253 coop: speech request entry / exit (R15) */
  if(r[0]==37||r[0]==38)return u3x_svc_hook(base,r);   /* v7.254 svc: the report / network-start wait popup handlers (builder subs 37 / 38) */
  if(r[0]==39||r[0]==40)return u3x_xp_hook(base,r);   /* v7.274 xp: type 16 Write / Read, the animation stream in PS3 word order (builder subs 39 / 40) */
+ if(r[0]==41)return u3x_xp_hook(base,r);   /* v7.287: the co-op Monastery window glass on the sending machine (builder sub 41, the script net event sender 0x6b8890) */
  if(r[0]>=43&&r[0]<=47)return u3x_fam_hook(base,s,r);   /* v7.254 fam: 43 loadout rename action, 44 its page (builder requests) */
  return n03_hdr(base,r);}
 #pragma clang section text="" rodata=""
@@ -10733,6 +10748,7 @@ EXT static void x72_skins(uintptr_t base){
  sr_flush();}
 EXT static void n25_tick(uintptr_t base){
  x72_skins(base);
+ u3x_grenade_tri(base);   /* v7.287 r2 S06 4.26: the grenade throw-back triangle (MP: colon-form material; else the program's entry back) */
  if(!*(uint8_t*)(base+0x17d5c61u)){X.ea[63]=0;return;}
  x45_level_tick(base);x61_round_clock(base);
  u3x_rank_popup_tick(base);}   /* r2 S06 */
