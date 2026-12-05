@@ -186,6 +186,18 @@ jobs:
           while IFS= read -r l; do if [[ $l == FAIL* ]]; then echo "::error::ps4save_smoke: $l"; fi; done < ps4save.log
           exit $status
 
+      # the launcher's window starts from the package root (UCMR_Launcher.exe finds Qt in launcher-qt\ through its
+      # manifest), and the in-place update has its copy of the game starter in tools\
+      - name: Launcher window check
+        run: |
+          pkg=dist/UCMR_windows
+          [[ $(sha256sum < "$pkg/launcher/native/game_starter.exe") == $(sha256sum < "$pkg/tools/apply_update.exe") ]] ||
+            { echo "::error title=package::tools/apply_update.exe is not the game starter"; exit 1; }
+          status=0; timeout 120 "$pkg/UCMR_Launcher.exe" --self-check > self-check.log 2>&1 || status=$?
+          cat self-check.log
+          [[ $status == 0 ]] && grep -q 'self-check: window and launcher core ready' self-check.log ||
+            { echo "::error title=launcher::the self-check failed ($status)"; exit 1; }
+
       # the arm64 build (windows-arm64 below) takes the game runtime, FFmpeg and objdump from this package
       - name: Keep the package for the arm64 build
         uses: actions/upload-artifact@v4
@@ -370,7 +382,7 @@ jobs:
           cat cpu.log
           [[ $status == 0 ]] && grep -q '^CPU check: PASS' cpu.log ||
             { echo "::error title=gow3-probe::CPU check failed under Windows' x64 emulation ($status)"; exit 1; }
-          status=0; timeout 120 "$pkg/launcher-qt/UCMRLauncher.exe" --self-check > self-check.log 2>&1 || status=$?
+          status=0; timeout 120 "$pkg/UCMR_Launcher.exe" --self-check > self-check.log 2>&1 || status=$?
           cat self-check.log
           [[ $status == 0 ]] && grep -q 'self-check: window and launcher core ready' self-check.log ||
             { echo "::error title=launcher::the self-check failed ($status)"; exit 1; }

@@ -205,7 +205,7 @@ launcher_core() {   # the launcher's native code: its core and the game starter
         mkdir -p "$lic/SDL3"
         find "$SDL3_DIR" -path '*licenses/SDL3/*' -type f -exec cp {} "$lic/SDL3/" \; 2>/dev/null || true
     fi
-    cp launcher-qt/native/apply_update "$out/tools/"   # the launcher update's installer (as tools\apply_update.exe on Windows)
+    cp launcher-qt/native/apply_update "$out/tools/"   # for launchers up to 0.10.188 (apply_update.cpp)
     cp tools/game_files_102.json.gz "$out/tools/"
     cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"
 }

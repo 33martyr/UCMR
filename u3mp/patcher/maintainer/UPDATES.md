@@ -6,7 +6,7 @@ changed.
 
 ## What the player's launcher does
 
-1. **UPDATE** (launcher-qt/native/updater.cpp, installed by tools/apply_update.exe) installs the newest release of
+1. **UPDATE** (launcher-qt/native/updater.cpp, installed by the new version's launcher\native\game_starter.exe --apply-update) installs the newest release of
    `UC-Resurrected/UCMR` (or the old `fidalgojoao/UCMR`) that has a `UCMR_windows_x64.zip` (or the names before it, `UCMR_windows.zip` and `Uncharted-windows.zip`) asset with a
    GitHub SHA-256 digest, among the 100 newest releases. Releases since 0.10.183 carry only the x64 names; launchers
    before 0.10.182 look only for the names before (among the 20 newest releases) and skip the others, so they reach

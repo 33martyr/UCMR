@@ -9,7 +9,8 @@
 //   2. download     fetch that zip into update\ and verify its size and SHA-256; when the connection hangs or drops,
 //                   reconnect and resume from the last byte received (HTTP Range)
 //   3. stage        unzip it into update\staged and verify it (required files present, VERSION matches)
-//   4. start_apply  launch the installer that ships inside the new version (tools\apply_update.exe),
+//   4. start_apply  launch the installer that ships inside the new version (its launcher core, through
+//                   launcher\native\game_starter.exe --apply-update),
 //                   which holds off until this launcher has exited, exchanges the program folders with rollback on failure,
 //                   and starts the new launcher
 // analysis\ (saves, settings, logs, shader cache) is never modified. Setting UNCHARTED_UPDATE_API makes the check read
@@ -31,7 +32,8 @@
 #include <bcrypt.h>
 #include <winhttp.h>
 #else
-// Linux: HTTPS through libcurl, SHA-256 from sha256.h, the tarball through zlib, the swap by tools/apply_update
+// Linux: HTTPS through libcurl, SHA-256 from sha256.h, the tarball through zlib, the swap by the staged version's
+// launcher/native/game_starter --apply-update
 // (docs/WINDOWS-DEPENDENCIES.md §7.6)
 #include "sha256.h"
 #include <cerrno>
@@ -64,21 +66,22 @@ const char *const REPOSITORIES[] = {"UC-Resurrected/UCMR", "fidalgojoao/UCMR"}; 
 const char *const ASSETS[] = {"UCMR_windows_x64.zip", "UCMR_windows.zip", "Uncharted-windows.zip"};
 const char *const ARM64_ASSET = "UCMR_windows_arm64.zip";
 // Files a downloaded package needs before it may replace this install: the launcher exe, its native DLL, the runtime
-// and the package's own update installer. None of these is Python, so packages that no longer ship Python qualify.
+// and the game starter, which also installs the update (start_apply). None of these is Python, so packages that no
+// longer ship Python qualify.
 const char *const REQUIRED[] = {"UCMR_Launcher.exe", "VERSION", "launcher/native/uncharted_native.dll",
-                                "tools/apply_update.exe", "gow3_pc/out/gow3-probe.exe"};
+                                "launcher/native/game_starter.exe", "gow3_pc/out/gow3-probe.exe"};
 #elif defined(__APPLE__)
 // macOS: UCMR.app, zipped (tools/package_macos.sh); what it needs inside Contents/Resources/UCMR (the package's files)
 // and its window program before it may replace the running app
 const char *const ASSETS[] = {"UCMR_macos_x64.zip", "UCMR_macos.zip"};
 const char *const ARM64_ASSET = "UCMR_macos_arm64.zip";
-const char *const REQUIRED[] = {"VERSION", "launcher/native/libuncharted_native.dylib", "tools/apply_update",
+const char *const REQUIRED[] = {"VERSION", "launcher/native/libuncharted_native.dylib", "launcher/native/game_starter",
                                 "gow3_pc/out/gow3-probe", "../../MacOS/UCMRLauncher"};
 #else
 const char *const ASSETS[] = {"UCMR_linux_x64.tar.gz", "UCMR_linux.tar.gz"};   // the Linux package (§7.7)
 const char *const ARM64_ASSET = "UCMR_linux_arm64.tar.gz";
 // what a Linux package needs before it may replace this install (the Windows list's counterparts)
-const char *const REQUIRED[] = {"UCMR_Launcher", "VERSION", "launcher/native/libuncharted_native.so", "tools/apply_update",
+const char *const REQUIRED[] = {"UCMR_Launcher", "VERSION", "launcher/native/libuncharted_native.so", "launcher/native/game_starter",
                                 "gow3_pc/out/gow3-probe"};
 // The AppImage package (tools/package_appimage.sh): one file, updated by putting the new file in its place
 const char *const APPIMAGE_ASSETS[] = {"UCMR_linux_x64.AppImage", "UCMR_linux.AppImage"};
@@ -945,11 +948,15 @@ std::wstring command_line(const std::vector<std::wstring> &args) {
     return result;
 }
 
-// Launches the installer of the staged version, its tools\apply_update.exe (stage checks that it is there: REQUIRED),
-// which waits for this process to end.
+// Launches the installer of the staged version, which waits for this process to end: the staged launcher core
+// (un_apply_update, apply.cpp) through its game starter, launcher\native\game_starter.exe --apply-update (stage checks
+// that it is there: REQUIRED). The first argument after --apply-update is where the installer is taken to be,
+// tools\apply_update.exe of the staged version; it only names the staged folder (two folders up). There is no separate
+// installer program: a small program that only starts another one is what antivirus engines take for a dropper.
 void start_apply(const std::wstring &root, const std::wstring &staged) {
-    const std::wstring installer = join(join(staged, L"tools"), L"apply_update.exe");
-    const std::wstring cmd = command_line({installer, L"--root", root, L"--wait-pid", std::to_wstring(GetCurrentProcessId())});
+    const std::wstring starter = join(join(join(staged, L"launcher"), L"native"), L"game_starter.exe");
+    const std::wstring cmd = command_line({starter, L"--apply-update", join(join(staged, L"tools"), L"apply_update.exe"),
+                                           L"--root", root, L"--wait-pid", std::to_wstring(GetCurrentProcessId())});
     std::vector<wchar_t> buf(cmd.begin(), cmd.end());
     buf.push_back(0);
     STARTUPINFOW si{};
@@ -1328,15 +1335,17 @@ std::wstring stage(const std::wstring &archive, const std::wstring &root, const 
     return staged_text;
 }
 
-// Starts the installer of the staged version, its tools/apply_update (stage checks that it is there), which waits for
-// this process to end; in its own session, so it outlives the launcher. Its output goes to analysis/update-apply.log.
+// Starts the installer of the staged version, which waits for this process to end: its launcher/native/game_starter
+// --apply-update, as on Windows (stage checks that it is there); in its own session, so it outlives the launcher. Its
+// output goes to analysis/update-apply.log.
 void start_apply(const std::wstring &root, const std::wstring &staged) {
 #ifdef __APPLE__
     return install_app(staged);
 #endif
     if (const std::string image = running_appimage(); !image.empty()) return install_appimage(image, staged);
     port::Spawn s;
-    s.argv = {utf8(join(join(staged, L"tools"), L"apply_update")), "--root", utf8(root), "--wait-pid", std::to_string(getpid())};
+    s.argv = {utf8(join(join(join(staged, L"launcher"), L"native"), L"game_starter")), "--apply-update",
+              utf8(join(join(staged, L"tools"), L"apply_update")), "--root", utf8(root), "--wait-pid", std::to_string(getpid())};
     s.cwd = utf8(staged);
     s.out = port::Spawn::file;
     s.out_file = utf8(join(join(root, L"analysis"), L"update-apply.log"));

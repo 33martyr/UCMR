@@ -1,8 +1,9 @@
 // apply.cpp - the update installer: it swaps in a downloaded launcher version (it replaced tools/apply_update.py). It
 // lives in the launcher core library (un_apply_update in uncharted_native.dll / libuncharted_native.so / .dylib). The
-// running launcher starts the unpacked copy of the NEW version's update\staged\tools\apply_update.exe (apply_update.cpp,
-// a small program), which runs that copy's launcher\native\game_starter --apply-update; game_starter calls
-// un_apply_update. So every file used comes from the staged copy, never from the install being replaced. Stages:
+// running launcher starts the unpacked copy of the NEW version's update\staged\launcher\native\game_starter
+// --apply-update (updater.cpp start_apply; launchers up to 0.10.188 start its tools\apply_update instead, see
+// apply_update.cpp), and game_starter calls un_apply_update. So every file used comes from the staged copy, never from
+// the install being replaced. Stages:
 //   1. Wait until the launcher process given by --wait-pid has ended.
 //   2. For every top-level program item in the package (anything but analysis\), move the installed one aside into
 //      update\old and copy the new one into the root. Inside analysis\uncharted-user only the runtime's defaults file
@@ -17,12 +18,13 @@
 //      folders that disappeared from the package too. Program folders that the new package no longer contains at all
 //      (an old python\, say) lose those files and are deleted once empty.
 //   5. Launch "UCMR_Launcher.exe"; that new launcher deletes update\ on startup.
-// usage: apply_update.exe --root <package folder> --wait-pid <launcher pid> [--no-restart] [--quiet]
+// usage: game_starter --apply-update <staged tools/apply_update path> --root <package folder> --wait-pid <launcher pid>
+//        [--no-restart] [--quiet]
 // Why not one stand-alone program any more: a small static program doing only this (wait for a process, move, copy and
 // delete many files, start a program) was flagged by several antivirus engines' machine learning; the same code inside
 // the core library, which already holds the updater's download and unpacking, is not.
 //
-// Linux and macOS (tools/apply_update in their packages, docs/WINDOWS-DEPENDENCIES.md §7.6): the same stages from the
+// Linux and macOS (docs/WINDOWS-DEPENDENCIES.md §7.6): the same stages from the
 // same code. The few file-system and process calls sit in the small functions below, each with its Windows body and a
 // POSIX one beside it; there is no progress window there (the status lines go to the output, which the launcher writes
 // to analysis/update-apply.log) and ./UCMR_Launcher starts at the end.

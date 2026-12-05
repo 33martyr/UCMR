@@ -7,7 +7,9 @@
 // On Windows the function is an ordinary import of that DLL (linked with its import library, build.sh), which Windows
 // loads from this program's folder before it starts.
 // game_starter --apply-update <tools/apply_update's path> <its arguments> runs the update installer instead
-// (un_apply_update, apply.cpp); the staged copy's tools/apply_update (apply_update.cpp) starts it that way.
+// (un_apply_update, apply.cpp); the launcher starts the staged version's game starter that way (updater.cpp
+// start_apply). On Windows, game_starter --root ... does the same: it is how launchers up to 0.10.188 start the copy of
+// this program that the package ships as tools\apply_update.exe.
 // game_starter --check-game-files <game folder> compares the folder with the Collection's file list (un_check_game_files,
 // gamefiles.cpp: the launcher's "Check game files"). It is RecompLauncher's setup step (recomplauncher.json "prepare"),
 // so it prints RecompLauncher's progress lines and puts the verdict last; exit 0 when nothing is missing. A complete
@@ -148,6 +150,16 @@ int wmain(int argc, wchar_t **argv) {
     wchar_t self[32768];
     const DWORD n = GetModuleFileNameW(nullptr, self, 32768);
     if (!n || n >= 32768) { say("game_starter: its own path is unknown\n"); return 1; }
+    // Launchers up to 0.10.188 install an update by starting tools\apply_update.exe --root <folder> --wait-pid <pid> of
+    // the staged version. That file is this program, byte for byte, with a copy of uncharted_native.dll beside it
+    // (tools/package_windows.sh), so the package holds no program of its own for that: it installs the update here.
+    if (argc >= 2 && lstrcmpW(argv[1], L"--root") == 0) {
+        std::vector<std::string> args{utf8(self)};
+        for (int i = 1; i < argc; ++i) args.push_back(utf8(argv[i]));
+        std::vector<const char *> list;
+        for (const std::string &a : args) list.push_back(a.c_str());
+        return un_apply_update((int)list.size(), list.data());
+    }
     std::wstring folder(self, n);
     folder = folder.substr(0, folder.find_last_of(L"\\/"));          // launcher\native
     const std::wstring launcher = folder.substr(0, folder.find_last_of(L"\\/"));    // launcher

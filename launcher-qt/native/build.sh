@@ -83,12 +83,3 @@ winres build/game_starter.res.o game_starter.exe "UCMR game starter"
 "${CXX[@]}" "${FLAGS[@]}" -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp -o game_starter.exe game_starter.cpp \
     build/game_starter.res.o build/libuncharted_native.dll.a
 llvm-objdump -p game_starter.exe | grep "DLL Name" | sort -u
-# tools\apply_update.exe in the package (apply_update.cpp): it starts the staged copy's game_starter.exe --apply-update;
-# the installer itself (apply.cpp) is in uncharted_native.dll.
-# Its own fixed version, not the release's: the program is then byte for byte the same in every release, so a
-# virus scanner that has cleared it once (Microsoft flagged 0.10.184's with a machine-learning guess, Wacatac.C!ml)
-# does not judge a new file each time. Raise it only when apply_update.cpp changes.
-WINRES_VERSION=0.10.185 winres build/apply_update.res.o apply_update.exe "UCMR update installer"
-"${CXX[@]}" "${FLAGS[@]}" -mwindows -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp -o apply_update.exe \
-    apply_update.cpp build/apply_update.res.o -luser32
-llvm-objdump -p apply_update.exe | grep "DLL Name" | sort -u

@@ -1,5 +1,5 @@
 #!/bin/sh
-# UCMR_Launcher - what players start on Linux (the Windows package's UCMR_Launcher.exe, tools/windows_starter). It runs
+# UCMR_Launcher - what players start on Linux (on Windows UCMR_Launcher.exe is the window itself). It runs
 # the launcher window (launcher-qt/UCMRLauncher, beside it) from the package's folder with the same arguments - --play
 # u1 | u2 | u3 included - and becomes that window (exec), so its exit code is the window's. The window finds its Qt
 # libraries through its own run path ($ORIGIN/lib) and its plugins through launcher-qt/qt.conf.
