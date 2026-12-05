@@ -61,6 +61,7 @@ int gow3gpu_overlay_captures_input(void);
 /* Mouse movement since the last call (pixels) and held sources (bit 0 left, 1 middle, 2 right,
  * 3 X1, 4 X2, 5 wheel up, 6 wheel down); returns 1 while the mouse is captured (gow3_mouse.h). */
 int gow3gpu_mouse_take(float *dx, float *dy, unsigned *buttons);
+void gow3gpu_mouse_second_player(int active);
 int gow3gpu_mouse_take_look(float *dx, float *dy);
 int gow3gpu_mouse_look_recent(void);
 /* 20 Oct 2026: camera hook calls so far, and whether hooks get the mouse (0) or not (1). */

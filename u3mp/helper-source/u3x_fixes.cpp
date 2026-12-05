@@ -2243,11 +2243,7 @@ extern "C" U3X_FN void u3x_session_kick(uint8_t *s, uint32_t id) {
     virtual_call<int64_t>(backend, 9 * 8, s, id, 0);
 }
 extern "C" U3X_FN void u3x_connection_monitor(uintptr_t base, int arg) {
-    ++ext_eb()[120];
-    u3x_hs_tick(base);   // v7.253 hs: PlayerLeft queue, then the handshake (SPEC-handshake R1, first in the monitor)
-    u3x_members_check(base, arg);
-    u3h_sync_request(base);
-    u3x_players_check(base);
+    extern void u3x_follow_monitor(uintptr_t, int); u3x_follow_monitor(base, arg);
 }
 
 // ===== v7.156: next batch, part 5 (player state sender, film cameras) =====
@@ -4001,16 +3997,19 @@ extern "C" U3X_FN int u3x_load_box_source(uintptr_t base, int32_t *ev, void *s) 
 // ready, and gets almost nothing sent to it (the owner sees the guest frozen).
 // host_id = the host's member id (host member +0x2c). true = an in-use record of that player is there and not gone,
 // and find-or-make must not be called.
-extern "C" U3X_FN bool u3x_host_record_there(uintptr_t base, uint32_t host_id) {
+U3X_FN uint8_t *u3x_live_match_player(uintptr_t base, uint32_t member_id, uint32_t user) {
     constexpr uintptr_t NGM = 0x17cb060, FIRST = 0x390, SIZE = 0x9c0;
     constexpr uintptr_t R_IN_USE = 0xe1, R_ID = 0x1e4, R_SUB = 0x1e8, R_GONE = 0x5e4;
     for (uintptr_t i = 0; i < 10; i++) {
         const uintptr_t r = base + NGM + FIRST + i * SIZE;
-        if (at<uint8_t>(r + R_IN_USE) && !at<uint8_t>(r + R_GONE) && at<uint32_t>(r + R_ID) == host_id &&
-            at<uint32_t>(r + R_SUB) == 0)
-            return true;
+        if (at<uint8_t>(r + R_IN_USE) && !at<uint8_t>(r + R_GONE) && at<uint32_t>(r + R_ID) == member_id &&
+            at<uint32_t>(r + R_SUB) == user)
+            return reinterpret_cast<uint8_t *>(r);
     }
-    return false;
+    return nullptr;
+}
+extern "C" U3X_FN bool u3x_host_record_there(uintptr_t base, uint32_t host_id) {
+    return u3x_live_match_player(base, host_id, 0) != nullptr;
 }
 
 // ---- Matchmaking start: HUD, in-game sound, remote kits, player infos (TDM retest on v7.262, both PCs) ----
@@ -4229,6 +4228,727 @@ extern "C" U3X_FN void u3x_pinfo_unlock(uint8_t *rec) {
 }
 
 #pragma clang section text=".text.ext" rodata=".rodata.ext"   // v7.253: back to the file's default (region B), not ""
+extern "C" {
+U3H_IMPORT volatile uint32_t *u3h_invite_notice_slot(uint32_t index);
+U3H_IMPORT int u3h_invite_notice_begin(uint32_t index);
+U3H_IMPORT int32_t u3h_invite_notice_enqueue(uintptr_t base, uint32_t index);
+}
+
+namespace invite_notice {
+constexpr uint32_t completed = 3, waiting_for_queue = 4;
+constexpr uint32_t timeout = 9000;   // 30 seconds at 300 game ticks per second
+U3X_BSS uint32_t first_attempt[4];
+}
+
+// The worker claims queued slots only. Keep a completed send's recipient and record
+// alive until the game thread queues its notification or the session ends.
+extern "C" U3X_FN void u3x_invite_notice_tick(uintptr_t base, uint32_t now, int signed_in) {
+    using namespace invite_notice;
+    for (uint32_t i = 0; i < 4; ++i) {
+        volatile uint32_t *slot = u3h_invite_notice_slot(i);
+        if (!slot) return;
+        const uint32_t state = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+        if (state != completed && state != waiting_for_queue) continue;
+        if (state == completed) {
+            if (!u3h_invite_notice_begin(i)) continue;   // list and delete are owned by their poller
+            first_attempt[i] = now;
+        }
+        const bool retry = signed_in && now - first_attempt[i] < timeout && u3h_invite_notice_enqueue(base, i) < 0;
+        __atomic_store_n(slot, retry ? waiting_for_queue : 0u, __ATOMIC_RELEASE);
+    }
+}
+
+// Keep a custom start pending while the PS3 peer's send allowance is exhausted.
+extern "C" int u3x_start_pc_led(uintptr_t base);
+namespace xp {
+extern const uintptr_t PARTY, MATCH, NET_MENU_MODE, NET_STATE, CLOCK, LOBBY_SEL;
+extern const uint32_t NO_PS3;
+extern const char xt_xp[], xt_no_ng[], xt_sp[], xt_slash[];
+bool is_ps3(const char *name);
+bool same(const char *a, const char *b);
+inline uint8_t *slot(uint8_t *session, uint32_t index);
+bool may_log(Log log);
+void put(uintptr_t base, Log log, Line &line);
+uint32_t ps3_index(uint32_t pc);
+void send_to(uintptr_t base, uint32_t connection, uint32_t type, const void *data, uint32_t size, const char *name);
+}
+
+namespace pmsg {
+extern const uint32_t RATE_WINDOW, RATE_MAX, WAIT_10D;
+extern const char t_rate[], t_go[];
+bool owns(const uint8_t *session);
+bool speaks(const uint8_t *member);
+void follow_block(uintptr_t base, uint8_t *data);
+uint8_t answer(uintptr_t base, const char *name);
+void lobby_out(uintptr_t base, bool on);
+
+struct DeferredStart {
+    bool follow;
+    uint8_t decision; // 0 undecided, 1 go, 2 cancel
+};
+U3X_BSS static DeferredStart deferred_start[10];
+
+template<class Party, class Logger>
+U3X_FN [[clang::minsize]] bool u3x_try_party_send(uintptr_t base, const uint8_t *m, uint32_t type,
+                                                 const void *d, uint32_t n, Party &pst, Logger log) {
+    const char *name = reinterpret_cast<const char *>(m);
+    const uint32_t conn = rd<uint32_t>(m, 0x34), now = at<uint32_t>(base + xp::CLOCK);
+    if (xp::is_ps3(name)) {
+        typename Party::Rate *r = nullptr;
+        for (typename Party::Rate &q : pst.rate)
+            if (q.n && q.conn == conn) r = &q;
+        if (!r || now - r->since >= RATE_WINDOW) {
+            if (!r) r = &pst.rate[pst.rate_next++ & 7];
+            r->conn = conn;
+            r->since = now;
+            r->n = 0;
+        }
+        if (++r->n > RATE_MAX) {
+            if (!pst.held++ && xp::may_log(log)) {
+                Line l;
+                xp::put(base, log, l.s(t_rate).x(type, 3));
+            }
+            return false;
+        }
+    }
+    xp::send_to(base, conn, type, d, n, name);
+    return true;
+}
+}  // namespace pmsg
+
+template<class Crossplay, class Party>
+[[gnu::section(".text.pl01a"), gnu::noinline, clang::minsize]]
+void u3x_lead_party_start(uintptr_t base, Crossplay &st, Party &pst) {
+    using namespace xp;
+    auto send = [&](const uint8_t *member, uint32_t type, const void *data, uint32_t size) {
+        return pmsg::u3x_try_party_send(base, member, type, data, size, pst, st.log);
+    };
+    uint8_t *ps = reinterpret_cast<uint8_t *>(base + PARTY);
+    const uint8_t *ms = reinterpret_cast<const uint8_t *>(base + MATCH);
+    const bool leads = pmsg::owns(ps);
+    const uint32_t mode = at<uint32_t>(base + NET_MENU_MODE) == 2 ? 2 : 0;
+    const uint64_t room = pmsg::owns(ms) && mode == 2 ? rd<uint64_t>(ms, 0x18) : 0;
+    const uint32_t ns = at<uint32_t>(base + NET_STATE), now = at<uint32_t>(base + CLOCK);
+    uint32_t waiting = 0, failed = 0, linked = 0;
+    for (uint32_t i = 0; i < 10; i++) {
+        const uint8_t *m = slot(ps, i);
+        auto &s = st.led[i];
+        auto &held = pmsg::deferred_start[i];
+        const char *name = reinterpret_cast<const char *>(m);
+        const bool led = leads && m[0x25] && rd<uint32_t>(m, 0x2c) != rd<uint32_t>(ps, 0x12e4) && pmsg::speaks(m);
+        if (!led || !same(s.name, name)) {
+            held = {};
+            for (char &c : s.name) c = 0;
+            s.mode = 0xff;
+            s.room = 0;
+            s.go = s.loading = 0;
+            if (!led) continue;
+            for (int c = 0; c < 16 && name[c]; c++) s.name[c] = name[c];
+        }
+        const bool ps3 = is_ps3(name);
+        if (s.mode != mode) {
+            if (s.mode == 2) send(m, 0x115, nullptr, 0);
+            uint32_t d = mode;
+            if (ps3) send(m, 0x110, &d, 4);
+            if (mode == 2) send(m, 0x114, nullptr, 0);
+            s.mode = mode;
+        }
+        if (!ps3 && !u3x_start_pc_led(base)) continue;   // v7.253 start (A5 R9): level-2 PC members on the PS3 path too
+        uint8_t d[0x30];
+        // (v7.254 jip: the 0x11b to a member that joins while this PC's match runs moved to the jip block, A7 R1:
+        // from the match owner, leader or not, to PS3 and level-3 members)
+        const uint32_t sel = static_cast<uint32_t>(static_cast<int32_t>(at<int16_t>(base + LOBBY_SEL)));
+        const bool needs_follow = room && (s.room != room || held.follow);
+        if (needs_follow && ps3 && (st.off || ps3_index(sel) == NO_PS3)) {
+            if (held.follow) {
+                held = {};
+                s.room = 0;
+            }
+            if (st.refused_room != static_cast<uint32_t>(room) && may_log(st.log)) {
+                st.refused_room = static_cast<uint32_t>(room);
+                Line l;
+                put(base, st.log, l.s(xt_xp).s(xt_no_ng).d(sel));
+            }
+        } else if (needs_follow) {
+            if (s.room != room) {
+                held = {};
+                s.room = room; // keep the host's wait active while the handoff is pending
+                s.go = s.loading = 0;
+                pst.ans[i] = 0;
+            }
+            pmsg::follow_block(base, d);
+            held.follow = !send(m, 0x102, d, 0x30);
+            if (held.follow) {
+                ++waiting;
+                continue;
+            }
+            s.room_at = now;
+        } else if (s.room && !room && !s.loading) {   // the start was called off before the level load
+            const uint8_t no = 0;
+            if (!held.follow && s.go != 2 && !send(m, 0x10e, &no, 1)) continue;
+            held = {};
+            s.room = 0;
+        }
+        if (held.decision) {
+            const uint8_t go = held.decision == 1;
+            if (send(m, 0x10e, &go, 1)) {
+                s.go = held.decision;
+                held.decision = 0;
+            }
+            continue;
+        }
+        if (s.room && !s.go) {   // waiting for its 0x10d
+            uint8_t &a = pst.ans[i];
+            if (!a) a = pmsg::answer(base, name);
+            if (a == 1) linked++;
+            else if (a == 0xff || now - s.room_at >= pmsg::WAIT_10D) failed++;
+            else waiting++;
+        }
+        if (s.room && s.go == 1 && ns == 0x2c) s.loading = 1;   // the level load started (v7.253 part 1: no 0x106, see above)
+    }
+    pmsg::lobby_out(base, leads && mode == 2);   // after 0x110 / 0x114 of this frame
+    if (!failed && (waiting || !linked)) return;
+    const uint8_t go = failed ? 0 : 1;
+    for (uint32_t i = 0; i < 10; i++) {
+        auto &s = st.led[i];
+        if (!s.name[0] || !s.room || s.go || (!is_ps3(s.name) && !u3x_start_pc_led(base))) continue;
+        auto &held = pmsg::deferred_start[i];
+        if (held.follow) {
+            if (failed) {
+                held.follow = false;
+                s.go = 2; // this guest never received a follow for the cancelled room
+            }
+            continue;
+        }
+        if (held.decision) continue;
+        const uint8_t decision = go ? 1 : 2;
+        if (send(slot(ps, i), 0x10e, &go, 1)) s.go = decision;
+        else held.decision = decision;
+    }
+    if (may_log(st.log)) {
+        Line l;
+        put(base, st.log, l.s(pmsg::t_go).d(go).s(xt_sp).d(linked).s(xt_slash).d(failed));
+    }
+}
+
+namespace mm254 { extern const uintptr_t PS; }
+namespace r2_G39::g39p1 { extern const uint32_t SP_PROTO_SID; }
+namespace r2_S02::s02 { extern const uint32_t SID_PROTO; }
+namespace r2_G49::g49c {
+extern const uintptr_t GAME_CMD_LIST;
+extern const uint32_t CMD_CAPACITY, MAX_NOTES, ANIM_TENSE_IDLE, ANIM_BINDPOSE;
+extern const int32_t MAX_LAYERS;
+inline uint32_t *ec();
+void pack_actor_frame(uintptr_t base, uint8_t *bs, uint8_t *actor);
+bool pack_camera(uintptr_t base, uint8_t *bs, uint8_t *actor);
+bool not_found(uint32_t id);
+}
+extern "C" uint8_t *u3x_art_tab(uint8_t *group);
+extern "C" int32_t u3x_tab_find(uint8_t *table, uint32_t id);
+
+// Resolve campaign clips in a shared group. The native multiplayer group's
+// live table also lacks the laugh, even when the PC has it in that group.
+template<class Notes>
+U3X_FN bool u3x_shared_animation_notes(Notes &notes, uint8_t **tabs, uint32_t neutral) {
+    using r2_G39::g39p1::SP_PROTO_SID;
+    using r2_S02::s02::SID_PROTO;
+    U3X_RO static const char laugh_name[] = "multi-celebrate-laugh";
+    const uint32_t laugh = u3h_crc_sid(laugh_name);
+    for (uint32_t i = 0; i < notes.entries; ++i) {
+        uint32_t wanted = notes.sid[i];
+        const bool missing_laugh = notes.gsid[i] == SID_PROTO && wanted == laugh;
+        if (notes.gsid[i] && notes.gsid[i] != SP_PROTO_SID && !missing_laugh) continue;
+        int32_t index = -1;
+        uint32_t slot = 0;
+        for (; !missing_laugh && slot < 8; ++slot) {
+            const uint8_t *group = tabs[slot];
+            const uint32_t name = group ? rd<uint32_t>(group, 0x18) : 0;
+            if (!name || name == SP_PROTO_SID || (name == SID_PROTO && wanted == laugh)) continue;
+            uint8_t *table = u3x_art_tab(tabs[slot]);
+            if (table && (index = u3x_tab_find(table, wanted)) >= 0) break;
+        }
+        if (index < 0) {
+            slot = 0;
+            const uint32_t name = tabs[0] ? rd<uint32_t>(tabs[0], 0x18) : 0;
+            uint8_t *table = name && name != SP_PROTO_SID && name != SID_PROTO ? u3x_art_tab(tabs[0]) : nullptr;
+            if (!table || (index = u3x_tab_find(table, neutral)) < 0)
+                return r2_G49::g49c::not_found(wanted);
+            wanted = neutral;
+        }
+        notes.group[i] = slot;
+        notes.index[i] = static_cast<uint32_t>(index);
+        notes.gsid[i] = rd<uint32_t>(tabs[slot], 0x18);
+        notes.sid[i] = wanted;
+    }
+    return true;
+}
+
+template<class Notes, class List>
+U3X_FN uint32_t u3x_pack_network_pose(uintptr_t base, uint8_t *msg, uint8_t *bs, uint8_t *actor, uint8_t **tabs, int32_t param5,
+                     int32_t param6, uint8_t **buf) {
+    using namespace r2_G49::g49c;
+    uint8_t *controller = rd<uint8_t *>(actor, 0x138);
+    if (!controller) return 0;
+    uint8_t *words = u3h_anim_cmd_buffer();
+    if (!words) {
+        ec()[74] += 1;
+        return 0;
+    }
+    *buf = words;
+
+    struct alignas(16) { uint8_t *buffer; uint32_t capacity, written; uint64_t rest[2]; } block;
+    block.buffer = words;
+    block.capacity = CMD_CAPACITY;
+    block.written = 0;
+    block.rest[0] = 0;
+    block.rest[1] = 0;
+    game_call<void>(base + GAME_CMD_LIST, controller, reinterpret_cast<uint8_t *>(&block));
+    const uint32_t n = block.written < CMD_CAPACITY ? block.written : CMD_CAPACITY;
+    if (ec()[0] & 0x1000) u3h_loop_src119(words, n);
+
+    const bool wide = xp::session_ps3(mm254::sess(base, mm254::MS)) ||
+                      xp::session_ps3(mm254::sess(base, mm254::PS));
+    u3x_bsw(bs, wide ? 1 : 0, 1);
+    pack_actor_frame(base, bs, actor);
+    if ((rd<uint32_t>(msg, 0x148) & 1) && !pack_camera(base, bs, actor)) return 0;
+
+    Notes notes;
+    for (uint32_t i = 0; i < MAX_NOTES; i++) notes.index[i] = notes.group[i] = notes.use[i] = notes.sid[i] = notes.gsid[i] = 0;
+    notes.wide = wide;
+    for (int32_t i = 0; i < MAX_LAYERS; i++) notes.total[i] = 0;
+    notes.entries = 0;
+    notes.uses = 0;
+    const List list = {words, n, 0};
+    if (!collect(base, list, tabs, param5, param6, &notes)) return 0;
+    if (notes.uses > 63 || notes.entries >= 32) {
+        ec()[70] += 1;
+        return 0;
+    }
+    if (wide && !u3x_shared_animation_notes(notes, tabs, param5 ? ANIM_TENSE_IDLE : ANIM_BINDPOSE)) return 0;
+    write_table(bs, &notes);
+    write_commands(base, bs, list, param6, &notes, tabs);
+    return rd<uint32_t>(bs, 8);
+}
+// End of multiplayer pose packing.
+
+// A native party leader can send StartConnection before the room service
+// confirms the guest's match. Keep that processed event tied to this follow.
+namespace follow_handshake {
+struct Pending {
+    uint64_t party, match;
+    char leader[17];
+    const uint8_t *event;
+    bool processed;
+};
+U3X_BSS Pending pending;
+}
+namespace xp {
+uint8_t *leader_slot(uintptr_t base);
+inline const char *entry_name(const uint8_t *entry);
+uintptr_t trampoline(uintptr_t base, uint32_t sub);
+}
+namespace v7252 {
+extern const uintptr_t S_ROOM, S_OWNER, S_LEAVE;
+bool is_match_host(uintptr_t base);
+inline uint32_t now(uintptr_t base);
+inline uint8_t *record(uintptr_t base, int i);
+}
+namespace hs {
+struct State;
+extern State st;
+bool gate_on(uintptr_t base);
+void reset();
+extern const char ht_none[], ht_hs[], ht_done[];
+void note(const char *, const uint8_t *, const char *, int32_t, const char *);
+uint32_t mark_done(uint8_t *const *, int, uint32_t, uint32_t);
+}
+namespace start253 {
+extern const char t_join[], t_join2[];
+void put(Line &);
+}
+namespace sync253 { void count_in(uint32_t type); }
+extern "C" int u3x_xp_hook(uintptr_t base, uint64_t *r);
+
+namespace follow_handshake {
+U3X_FN bool same_follow(uintptr_t base) {
+    if (!pending.match) return false;
+    const uint32_t ns = at<uint32_t>(base + xp::NET_STATE);
+    const char *leader = reinterpret_cast<const char *>(xp::leader_slot(base));
+    return (ns == 0xb || ns == 0xf || ns == 0x12) && leader && xp::same(leader, pending.leader) &&
+           pending.party == rd<uint64_t>(mm254::sess(base, mm254::PS), v7252::S_ROOM);
+}
+
+template<class Start>
+U3X_FN void u3x_follow_join(uintptr_t base, uint64_t room, Start &st) {
+    if (!st.m_on || room != st.m_room) return;
+    const char *leader = reinterpret_cast<const char *>(xp::leader_slot(base));
+    if (!st.m_started && st.m_go && leader && xp::is_ps3(leader)) {
+        pending = {};
+        pending.party = rd<uint64_t>(mm254::sess(base, mm254::PS), v7252::S_ROOM);
+        pending.match = room;
+        for (unsigned i = 0; i < 16 && leader[i]; ++i) pending.leader[i] = leader[i];
+    }
+    st.m_started = 1;
+    Line l;
+    start253::put(l.s(start253::t_join).x(room, 8).s(start253::t_join2));
+}
+
+template<class Start>
+U3X_FN void u3x_follow_reset(Start &st) {
+    pending = {};
+    st.m_room = 0;
+    st.m_on = st.m_go = st.m_started = st.m_joined = 0;
+}
+
+template<uint32_t IN151, uint32_t EV_PICKUPS_NEW, class Peer, class Sync>
+U3X_FN int u3x_follow_factory(uintptr_t base, uint64_t *r, int ps3, Peer &peer, Sync &st, const uint8_t *entry) {
+    const uint32_t sub = static_cast<uint32_t>(r[0]);
+    const uint32_t type = static_cast<uint32_t>(r[4]);
+    const bool take = !ps3 && (sub == 22 ? type == EV_PICKUPS_NEW
+                                         : sub == 23 && peer.ev151 && r[4] == reinterpret_cast<uint64_t>(peer.ev151));
+    if (take) {   // the inner call (PS3 flag set) counts the event
+        if (sub == 22) st.c[IN151]++;
+        peer.peer = 1;
+        const int done = u3x_xp_hook(base, r);
+        peer.peer = 0;
+        return done;
+    }
+    if (sub == 22 && entry) sync253::count_in(type);
+    if (sub != 22 || type != 0 || !entry || !pending.match) return 0;
+    const bool early = ps3 && !pending.processed && same_follow(base) &&
+        rd<uint64_t>(mm254::sess(base, mm254::MS), v7252::S_ROOM) != pending.match &&
+        xp::same(xp::entry_name(entry), pending.leader);
+    if (!early && !pending.event) return 0;
+    const uintptr_t factory = xp::trampoline(base, 22);
+    if (!factory) return 0;
+    uint8_t *event = game_call<uint8_t *>(factory, uint32_t{0});
+    r[8] = reinterpret_cast<uint64_t>(event);
+    if (event && early && !pending.event) pending.event = event;
+    else if (!early && event == pending.event) pending.event = nullptr;   // factory reused an unprocessed object
+    return 1;
+}
+
+template<class Handshake>
+U3X_FN int u3x_follow_process(uintptr_t base, uint64_t *r, Handshake &st) {
+    using namespace hs;
+    const uint8_t *ev = reinterpret_cast<const uint8_t *>(r[1]);
+    if (r[0] == 26 && ev && ev == pending.event) {
+        pending.event = nullptr;
+        pending.processed = true;
+        return 0;
+    }
+    if (r[0] == 26) st.answer = 1;   // the owner clears it in its next frame
+    if (r[0] != 27 || !ev) return 0;
+    if (!st.open) {
+        note(ht_none, nullptr, nullptr, -1, nullptr);
+        return 0;
+    }
+    uint8_t *recs[10];
+    for (int i = 0; i < 10; i++) recs[i] = v7252::record(base, i);
+    mark_done(recs, 10, st.open_id, ev[0x14]);
+    st.open = 0;
+    note(ht_hs, st.open_name, ht_done, static_cast<int32_t>((v7252::now(base) - st.open_t) * 10u / 3u), nullptr);
+    return 0;
+}
+
+template<class Handshake>
+U3X_FN void u3x_follow_admit(uintptr_t base, Handshake &st) {
+    if (!pending.match) return;
+    if (!same_follow(base)) { pending = {}; return; }
+    if (!pending.processed) return;
+    uint8_t *ms = mm254::sess(base, mm254::MS);
+    const uint64_t match = rd<uint64_t>(ms, v7252::S_ROOM);
+    if (match != pending.match || !hs::gate_on(base)) return;
+    const uint8_t *host = u3x_find_member(ms, rd<uint32_t>(ms, v7252::S_OWNER));
+    if (!host) return;
+    if (!ms[v7252::S_LEAVE] && !v7252::is_match_host(base) &&
+        xp::same(reinterpret_cast<const char *>(host), pending.leader)) {
+        // Run the ordinary room reset before arming the answer. The immediately
+        // following handshake tick sees the same room and sends it exactly once.
+        if (st.room != match) {
+            st.room = match;
+            hs::reset();
+        }
+        st.answer = 1;
+    }
+    pending = {};
+}
+}  // namespace follow_handshake
+
+extern "C" U3X_FN void u3x_follow_monitor(uintptr_t base, int arg) {
+    ++ext_eb()[120];
+    follow_handshake::u3x_follow_admit(base, hs::st);
+    u3x_hs_tick(base);   // v7.253 hs: PlayerLeft queue, then the handshake (SPEC-handshake R1, first in the monitor)
+    u3x_members_check(base, arg);
+    u3h_sync_request(base);
+    u3x_players_check(base);
+}
+// End of followed-room handshake.
+
+namespace r2_G13::g13p2 {
+extern const uintptr_t PARTY_SESSION, SS_JOIN_DONE, SS_JOIN_CODE, SS_JOINED;
+extern const uint32_t RECORD_SIZE;
+inline uint8_t *binding(void *be, uint32_t k);
+U3X_FN static uint32_t room_joined(void *, uintptr_t, uint8_t *, uint32_t);
+U3X_FN static uint32_t search_results(void *, const uint8_t *, uint32_t);
+U3X_FN static void member_joined(void *, uintptr_t, const uint8_t *);
+U3X_FN static void member_left(void *, uintptr_t, const uint8_t *);
+U3X_FN static void room_lost(void *, uintptr_t, const uint8_t *, uint32_t);
+U3X_FN static void member_data(void *, const uint8_t *);
+U3X_FN static void room_name(void *, const uint8_t *);
+U3X_FN static void room_changed(void *, uintptr_t, const uint8_t *, uint32_t);
+}
+extern "C" int u3x_room_cookie_index(void *, uint32_t);
+
+namespace invite_room {
+// A directed friend answer names a room. The service can answer that Join with
+// a different, unregistered room owned and occupied solely by the joiner.
+// Let the ordinary receiver handle creates, legitimate redirects and replies
+// claimed by another session. Only a complete reply can finish an operation.
+template<class GetJoin>
+U3X_FN bool u3x_refuse_solo_redirect(void *be, uintptr_t base, uint8_t *m, uint32_t n, GetJoin get_join) {
+    using namespace r2_G13::g13p2;
+    if (n < 160 + RECORD_SIZE || rd<uint16_t>(m, 26) != 1) return false;
+    const uint16_t self = rd<uint16_t>(m, 14);
+    if (!self || rd<uint16_t>(m, 12) != self || rd<uint16_t>(m + 160, 36) != self) return false;
+    const int k = u3x_room_cookie_index(be, rd<uint32_t>(m, 8));
+    if (k < 0) return false;
+    uint8_t *ss = binding(be, k);
+    if (ss != reinterpret_cast<uint8_t *>(base + PARTY_SESSION) || ss[SS_JOIN_DONE]) return false;
+    uint64_t *pending = u3h_onb_pj();
+    const uint64_t room = rd<uint64_t>(m, 16);
+    if (!room || !pending[k] || pending[k] == room) return false;
+    for (int i = 0; i < 4; ++i)
+        if (pending[i] == room && binding(be, i)) return false;
+    auto *join = get_join();
+    if (!join->waiting || !join->answered || join->pending_id != pending[k] || !join->from[0]) return false;
+    if (xp::same(reinterpret_cast<const char *>(join->from), reinterpret_cast<const char *>(m + 160))) return false;
+    pending[k] = 0;
+    at<int32_t>(reinterpret_cast<uintptr_t>(ss) + SS_JOIN_CODE) = -1;
+    at<uint32_t>(reinterpret_cast<uintptr_t>(ss) + SS_JOINED) = 0;
+    ss[SS_JOIN_DONE] = 1;
+    // Ask the original inviter once for its current party within the existing
+    // popup deadline. A native host receives the ordinary empty Join request.
+    if (!join->retried) {
+        uint8_t to[0x24] = {}, request[0x10] = {};
+        for (unsigned i = 0; i < sizeof(join->from); ++i) to[i] = join->from[i];
+        if (join->hint_ok) { request[9] = 0x4a; request[10] = 2; }
+        join->retried = 1;
+        if (u3h_mq_send(base, to, 0x10b, request, sizeof(request)) >= 0) {
+            join->answered = 0;
+            join->seen = 0;
+        }
+    }
+    return true;
+}
+
+template<class GetJoin>
+U3X_FN uint32_t u3x_receive_room_message(void *be, uintptr_t base, uint8_t *m, uint32_t n, GetJoin get_join) {
+    using namespace r2_G13::g13p2;
+    if (n < 4) return 0;
+    const uint32_t type = rd<uint32_t>(m, 0);
+    if (type == 305) {
+        if (u3x_refuse_solo_redirect(be, base, m, n, get_join)) return 160 + RECORD_SIZE;
+        return room_joined(be, base, m, n);
+    }
+    if (type == 310) return search_results(be, m, n);
+
+    uint32_t size = 0;
+    if (type == 306) size = 120;
+    else if (type == 308) size = 24;
+    else if (type == 312 || type == 313 || type == 317 || type == 319 || type == 321) size = 16;
+    else if (type == 315) size = 80;
+    else if (type == 324) size = 144;
+    if (!size || n < size) return 0;
+
+    if (type == 306) member_joined(be, base, m);
+    else if (type == 308) member_left(be, base, m);
+    else if (type == 312 || type == 313) room_lost(be, base, m, type);
+    else if (type == 315) member_data(be, m);
+    else if (type == 324) room_name(be, m);
+    else room_changed(be, base, m, type);
+    return size;
+}
+}  // namespace invite_room
+
+extern "C" void u3x_lnb_note(void *, int);
+extern "C" void u3h_cg_log(const char *, int32_t);
+namespace r2_G10::g10b {
+inline bool solo_on();
+inline uint8_t *state_of(const void *);
+inline uintptr_t image_base(const void *);
+extern const uintptr_t IMG_NET_MANAGER, IMG_NET_PLAYERS, SS_MEMBERS, MEMBER_SIZE, MB_IN_USE, MB_ID, SS_OWN_ID;
+extern const int MEMBER_COUNT;
+}
+namespace r2_G14::g14p3 {
+extern const char t_made[], t_local[], t_there[];
+extern const uintptr_t IMG_MAKE_NET_PLAYER;
+}
+namespace r2_S09::s09a {
+extern const uintptr_t SECOND_USER, SECOND_SIGNED_IN, SECOND_STATE, OWN_ID, PAD_INFO;
+extern const int32_t SECOND_PAD, PRESENT;
+extern const uint32_t ID_BYTES, NAME_MAX, PAD_CONNECTED, SPLIT_BODY, SPLIT_TITLE;
+extern const char second_tag[4], note_in[], note_out[];
+}
+namespace r2_G32::g32 {
+extern const uintptr_t G_UI_STATE, G_COOP_FLAG, S_SWITCH_WORD, S_SHOW_PAGE, EXT_COOP_WORDS;
+extern const uint32_t SWITCH_COOP_NEEDS_USER, TEXT_NO_SECOND_USER, TITLE_NO_SECOND_USER, PAGE_LAN_PROFILES;
+}
+namespace r2_S01::s01a {
+extern const uintptr_t kSlotSecond;
+}
+namespace r2_G48::g48a {
+extern const uintptr_t LOCAL_PLAYERS;
+}
+extern "C" void u3x_lan_netinit(uintptr_t base, void *s);
+
+namespace split_entry {
+U3X_FN bool u3x_second_pad(uintptr_t base) {
+    using namespace r2_S09::s09a;
+    uint8_t info[28]{};
+    return game_call<int32_t>(base + PAD_INFO, SECOND_PAD, info) == 0 && info[PAD_CONNECTED];
+}
+
+// The lobby row toggles the guest. The co-op profile path can only join them,
+// after NetInit has copied the chosen profile's name and before the party is created.
+U3X_FN void u3x_split_user(uintptr_t base, void *s, bool from_profile) {
+    using namespace r2_S09::s09a;
+    if (from_profile && (!at<uint8_t>(base + r2_G32::g32::G_COOP_FLAG) || u3x_split_screen(base))) return;
+    auto *user = &at<uint8_t>(base + SECOND_USER);
+    auto &state = at<volatile int32_t>(base + SECOND_USER + SECOND_STATE);
+    const bool join = state != PRESENT;
+    if (join && !u3x_second_pad(base)) {
+        if (!from_profile) u3h_show_dialog(base, s, SPLIT_BODY, SPLIT_TITLE, 0, 0, 0, 0);
+        return;
+    }
+    const auto *own = &at<uint8_t>(base + OWN_ID);
+    for (uint32_t i = 0; i < ID_BYTES; ++i) user[i] = join ? own[i] : 0;
+    if (join) {
+        uint32_t n = 0;
+        while (n < NAME_MAX - (sizeof second_tag - 1) && own[n]) ++n;
+        for (uint32_t i = 0; second_tag[i]; ++i) user[n++] = static_cast<uint8_t>(second_tag[i]);
+        while (n <= NAME_MAX) user[n++] = 0;
+    }
+    user[SECOND_SIGNED_IN] = join;
+    state = join ? PRESENT : 0;
+    u3h_so_note(join ? note_in : note_out, join ? reinterpret_cast<const char *>(user) : nullptr, -1, nullptr);
+}
+
+U3X_FN void u3x_choose_lan(uintptr_t base, const int32_t *ev, void *s) {
+    using namespace r2_G32::g32;
+    const uint32_t ui = at<uint32_t>(base + G_UI_STATE);
+    if (ui == 7 || ui == 8) return;
+    const uint64_t context = rd<uint64_t>(ev, 8);
+    const bool coop = context != 0;
+    if (coop && (rd<uint32_t>(s, S_SWITCH_WORD) & SWITCH_COOP_NEEDS_USER) &&
+        !u3x_split_screen(base) && !u3x_second_pad(base)) {
+        u3h_show_dialog(base, s, TEXT_NO_SECOND_USER, TITLE_NO_SECOND_USER, 0, 0, 0, 0);
+        return;
+    }
+    u3h_lan_chosen();
+    auto *words = reinterpret_cast<uint32_t *>(u3h_ext() + EXT_COOP_WORDS);
+    ++words[0];
+    words[1] = static_cast<uint32_t>(context);
+    at<uint8_t>(base + G_COOP_FLAG) = coop;
+    words[2] = coop;
+    if (rd<uintptr_t>(s, S_SHOW_PAGE)) u3h_show(base, s, PAGE_LAN_PROFILES, 0);
+}
+}  // namespace split_entry
+
+extern "C" U3X_FN void u3x_split_lan_netinit(uintptr_t base, void *s) {
+    split_entry::u3x_split_user(base, s, true);
+    u3x_lan_netinit(base, s);
+}
+
+namespace split_players {
+using Factory = uint8_t *(*)(void *, uint8_t *, uint8_t *, uint32_t, uint32_t);
+
+// A room member is one machine. Its two local players have the same member
+// ID and different user indices in the match. Re-making a live record would
+// release its character, so find each user separately on a repeated start.
+U3X_FN int u3x_make_match_players(uintptr_t base, uint8_t *ss, Factory create) {
+    using namespace r2_G10::g10b;
+    const bool started = at<void *>(base + IMG_NET_PLAYERS) != nullptr;
+    const bool match = ss == reinterpret_cast<uint8_t *>(base + mm254::MS);
+    if (started && !match) return 0;
+    const bool split = match && u3x_split_screen(base);
+    const uint32_t own_id = rd<uint32_t>(ss, SS_OWN_ID);
+    int made = 0;
+    for (int i = 0; i < MEMBER_COUNT; ++i) {
+        uint8_t *member = ss + SS_MEMBERS + i * MEMBER_SIZE;
+        if (!member[MB_IN_USE]) continue;
+        const uint32_t id = rd<uint32_t>(member, MB_ID);
+        // The local sign-in is authoritative even before the room echoes it.
+        // A remote machine advertises its guest in the same slot the roster counts.
+        const bool local = id == own_id;
+        const bool pair = match && (local ? split : member[r2_S01::s01a::kSlotSecond] != 0);
+        const unsigned users = pair ? 2 : 1;
+        for (unsigned user = 0; user < users; ++user) {
+            auto *p = match ? u3x_live_match_player(base, id, user) : nullptr;
+            if (!p) {
+                p = create(reinterpret_cast<void *>(base + IMG_NET_MANAGER), ss, member, user, 0);
+                if (!p) break;
+                at<int32_t>(reinterpret_cast<uintptr_t>(p) + 0x21c) = -1;
+                p[0x365] = 0;
+                ++ext_eb()[93];
+                ++made;
+            }
+            // Respawn, camera and input dispatch use these per-screen pointers.
+            if (local && pair) {
+                auto **screens = reinterpret_cast<uint8_t **>(base + IMG_NET_MANAGER + r2_G48::g48a::LOCAL_PLAYERS);
+                screens[user] = p;
+            }
+        }
+    }
+    return made;
+}
+
+U3X_FN int64_t u3x_lan_start_players(void *be, uint8_t *ss, int32_t lock) {
+    using namespace r2_G10::g10b;
+    u3x_lnb_note(be, 11);
+    if (!solo_on() || !lock || !ss) return 0;
+    uint8_t *state = state_of(be);
+    if (!state) return 0;
+    const auto create = rd<Factory>(state, 768 + 8 * 8);
+    if (create) u3x_make_match_players(image_base(be), ss, create);
+    return 0;
+}
+
+U3X_FN void u3x_online_start_players(uintptr_t base, uint8_t *ss) {
+    using namespace r2_G14::g14p3;
+    const bool started = at<void *>(base + r2_G10::g10b::IMG_NET_PLAYERS) != nullptr;
+    const int made = u3x_make_match_players(base, ss, reinterpret_cast<Factory>(base + IMG_MAKE_NET_PLAYER));
+    if (started && !made) { u3h_cg_log(t_there, -1); return; }
+    u3h_cg_log(t_made, made);
+    u3h_cg_log(t_local, at<void *>(base + r2_G10::g10b::IMG_NET_PLAYERS) ? 1 : 0);
+}
+}  // namespace split_players
+
+namespace v7252 {
+bool is_local(uintptr_t base, const uint8_t *record);
+extern const uintptr_t R_IN_USE, R_GONE, R_INFO;
+}
+namespace svc { uint8_t *profile(uintptr_t base, uint32_t user); }
+
+// A native host ends each team assignment with that player's equipped action.
+// The target is a composite player ID, including the local screen index.
+U3X_FN uint32_t u3x_assigned_taunt(uintptr_t base, uint32_t id) {
+    if (!id) return 0;
+    for (int slot = 0; slot < 10; ++slot) {
+        const uint8_t *player = v7252::record(base, slot);
+        if (!player[v7252::R_IN_USE] || player[v7252::R_GONE] || u3x_net_player_id(player) != id) continue;
+        if (v7252::is_local(base, player)) {
+            const uint32_t user = id >> 12;
+            const uint8_t *profile = user < 2 ? svc::profile(base, user) : nullptr;
+            return profile ? rd<uint32_t>(profile, 0x784) : 0;
+        }
+        if (!player[v7252::R_INFO]) return 0;
+        const uint8_t *info = u3h_np119() + slot * sizeof(PlayerInfo119);
+        return info[7] ? rd<uint32_t>(info, 0) : 0;
+    }
+    return 0;
+}
+
 // ===== end of contributor section =====
 // (keep these three lines unchanged: they separate the contributor section from the parts appended below)
 // (-)
@@ -12992,49 +13712,7 @@ U3X_FN [[clang::minsize]] void write_commands(uintptr_t base, uint8_t *bs, List 
 }
 
 // 4.14 steps 3 to 14 (the "packing" byte is set around this)
-U3X_FN uint32_t pack(uintptr_t base, uint8_t *msg, uint8_t *bs, uint8_t *actor, uint8_t **tabs, int32_t param5,
-                     int32_t param6, uint8_t **buf) {
-    uint8_t *controller = rd<uint8_t *>(actor, 0x138);
-    if (!controller) return 0;
-    uint8_t *words = u3h_anim_cmd_buffer();
-    if (!words) {
-        ec()[74] += 1;
-        return 0;
-    }
-    *buf = words;
-
-    struct alignas(16) { uint8_t *buffer; uint32_t capacity, written; uint64_t rest[2]; } block;
-    block.buffer = words;
-    block.capacity = CMD_CAPACITY;
-    block.written = 0;
-    block.rest[0] = 0;
-    block.rest[1] = 0;
-    game_call<void>(base + GAME_CMD_LIST, controller, reinterpret_cast<uint8_t *>(&block));
-    const uint32_t n = block.written < CMD_CAPACITY ? block.written : CMD_CAPACITY;
-    if (ec()[0] & 0x1000) u3h_loop_src119(words, n);
-
-    // v7.280: the wide form while a PS3 player is in the session (see write_table), else 12-bit indexes
-    const bool wide = u3x_xp_ps3_present() != 0;
-    u3x_bsw(bs, wide ? 1 : 0, 1);
-    pack_actor_frame(base, bs, actor);
-    if ((rd<uint32_t>(msg, 0x148) & 1) && !pack_camera(base, bs, actor)) return 0;
-
-    Notes notes;
-    for (uint32_t i = 0; i < MAX_NOTES; i++) notes.index[i] = notes.group[i] = notes.use[i] = notes.sid[i] = notes.gsid[i] = 0;
-    notes.wide = wide;
-    for (int32_t i = 0; i < MAX_LAYERS; i++) notes.total[i] = 0;
-    notes.entries = 0;
-    notes.uses = 0;
-    const List list = {words, n, 0};
-    if (!collect(base, list, tabs, param5, param6, &notes)) return 0;
-    if (notes.uses > 63 || notes.entries >= 32) {
-        ec()[70] += 1;
-        return 0;
-    }
-    write_table(bs, &notes);
-    write_commands(base, bs, list, param6, &notes, tabs);
-    return rd<uint32_t>(bs, 8);
-}
+U3X_FN uint32_t pack(uintptr_t base, uint8_t *msg, uint8_t *bs, uint8_t *actor, uint8_t **tabs, int32_t param5, int32_t param6, uint8_t **buf) { return u3x_pack_network_pose<Notes, List>(base, msg, bs, actor, tabs, param5, param6, buf); }
 
 }  // namespace g49c
 
@@ -26531,30 +27209,7 @@ extern "C" U3X_FN uint32_t u3x_menu_user(uintptr_t base) {
 // the name "<name>(2)", signed in, state 3, and from then on the game's own splitscreen code (local player count 2,
 // party members, pad port 1) takes over. Without a second pad: the game's notice dialog, as before.
 extern "C" U3X_FN [[clang::minsize]] void u3x_splitscreen_row(uintptr_t base, void *s) {
-    using namespace s09a;
-    uint8_t *user = &at<uint8_t>(base + SECOND_USER);
-    volatile int32_t &state = at<volatile int32_t>(base + SECOND_USER + SECOND_STATE);
-    const bool join = state != PRESENT;
-    if (join) {
-        uint8_t info[28];   // OrbisPadControllerInformation
-        for (uint32_t i = 0; i < sizeof info; ++i) info[i] = 0;
-        if (game_call<int32_t>(base + PAD_INFO, SECOND_PAD, info) != 0 || !info[PAD_CONNECTED]) {
-            u3h_show_dialog(base, s, SPLIT_BODY, SPLIT_TITLE, 0, 0, 0, 0);
-            return;
-        }
-    }
-    // joining: the player's own id, renamed "<name>(2)"; leaving: an empty id
-    const uint8_t *own = &at<uint8_t>(base + OWN_ID);
-    for (uint32_t i = 0; i < ID_BYTES; ++i) user[i] = join ? own[i] : 0;
-    if (join) {
-        uint32_t n = 0;
-        while (n < NAME_MAX - (sizeof second_tag - 1) && own[n]) ++n;
-        for (uint32_t i = 0; second_tag[i]; ++i) user[n++] = static_cast<uint8_t>(second_tag[i]);
-        while (n <= NAME_MAX) user[n++] = 0;
-    }
-    user[SECOND_SIGNED_IN] = join;
-    state = join ? PRESENT : 0;
-    u3h_so_note(join ? note_in : note_out, join ? reinterpret_cast<const char *>(user) : nullptr, -1, nullptr);
+    split_entry::u3x_split_user(base, s, false);
 }
 
 // 4.7: enter a net state: state first, then the game clock at that moment
@@ -28297,22 +28952,7 @@ template <typename T> [[gnu::always_inline]] inline T &field(void *p, uintptr_t 
 
 // 4.1 the LAN / Splitscreen choice
 U3X_FN void u3x_lan_choice(uintptr_t base, const int32_t *ev, void *s) {
-    using namespace g32;
-    const uint32_t ui = at<uint32_t>(base + G_UI_STATE);
-    if (ui == 7 || ui == 8) return;   // the menu is changing pages
-    const uint64_t context = rd<uint64_t>(ev, 8);
-    if (context != 0 && (rd<uint32_t>(s, S_SWITCH_WORD) & SWITCH_COOP_NEEDS_USER)) {
-        u3h_show_dialog(base, s, TEXT_NO_SECOND_USER, TITLE_NO_SECOND_USER, 0, 0, 0, 0);
-        return;
-    }
-    u3h_lan_chosen();
-    uint32_t *coop = reinterpret_cast<uint32_t *>(u3h_ext() + EXT_COOP_WORDS);
-    const uint32_t split = context != 0 ? 1 : 0;
-    coop[0]++;
-    coop[1] = static_cast<uint32_t>(context);
-    at<uint8_t>(base + G_COOP_FLAG) = static_cast<uint8_t>(split);
-    coop[2] = split;
-    if (can_show(s)) u3h_show(base, s, PAGE_LAN_PROFILES, 0);
+    split_entry::u3x_choose_lan(base, ev, s);
 }
 
 // 4.2 Find Game / Community rows of the online lobby
@@ -41718,27 +42358,7 @@ extern "C" U3X_FN int64_t u3x_lnb_s9(void *be, uint8_t *ss, uint32_t id) {
 
 // 5.6: slot 11, the net players of a solo match
 extern "C" U3X_FN int64_t u3x_lnb_s11(void *be, uint8_t *ss, int32_t lock) {
-    using namespace g10b;
-    using CreatePlayer = uint8_t *(*)(void *manager, uint8_t *session, uint8_t *member, uint32_t, uint32_t);
-    u3x_lnb_note(be, 11);
-    if (!solo_on()) return 0;
-    uint8_t *const state = state_of(be);
-    if (!state || !lock || !ss) return 0;
-    const CreatePlayer create_player = rd<CreatePlayer>(state, 768 + 8 * 8);   // native 8
-    if (!create_player) return 0;
-    const uintptr_t base = image_base(be);
-    if (at<void *>(base + IMG_NET_PLAYERS)) return 0;   // the net players exist already
-
-    for (int i = 0; i < MEMBER_COUNT; ++i) {
-        uint8_t *const member = ss + SS_MEMBERS + static_cast<uintptr_t>(i) * MEMBER_SIZE;
-        if (!rd<uint8_t>(member, MB_IN_USE)) continue;
-        uint8_t *const player = create_player(reinterpret_cast<void *>(base + IMG_NET_MANAGER), ss, member, 0, 0);
-        if (!player) continue;
-        fld<int32_t>(player, 0x21c) = -1;   // no team
-        fld<uint8_t>(player, 0x365) = 0;    // not ready
-        ext_eb()[93] += 1;
-    }
-    return 0;
+    return split_players::u3x_lan_start_players(be, ss, lock);
 }
 
 // 5.7: slot 12, MemberData
@@ -44110,31 +44730,7 @@ U3X_FN void u3x_onb_info(void *in, const uint8_t *r) {
 
 // Applies the one message at the start of the receive buffer; answers the bytes it used (0 = incomplete or unknown).
 U3X_FN uint32_t u3x_onb_msg_in(void *be) {
-    using namespace g13p2;
-    uint8_t *m = static_cast<uint8_t *>(be) + BE_BUFFER;
-    const uint32_t n = rd<uint32_t>(be, BE_COUNT);
-    const uintptr_t base = rd<uint64_t>(be, BE_BASE);
-    if (n < 4) return 0;
-    const uint32_t type = rd<uint32_t>(m, 0);
-
-    if (type == 305) return room_joined(be, base, m, n);
-    if (type == 310) return search_results(be, m, n);
-
-    uint32_t size = 0;
-    if (type == 306) size = 120;
-    else if (type == 308) size = 24;
-    else if (type == 312 || type == 313 || type == 317 || type == 319 || type == 321) size = 16;
-    else if (type == 315) size = 80;
-    else if (type == 324) size = 144;
-    if (!size || n < size) return 0;
-
-    if (type == 306) member_joined(be, base, m);
-    else if (type == 308) member_left(be, base, m);
-    else if (type == 312 || type == 313) room_lost(be, base, m, type);
-    else if (type == 315) member_data(be, m);
-    else if (type == 324) room_name(be, m);
-    else room_changed(be, base, m, type);
-    return size;
+    return invite_room::u3x_receive_room_message(be, rd<uint64_t>(be, g13p2::BE_BASE), static_cast<uint8_t *>(be) + g13p2::BE_BUFFER, rd<uint32_t>(be, g13p2::BE_COUNT), r2_G21::g21b::join_state);
 }
 
 // The backend's Update slot: takes in what arrived, message by message.
@@ -44856,24 +45452,7 @@ U3X_FN static void send_room_name(uint8_t *ss) {
 
 // Match start (spec 6.3 step 2): a net player for every member, unless the local one exists already.
 U3X_FN static void make_net_players(uintptr_t base, uint8_t *ss) {
-    if (at<void *>(base + IMG_LOCAL_NET_PLAYER)) {
-        u3h_cg_log(t_there, -1);
-        return;
-    }
-    int32_t made = 0;
-    for (uint32_t i = 0; i < 10; ++i) {
-        uint8_t *member = ss + SS_MEMBERS + i * SS_MEMBER_SIZE;
-        if (!member[0x25]) continue;   // slot not in use
-        uint8_t *player = game_call<uint8_t *>(base + IMG_MAKE_NET_PLAYER, reinterpret_cast<void *>(base + IMG_NET_GAME_MANAGER),
-                                               ss, member, uint32_t{0}, uint32_t{0});
-        if (!player) continue;
-        put<int32_t>(player, 0x21c, -1);   // no team
-        player[0x365] = 0;                 // not ready
-        ++ext_eb()[93];
-        ++made;
-    }
-    u3h_cg_log(t_made, made);
-    u3h_cg_log(t_local, at<void *>(base + IMG_LOCAL_NET_PLAYER) ? 1 : 0);
+    split_players::u3x_online_start_players(base, ss);
 }
 
 // ---- the exported functions (C names; defined inside the namespace so that its helpers are found first)
@@ -47216,29 +47795,7 @@ PM_FN bool in_session(const uint8_t *s, const char *name) {
 }
 
 // one message to one member (PC byte order); a PS3 peer gets at most RATE_MAX in RATE_WINDOW
-PM_FN void send(uintptr_t base, const uint8_t *m, uint32_t type, const void *d, uint32_t n) {
-    const char *name = reinterpret_cast<const char *>(m);
-    const uint32_t conn = rd<uint32_t>(m, 0x34), now = at<uint32_t>(base + xp::CLOCK);
-    if (xp::is_ps3(name)) {
-        State::Rate *r = nullptr;
-        for (State::Rate &q : pst.rate)
-            if (q.n && q.conn == conn) r = &q;
-        if (!r || now - r->since >= RATE_WINDOW) {
-            if (!r) r = &pst.rate[pst.rate_next++ & 7];
-            r->conn = conn;
-            r->since = now;
-            r->n = 0;
-        }
-        if (++r->n > RATE_MAX) {
-            if (!pst.held++ && xp::may_log(xp::st.log)) {
-                Line l;
-                xp::put(base, xp::st.log, l.s(t_rate).x(type, 3));
-            }
-            return;
-        }
-    }
-    xp::send_to(base, conn, type, d, n, name);
-}
+PM_FN void send(uintptr_t base, const uint8_t *m, uint32_t type, const void *d, uint32_t n) { u3x_try_party_send(base, m, type, d, n, pst, xp::st.log); }
 // to every member of a session but this PC that speaks the message layer (PS3 members only with ps3_only)
 PM_FN void to_all(uintptr_t base, uintptr_t session, uint32_t type, const void *d, uint32_t n, bool ps3_only = false) {
     const uint8_t *s = reinterpret_cast<const uint8_t *>(base + session);
@@ -47875,82 +48432,7 @@ XP_FN void u3x_xp_search_started(uintptr_t base) {
 // also when the room goes before the level load (the level load has started at net state 0x2c: no cancel after it;
 // v7.253 part 1: no 0x106 there, PS3 sends 0x106 only as a player info request). (v7.254: the 0x11b to a member that
 // joins while this PC's match runs is the jip block's.) PC members keep following by the member data marks.
-XP_FN void u3x_xp_lead_tick(uintptr_t base) {
-    using namespace xp;
-    uint8_t *ps = reinterpret_cast<uint8_t *>(base + PARTY);
-    const uint8_t *ms = reinterpret_cast<const uint8_t *>(base + MATCH);
-    const bool leads = pmsg::owns(ps);
-    const uint32_t mode = at<uint32_t>(base + NET_MENU_MODE) == 2 ? 2 : 0;
-    const uint64_t room = pmsg::owns(ms) && mode == 2 ? rd<uint64_t>(ms, 0x18) : 0;
-    const uint32_t ns = at<uint32_t>(base + NET_STATE), now = at<uint32_t>(base + CLOCK);
-    uint32_t waiting = 0, failed = 0, linked = 0;
-    for (uint32_t i = 0; i < 10; i++) {
-        const uint8_t *m = slot(ps, i);
-        State::Member &s = st.led[i];
-        const char *name = reinterpret_cast<const char *>(m);
-        const bool led = leads && m[0x25] && rd<uint32_t>(m, 0x2c) != rd<uint32_t>(ps, 0x12e4) && pmsg::speaks(m);
-        if (!led || !same(s.name, name)) {
-            for (char &c : s.name) c = 0;
-            s.mode = 0xff;
-            s.room = 0;
-            s.go = s.loading = 0;
-            if (!led) continue;
-            for (int c = 0; c < 16 && name[c]; c++) s.name[c] = name[c];
-        }
-        const bool ps3 = is_ps3(name);
-        if (s.mode != mode) {
-            if (s.mode == 2) pmsg::send(base, m, 0x115, nullptr, 0);
-            uint32_t d = mode;
-            if (ps3) pmsg::send(base, m, 0x110, &d, 4);
-            if (mode == 2) pmsg::send(base, m, 0x114, nullptr, 0);
-            s.mode = mode;
-        }
-        if (!ps3 && !u3x_start_pc_led(base)) continue;   // v7.253 start (A5 R9): level-2 PC members on the PS3 path too
-        uint8_t d[0x30];
-        // (v7.254 jip: the 0x11b to a member that joins while this PC's match runs moved to the jip block, A7 R1:
-        // from the match owner, leader or not, to PS3 and level-3 members)
-        const uint32_t sel = static_cast<uint32_t>(static_cast<int32_t>(at<int16_t>(base + LOBBY_SEL)));
-        if (room && s.room != room && ps3 && (st.off || ps3_index(sel) == NO_PS3)) {   // no such PS3 net game (or crossplay off): it stays out
-            if (st.refused_room != static_cast<uint32_t>(room) && may_log(st.log)) {
-                st.refused_room = static_cast<uint32_t>(room);
-                Line l;
-                put(base, st.log, l.s(xt_xp).s(xt_no_ng).d(sel));
-            }
-        } else if (room && s.room != room) {
-            pmsg::follow_block(base, d);
-            pmsg::send(base, m, 0x102, d, 0x30);
-            s.room = room;
-            s.room_at = now;
-            s.go = s.loading = 0;
-            pmsg::pst.ans[i] = 0;
-        } else if (s.room && !room && !s.loading) {   // the start was called off before the level load
-            const uint8_t no = 0;
-            if (s.go != 2) pmsg::send(base, m, 0x10e, &no, 1);
-            s.room = 0;
-        }
-        if (s.room && !s.go) {   // waiting for its 0x10d
-            uint8_t &a = pmsg::pst.ans[i];
-            if (!a) a = pmsg::answer(base, name);
-            if (a == 1) linked++;
-            else if (a == 0xff || now - s.room_at >= pmsg::WAIT_10D) failed++;
-            else waiting++;
-        }
-        if (s.room && s.go == 1 && ns == 0x2c) s.loading = 1;   // the level load started (v7.253 part 1: no 0x106, see above)
-    }
-    pmsg::lobby_out(base, leads && mode == 2);   // after 0x110 / 0x114 of this frame
-    if (!failed && (waiting || !linked)) return;
-    const uint8_t go = failed ? 0 : 1;
-    for (uint32_t i = 0; i < 10; i++) {
-        State::Member &s = st.led[i];
-        if (!s.name[0] || !s.room || s.go || (!is_ps3(s.name) && !u3x_start_pc_led(base))) continue;
-        pmsg::send(base, slot(ps, i), 0x10e, &go, 1);
-        s.go = go ? 1 : 2;
-    }
-    if (may_log(st.log)) {
-        Line l;
-        put(base, st.log, l.s(pmsg::t_go).d(go).s(xt_sp).d(linked).s(xt_slash).d(failed));
-    }
-}
+XP_FN void u3x_xp_lead_tick(uintptr_t base) { u3x_lead_party_start(base, xp::st, pmsg::pst); }
 
 // u3x_queue_send (RPCN): 1 = not sent (a helper-only message to a PS3 player); a longer message than the PS3 reader
 // takes is cut to its size. v7.253: a message that goes is shown / counted by A0 ("msg out np").
@@ -48268,7 +48750,7 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
         get_bits(b, 1);
         st.ps3_r[sub == 13 ? 1 : 2]++;
         return 1;
-    case 16: case 18:   // AssignTeamDesc / Message Write: u8 0, flag 0, u32 0
+    case 16: case 18:   // AssignTeamDesc / Message Write: native 41-bit extension
         if (sub == 16) turn24_desc(ev);   // v7.276: the character index words in PS3 byte order while written
         reinterpret_cast<Fn>(own)(ev, b);
         if (sub == 16) {
@@ -48278,7 +48760,7 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
         if (room(b, 41)) {
             put_bits(b, 0, 8);
             put_bits(b, 0, 1);
-            put_bits(b, 0, 32);
+            put_bits(b, sub == 16 ? u3x_assigned_taunt(base, rd<uint32_t>(ev, 0x14)) : 0, 32);
         } else {
             st.no_room++;
         }
@@ -50339,20 +50821,7 @@ extern "C" {
 
 // kind 244 sub 26 (Process of StartConnection) / 27 (Process of ConnectionDone): r[1] = the event
 HS_FN int u3x_hs_process(uintptr_t base, uint64_t *r) {
-    using namespace hs;
-    const uint8_t *ev = reinterpret_cast<const uint8_t *>(r[1]);
-    if (r[0] == 26) st.answer = 1;   // the owner clears it in its next frame
-    if (r[0] != 27 || !ev) return 0;
-    if (!st.open) {
-        note(ht_none, nullptr, nullptr, -1, nullptr);
-        return 0;
-    }
-    uint8_t *recs[10];
-    for (int i = 0; i < 10; i++) recs[i] = v7252::record(base, i);
-    mark_done(recs, 10, st.open_id, ev[0x14]);
-    st.open = 0;
-    note(ht_hs, st.open_name, ht_done, static_cast<int32_t>((v7252::now(base) - st.open_t) * 10u / 3u), nullptr);
-    return 0;
+    return follow_handshake::u3x_follow_process(base, r, hs::st);
 }
 
 // the connection monitor's first step (net frame, main thread): queued PlayerLeft steps, then the handshake
@@ -51016,20 +51485,7 @@ U3X_FN void u3x_sync_packet(uintptr_t base, uint32_t index, const uint8_t *entry
 // the factory hook (kind 244 sub 22) and the 99 Read hook (sub 23), first: R3 a PC peer's 151 is read as a PS3's (the
 // xp block's own 151 path, run with its PS3 flag); R12 counts what a packet makes (any peer). 1 = done
 U3X_FN int u3x_sync_made(uintptr_t base, uint64_t *r, int ps3) {
-    using namespace sync253;
-    const uint32_t sub = static_cast<uint32_t>(r[0]);
-    const uint32_t type = static_cast<uint32_t>(r[4]);
-    const bool take = !ps3 && (sub == 22 ? type == EV_PICKUPS_NEW
-                                         : sub == 23 && xp::st.ev151 && r[4] == reinterpret_cast<uint64_t>(xp::st.ev151));
-    if (take) {   // the inner call (PS3 flag set) counts the event
-        if (sub == 22) st.c[IN151]++;
-        xp::st.peer = 1;
-        const int done = u3x_xp_hook(base, r);
-        xp::st.peer = 0;
-        return done;
-    }
-    if (sub == 22 && v7252::st.reading) count_in(type);
-    return 0;
+    return follow_handshake::u3x_follow_factory<sync253::IN151, sync253::EV_PICKUPS_NEW>(base, r, ps3, xp::st, sync253::st, v7252::st.reading);
 }
 
 // R17: player info (58) for both local users (PS3: map vote open / result, the late joiner's second step)
@@ -51745,8 +52201,7 @@ ST_FN void latch(uintptr_t base) {
 }
 ST_FN bool member_on(uint64_t room) { return st.m_on && room && st.m_room == room; }
 ST_FN void member_reset() {
-    st.m_room = 0;
-    st.m_on = st.m_go = st.m_started = st.m_joined = 0;
+    follow_handshake::u3x_follow_reset(st);
 }
 // a received settings event applied (any): the start-load flag line; #2 at 0x30 (or in LoadLevels) restarts the sync
 ST_FN void settings_in(uintptr_t base) {
@@ -51990,12 +52445,7 @@ ST_FN uint64_t u3x_start_room(uintptr_t base, const uint8_t *md, uint64_t mark) 
     return room_source(st.m_on ? st.m_room : 0, st.m_go, st.m_started, mark, (md[0x32] & 4) != 0);
 }
 ST_FN void u3x_start_joining(uintptr_t base, uint64_t room) {
-    using namespace start253;
-    (void)base;
-    if (!st.m_on || room != st.m_room) return;
-    st.m_started = 1;
-    Line l;
-    put(l.s(t_join).x(room, 8).s(t_join2));
+    follow_handshake::u3x_follow_join(base, room, start253::st);
 }
 
 // pmsg::tick: the leader's 0x102 {36-byte member id, 4, u64 room} (PS3 1.3 step 1, then step 8)

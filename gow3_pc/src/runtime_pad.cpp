@@ -557,6 +557,7 @@ int runtime_pad_aim_held(void) { return __atomic_load_n(&pad_aim_held,__ATOMIC_R
 void runtime_mouselook_trace_pad(int direct,float stick_x,float stick_y);
 /* stick_only: the mouse is the second player's (runtime_split.h): only its stick, never player 1's camera. */
 static int sample_mouse(PadData *d, int stick_only) {
+    gow3gpu_mouse_second_player(stick_only);
     if (!mouse_enabled()) return 0;
     /* 20 Oct 2026: the aim sensitivity while aiming, the up/down speed and the left/right invert
      * (the mouse look handlers apply the same). */

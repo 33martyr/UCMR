@@ -21,6 +21,8 @@ bool OnEvent(const SDL_Event& event);
 // Pad side (C): movement since the last call (pixels) and the held sources: bit 0 left, 1 middle,
 // 2 right, 3 X1, 4 X2, 5 wheel up, 6 wheel down (a wheel step holds its bit for 100 ms).
 extern "C" int gow3gpu_mouse_take(float* dx, float* dy, unsigned* buttons);
+// A split-screen guest using the mouse keeps it when the first player's controller moves.
+extern "C" void gow3gpu_mouse_second_player(int active);
 
 // Mouse look (src/runtime_mouselook.cpp, on the game's camera thread): movement since the last call
 // (raw pixels, unscaled); 0 while the mouse is not captured. Movement older than 250 ms (no

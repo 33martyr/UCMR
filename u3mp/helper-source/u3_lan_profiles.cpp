@@ -990,6 +990,8 @@ __attribute__((visibility("hidden"))) int u3x_i01_leftctl(uint32_t pid,uint32_t 
 __attribute__((visibility("hidden"))) void u3x_i01_focus(uintptr_t base,void *s);
 __attribute__((visibility("hidden"))) int u3x_i01_user_party(void);
 __attribute__((visibility("hidden"))) void u3x_kr_port(uintptr_t base,uint8_t *info,void *s);
+__attribute__((visibility("hidden"))) void u3x_invite_notice_tick(uintptr_t base, uint32_t now, int signed_in);
+__attribute__((visibility("hidden"))) void u3x_split_lan_netinit(uintptr_t base,void *s);
 /* ===== end of contributor prototypes ===== */
 /* (keep these three lines unchanged) */
 /* (-) */
@@ -5117,7 +5119,7 @@ EXT __attribute__((used)) static int64_t lnb_s12(LanBe *be,uint8_t *ss,const uin
 /* PS3 NetInit worker, LAN branch (1.19 0x2971f8..0x297440), at the helper's NetInit point (after its Session Init of
  * g_matchSession, which is PS3's f_37ef48(<PS3 match session>)). */
 EXT static void lnb_netinit(uintptr_t base,ProfileState *s){
- u3x_lan_netinit(base,s);}   /* v7.171 C++ */
+ u3x_split_lan_netinit(base,s);}
 /* The LAN pieces of PS3 NetUpdate f_292b98, from the per-frame tick like PS3's frame loop (0x3ffa0, net +5 set). */
 EXT static void lnb_tick(uintptr_t base,ProfileState *s){
  u3x_lan_tick(base,s);}   /* v7.171 C++ */
@@ -6253,12 +6255,7 @@ PLX static int32_t so_inv_poll(uintptr_t base,int32_t t){(void)base;
  else r=(q->res>=0||q->local)?0:-1;
  __atomic_store_n(&q->st,0u,__ATOMIC_RELEASE);return r;}
 /* every frame (fr_tick): an invite-send the server did not take goes inside an 0x11d message */
-EXT static void so_game_tick(uintptr_t base){(void)base;
- RcMem *m=rc_m;if(!m)return;
- for(int i=0;i<4;i++){SoIv *q=&m->iv[i];if(q->kind!=1||__atomic_load_n(&q->st,__ATOMIC_ACQUIRE)!=3u)continue;
-  so_iv_line(m,q->to,q->blob,q->res>=0?0:q->rn==-1?2:q->rn<1?3:4,q->r0);   /* v7.61 so02 */
-  if(q->res<0)so_inv_fallback(m,(const uint8_t*)q->to,q->blob);else{m->so_c[SC_INV_SRV]++;mq_send(base,(const uint8_t*)q->to,0x11du,0,0);}   /* v7.234 #91: the poke after the store, as PS3 */
-  __atomic_store_n(&q->st,0u,__ATOMIC_RELEASE);}}
+EXT static void so_game_tick(uintptr_t base){u3x_invite_notice_tick(base, static_cast<uint32_t>(FR_CLOCK(base)), so_up());}
 /* v7.61 so02: "invite list: R rows (S from the invite-server), kept K; dropped: own id a, key b (got .., want ..), a day old c;
  * kept but not a friend d; first dropped: <id> (<why>)" */
 PLX static void so_inv_diag(uintptr_t base,uint32_t rows,uint32_t kept,uint32_t w1,uint32_t w2,uint32_t w3,uint32_t nf,uint32_t bad,const uint8_t *first,uint32_t fw){
@@ -11039,6 +11036,22 @@ U3H uint8_t *u3h_ec_find_np(uintptr_t base,const uint8_t *m,int32_t idx){return 
 U3H uint32_t u3h_pad_pressed(uintptr_t base,int32_t screen){return pad_pressed(base,screen);}
 U3H uint8_t *u3h_active_page_object(uintptr_t base){return active_page_object(base);}
 U3H void u3h_fr_qa_push(uintptr_t base,void *q){fr_qa_push(base,(FrQa*)q);}
+U3H volatile uint32_t *u3h_invite_notice_slot(uint32_t i) {
+    return rc_m && i < 4 ? &rc_m->iv[i].st : nullptr;
+}
+U3H int u3h_invite_notice_begin(uint32_t i) {
+    SoIv &q = rc_m->iv[i];
+    if (q.kind != 1) return 0;
+    const int outcome = q.res >= 0 ? 0 : q.rn == -1 ? 2 : q.rn < 1 ? 3 : 4;
+    so_iv_line(rc_m, q.to, q.blob, outcome, q.r0);
+    if (q.res >= 0) ++rc_m->so_c[SC_INV_SRV];
+    return 1;
+}
+U3H int32_t u3h_invite_notice_enqueue(uintptr_t base, uint32_t i) {
+    SoIv &q = rc_m->iv[i];
+    const uint8_t *to = reinterpret_cast<const uint8_t *>(q.to);
+    return q.res < 0 ? so_inv_fallback(rc_m, to, q.blob) : mq_send(base, to, 0x11du, nullptr, 0);
+}
 /* ===== end of contributor exports ===== */
 /* (keep these three lines unchanged) */
 /* (-) */

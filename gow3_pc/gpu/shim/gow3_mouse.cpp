@@ -20,7 +20,8 @@ bool injected = false;
 unsigned held = 0; // bits 0-4: SDL buttons 1-5
 std::chrono::steady_clock::time_point wheel_until[2];
 bool captured = false;
-bool pad_in_use = false; ///< the controller was used last: the mouse stays free (window thread)
+bool pad_in_use = false; ///< the controller was used last (window thread)
+std::atomic<bool> second_player_mouse{false};
 
 constexpr unsigned WheelUp = 1u << 5, WheelDown = 1u << 6;
 
@@ -33,7 +34,8 @@ bool Enabled() {
 
 void Update(SDL_Window* window, bool may_capture) {
     const bool focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
-    const bool want = Enabled() && may_capture && focused && !pad_in_use;
+    const bool want = Enabled() && may_capture && focused &&
+                      (!pad_in_use || second_player_mouse.load(std::memory_order_relaxed));
     if (want == captured) {
         return;
     }
@@ -57,9 +59,8 @@ void Update(SDL_Window* window, bool may_capture) {
 
 bool OnEvent(const SDL_Event& event) {
     // gow3 21 Nov 2026 (owner: with the controller, the mouse must be free for other windows and
-    // screens): using the controller (a button, or a stick or trigger past half way) lets the
-    // mouse go; a click in the game window or the window getting the focus back (a click on it,
-    // Alt+Tab) takes it for mouse look again. Only noted here: the events go on as before.
+    // screens): using the controller frees the mouse when player two does not own it.
+    // Clicking in the game window or returning focus takes it for mouse look again.
     switch (event.type) {
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         pad_in_use = true;
@@ -111,6 +112,16 @@ bool OnEvent(const SDL_Event& event) {
 
 } // namespace Gow3Mouse
 
+extern "C" void gow3gpu_mouse_second_player(int active) {
+    using namespace Gow3Mouse;
+    const bool second = active != 0;
+    if (second_player_mouse.load(std::memory_order_relaxed) == second) return;
+    std::scoped_lock lock{mutex};
+    // Motion accumulated before the devices changed hands belongs to the old owner.
+    acc_x = acc_y = look_x = look_y = 0;
+    second_player_mouse.store(second, std::memory_order_relaxed);
+}
+
 extern "C" int gow3gpu_mouse_take_look(float* dx, float* dy) {
     using namespace Gow3Mouse;
     std::scoped_lock lock{mutex};
@@ -118,7 +129,7 @@ extern "C" int gow3gpu_mouse_take_look(float* dx, float* dy) {
     const bool fresh = now - look_taken < std::chrono::milliseconds{250};
     look_taken = now;
     ++look_calls;
-    if (look_paused) {  // the mouse is the stick now: drop what the hook would turn
+    if (look_paused || second_player_mouse.load(std::memory_order_relaxed)) {
         look_x = look_y = 0;
         *dx = *dy = 0.0f;
         return 0;
