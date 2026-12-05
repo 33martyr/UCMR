@@ -45,9 +45,11 @@ namespace {
 using json::Value;
 namespace fs = std::filesystem;
 
-// The Collection's title IDs: CUSA02320 / CUSA02343 (America), CUSA02344 (Europe), CUSA02826 (Asia). Their saves are
-// the same format, so a save from any of them works with any copy of the game.
-const char *const COLLECTION_IDS[] = {"CUSA02320", "CUSA02343", "CUSA02344", "CUSA02826"};
+// The Collection's title IDs: CUSA02320 / CUSA02343 (America), CUSA02344 (Europe), CUSA02826 (Asia), CUSA01399 (Asia,
+// Hong Kong; GitHub #172). Their saves are the same format, so a save from any of them works with any copy of the
+// game. A save of another title is taken too when its name is one of the Collection's save names (SAVEDATA01..03..,
+// SAVEDATA0CC: owner() below): the other regions the game folder check takes by their file sizes.
+const char *const COLLECTION_IDS[] = {"CUSA02320", "CUSA02343", "CUSA02344", "CUSA02826", "CUSA01399"};
 
 bool is_collection_id(const std::string &id) {
     for (const char *c : COLLECTION_IDS)
@@ -138,6 +140,8 @@ bool valid_dir(const std::string &name) {
     return true;
 }
 
+char owner(const std::string &dir);
+
 void take(const fs::path &folder, Scan &out) {
     const Sfo sfo = read_sfo(folder / "sce_sys" / "param.sfo");
     const std::string folder_name = name_of(folder);
@@ -156,7 +160,9 @@ void take(const fs::path &folder, Scan &out) {
     if (title_id.empty() && has_title_prefix(folder_name)) title_id = folder_name.substr(0, 9);
     s.dir = sfo.get("SAVEDATA_DIRECTORY");
     if (s.dir.empty()) s.dir = has_title_prefix(folder_name) ? folder_name.substr(10) : folder_name;
-    if (!is_collection_id(title_id)) {
+    // another region's copy: a PS4 title (CUSA.....) whose save carries one of the Collection's save names
+    const bool other_region = has_title_prefix(title_id + "_x") && owner(s.dir) != '?';
+    if (!is_collection_id(title_id) && !other_region) {
         out.other_titles.push_back(title_id.empty() ? "?" : title_id);
         return;
     }

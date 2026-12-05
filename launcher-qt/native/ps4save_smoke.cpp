@@ -246,6 +246,16 @@ int main(int argc, char **argv) {
     save(top / "other" / "CUSA00001_SAVE", "CUSA00001", "SAVE", "x");
     v = answer("check", top / "other", user, game, "u2");
     check(kind(v) == "other_title", "another game's save", kind(v));
+    // other regions (GitHub #172): the Hong Kong copy by its title ID, any other PS4 title by the Collection's save names
+    save(top / "hk" / "CUSA01399_SAVEDATA02P", "CUSA01399", "SAVEDATA02P", "hk");
+    v = answer("check", top / "hk", user, game, "u2");
+    check(kind(v) == "found", "the Hong Kong copy's save", kind(v));
+    save(top / "region" / "CUSA09999_SAVEDATA02P", "CUSA09999", "SAVEDATA02P", "r");
+    v = answer("check", top / "region", user, game, "u2");
+    check(kind(v) == "found", "another region's save by its name", kind(v));
+    save(top / "region-other" / "CUSA09999_PROFILE", "CUSA09999", "PROFILE", "p");
+    v = answer("check", top / "region-other", user, game, "u2");
+    check(kind(v) == "other_title", "another title with another save name", kind(v));
     v = answer("check", top / "empty-nothing-here", user, game, "u2");
     check(kind(v) == "none", "no save", kind(v));
     v = answer("check", exports, user, top / "no-game", "u2");
