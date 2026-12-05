@@ -1273,7 +1273,7 @@ const ConfigToggle UNLOCKS[] = {
 // EXPERIMENTAL's gameplay switches: like the others in launcher.json, and also in the live settings file, so a game that
 // already runs follows them (core.cpp write_voice_settings, gow3_pc pokes.cpp GOW3_LIVE_POKE)
 const ConfigToggle EXPERIMENTAL_GAMEPLAY[] = {
-    {"no_camera_shake", false, "Turn off camera shake (Uncharted 3)",
+    {"no_camera_shake", false, "Turn off camera shake",
      "Keeps the camera steady: no shaking from explosions, gunfire or scripted moments. Switches on and off at once, "
      "also while the game runs. Requires update 1.02."}};
 const ConfigToggle LAUNCHER_TOGGLES[] = {

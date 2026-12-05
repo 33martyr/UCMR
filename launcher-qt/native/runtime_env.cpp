@@ -291,8 +291,16 @@ const std::map<std::string, std::vector<std::string>> &fix_pokes() {
 // "Enable Camera Shake" (1 from the game's start). The two functions that add the summed camera shakes to the camera's
 // place and to its field of view return the unshaken values while it is 0, for every kind of shake (explosions,
 // weapons, scripted and animated shakes); the shakes still run and time out as before.
+// Uncharted 2: the same "Enable Camera Shake" byte (1 in the game's data); the camera's eleven shake-adding blocks
+// return the unshaken place and rotation while it is 0, and every shake list reaches the camera only through them.
+// Uncharted 1: its "Enable Camera Shake" byte (1 in the game's data) gates three of the five shake lists the camera
+// function runs through; the other two (animated shakes, and the script's camera-shake) never read it, so the jle before
+// each of their loops becomes a jmp (7e -> eb), which is what the game does with an empty list. The shakes still start,
+// run out and go away (their end is timed); the runtime writes the game's own bytes back when the switch goes off.
 const std::map<std::string, std::vector<std::pair<std::string, std::vector<std::string>>>> &live_pokes() {
     static const std::map<std::string, std::vector<std::pair<std::string, std::vector<std::string>>>> t = {
+        {"eboot.bin", {{"no_camera_shake", {"94c308=0", "bcfbe=eb", "bd0e1=eb"}}}},
+        {"big2-ps4_Shipping.elf", {{"no_camera_shake", {"104eb0c=0"}}}},
         {"big3-ps4_Shipping.elf", {{"no_camera_shake", {"1ae9664=0"}}}}};
     return t;
 }
