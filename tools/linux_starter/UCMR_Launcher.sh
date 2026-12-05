@@ -46,6 +46,16 @@ for dir in "$here"/launcher-qt/fallback/*/; do
     name=${name##*/}
     has_lib "$name" || extra=${extra:+$extra:}${dir%/}
 done
+# libxkbcommon-x11 reads libxkbcommon's internals: the package's copy only works with the package's libxkbcommon, so
+# where the system lacks the X11 half both come from the package (a mixed pair crashed Qt's X11 start, SteamOS Gaming
+# Mode 2026-12-03)
+case :$extra: in
+    *"/libxkbcommon-x11.so.0:"*)
+        case :$extra: in
+            *"/libxkbcommon.so.0:"*) ;;
+            *) [ -d "$here/launcher-qt/fallback/libxkbcommon.so.0" ] && extra=$extra:$here/launcher-qt/fallback/libxkbcommon.so.0 ;;
+        esac ;;
+esac
 if [ -n "$extra" ]; then
     LD_LIBRARY_PATH=$extra${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
     export LD_LIBRARY_PATH

@@ -213,6 +213,10 @@ launcher_core() {   # the launcher's native code: its core and the game starter
 # ship_libs <folder> <elf files...>: the libraries they load that are Qt's own (Qt and its ICU) or that desktop
 # systems often lack (the xcb helpers Qt's X11 plugin needs), into <folder>; every other one is the system's
 # (C library, graphics drivers, X11/Wayland, fontconfig, ...). A library that is not found stops the package.
+# libxkbcommon-x11 is not one of them: it reads libxkbcommon's internal structures, so it must be the same release as
+# the libxkbcommon it runs with. Shipped next to another release's libxkbcommon it crashed the window as Qt started
+# under X11 (SteamOS Gaming Mode, 2026-12-03: signal 11 in xkb_state_update_mask). It is a fallback now (below), used
+# together with the package's libxkbcommon only where the system lacks it.
 ship_libs() {
     local dest=$1 listed missing name path
     shift
@@ -227,7 +231,7 @@ ship_libs() {
     while read -r name path; do
         [[ -f $dest/$name ]] && continue
         if [[ $name == libQt6* || $name == libicu* ]] ||
-           [[ $name =~ ^lib(xcb-(cursor|icccm|image|keysyms|render-util|util|xinerama|xkb)|xkbcommon-x11)\.so ]]; then
+           [[ $name =~ ^libxcb-(cursor|icccm|image|keysyms|render-util|util|xinerama|xkb)\.so ]]; then
             cp -L "$path" "$dest/$name"
             [[ $path == "$qt_libs"/* ]] || from_distro+=("$path")
         fi
@@ -289,6 +293,9 @@ fallback_libs() {
     done < <(awk '$2 == "=>" && $3 ~ /^\// {print $1, $3}' <<< "$listed" | sort -u)
     [[ -f $dest/libOpenGL.so.0/libOpenGL.so.0 ]] ||
         { echo "launcher window: no libOpenGL.so.0 fallback (the build system lacks libopengl0?)" >&2; exit 1; }
+    # the xkbcommon pair (UCMR_Launcher takes both when the system lacks the X11 half: see ship_libs)
+    [[ -f $dest/libxkbcommon.so.0/libxkbcommon.so.0 && -f $dest/libxkbcommon-x11.so.0/libxkbcommon-x11.so.0 ]] ||
+        { echo "launcher window: no libxkbcommon / libxkbcommon-x11 fallback pair" >&2; exit 1; }
     echo "launcher fallbacks (used only where the system lacks them):" $(ls "$dest")
 }
 
