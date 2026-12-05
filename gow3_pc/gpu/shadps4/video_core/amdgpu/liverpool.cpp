@@ -587,7 +587,7 @@ bool PipelinedOpcode(PM4ItOpcode opcode) {
     case PM4ItOpcode::PfpSyncMe:
     case PM4ItOpcode::IncrementDeCounter:
     case PM4ItOpcode::WaitOnCeCounter:
-    case PM4ItOpcode::EventWrite:     // occlusion results only, no rasterizer state
+    case PM4ItOpcode::EventWrite:     // occlusion dumps run in order there (RunOcclusionDump)
     case PM4ItOpcode::EventWriteEop:  // runs in order on the recording thread (RunInOrder)
     case PM4ItOpcode::EventWriteEos:
     case PM4ItOpcode::WaitRegMem:     // waits for the recording thread only while unmet
@@ -1048,6 +1048,69 @@ void RunWriteData(Vulkan::Rasterizer& rasterizer, const u8* data) {
     const Vulkan::GpuWriteSite site{1};
     std::memcpy(write_data->Address<u64*>(), write_data->data,
                 (header->type3.count.Value() - 2) * sizeof(u32));
+}
+
+// gow3 5 Dec 2026: occlusion queries. The depth block counts the samples that pass the depth and
+// stencil tests. A game reads that counter before and after the draws it asks about (two
+// ZPASS_DONE dumps, into the begin and the end half of one result block: a pair of 64-bit counts
+// with a valid bit per depth block) and takes the difference once every count is valid.
+// The dumps used to report a counter that only grew, so every query answered "samples passed".
+// Uncharted 1-3 ask once a frame about a small box at the crosshair, and while the answer is yes
+// the player's bullets test characters before the world: with the answer always yes they hit
+// enemies through walls and cover.
+// Now the draws between the two dumps are counted on the GPU (Scheduler::BeginOcclusionQuery) and
+// the end half is written when that count is known, a frame or two later; the games wait for the
+// valid bits (Uncharted looks back up to 28 frames).
+struct OcclusionDump {
+    u64* results;
+    u32 num_pairs;
+};
+
+constexpr u64 OcclusionCounterValidMask = 0x8000000000000000ULL;
+constexpr u64 OcclusionCounterStep = 0x2FFFFFFULL;
+
+/// One half of a result block: `first` for the first depth block, `rest` for the others.
+void WriteOcclusionCounts(u64* half, u32 num_pairs, u64 first, u64 rest) {
+    auto* memory = Core::Memory::Instance();
+    for (u32 i = 0; i < num_pairs; ++i, half += 2) {
+        const u64 value = (i == 0 ? first : rest) | OcclusionCounterValidMask;
+        if (!memory->TryWriteBacking(half, &value, sizeof(value))) {
+            const Vulkan::GpuWriteSite site{5};
+            std::memcpy(half, &value, sizeof(value));
+        }
+    }
+}
+
+void RunOcclusionDump(Vulkan::Rasterizer& rasterizer, const u8* data) {
+    OcclusionDump dump;
+    std::memcpy(&dump, data, sizeof(dump));
+    // Only the thread that runs the command stream's tasks comes here, in stream order.
+    static u64 counter = 0;      // what a dump reports: it grows, so no two dumps report the same
+    static u64* begin = nullptr; // the begin half of the query being counted
+    static u64 begin_count = 0;
+    if (begin && dump.results == begin + 1) {
+        rasterizer.EndOcclusionQuery(
+            [results = begin, num_pairs = dump.num_pairs, count = begin_count](u64 samples) {
+                // The game uses a result block again some frames later: an answer that comes
+                // after that would pair with the new query's begin half, so it is dropped.
+                if (results[0] != (count | OcclusionCounterValidMask)) {
+                    return;
+                }
+                WriteOcclusionCounts(results + 1, num_pairs, count + samples, count);
+            });
+        begin = nullptr;
+        return;
+    }
+    // The begin half of a query, or a dump that is not half of one: the counter as it stands.
+    rasterizer.EndOcclusionQuery({}); // a query whose end half never came
+    begin = nullptr;
+    WriteOcclusionCounts(dump.results, dump.num_pairs, counter, counter);
+    if ((reinterpret_cast<u64>(dump.results) & 15) == 0) {
+        begin = dump.results;
+        begin_count = counter;
+        rasterizer.BeginOcclusionQuery();
+    }
+    counter += OcclusionCounterStep;
 }
 
 void RunEventWriteEos(Vulkan::Rasterizer& rasterizer, const u8* data) {
@@ -1971,13 +2034,15 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     // registers: ApplyGraphicsRegisterPacket
                 } else if (event->event_index.Value() == EventIndex::ZpassDone) {
                     if (event->event_type.Value() == EventType::PixelPipeStatDump) {
-                        static constexpr u64 OcclusionCounterValidMask = 0x8000000000000000ULL;
-                        static constexpr u64 OcclusionCounterStep = 0x2FFFFFFULL;
-                        u64* results = event->Address<u64*>();
-                        for (s32 i = 0; i < num_counter_pairs; ++i, results += 2) {
-                            *results = pixel_counter | OcclusionCounterValidMask;
+                        const OcclusionDump dump{event->Address<u64*>(), num_counter_pairs};
+                        if (rasterizer) {
+                            // counted on the GPU, in order with the draws
+                            rasterizer->RunInOrder(&RunOcclusionDump, &dump, sizeof(dump));
+                        } else {
+                            WriteOcclusionCounts(dump.results, dump.num_pairs, pixel_counter,
+                                                 pixel_counter);
+                            pixel_counter += OcclusionCounterStep;
                         }
-                        pixel_counter += OcclusionCounterStep;
                     }
                 }
                 break;

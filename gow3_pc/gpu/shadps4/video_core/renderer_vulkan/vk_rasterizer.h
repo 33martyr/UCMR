@@ -157,6 +157,14 @@ public:
     void WaitDeferredSignals() {
         scheduler.WaitDeferredSignals();
     }
+    /// gow3 5 Dec 2026: a guest occlusion query around the draws recorded in between (in stream
+    /// order: call from a RunInOrder task). See Scheduler::BeginOcclusionQuery.
+    void BeginOcclusionQuery() {
+        scheduler.BeginOcclusionQuery();
+    }
+    void EndOcclusionQuery(std::function<void(u64)> done) {
+        scheduler.EndOcclusionQuery(std::move(done));
+    }
     /// Runs `signal` after the guest memory copies issued so far, without waiting here.
     /// gow3: draws go through the two-stage draw pipeline (multithreaded rendering).
     bool DrawPipeActive() const {

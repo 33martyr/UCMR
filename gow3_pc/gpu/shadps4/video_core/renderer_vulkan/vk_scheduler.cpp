@@ -219,22 +219,38 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
         .pStencilAttachment = db.has_stencil ? &stencil_attachment : nullptr,
     };
 
+    u32 occlusion_slot = 0;
+    if (occlusion_active) {
+        // gow3 5 Dec 2026: this pass's slot of the guest occlusion query: reset before the pass
+        // begins (not allowed inside one), counting from its start.
+        occlusion_slot = occlusion_next++ % OcclusionSlots;
+        occlusion_slots.push_back(occlusion_slot);
+        Record([pool = *occlusion_pool, occlusion_slot](vk::CommandBuffer cmdbuf) {
+            cmdbuf.resetQueryPool(pool, occlusion_slot, 1);
+        });
+    }
     if (!recording_threaded) {
         current_cmdbuf.beginRendering(rendering_info);
-        return;
+    } else {
+        // The attachment infos live on this stack frame: the recorded closure keeps copies.
+        Record([info = rendering_info, color_attachments, depth_attachment,
+                stencil_attachment](vk::CommandBuffer cmdbuf) mutable {
+            info.pColorAttachments = color_attachments.data();
+            if (info.pDepthAttachment) {
+                info.pDepthAttachment = &depth_attachment;
+            }
+            if (info.pStencilAttachment) {
+                info.pStencilAttachment = &stencil_attachment;
+            }
+            cmdbuf.beginRendering(info);
+        });
     }
-    // The attachment infos live on this stack frame: the recorded closure keeps copies.
-    Record([info = rendering_info, color_attachments, depth_attachment,
-            stencil_attachment](vk::CommandBuffer cmdbuf) mutable {
-        info.pColorAttachments = color_attachments.data();
-        if (info.pDepthAttachment) {
-            info.pDepthAttachment = &depth_attachment;
-        }
-        if (info.pStencilAttachment) {
-            info.pStencilAttachment = &stencil_attachment;
-        }
-        cmdbuf.beginRendering(info);
-    });
+    if (occlusion_active) {
+        occlusion_open = true;
+        Record([pool = *occlusion_pool, occlusion_slot](vk::CommandBuffer cmdbuf) {
+            cmdbuf.beginQuery(pool, occlusion_slot, {});
+        });
+    }
 }
 
 void Scheduler::EndRendering() {
@@ -242,11 +258,79 @@ void Scheduler::EndRendering() {
         return;
     }
     is_rendering = false;
+    CloseOcclusionSlot(); // a query ends in the render pass it began in
     Record([](vk::CommandBuffer cmdbuf) { cmdbuf.endRendering(); });
     if (crumb_pending) { // gow3 5 Nov 2026: the pass's draws (breadcrumbs, Checkpoint)
         WriteBreadcrumb(crumb_pending);
         crumb_pending = 0;
     }
+}
+
+// gow3 5 Dec 2026: guest occlusion queries. The PS4's depth block counts the samples that pass the
+// depth and stencil tests, and a game reads that counter before and after the draws it asks
+// about; here those draws are counted by Vulkan occlusion queries, one per render pass.
+void Scheduler::BeginOcclusionQuery() {
+    if (!occlusion_pool) {
+        occlusion_pool = Check<"create occlusion query pool">(
+            instance.GetDevice().createQueryPoolUnique(vk::QueryPoolCreateInfo{
+                .queryType = vk::QueryType::eOcclusion,
+                .queryCount = OcclusionSlots,
+            }));
+    }
+    // Counting starts with the next render pass, whose slot is reset before it begins.
+    EndRendering();
+    occlusion_slots.clear();
+    occlusion_active = true;
+    ++occlusion_count;
+}
+
+void Scheduler::CloseOcclusionSlot() {
+    if (!occlusion_open) {
+        return;
+    }
+    occlusion_open = false;
+    Record([pool = *occlusion_pool, slot = occlusion_slots.back()](vk::CommandBuffer cmdbuf) {
+        cmdbuf.endQuery(pool, slot);
+    });
+}
+
+void Scheduler::EndOcclusionQuery(std::function<void(u64)> done) {
+    if (!occlusion_active) {
+        return;
+    }
+    CloseOcclusionSlot();
+    occlusion_active = false;
+    if (done) {
+        // The slots were recorded up to the current command buffer: read them once the GPU has
+        // run it. A slot that is not available by then (it should be) counts as nothing passed.
+        DeferPriorityOperation([this, slots = std::move(occlusion_slots), done = std::move(done)] {
+            const vk::Device device = instance.GetDevice();
+            u64 samples = 0;
+            u32 available = 0;
+            for (const u32 slot : slots) {
+                u64 value[2] = {}; // the count, then whether it is available
+                const auto result = device.getQueryPoolResults(
+                    *occlusion_pool, slot, 1, sizeof(value), value, sizeof(value),
+                    vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWithAvailability);
+                if (result == vk::Result::eSuccess && value[1]) {
+                    samples += value[0];
+                    ++available;
+                }
+            }
+            // gow3 diagnostics (GOW3_TRACE_OCCLUSION=1): what every 30th query came to.
+            static const bool trace = std::getenv("GOW3_TRACE_OCCLUSION") != nullptr;
+            static u32 traced = 0;
+            if (trace && traced++ % 30 == 0) {
+                std::printf("Occlusion query %u: %zu render passes, %u counts available, "
+                            "%llu samples\n",
+                            traced, slots.size(), available,
+                            static_cast<unsigned long long>(samples));
+                std::fflush(stdout);
+            }
+            done(samples);
+        });
+    }
+    occlusion_slots.clear();
 }
 
 void Scheduler::TraceDirectRecording(void* caller) {

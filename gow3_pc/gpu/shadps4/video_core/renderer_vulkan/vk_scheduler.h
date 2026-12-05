@@ -708,6 +708,23 @@ public:
     /// Ends current rendering scope.
     void EndRendering();
 
+    /// gow3 5 Dec 2026: a guest occlusion query (Liverpool, RunOcclusionDump). Tells whether any
+    /// sample passes the depth and stencil tests in the draws recorded from here to
+    /// EndOcclusionQuery, over every render pass and submission in between.
+    void BeginOcclusionQuery();
+    /// Ends the count. `done(samples)` runs on the priority thread once the GPU has run those
+    /// draws; samples is zero when none passed (non-zero otherwise, not an exact count). Without
+    /// `done` the count is dropped.
+    void EndOcclusionQuery(std::function<void(u64)> done);
+    /// Whether the draws being recorded are counted (diagnostics).
+    [[nodiscard]] bool OcclusionQueryActive() const noexcept {
+        return occlusion_active;
+    }
+    /// Every 100th query: the one GOW3_TRACE_OCCLUSION describes.
+    [[nodiscard]] bool OcclusionQueryTraced() const noexcept {
+        return occlusion_active && occlusion_count % 100 == 0;
+    }
+
     /// Sets a function to be called on every scheduler submission.
     /// gow3: every submission ends with a barrier making GPU writes visible to the host
     /// (BufferCache reads finished GPU data from mapped video memory).
@@ -947,6 +964,17 @@ private:
     SubmitFunc on_submit{};
     vk::CommandBuffer current_cmdbuf;
     std::condition_variable_any event_cv;
+    // gow3 5 Dec 2026: guest occlusion queries (BeginOcclusionQuery). A Vulkan query cannot span
+    // render passes, so the guest query takes one slot of the pool per render pass. Declared above
+    // the priority thread, which reads the pool: it is destroyed after that thread has stopped.
+    static constexpr u32 OcclusionSlots = 4096;
+    void CloseOcclusionSlot();
+    vk::UniqueQueryPool occlusion_pool;
+    std::vector<u32> occlusion_slots; ///< the slots of the query being recorded
+    u32 occlusion_next = 0;
+    bool occlusion_active = false; ///< between BeginOcclusionQuery and EndOcclusionQuery
+    u32 occlusion_count = 0;       ///< queries begun (diagnostics)
+    bool occlusion_open = false;   ///< the last slot counts in the open render pass
     struct PendingOp {
         Common::UniqueFunction<void> callback;
         u64 gpu_tick;
