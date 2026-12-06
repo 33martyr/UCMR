@@ -8,6 +8,7 @@
 #include <string.h>
 #include <math.h>
 #include <inttypes.h>
+#include <atomic>
 #include "runtime.h"
 #include "u2mp/u2mp.h"
 #include "u3fix/u3fix.h"
@@ -49,6 +50,9 @@
 #include <sys/uio.h>
 #include "host_linux.h"
 #endif
+
+static std::atomic<uint64_t> g_near_reserve_used{0};
+
 extern "C" {
 #ifdef _WIN32
 void runtime_thread_widen_stack_limit(void);   /* runtime_thread.cpp: fiber stacks inside the thread stack bounds */
@@ -751,11 +755,83 @@ static int install_jump(uint64_t at, unsigned length, unsigned char *stub) {
     return 1;
 }
 
+/* Reserve 16 MiB within rel32 jump range of the guest image right after the image is mapped,
+ * before GPU initialization and warm-up threads can claim nearby virtual address space.
+ * Near-image allocators draw 64 KiB-aligned chunks from this reserve first, keeping their
+ * address-space scans as fallback. */
+static constexpr uint64_t NEAR_RESERVE_BYTES = UINT64_C(16) << 20;
+static unsigned char *near_reserve = nullptr;
+
+static unsigned char *near_reserve_os_map(uintptr_t end, uintptr_t lo, uintptr_t hi, size_t bytes) {
+#ifdef _WIN32
+    void *p = VirtualAlloc(reinterpret_cast<void *>(end), bytes, MEM_RESERVE, PAGE_NOACCESS);
+    if (p) return static_cast<unsigned char *>(p);
+    MEMORY_BASIC_INFORMATION info;
+    for (uintptr_t address = lo; address < hi && VirtualQuery(reinterpret_cast<void *>(address), &info, sizeof(info));
+         address = reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize) {
+        if (info.State != MEM_FREE) continue;
+        const uintptr_t start = (reinterpret_cast<uintptr_t>(info.BaseAddress) + 0xffffu) & ~uintptr_t{0xffffu};
+        const uintptr_t region_end = reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize;
+        if (start >= hi || start >= region_end || bytes > hi - start || bytes > region_end - start) continue;
+        p = VirtualAlloc(reinterpret_cast<void *>(start), bytes, MEM_RESERVE, PAGE_NOACCESS);
+        if (p) return static_cast<unsigned char *>(p);
+    }
+    return nullptr;
+#elif defined(__linux__)
+    void *p = mmap(reinterpret_cast<void *>(end), bytes, PROT_NONE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (p != MAP_FAILED) return static_cast<unsigned char *>(p);
+    return host_linux_alloc_between(lo, hi, bytes, PROT_NONE);
+#elif defined(__APPLE__)
+    void *p = mmap(reinterpret_cast<void *>(end), bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p != MAP_FAILED) {
+        if (p == reinterpret_cast<void *>(end)) return static_cast<unsigned char *>(p);
+        munmap(p, bytes);
+    }
+    return host_linux_alloc_between(lo, hi, bytes, PROT_NONE);
+#else
+#error Unsupported platform for near_reserve_os_map
+#endif
+}
+
+static unsigned char *near_reserve_os_commit(unsigned char *p, size_t bytes, int executable) {
+#ifdef _WIN32
+    return static_cast<unsigned char *>(
+        VirtualAlloc(p, bytes, MEM_COMMIT, executable ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE));
+#else
+    const int prot = PROT_READ | PROT_WRITE | (executable ? PROT_EXEC : 0);
+    return mprotect(p, bytes, prot) == 0 ? p : nullptr;
+#endif
+}
+
+static void near_reserve_init(uint64_t image_bytes) {
+    const uintptr_t img = reinterpret_cast<uintptr_t>(image);
+    const uintptr_t end = (img + static_cast<uintptr_t>(image_bytes) + 0xffffu) & ~uintptr_t{0xffffu};
+    const uintptr_t lo = img > UINT64_C(0x60000000) ? img - UINT64_C(0x60000000) : 0x10000u;
+    const uintptr_t hi = img + static_cast<uintptr_t>(image_bytes) + UINT64_C(0x60000000);
+    near_reserve = near_reserve_os_map(end, lo, hi, static_cast<size_t>(NEAR_RESERVE_BYTES));
+    if (near_reserve) {
+        printf("Near reserve: %u MiB kept at %p for stubs within jump range of the image\n",
+               static_cast<unsigned>(NEAR_RESERVE_BYTES >> 20), static_cast<void *>(near_reserve));
+    } else {
+        puts("Near reserve: no room next to the image, falling back to per-caller search");
+    }
+}
+
+unsigned char *runtime_near_take(size_t bytes, int executable) {
+    if (!near_reserve || !bytes) return nullptr;
+    const uint64_t piece = (static_cast<uint64_t>(bytes) + 0xffffu) & ~UINT64_C(0xffff);
+    const uint64_t at = g_near_reserve_used.fetch_add(piece, std::memory_order_relaxed);
+    if (at > NEAR_RESERVE_BYTES || piece > NEAR_RESERVE_BYTES - at) return nullptr;
+    return near_reserve_os_commit(near_reserve + at, static_cast<size_t>(piece), executable);
+}
+
 /* gow3 1 Nov 2026: stub space for runtime_isa.c (the old-CPU instruction stubs, 64 KiB chunks)
  * within relative-jump range of the image, from the free space around it. */
 unsigned char *runtime_near_image_alloc(size_t bytes, int executable) {
-#ifdef _WIN32
     bytes = (bytes + 0xffff) & ~(size_t)0xffff;
+    if (unsigned char *r = runtime_near_take(bytes, executable)) return r;
+#ifdef _WIN32
     const uintptr_t lo = (uintptr_t)image > UINT64_C(0x60000000) ? (uintptr_t)image - UINT64_C(0x60000000) : 0x10000;
     const uintptr_t hi = (uintptr_t)image + UINT64_C(0x60000000);
     MEMORY_BASIC_INFORMATION info;
@@ -770,7 +846,6 @@ unsigned char *runtime_near_image_alloc(size_t bytes, int executable) {
     }
     return NULL;
 #else
-    bytes = (bytes + 0xffff) & ~(size_t)0xffff;
     const uintptr_t lo = (uintptr_t)image > UINT64_C(0x60000000) ? (uintptr_t)image - UINT64_C(0x60000000) : 0x10000;
     return host_linux_alloc_between(lo, (uintptr_t)image + UINT64_C(0x60000000), bytes,
                                     PROT_READ | PROT_WRITE | (executable ? PROT_EXEC : 0));
@@ -780,6 +855,7 @@ unsigned char *runtime_near_image_alloc(size_t bytes, int executable) {
 /* A page for hook stubs within relative-jump range of the image (the image sits below 2 GiB with
  * --low-image; a page anywhere may be out of range). */
 static unsigned char *allocate_near_image(uint64_t size) {
+    if (unsigned char *r = runtime_near_take(page_size, 0)) return r;
 #ifdef _WIN32
     /* Free regions within +-1.5 GiB of the image (below it too: the linked modules and runtime
      * reservations can fill the space right above it). */
@@ -1404,6 +1480,7 @@ static int probe_main(int argc, char **argv) {
     }
     image = low_image ? allocate_low_image(round_page(size)) : allocate(round_page(size));
     printf("Guest image base: %p (%s)\n",image,low_image ? "below 2 GiB" : "default range");
+    near_reserve_init(round_page(size));
     if (fread(image, 1, size, f) != size || fgetc(f) != EOF) fail("incorrect memory image size");
     fclose(f);
     if (!cpu_only) {
