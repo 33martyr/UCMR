@@ -32,6 +32,8 @@ constexpr uint8_t kFrontendMessages = 0x10;
 void send_message(int slot, const std::vector<uint8_t> &body, int except = -1);
 // The net clock (PS3 [0xf116d4]+0xc): 300 ticks per second; 0 while not in Multiplayer.
 uint32_t net_ticks();
+// Moves the net clock by `ticks` (the clock sync with a PS3 host, gamenet.cpp).
+void step_net_clock(int32_t ticks);
 // Host: creates the match of the current net game and takes the party along (what Start Match
 // does in a custom game; matchmaking calls it when the vote countdown ends).
 void create_match();

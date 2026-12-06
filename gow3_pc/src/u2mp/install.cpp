@@ -180,6 +180,7 @@ extern "C" int u2mp_install(unsigned char *base, uint64_t size, const uint64_t *
     install_matchend(installed);     // after install_frontend: wraps session.cpp's Playing slot
     install_visibility(installed);   // per-frame call comes from matchend
     install_netanim(installed);
+    install_ps3_events(installed);   // after install_events and install_netanim: wraps their slots, needs the PC form
     install_netpatch(installed);   // after install_cinema: only a fallback when cinema's stream hook is absent
     install_tier2(installed);
     log("%d functions restored", installed);

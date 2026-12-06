@@ -8,6 +8,8 @@
 //
 // Reimplemented from the behaviour description u2mp/docs/spec/events.md.
 #include "events.h"
+#include "ps3_events.h"
+#include "ps3_form.h"
 
 #include <atomic>
 #include <climits>
@@ -829,24 +831,49 @@ void append_u32(BitStream &bs, uint32_t v) {
     write_bits(bs, v, 32);
 }
 
+// A PS3 peer (ps3_form.h) has these words inside the payload instead (crossplay-ps3-events.md section 2): ps3_events.h
+// moves them before the game's Read and after its Write; the PS3 has no raw time word (the game's 11-bit time stays).
+// First use and every kind of failure are logged once.
+void ps3_note(int type, bool write, bool ok) {
+    static uint8_t seen[2][2];
+    uint8_t &s = seen[type == 9][write];
+    const uint8_t bit = ok ? 1 : 2;
+    if (s & bit) return;
+    s |= bit;
+    if (ok) log("ps3 events: type %d %s in the PS3 form", type, write ? "written" : "read");
+    else log("ps3 events: type %d %s: payload does not fit the stream, left in the PC form", type, write ? "write" : "read");
+}
+
 U2MP_GUEST void read_emit_grenade(void *ev, BitStream *bs) {
+    if (ps3_form::active) ps3_note(8, false, ps3_events::grenade_from_ps3(*bs));
     emit_grenade_read_game(ev, bs);
     uint32_t v = 0;
     if (read_bits(*bs, v, 32)) store<uint32_t>(ev, 0x40, v);
 }
 U2MP_GUEST void write_emit_grenade(void *ev, BitStream *bs) {
     emit_grenade_write_game(ev, bs);
+    if (ps3_form::active) {
+        ps3_note(8, true, ps3_events::grenade_to_ps3(*bs, load<uint32_t>(ev, 0x40)));
+        return;
+    }
     append_u32(*bs, load<uint32_t>(ev, 0x40));
 }
 U2MP_GUEST void read_grenade_explode(void *ev, BitStream *bs) {
+    const bool ps3 = ps3_form::active;
+    if (ps3) ps3_note(9, false, ps3_events::explode_from_ps3(*bs));
     grenade_explode_read_game(ev, bs);
     uint32_t v = 0;
     if (read_bits(*bs, v, 32)) store<uint32_t>(ev, 0x14, v);
     if (read_bits(*bs, v, 32)) store<uint32_t>(ev, 0x18, v);
-    if (read_bits(*bs, v, 32)) store<uint32_t>(ev, 0x170, v);
+    if (!ps3 && read_bits(*bs, v, 32)) store<uint32_t>(ev, 0x170, v);
 }
 U2MP_GUEST void write_grenade_explode(void *ev, BitStream *bs) {
+    const uint32_t start = bs->bits;
     grenade_explode_write_game(ev, bs);
+    if (ps3_form::active) {
+        ps3_note(9, true, ps3_events::explode_to_ps3(*bs, start, load<uint32_t>(ev, 0x14), load<uint32_t>(ev, 0x18)));
+        return;
+    }
     append_u32(*bs, load<uint32_t>(ev, 0x14));
     append_u32(*bs, load<uint32_t>(ev, 0x18));
     append_u32(*bs, load<uint32_t>(ev, 0x170));

@@ -219,17 +219,9 @@ bool name_at(const uint8_t *p, char *out, size_t size) {
     return false;
 }
 
-// The anim of an art group's index entry idx: art group +0x30 -> +0x10 -> {u32 count, entries of 16 bytes}, entry
-// {u32 name sid, anim or pointer to it}. Every pointer is checked readable before it is followed.
-const uint8_t *anim_for(const uint8_t *group, uint32_t idx) {
-    if (!guest_pointer(group, 0x38) || idx >= 0x800) return nullptr;
-    for (unsigned i = 0; i < 8; ++i)
-        if (g_cache[i].group == group && g_cache[i].idx == idx && g_cache[i].anim) return g_cache[i].anim;
-    const uint8_t *anims = peek_ptr(group + 0x30);
-    if (!guest_pointer(anims, 0x18)) return nullptr;
-    const uint8_t *tab = peek_ptr(anims + 0x10);
-    if (!guest_pointer(tab, 0x10) || idx >= peek<uint32_t>(tab)) return nullptr;
-    const uint8_t *entry = peek_ptr(tab + 8) + uint64_t(idx) * 16;
+// The anim of a table entry {u32 name sid, anim or pointer to it}: an anim whose name has that sid and whose clip
+// (+0x28) has a frame count (u16 at +0x22). Every pointer is checked readable before it is followed.
+const uint8_t *entry_anim(const uint8_t *entry) {
     if (!guest_pointer(entry, 0x10)) return nullptr;
     const uint32_t want = peek<uint32_t>(entry);
     const uint8_t *x = peek_ptr(entry + 8);
@@ -244,6 +236,21 @@ const uint8_t *anim_for(const uint8_t *group, uint32_t idx) {
             peek<uint16_t>(clip + 0x22))
             found = a;
     }
+    return found;
+}
+
+// The anim of an art group's index entry idx: art group +0x30 -> +0x10 -> {u32 count, entries of 16 bytes}, entry
+// {u32 name sid, anim or pointer to it}. Every pointer is checked readable before it is followed.
+const uint8_t *anim_for(const uint8_t *group, uint32_t idx) {
+    if (!guest_pointer(group, 0x38) || idx >= 0x800) return nullptr;
+    for (unsigned i = 0; i < 8; ++i)
+        if (g_cache[i].group == group && g_cache[i].idx == idx && g_cache[i].anim) return g_cache[i].anim;
+    const uint8_t *anims = peek_ptr(group + 0x30);
+    if (!guest_pointer(anims, 0x18)) return nullptr;
+    const uint8_t *tab = peek_ptr(anims + 0x10);
+    if (!guest_pointer(tab, 0x10) || idx >= peek<uint32_t>(tab)) return nullptr;
+    const uint8_t *entry = peek_ptr(tab + 8) + uint64_t(idx) * 16;
+    const uint8_t *found = entry_anim(entry);
     if (found) {
         const unsigned k = g_cache_next++ & 7;
         g_cache[k] = {group, idx, found};
@@ -767,7 +774,58 @@ template <size_t N> bool all_match(const Check (&checks)[N]) {
     return true;
 }
 
+bool g_phases_installed = false;
+
 }  // namespace
+
+bool netanim_phases_installed() { return g_phases_installed; }
+
+// The art group's index table (as anim_for walks it): its count and its entries; false when not readable.
+static bool group_index_table(const void *group_in, uint32_t &count, const uint8_t *&entries) {
+    const auto *group = static_cast<const uint8_t *>(group_in);
+    if (!guest_pointer(group, 0x38)) return false;
+    const uint8_t *anims = peek_ptr(group + 0x30);
+    if (!guest_pointer(anims, 0x18)) return false;
+    const uint8_t *tab = peek_ptr(anims + 0x10);
+    if (!guest_pointer(tab, 0x10)) return false;
+    count = peek<uint32_t>(tab);
+    entries = peek_ptr(tab + 8);
+    return count <= 0x800 && (!count || guest_pointer(entries, size_t(count) * 16));
+}
+
+int32_t netanim_group_count(const void *group) {
+    uint32_t count = 0;
+    const uint8_t *entries = nullptr;
+    return group_index_table(group, count, entries) ? int32_t(count) : -1;
+}
+
+// A value that changes when the group's table is loaded anew at the same address with the same count: its entry table
+// address and its first and last animation ids (FNV-1a over them); 0 when not readable.
+uint64_t netanim_group_stamp(const void *group) {
+    uint32_t count = 0;
+    const uint8_t *entries = nullptr;
+    if (!group_index_table(group, count, entries)) return 0;
+    const uint64_t words[3] = {uint64_t(uintptr_t(entries)), count ? peek<uint32_t>(entries) : 0u,
+                               count ? peek<uint32_t>(entries + uint64_t(count - 1) * 16) : 0u};
+    uint64_t h = 1469598103934665603ull;
+    for (uint64_t w : words)
+        for (int i = 0; i < 8; ++i) h = (h ^ ((w >> (8 * i)) & 0xff)) * 1099511628211ull;
+    return h ? h : 1;
+}
+
+bool netanim_group_table(const void *group, std::vector<uint32_t> &ids, std::vector<uint16_t> &frames) {
+    ids.clear(), frames.clear();
+    uint32_t count = 0;
+    const uint8_t *entries = nullptr;
+    if (!group_index_table(group, count, entries)) return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint8_t *entry = entries + uint64_t(i) * 16;
+        const uint8_t *anim = entry_anim(entry);
+        ids.push_back(peek<uint32_t>(entry));
+        frames.push_back(anim ? peek<uint16_t>(peek_ptr(anim + 0x28) + 0x22) : uint16_t(0));
+    }
+    return true;
+}
 
 // The snapshot parser's assert blocks (each loads the assertion hook from the same global) end the
 // parse instead: a garbled snapshot must not take the game down, and the parse's own epilogue is
@@ -851,6 +909,7 @@ void install_netanim(int &installed) {
     poke<uint8_t>(image.base + 0x6367cd, 10);
     poke<uint8_t>(image.base + 0x6368a2, 9);
     poke<uint8_t>(image.base + 0x6368b9, 10);
+    g_phases_installed = true;
     installed += 5;
     log("netanim: snapshot clip phases restored (writer 0x6364b5, reader 0x66c035; both PCs need this build)");
     log("netanim: anim indices, bind-pose prefill and tree depth guard installed");

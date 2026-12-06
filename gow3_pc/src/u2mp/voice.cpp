@@ -361,14 +361,16 @@ net::Transport *transport = nullptr;
 SDL_AudioStream *capture = nullptr, *playback = nullptr;
 bool audio_open = false, audio_failed = false, sdl_audio = false;
 uint16_t send_sequence = 0;
-// Per remote member (by net id), game thread. The one mute flag (PS3: the mute of that connection's voice port, J3).
+// Per remote member, game thread, keyed by the session's number (the transport slot + 1, as the voice packets and the
+// connection records name players): a game id is converted first (session::session_number; the same id unless a PS3
+// is in the room, crossplay-ps3.md 10.2). The one mute flag (PS3: the mute of that connection's voice port, J3).
 bool mutes[kMaxSpeakers] = {};
 bool present[kMaxSpeakers] = {};    // members seen last frame (to forget the ones who left)
 bool in_party[kMaxSpeakers] = {};   // seen as a member of our party since it arrived (the party join happened)
 float levels[kMaxSpeakers] = {};    // PS3 talking level (J1), mirrored into the connection records each frame
 
 float record_level(uint32_t key) {   // gamenet::set_talk_levels: never the local player (it has no record)
-    return key && key < kMaxSpeakers && key != session::local_id() ? levels[key] : 0.0f;
+    return key && key < kMaxSpeakers && key != session::local_number() ? levels[key] : 0.0f;
 }
 float no_level(uint32_t) { return 0.0f; }
 
@@ -382,7 +384,7 @@ uint8_t *talk_table = nullptr;
 void fill_talk_table() {
     if (!talk_table) return;
     TalkSlot slots[kTalkSlots];
-    talk_table_slots(present, levels, kMaxSpeakers, session::local_id(), slots, kTalkSlots);
+    talk_table_slots(present, levels, kMaxSpeakers, session::local_number(), slots, kTalkSlots);
     for (int i = 0; i < kTalkSlots; ++i) {
         uint8_t *record = talk_table + 8 + kTalkRecordStride * uint64_t(i);
         std::memcpy(record, &slots[i].key, sizeof slots[i].key);
@@ -660,7 +662,8 @@ void update_gating() {
     for (int i = 0; i < 10; ++i) {
         const uint8_t *t = game(kTrackers + uint64_t(i) * kTrackerStride);
         const uint32_t id = peek<uint32_t>(t + 0x120);
-        if (t == local || id == local_id || !id || id >= kMaxSpeakers || t[0x20] == 0 || t[0x26c] != 0) continue;
+        const uint32_t key = session::session_number(id);   // the game id -> the voice key
+        if (t == local || id == local_id || !id || !key || key >= kMaxSpeakers || t[0x20] == 0 || t[0x26c] != 0) continue;
         bool on;
         if (voice_off) {
             on = false;
@@ -679,7 +682,7 @@ void update_gating() {
             else                        // teammates always; enemies within 12 m while both characters exist
                 on = !enemy || near;
         }
-        set_audible(uint8_t(id), on);
+        set_audible(uint8_t(key), on);
     }
 }
 
@@ -703,7 +706,7 @@ void apply_mute(uint32_t id, bool on) {
 
 // PS3 parity J3: the connection reset mutes a new member unless it is in our party; the party join unmutes.
 void track_member(uint8_t id) {
-    const bool party = session::party_member(id);
+    const bool party = session::party_member_number(id);
     if (!present[id]) {
         in_party[id] = party;
         apply_mute(id, next_mute(false, MuteEvent::Arrived, party));
@@ -821,10 +824,9 @@ void frame() {
     if (!transport) return;
     // members: forget the ones who left, mute the new ones outside our party (J3); is there anyone to talk to?
     bool others = false;
-    const uint32_t me = session::local_id();
+    const uint32_t me = session::local_number();
     for (uint8_t id = 1; id < kMaxSpeakers; ++id) {
-        std::string name;
-        const bool here = session::member_name(id, name);
+        const bool here = session::number_present(id);
         if (present[id] && !here) forget(id);
         if (here && id != me) track_member(id);
         present[id] = here;
@@ -880,7 +882,7 @@ void receive(uint8_t slot, const uint8_t *data, size_t size) {
     } else if (slot != 0) {
         return;
     }
-    if (!speaker || speaker >= kMaxSpeakers || speaker == session::local_id()) return;
+    if (!speaker || speaker >= kMaxSpeakers || speaker == session::local_number()) return;
     // J2: the talking level rises also for muted players and strangers (mute only silences); not with our voice off
     // and not for a speaker the in-match gating silences (PS3 set that voice's volume to 0 and did not send to it).
     const VoiceUse use = use_voice(enabled(), silenced[speaker], mutes[speaker], playback != nullptr);
@@ -892,25 +894,31 @@ void receive(uint8_t slot, const uint8_t *data, size_t size) {
     speakers[speaker]->jitter.push(sequence, data + 3, size - 3);
 }
 
-bool muted(uint32_t net_id) { return net_id < kMaxSpeakers && net_id != session::local_id() && mutes[net_id]; }
+// The public calls name players by the game's net id; the arrays are keyed by the session's number.
+bool muted(uint32_t net_id) {
+    const uint32_t k = session::session_number(net_id);
+    return k && k < kMaxSpeakers && k != session::local_number() && mutes[k];
+}
 
 bool talking(uint32_t net_id) {
-    return net_id && net_id < kMaxSpeakers && net_id != session::local_id() && is_talking(levels[net_id]);
+    const uint32_t k = session::session_number(net_id);
+    return k && k < kMaxSpeakers && k != session::local_number() && is_talking(levels[k]);
 }
 
 bool toggle_mute(uint32_t net_id) {
-    if (!net_id || net_id >= kMaxSpeakers || net_id == session::local_id()) return false;
-    apply_mute(net_id, !mutes[net_id]);
-    log("voice: net id %u %s", net_id, mutes[net_id] ? "muted" : "unmuted");
-    return mutes[net_id];
+    const uint32_t k = session::session_number(net_id);
+    if (!k || k >= kMaxSpeakers || k == session::local_number()) return false;
+    apply_mute(k, !mutes[k]);
+    log("voice: net id %u %s", net_id, mutes[k] ? "muted" : "unmuted");
+    return mutes[k];
 }
 
 void unmute_strangers() {
     int unmuted = 0;
-    const uint32_t me = session::local_id();
+    const uint32_t me = session::local_number();
     for (uint8_t id = 1; id < kMaxSpeakers; ++id) {
         if (!present[id] || id == me) continue;
-        const bool on = next_mute(mutes[id], MuteEvent::VoteOpened, session::party_member(id));
+        const bool on = next_mute(mutes[id], MuteEvent::VoteOpened, session::party_member_number(id));
         if (on == mutes[id]) continue;
         apply_mute(id, on);
         ++unmuted;
@@ -919,7 +927,8 @@ void unmute_strangers() {
 }
 
 void set_muted(uint32_t net_id, bool on) {
-    if (!net_id || net_id >= kMaxSpeakers || mutes[net_id] == on) return;
+    const uint32_t k = session::session_number(net_id);
+    if (!k || k >= kMaxSpeakers || mutes[k] == on) return;
     toggle_mute(net_id);
 }
 

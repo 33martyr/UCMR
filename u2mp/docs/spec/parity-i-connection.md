@@ -107,8 +107,14 @@ inactive / pending / active / dead, RTT) and by `gamenet.cpp attach/detach` fill
   connections print `CONNECTION NOT FOUND` and end that connection.
 - Status (`0x4e8f1c`): the signaling state of the record's connection: **0 inactive, 1 pending, 2 active**, -1 when
   the record is missing, not in use, has no signaling connection or the query fails.
-- Quality (`0x4e8e90`): 1..5 bars from the record's round-trip time in ms (the 10 s ping of `parity-e-flow2.md` 2.3):
-  up to 49 -> 5, up to 79 -> 4, up to 119 -> 3, up to 199 -> 2, above -> 1; 0 for a negative or unknown id.
+- Quality (`0x4e8e90`): 1..5 bars from the record's latency word (the 10 s ping of `parity-e-flow2.md` 2.3). The pong
+  handler stores (now - echoed time) x 500, i.e. **half** the round trip in ms (correction 2026-12-06, see
+  crossplay-ps3.md section 9): up to 49 -> 5, up to 79 -> 4, up to 119 -> 3, up to 199 -> 2, above -> 1, all on that half value;
+  0 for a negative or unknown id. The bars and a debug overlay are the word's only readers; PS4 has no such word and
+  no ping. Ours (`peer_rules::bars_of`, from `session.cpp mm_roster_query`): a PS3 peer's row is fed its game
+  record's latency (`gamenet::ps3_latency_ms`, the same half value, from 2026-12-06; no bars before the first pong); a
+  PC peer's row is still fed the online library's **full** round trip (`online::peer_rtt`), so a PC shows one bar
+  band lower than PS3 would at the same link: open point 6 below.
 
 #### 1.4.1 The unreachable list (`0x4e8978`)
 
@@ -149,7 +155,7 @@ Both count 1/300 s.
   messages of the unreliable queue whose time stamp is more than 1.0 s behind the net clock, keeping the others in
   order, logs `Message type 12 has expired (<count>, slot <n>)` once per pass, and releases them through the PS4
   packet-lost method (mode 2 = released, as in the reset) (I3 done, run-time checks below).
-- `session.cpp mm_roster_query`: bars from `online::peer_rtt` (`bars_of`, PS3 thresholds); colour from the link
+- `session.cpp mm_roster_query`: bars from `peer_rules::bars_of` (PS3 thresholds) over a PS3 peer's half round trip or a PC peer's `online::peer_rtt` (open point 6); colour from the link
   state `online::peer_link_state` through `peer_rules::bars_colour` (I5, done 2026-11-25): inactive `0x800000FF`,
   pending `0x80FF0000`, active `0x8000FF00`, dead / no record / own row / LAN `0x80808080`.
 - `online.cpp`: the unreachable list `unreachable` (`peer_rules::UnreachableList`, 32 slots; I4, done 2026-11-25)
@@ -328,6 +334,10 @@ state from `online.cpp` (a getter next to `peer_rtt`). The byte order of the wor
 5. I5: the colour byte order on PS4 (same open point as `parity-b-menus.md` 2). `parity-b-menus.md` 11.4 reads the
    PS4 0x1d drawer (`0x5c0eba`): bits 16-23 / 8-15 / 0-7 red / green / blue, 24-31 alpha, so the PS3 words keep their
    meaning written as the same 32-bit values (inactive blue, pending red, active green); check it on screen.
+6. Bars of PC peers (found 2026-12-06): PS3 rates half the round trip (up to 49 ms = 5 bars); our PC rows are fed the
+   online library's full round trip (`online::peer_rtt`: `rtt_us / 1000`), so between PCs every row shows about one
+   band fewer than PS3 would. The fix is `rtt_us / 2000` for PC peers; it changes what PC <-> PC rows show, so it waits
+   for the owner. PS3 peers' rows already use the half value (`gamenet::ps3_latency_ms`).
 
 ## 7. Status table
 
@@ -381,7 +391,7 @@ state from `online.cpp` (a getter next to `peer_rtt`). The byte order of the wor
 | 0x4e8a50 | clear one connection record | PLATFORM | gamenet.cpp `detach` |
 | 0x4e8afc | connection manager shutdown: reset all, end signaling, destroy context | PLATFORM | online program / `gamenet.cpp detach` |
 | 0x4e8c8c | release a record (reference count; at 0 reset + end signaling) | PLATFORM | online program keeps a peer link while any room needs it |
-| 0x4e8e90 | connection quality 1..5 from round-trip ms | COVERED | session.cpp `bars_of` + online.cpp `peer_rtt` |
+| 0x4e8e90 | connection quality 1..5 from half the round trip (ms) | COVERED (PC rows: full round trip, open point 6) | `peer_rules::bars_of` from session.cpp; PS3 rows `gamenet::ps3_latency_ms`, PC rows online.cpp `peer_rtt` |
 | 0x4e8f1c | signaling state of a record (0 / 1 / 2, -1) | COVERED | I5: online.cpp `peer_link_state` -> session.cpp `mm_roster_query` (`peer_rules::bars_colour`, four colours) |
 | 0x4e9060 | activate signaling to a record's peer | PLATFORM | online program `peer_connect` |
 | 0x4e92c4 | constant "no" answer used by the net page update | COVERED | always false on PS3 too; no behaviour |

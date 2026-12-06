@@ -312,6 +312,18 @@ target_compile_options(u2mp-gamenet-test PRIVATE -Wall -Wextra -Werror)
 # u2mp cinema file store test (no game needed): ninja -C out/gpu u2mp-cinema-test
 add_executable(u2mp-cinema-test EXCLUDE_FROM_ALL ../tests/test_u2mp_cinema.cpp ../src/u2mp/cinema_store.cpp)
 target_compile_options(u2mp-cinema-test PRIVATE -Wall -Wextra -Werror)
+# u2mp PS3 game link rules (packet form, receive rules, clock, ping, silence; no game needed): ninja -C out/gpu u2mp-ps3-link-test
+add_executable(u2mp-ps3-link-test EXCLUDE_FROM_ALL ../tests/test_u2mp_ps3_link.cpp)
+target_compile_options(u2mp-ps3-link-test PRIVATE -Wall -Wextra -Werror)
+# u2mp PS3 session rules (type 46 payloads, ids, handshake, code tables; no game needed): ninja -C out/gpu u2mp-ps3-session-test
+add_executable(u2mp-ps3-session-test EXCLUDE_FROM_ALL ../tests/test_u2mp_ps3_session.cpp)
+target_compile_options(u2mp-ps3-session-test PRIVATE -Wall -Wextra -Werror)
+# u2mp PS3 event forms and anim data conversion (crossplay-ps3-events.md vectors; no game needed): ninja -C out/gpu u2mp-ps3-events-test
+add_executable(u2mp-ps3-events-test EXCLUDE_FROM_ALL ../tests/test_u2mp_ps3_events.cpp)
+target_compile_options(u2mp-ps3-events-test PRIVATE -Wall -Wextra -Werror)
+# u2mp PS3 match start (net game map, content flags, Start Match content check; no game needed): ninja -C out/gpu u2mp-ps3-match-test
+add_executable(u2mp-ps3-match-test EXCLUDE_FROM_ALL ../tests/test_u2mp_ps3_match.cpp)
+target_compile_options(u2mp-ps3-match-test PRIVATE -Wall -Wextra -Werror)
 # u2mp peer rules test (unreachable list, bar colours; no game needed): ninja -C out/gpu u2mp-peer-rules-test
 add_executable(u2mp-peer-rules-test EXCLUDE_FROM_ALL ../tests/test_u2mp_peer_rules.cpp)
 target_compile_options(u2mp-peer-rules-test PRIVATE -Wall -Wextra -Werror)

@@ -14,6 +14,11 @@ bool mm_member_at(int row, uint32_t &net_id, std::string &name);
 bool member_name(uint32_t net_id, std::string &name);
 // The member's chosen hero and villain actor packages; false when the member is unknown.
 bool member_skins(uint32_t net_id, std::string &hero, std::string &villain);
+// The member with this game net id is a PS3 player (it names its skins only by PlayerInfo position).
+bool member_ps3(uint32_t net_id);
+// While a PS3 is in the custom game room the game's net ids are the room's member ids (any 12-bit value,
+// crossplay-ps3.md 10.2), not the session's numbers 1..11: nothing may use them as a slot (id - 1) then.
+bool room_ids();
 // Registers/loads an actor package by name; NULL when the game cannot create it.
 uint8_t *request_package(const char *name);
 // This PC's net id; 0 when it is not in a party.
@@ -45,6 +50,14 @@ bool party_stranger(uint32_t net_id);
 // The player with this net id is a member of our party (voice mute rules, spec parity-j-voice-medals.md J3): off the
 // online link every member is; online only once its NpId is known and in our party room (unknown = not yet).
 bool party_member(uint32_t net_id);
+// Voice keys every player by the session's number (1..11, the transport slot + 1), as its packets and the connection
+// records do; the game's ids differ from it only while room_ids(). The session's number of a game id (0: nobody),
+// this PC's own number (0 when not in a party), and whether a member with that number is in the session.
+uint32_t session_number(uint32_t game_id);
+uint32_t local_number();
+bool number_present(uint32_t number);
+// party_member by the session's number.
+bool party_member_number(uint32_t number);
 // A member leaves its party and hosts a party of its own (Leave Matchmaking as a member, PS3 party "leave" flag):
 // online the rooms are left (online::drop_out_of_party), on LAN the transport is closed and opened again as host.
 void leave_party();

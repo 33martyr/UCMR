@@ -40,6 +40,12 @@ private:
 // and that we did not end ourselves, stands for PS3's "peer unreachable".
 inline bool dead_means_unreachable(bool was_active, bool ended_by_us) { return !was_active && !ended_by_us; }
 
+// Number of a player row's connection bars (PS3 bars helper, the lobby roster's picture 0x1d) from the latency in ms,
+// which on PS3 is half the round trip: <= 49 ms 5, <= 79 4, <= 119 3, <= 199 2, else 1.
+inline uint32_t bars_of(uint32_t latency_ms) {
+    return latency_ms <= 49 ? 5 : latency_ms <= 79 ? 4 : latency_ms <= 119 ? 3 : latency_ms <= 199 ? 2 : 1;
+}
+
 // Colour word of a player row's connection bars (PS3 0x4bfac8 from the signaling state 0x4e8f1c, spec I5), by the
 // link state of u2_online_abi.h; -1 (no record), dead and anything else are grey. Written as PS3 writes it (the PS4
 // byte order is parity-b-menus.md 2's open point).
@@ -101,6 +107,14 @@ struct PeerKind {
         return true;
     }
 };
+
+// The game link to a player (its game record, PS3-form datagrams to it, the room's ids and our member data byte,
+// crossplay-ps3.md section 9): only for a PS3 that was really heard in the PS3 packet form or that its presence names a
+// PS3, never one taken for a PS3 by silence alone (a slow PC would get PS3 packets and take us for a PS3), and never a
+// player a PC transport datagram came from. The party list keeps the silence rule (section 7).
+inline bool ps3_game_link(const PeerKind &k, bool heard_ps3_form, bool presence_ps3) {
+    return k.ps3 && !k.pc && (heard_ps3_form || presence_ps3);
+}
 
 // ---- a party room owned by a PS3 (crossplay-ps3.md, stretch 1b) ----------------------------------------------
 // The owner is taken for a PS3 when its datagrams or its presence (the PS3 block without a PC's join hint) say so,

@@ -57,6 +57,13 @@ int main() {
     check(bars_colour(U2O_PEER_DEAD) == 0x80808080u, "dead is grey");
     check(bars_colour(-1) == 0x80808080u, "no record is grey");
 
+    // Bars from half the round trip (a PS3 peer's latency is already half): round trips 98..400 ms.
+    using u2mp::peer_rules::bars_of;
+    const uint32_t rtt[9] = {98, 99, 100, 158, 160, 238, 240, 398, 400}, want[9] = {5, 5, 4, 4, 3, 3, 2, 2, 1};
+    bool bars_ok = true;
+    for (int i = 0; i < 9; ++i) bars_ok = bars_ok && bars_of(rtt[i] / 2) == want[i];
+    check(bars_ok, "bars of rtt / 2: 98 99 100 158 160 238 240 398 400 ms -> 5 5 4 4 3 3 2 2 1");
+
     // PC or PS3 (crossplay-ps3.md L1): the first byte of a PS3 datagram is the packet kind 0..5, a PC's datagrams
     // start with "U2MP" (0x55 ...).
     using u2mp::peer_rules::datagram_origin;
@@ -96,6 +103,18 @@ int main() {
     check(quiet.on_datagram(pc_hello, sizeof pc_hello) == -1 && quiet.pc && !quiet.ps3,
           "a PC hello after the silence guess: a PC after all");
     check(!quiet.on_silence(true, 10.0, 30.0) && !quiet.ps3, "and it stays a PC");
+
+    // The game link: only a PS3 heard in PS3 form or named by presence, never by silence alone, never a PC.
+    using u2mp::peer_rules::ps3_game_link;
+    PeerKind silent;
+    silent.on_silence(true, 10.0, 13.0);
+    check(silent.ps3 && !ps3_game_link(silent, false, false), "a PS3 by silence alone: no game link (still listed)");
+    check(ps3_game_link(silent, true, false), "a PS3 heard in PS3 form: game link");
+    check(ps3_game_link(silent, false, true), "a PS3 by presence: game link");
+    check(ps3_game_link(ps3, false, false) == false && ps3_game_link(ps3, true, false), "a PS3 by datagram: link once heard");
+    check(!ps3_game_link(pc, true, true), "a PC never gets a game link");
+    silent.on_datagram(pc_hello, sizeof pc_hello);
+    check(!ps3_game_link(silent, true, true), "a silence PS3 that turned out a PC: no game link");
 
     PeerKind early;
     check(early.on_datagram(other, sizeof other) == 0 && !early.ps3 && !early.pc, "unknown data decides nothing");

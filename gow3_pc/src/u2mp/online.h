@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "net.h"
+#include "ps3_session.h"
 #include "u2_online_abi.h"
 
 namespace u2mp::online {
@@ -190,6 +191,11 @@ bool peer_rtt(const std::string &npid, uint32_t &rtt_ms, bool &up);   // false: 
 // The link state to that player (U2O_PEER_* of u2_online_abi.h: the matchmaking rows' bar colour, PS3 0x4e8f1c);
 // -1 when there is no connection record or no state was reported yet.
 int32_t peer_link_state(const std::string &npid);
+// A PS3 peer's latency from its game record's pongs: half the round trip in ms, as the PS3 keeps it (record +0x170);
+// -1 when it is no PS3 with a record or no pong came yet.
+int ps3_latency_ms(const std::string &npid);
+// The online id of the PS3 peer with this gamenet handle (its peer index + 1); empty when there is none.
+std::string ps3_npid_of_handle(uint32_t handle);
 // The match room's slot count (custom or matchmaking); without one the size a matchmaking room of the chosen
 // playlist gets (matchmaking page) or 10. 0 when online matchmaking is off.
 int mm_slots();
@@ -205,6 +211,31 @@ bool party_up_join(uint64_t room);
 // The room owner's slot manager refused our party (PS3 0x101 "not reserved"): matchmaking goes to the next room;
 // a custom game join fails (JOINING pops, NET_SM 18) and we go back to a party of our own.
 void reservation_refused();
+
+// ---- PS3 session messages (crossplay-ps3.md section 10; rules: ps3_session.h) ----
+bool peer_is_ps3(const std::string &npid);   // a player taken for a PS3 (its datagrams, its silence or its presence)
+bool ps3_linked(const std::string &npid);    // that PS3 has a game record (link up, in our rooms)
+// Any player that passes the game link's test (heard in the PS3 packet form, or a PS3 by presence; crossplay-ps3.md
+// section 9): the cheap test the session's per-frame PS3 steps make first.
+bool any_ps3_peer();
+// The content flags a room member published in its member data +19 (crossplay-ps3.md 11.2: bit 0 base, bit n map pack
+// n), from the match room, else the party room; -1 when its member data does not say.
+int member_content(const std::string &npid);
+// A type 46 session message on that PS3's game record (big-endian payload); false: no record or too big.
+bool send_ps3(const std::string &npid, uint32_t code, const std::vector<uint8_t> &payload);
+// Our custom game room (empty id: none): its owner, whether we own it, its members {id, NpId, PS3 (the game link's
+// test, not the silence rule)}.
+struct MatchRoomView {
+    uint64_t id = 0;
+    std::string owner;
+    bool owned = false;
+    std::vector<ps3_session::RoomMember> members;
+};
+MatchRoomView match_room_view();
+// Shape b: join the PS3 leader's custom game room after its 0x10e {1}; the answer goes to session::ps3_match_joined.
+bool join_ps3_match(uint64_t room);
+// The host's handshake gave this PS3 up: its game record and its party row go (no room kick exists for us).
+void drop_ps3_peer(const std::string &npid, const char *why);
 
 }  // namespace u2mp::online
 
@@ -250,8 +281,9 @@ uint32_t mm_pack_mask();
 std::vector<std::string> member_npids();
 // online.cpp -> session.cpp: this player's name is the RPCN online name.
 void set_local_name(const std::string &name);
-// online.cpp -> session.cpp: the transport address of the member with this net id.
-bool member_address(uint32_t net_id, net::Address &out);
+// online.cpp -> session.cpp: the transport address of the member with this net id (the game's id, as member_at gives
+// it; session_id: the session's own number, slot + 1). The two differ only with a PS3 in the match room (R6).
+bool member_address(uint32_t net_id, net::Address &out, bool session_id = false);
 // online.cpp -> session.cpp: the party has a new leader (host = this PC); matchmaking: the room goes on.
 void online_migrated(bool host, bool matchmaking);
 // online.cpp -> session.cpp: the host is gone and nobody took over: the old "host lost" path.
@@ -280,6 +312,15 @@ void online_ps3_party();
 // online.cpp -> session.cpp, in that party: the room's players, the owner (the host, net id 1) first, then the others in
 // room member order ({NpId, name}); our own entry gives our net id. Shown as the party list.
 void ps3_party_roster(const std::vector<std::pair<std::string, std::string>> &players);
+// ---- PS3 session messages, identity and handshake (crossplay-ps3.md section 10; rules: ps3_session.h) ----
+// The record key of a PS3 member's game record: 0x1000 + the session's number for it (R6); 0 when unknown.
+uint32_t ps3_key_of(const std::string &npid);
+// Shape b: the JoinRoom into the PS3 leader's match room (after its 0x10e {1}) answered.
+void ps3_match_joined(bool ok);
+// Leader: tells the PS3 members whether the whole party is in the custom game room (0x10e).
+void ps3_send_party_in(bool ok);
+// Leader: every PS3 member answered the follow (0x102) with 0x10d {1}; `failed`: one answered 0. True with none.
+bool ps3_links_done(bool &failed);
 // Session message type of online.cpp (below session::kFrontendMessages).
 constexpr uint8_t kOnlineMessage = 7;
 }  // namespace u2mp::session

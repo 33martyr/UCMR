@@ -72,9 +72,11 @@ socket; the host applies its own events locally and sends them to the others.
 
 Pass 1 over the 10 trackers (`tracker i = ngm + 0x10 + i*0x2c0`): skip unused
 (`tracker+0x20` name[0] == 0), excluded (`tracker+0x26c` != 0) and local (`net id == [ngm]+0x120`)
-trackers and slots not in the mask. The host tracker, and every peer whose connection record
-has `rec+6 != 0` (directly connected), get a bit in the "direct" mask; for every other
-target its 16-bit net id is put in a relay list (max 10).
+trackers and slots not in the mask. The host tracker, and every peer that has a connection record
+whose `rec+6` is 0, get a bit in the "direct" mask; for every other target (no record, or
+`rec+6 != 0`: `rec+6` means "relayed", not "directly connected") its 16-bit net id is put in a
+relay list (max 10). A record whose signaling is not up yet still counts as direct (its events wait
+in its queues). `gamenet.cpp attach()` writes 0 for a direct peer.
 
 Pass 2 over the trackers: look up the connection record whose `rec+0 == tracker+0x23c`; for the
 host's record with a non-empty relay list call `0x609fc0(M, ev, n, list, relayOnly = !direct)`;
@@ -152,18 +154,23 @@ and only if `0x467438` (queues or unacked non-mode-2 messages pending) or 2 s pa
 `WriteU8(0)` + `NetConnection::WritePacket 0x4652cc` -> header `0x465138` + `vtable[2]`
 (pack `0x467600`) -> `sendto 0x4db1d0`. Times are frame counter `[0xe60a00+0xec]` x 1/300.
 
-UDP datagram (bit stream, MSB first, 8191-byte receive buffer):
+UDP datagram (bit stream, MSB first, 8191-byte receive buffer). A PS3 stores its words big-endian
+and sends ceil(bits / 8) bytes, nothing else (no header, no padding to words); the PC form of
+this stream between PCs is in `gamenet.cpp`, the PS3 form toward a PS3 in `spec/crossplay-ps3.md`
+section 9:
 
 ```
-u8  kind           0 data | 2 clock request {u32 t} -> reply 3 {u32 t, u32 netclock}
-                   4 ping {f32 now} -> reply 5 {f32 echo} (latency -> conn+368)
+u8  kind           0 data | 2 clock request {s32 sender's net clock} -> reply 3 {s32 echo, s32 own net clock}
+                   4 ping {f32 frame time} -> reply 5 {f32 echo} (latency (now - echo) x 500 = half the
+                   round trip in ms -> conn+368)
 kind 0:
   1   hasMessages  (0 = ack-only, sent when more than 30 packets are unacked: "%s window full";
                    so at most 31 are in flight, spec/parity-i-connection.md I1)
-  11  packetSeq    (M+8 after increment; receiver extends with its high bits, wrap 2048)
-  10  ackSeq       (sender's highest received seq M+0xc; wrap 1024)
+  11  packetSeq    (M+8 after increment; receiver extends with its high bits, upward only, wrap 2048)
+  10  ackSeq       (sender's highest received seq M+0xc; extended upward from M+0x18, wrap 1024)
   32  ackBits      (sender's M+0x14; bit k -> packet ackSeq-k arrived with messages)
   if hasMessages:  message body (below)
+  1   voice present (always, ack-only packets too; 0 without voice)
 ```
 
 Receive header (`0x464cb8`): reject if `seq - M+0xc > 31` or `ackSeq > M+8` ("Ignoring Packet");

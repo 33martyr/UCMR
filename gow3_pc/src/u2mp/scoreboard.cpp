@@ -556,7 +556,7 @@ constexpr unsigned kCellImageSlot = 15;
 constexpr uint64_t kCellImage = 0x5b2ac0;
 constexpr uint32_t kColumnTables = 0x7805beb9;      // lookup id of the team list column tables
 constexpr uint64_t kNetImages = 0x1130008 + 0x70;   // the image table the cell query indexes its icons in
-constexpr uint64_t kTrackerConnection = 0x23c;      // the tracker's connection key: its net id, -1 for the local player
+constexpr uint64_t kTrackerNetId = 0x120;   // the game's net id of the tracker's player (voice:: takes it)
 
 using CellImageFn = void *(U2MP_GUEST *)(void *, const unsigned char *, int32_t, int32_t);
 
@@ -610,7 +610,7 @@ U2MP_GUEST void *cell_image_hook(void *out, const unsigned char *list, int32_t r
     bool muted = false;
     if (kind == overlay::kPlayerRow && index < overlay::kTrackers) {
         const unsigned char *tracker = image.base + kNgm + 0x10 + kTrackerSize * uint64_t(index);
-        muted = voice::muted(peek<uint32_t>(tracker + kTrackerConnection));   // -1 (local player): never
+        muted = voice::muted(peek<uint32_t>(tracker + kTrackerNetId));   // the local player: never
     }
     if (!overlay::voice_cell_muted(kind, page, index, muted ? column_id(list, column) : 0, muted))
         return reinterpret_cast<CellImageFn>(image.base + kCellImage)(out, list, row, column);

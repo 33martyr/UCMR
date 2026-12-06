@@ -168,7 +168,7 @@ Write `62de90`, Read `62dd40`). Apply copies the message into a mailbox:
 |---|---|---|---|
 | `0x101` | JOINING state 9 | 0x30 bytes, `buf[8]` != 0 = slots reserved | -> state 10, otherwise fail |
 | `0x103` | client wait page `609d00` | u64 room handle | equal to netInfo+0x60 -> pop + LEAVING_GAME (room closed) |
-| `0x105` | ShowResults::Update `5f0b30` (client) | | host is leaving the match -> GoLeave |
+| `0x105` | ShowResults::Update `5f0b30` (host) | 0x10 bytes: u32 net id, 4 pad, u64 room | sent by a client at Leave::Enter; room equal to netInfo+0x60 -> the tracker with that net id (+0x120) gets "finished the results" (+0x26d = 1); the host leaves once every other player in use and not left has it (two or more players: no timer) |
 | `0x10d` | `661310` (now a stub that always reports "no error, ready") | 1 byte | |
 | `0x10e` | JOINING state 12 | 1 byte, != 0 = party host joined | ClearNetPlayers, -> state 14 |
 | `0x110` | PAGE_LOBBY update | s32 MP mode | -> netInfo+0x2c4 |
@@ -375,7 +375,7 @@ call `5eb830` itself (from STARTMATCH).
 | PreResetting `5ea890` (+0x170) | `100ab40` | `5f13f0` (state 27) | `5f1390` -> Resetting |
 | Resetting `5ea9d0` (+0x178) | `100ab00` | `5f1240` | `5f1000` -> ResettingReady / Leave |
 | ResettingReady `5eab10` (+0x180) | `100aa80` | `5f0fc0` | `5f0ec0` -> Playing / Leave |
-| ShowResults `5eac50` (+0x188) | `100aa40` | `5f0ea0` | `5f0b30` -> Leave (client: on message 0x105) |
+| ShowResults `5eac50` (+0x188) | `100aa40` | `5f0ea0` | `5f0b30` -> Leave (host: every other player sent 0x105, or the timer with one player or none) |
 | ShowRoundResults `5ead90` (+0x190) | `100aa00` | `5f0af0` (state 30) | `5f0a90` -> PreResetting |
 | Leave `5eaed0` (+0x198) | `100a9c0` | **`5f00d0`** | `5eff30` (ends the task, `a5b430`) |
 
@@ -432,7 +432,7 @@ Playing::Update `5f14d0` runs `5ec010` and NetGameManager::Update `63e6a0`. Game
 ShowResults -> **Leave::Enter `5f00d0`** (PS3 `0x445608`):
 
 - calls `649120`;
-- the host sends message `0x105` to the clients;
+- a client sends message `0x105` {own net id, room} to the host, once per Leave (the host sends none);
 - error -> push LEAVING_GAME on the pending-page stack, state 35;
 - custom game -> state = IsHost(match) ? 3 : 17;
 - matchmaking -> push PAGE_MULTIPLAYER_MATCHMAKING, netInfo+0x34 = 1, state =
@@ -568,7 +568,7 @@ Leader only (the query already disables the button for others).
 
 ### Step 7: results and back to the lobby (C, intact)
 
-- NetEventEndGame -> ShowResults -> Leave::Enter `5f00d0`: host sends 0x105, state 3/17
+- NetEventEndGame -> ShowResults -> Leave::Enter `5f00d0`: a client sends 0x105 to the host, state 3/17
   (custom) or 16/17 (matchmaking), pending pages.
 - W `OnReturnToLobby()` after the menu is back:
   - host: `6093f0` must be the handler again, so C `5eb830` again or re-register it. Keep

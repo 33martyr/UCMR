@@ -50,4 +50,53 @@ constexpr uint8_t kGamePacket = 0, kSessionMessage = 1, kVoice = 2;   // kVoice:
 // One packet arrived from `slot` (called by the session layer's transport dispatch).
 void receive(uint8_t slot, const uint8_t *data, size_t size);
 
+// ---- PS3 peers (u2mp/docs/spec/crossplay-ps3.md section 9; rules: ps3_link.h) ----------------------------------
+// A PS3 room / party member gets a connection record of its own, not tied to a transport slot: its packets are the
+// bare PS3 bit stream (big-endian words, ceil(bits / 8) bytes, the voice bit 0), sent and received as datagrams of
+// the online link, with the PS3's receive rules, kinds 2..5 (clock, ping) and timers on a link clock the net clock
+// sync never moves. A peer is named by an opaque non-zero handle chosen by the caller (online.cpp: its peer index + 1).
+// PC records are not affected by anything here.
+struct Ps3Io {
+    // One datagram to the peer (the online link, vport 1).
+    void (*send)(uint32_t peer, const uint8_t *data, size_t size) = nullptr;
+    // Our net clock (the clock object's +0xc, 300 ticks per second) and moving it by `ticks` (the clock sync).
+    uint32_t (*net_clock)() = nullptr;
+    void (*step_net_clock)(int32_t ticks) = nullptr;
+    // Host in matchmaking: the PS3 silence rule kicks this peer (no kind-0 packet for more than 20 s).
+    void (*silent)(uint32_t peer) = nullptr;
+};
+void set_ps3_io(const Ps3Io &io);
+// A record for PS3 peer `peer`, keyed `key` (non-zero; the tracker key: 0x1000 + the session's number for the member,
+// crossplay-ps3.md 10.2). The record's connection +0x160 gets the key too, so the PS3's type 46 messages land in the
+// mailbox under it. Returns the record index or -1 (logged once per peer). Attaching an attached peer only sets its key.
+int attach_ps3(uint32_t peer, uint32_t key);
+// Hook for the identity work (crossplay-ps3.md 9.3): the key the peer's record answers to. The game finds a record by
+// the tracker key (+0x23c) for direct sends and for the host's relay of a PS3's relay list, so the key must be the key
+// of the tracker the PS3's net id belongs to. A key another record holds is refused (logged).
+void set_ps3_key(uint32_t peer, uint32_t key);
+void detach_ps3(uint32_t peer);
+void detach_all_ps3();
+bool ps3_attached(uint32_t peer);
+// Any PS3 record attached (the cheap test every per-frame PS3 step makes first).
+bool any_ps3();
+// Called right after each unpack of a PS3 packet (session.cpp: takes the PS3-keyed mailbox entries the unpack filed,
+// before any game reader runs; crossplay-ps3.md 10.1).
+void set_ps3_unpacked(void (*after_unpack)());
+// One datagram of the PS3 peer (any kind). False when the peer has no record (the caller decides); true otherwise,
+// also when the datagram was refused (logged once per reason).
+bool receive_ps3(uint32_t peer, const uint8_t *data, size_t size);
+// Once per frame by the online layer: the peer that hosts our game session when it is a PS3 (0: we host, or the host
+// is a PC); whether the room is a matchmaking room (the silence rule); whether this PC hosts. A new host restarts the
+// clock sampling.
+void set_ps3_context(uint32_t host_peer, bool matchmaking, bool hosting);
+// The clock sampling with a PS3 host starts again (a client entering the match setup, crossplay-ps3.md section 9).
+void restart_ps3_clock_sync(const char *why);
+// The last pong's latency (ms, half the round trip) of a PS3 peer, -1 none yet.
+int ps3_latency_ms(uint32_t peer);
+// Session message (type 46 NetEventMessage, crossplay-ps3.md section 10) to one PS3 peer: queued
+// reliable on its record only (no relay list), as a PS3's send helper does; the PS3 form writes code, size and the
+// payload bytes as given (big-endian, built by ps3_session.h). False when the peer has no record or the payload is
+// too big for a PS3 mailbox (> 0x1fb bytes). The payload stays ours until the record let go of the event.
+bool send_ps3_message(uint32_t peer, uint32_t code, const uint8_t *data, size_t size);
+
 }  // namespace u2mp::gamenet
