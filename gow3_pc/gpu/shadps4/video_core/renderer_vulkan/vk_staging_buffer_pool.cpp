@@ -32,6 +32,8 @@ constexpr u64 RING_IDLE_FRAMES = 3000;
 constexpr u64 LARGE_IDLE_FRAMES = 3000;
 constexpr u64 LARGE_IDLE_FRAMES_LOW_VRAM = 120;
 constexpr u64 PREWARM_BLOCKS = 8;
+constexpr u64 DEFAULT_LARGE_HOST_BUDGET = 192_MB;
+constexpr std::array<u64, 2> LARGE_HOST_PREWARM_SIZES = {64_MB, 32_MB};
 constexpr u64 LARGE_MIN_GRANULARITY = 64_KB;
 constexpr u64 BLOCK_SIZE = 16_MB;
 
@@ -67,6 +69,9 @@ StagingBufferPool::StagingBufferPool(const Instance& instance_, Scheduler& sched
     : instance{instance_}, scheduler{scheduler_} {
     const char* env = std::getenv("GOW3_STAGING_KEEP_MB");
     keep_blocks = (env ? std::strtoull(env, nullptr, 10) : 512) * 1_MB / BLOCK_SIZE;
+    const char* large_env = std::getenv("GOW3_STAGING_LARGE_KEEP_MB");
+    large_host_budget = large_env ? std::strtoull(large_env, nullptr, 10) * 1_MB
+                                  : (g_low_video_memory ? u64{0} : DEFAULT_LARGE_HOST_BUDGET);
     Ring& ring = rings[u32(MemoryType::HostUncached)];
     for (u64 i = 0; i < PREWARM_BLOCKS; ++i) {
         auto& block = ring.blocks.emplace_back(Block{
@@ -77,6 +82,31 @@ StagingBufferPool::StagingBufferPool(const Instance& instance_, Scheduler& sched
         if (!block.buffer->mapped_data.empty()) {
             std::memset(block.buffer->mapped_data.data(), 0, block.buffer->mapped_data.size());
         }
+    }
+    PrewarmLargeHostBuffers();
+}
+
+void StagingBufferPool::PrewarmLargeHostBuffers() {
+    if (g_low_video_memory || large_host_budget == 0) {
+        return;
+    }
+    auto& cache = large_caches[u32(MemoryType::HostUncached)];
+    u64 budgeted = 0;
+    for (const u64 bytes : LARGE_HOST_PREWARM_SIZES) {
+        if (budgeted + bytes > large_host_budget) {
+            continue;
+        }
+        auto& entry = cache.emplace_back(LargeBuffer{
+            .buffer = std::make_unique<VideoCore::Buffer>(
+                instance, 0, bytes, MemoryType::HostUncached, "StagingBufferPool:Dedicated"),
+            .tick = 0,
+            .last_used_frame = frame,
+            .held = false,
+        });
+        if (!entry.buffer->mapped_data.empty()) {
+            std::memset(entry.buffer->mapped_data.data(), 0, entry.buffer->mapped_data.size());
+        }
+        budgeted += bytes;
     }
 }
 
@@ -136,19 +166,27 @@ StagingBufferRef StagingBufferPool::RequestFromRing(Ring& ring, u64 size, u64 al
 
 StagingBufferRef StagingBufferPool::RequestLarge(u64 size, MemoryType type, bool deferred) {
     auto& cache = large_caches[u32(type)];
-    const u64 max_size = std::max(size + size / 4, RoundAllocationSize(size));
+    const u64 tight_limit = std::max(size + size / 4, RoundAllocationSize(size));
+    const bool allow_relaxed = type != MemoryType::DeviceLocal;
+    const u64 relaxed_limit = allow_relaxed ? std::max(tight_limit, size * 2) : tight_limit;
 
-    LargeBuffer* best{};
+    LargeBuffer* best_tight{};
+    LargeBuffer* best_relaxed{};
     for (LargeBuffer& entry : cache) {
         const u64 entry_size = entry.buffer->SizeBytes();
-        if (entry.held || entry_size < size || entry_size > max_size ||
+        if (entry.held || entry_size < size || entry_size > relaxed_limit ||
             !scheduler.IsFree(entry.tick)) {
             continue;
         }
-        if (!best || entry_size < best->buffer->SizeBytes()) {
-            best = &entry;
+        if (entry_size <= tight_limit) {
+            if (!best_tight || entry_size < best_tight->buffer->SizeBytes()) {
+                best_tight = &entry;
+            }
+        } else if (!best_relaxed || entry_size < best_relaxed->buffer->SizeBytes()) {
+            best_relaxed = &entry;
         }
     }
+    LargeBuffer* best = best_tight ? best_tight : best_relaxed;
 
     if (!best) {
         const NewAllocationTimer timer{"large buffer", type, RoundAllocationSize(size)};
@@ -199,9 +237,11 @@ void StagingBufferPool::TickFrame() {
                  low ? LARGE_IDLE_FRAMES_LOW_VRAM : RING_IDLE_FRAMES);
     }
     for (u32 i = 0; i < NUM_TYPES; ++i) {
-        TrimLarge(large_caches[i], i == u32(MemoryType::DeviceLocal) && g_low_video_memory
-                                       ? LARGE_IDLE_FRAMES_LOW_VRAM
-                                       : LARGE_IDLE_FRAMES);
+        const bool device_local = i == u32(MemoryType::DeviceLocal);
+        const u64 idle_limit =
+            device_local && g_low_video_memory ? LARGE_IDLE_FRAMES_LOW_VRAM : LARGE_IDLE_FRAMES;
+        const u64 retain_bytes = (device_local || g_low_video_memory) ? u64{0} : large_host_budget;
+        TrimLarge(large_caches[i], idle_limit, retain_bytes);
     }
     PublishStats();
     // gow3 statistics: the pool's size over time (a growing pool means growing per-use scans
@@ -247,11 +287,64 @@ void StagingBufferPool::TrimRing(Ring& ring, u64 keep, u64 idle_frames) {
     }
 }
 
-void StagingBufferPool::TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_frames) {
-    std::erase_if(cache, [this, idle_frames](const LargeBuffer& entry) {
-        return !entry.held && frame - entry.last_used_frame >= idle_frames &&
-               scheduler.IsFree(entry.tick);
+void StagingBufferPool::TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_frames,
+                                  u64 retain_bytes) {
+    if (retain_bytes == 0) {
+        std::erase_if(cache, [this, idle_frames](const LargeBuffer& entry) {
+            return !entry.held && frame - entry.last_used_frame >= idle_frames &&
+                   scheduler.IsFree(entry.tick);
+        });
+        return;
+    }
+
+    u64 pinned_bytes = 0;
+    std::vector<size_t> evictable;
+    evictable.reserve(cache.size());
+    for (size_t i = 0; i < cache.size(); ++i) {
+        const LargeBuffer& entry = cache[i];
+        const bool expired = !entry.held && frame - entry.last_used_frame >= idle_frames &&
+                             scheduler.IsFree(entry.tick);
+        if (expired) {
+            evictable.push_back(i);
+        } else {
+            pinned_bytes += entry.buffer->SizeBytes();
+        }
+    }
+    if (evictable.empty()) {
+        return;
+    }
+
+    // Keep the most recently used idle host buffers within retain_bytes; release older excess.
+    std::ranges::sort(evictable, [&](size_t lhs, size_t rhs) {
+        return cache[lhs].last_used_frame > cache[rhs].last_used_frame;
     });
+
+    std::vector<bool> drop(cache.size(), false);
+    u64 kept_bytes = pinned_bytes;
+    bool any_dropped = false;
+    for (const size_t idx : evictable) {
+        const u64 sz = cache[idx].buffer->SizeBytes();
+        if (kept_bytes + sz <= retain_bytes) {
+            kept_bytes += sz;
+        } else {
+            drop[idx] = true;
+            any_dropped = true;
+        }
+    }
+    if (!any_dropped) {
+        return;
+    }
+
+    size_t write = 0;
+    for (size_t i = 0; i < cache.size(); ++i) {
+        if (!drop[i]) {
+            if (write != i) {
+                cache[write] = std::move(cache[i]);
+            }
+            ++write;
+        }
+    }
+    cache.resize(write);
 }
 
 void StagingBufferPool::PublishStats() const {

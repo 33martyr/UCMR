@@ -224,6 +224,7 @@ private:
     bool MergeWarmStage(WarmStage& stage);
     void PumpWarmUp();
     void StopWarmUp();
+    [[nodiscard]] bool IsWarmupSyncActive() const;
     bool AsyncCompilation() const;
     /// gow3: this draw's shaders and pipeline compile at once instead of being skipped while
     /// they compile in the background (draws into small color targets only).

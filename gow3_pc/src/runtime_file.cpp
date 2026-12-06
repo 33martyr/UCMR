@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <string_view>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -58,6 +59,39 @@ typedef struct stat HostStat;
 #define host_fstat(fd,s) fstat(fd,s)
 #define host_lseek lseek
 #endif
+
+/* Rewrites a lowercase overlay key's speech/<lang>/<tail> segment to speech/english/<tail>
+ * so non-English locales can fall back to English speech assets present only in an overlay. */
+static bool build_english_speech_key(std::string_view key, char *out, size_t out_size) {
+    constexpr std::string_view marker = "speech/";
+    size_t pos = 0;
+    while ((pos = key.find(marker, pos)) != std::string_view::npos) {
+        if (pos == 0 || key[pos - 1] == '/') break;
+        pos += marker.size();
+    }
+    if (pos == std::string_view::npos) return false;
+    const size_t lang_begin = pos + marker.size();
+    const size_t slash = key.find('/', lang_begin);
+    if (slash == std::string_view::npos || slash == lang_begin || slash + 1 >= key.size()) return false;
+    if (key.substr(lang_begin, slash - lang_begin) == "english") return false;
+    constexpr std::string_view english = "english";
+    const std::string_view prefix = key.substr(0, lang_begin);
+    const std::string_view tail = key.substr(slash);
+    const size_t needed = prefix.size() + english.size() + tail.size();
+    if (needed + 1 > out_size) return false;
+    char *dst = out;
+    if (!prefix.empty()) {
+        memcpy(dst, prefix.data(), prefix.size());
+        dst += prefix.size();
+    }
+    memcpy(dst, english.data(), english.size());
+    dst += english.size();
+    memcpy(dst, tail.data(), tail.size());
+    dst += tail.size();
+    *dst = '\0';
+    return true;
+}
+
 extern "C" {
 #define ERR(n) ((int32_t)(UINT32_C(0x80020000)|(n)))
 #define MAX_FILES 1024
@@ -209,8 +243,17 @@ static int resolve(const char *guest,char *out,size_t size,int base_only) {
     int result=0;
     char key[1024];
     const Overlay *layer=NULL; const OverlayEntry *hit=NULL;
-    if (m && overlay_count && !base_only && overlay_mount(m->guest) && overlay_key(buffer+best,key,sizeof(key))>0)
+    const Overlay *speech_layer=NULL; const OverlayEntry *speech_hit=NULL;
+    if (m && overlay_count && !base_only && overlay_mount(m->guest) && overlay_key(buffer+best,key,sizeof(key))>0) {
         for (size_t i=0;i<overlay_count && !hit;++i) if ((hit=overlay_find(&overlays[i],key))) layer=&overlays[i];
+        if (!hit) {
+            char fallback_key[1024];
+            if (build_english_speech_key(key, fallback_key, sizeof(fallback_key))) {
+                for (size_t i=0;i<overlay_count && !speech_hit;++i)
+                    if ((speech_hit=overlay_find(&overlays[i],fallback_key))) speech_layer=&overlays[i];
+            }
+        }
+    }
     if (!m) result=ENOENT;
     else if (hit) { if ((size_t)snprintf(out,size,"%s/%s",layer->root,hit->rel)>=size) result=ENAMETOOLONG; }
     else if ((size_t)snprintf(out,size,"%s%s",m->host,buffer+best)>=size) result=ENAMETOOLONG;
@@ -222,6 +265,12 @@ static int resolve(const char *guest,char *out,size_t size,int base_only) {
 #ifndef _WIN32
     if (fold_from) host_linux_fold_case(out,fold_from);
 #endif
+    if (!result && speech_hit) {
+        HostStat st;
+        if (host_stat(out,&st)!=0) {
+            if ((size_t)snprintf(out,size,"%s/%s",speech_layer->root,speech_hit->rel)>=size) result=ENAMETOOLONG;
+        }
+    }
     if (result==ENOENT) fprintf(stderr,"Runtime: no mount for guest path %s\n",guest);
     return result;
 }

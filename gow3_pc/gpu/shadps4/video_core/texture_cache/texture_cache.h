@@ -144,6 +144,9 @@ public:
     /// Retrieves image whose address matches provided
     [[nodiscard]] ImageId FindImageFromRange(VAddr address, size_t size, bool ensure_valid = true);
 
+    /// Resolves a guest stencil-plane address and byte size to its owning depth-stencil image.
+    [[nodiscard]] ImageId FindDepthForStencil(VAddr address, size_t size);
+
     /// gow3 25 Nov 2026 (The Temple's water): a guest memory copy (`what`: CP DMA, which moves
     /// at most 2 MiB - 1 per packet, or a compute copy) of a piece of a GPU-written colour image.
     /// Such a copy reads guest memory or the buffer cache, where that image's contents are only

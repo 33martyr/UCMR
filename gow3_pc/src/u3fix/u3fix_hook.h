@@ -120,4 +120,76 @@ bool ps3_grading_inputs(const unsigned char *settings, float lut[36]);
 // the PS3 colour table of those 36 values: 32x32x32 RGBA8, index r + 32 g + 1024 b (the caller's rounding mode is kept)
 void bake_ps3_grading_lut(const float lut[36], unsigned char *rgba);
 
+// keep weapon reticles at 1080p-reference HUD scale at any output resolution (reticle_scale.cpp)
+bool install_reticle_scale(unsigned char *image, uint64_t size);
+// ignore Sixaxis motion-sensor throw tilt when no gyroscope is active (throw_tilt.cpp)
+bool install_throw_tilt(unsigned char *image, uint64_t size);
+// force fresh GPU reads on the reticle occlusion query every frame (reticle_query_refresh.cpp)
+struct ReticleQueryState {
+    static constexpr int kMaxStaleFrames = 30;
+    int64_t last_valid = -1;
+    int stale_frames = 0;
+    int64_t update(int64_t sample);
+};
+bool install_reticle_query_refresh(unsigned char *image, uint64_t size);
+// project aim-assist target and camera motion over a 30 Hz horizon at high FPS (aim_assist_fps.cpp)
+void project_aim_assist_30hz(float dt, const float target_pos[4], const float target_vel[4],
+                             const float cam_pos[4], const float cam_prev[4],
+                             float out_target_next[4], float out_cam_pos[4], float out_cam_next[4]);
+bool install_aim_assist_fps(unsigned char *image, uint64_t size);
+// restore PS3 aim stick deadzone entry, node axis lock, and per-weapon exponent (aim_curve_ps3.cpp)
+struct AxisLockParams {
+    int32_t enabled = 0;
+    float horiz_min_x = 0.0f;
+    float horiz_max_y = 0.0f;
+    float vert_max_x = 0.0f;
+    float vert_min_y = 0.0f;
+};
+void apply_ps3_axis_lock(const AxisLockParams &p, float &x, float &y);
+float resolve_stick_exponent(float node_exponent);
+bool install_aim_curve_ps3(unsigned char *image, uint64_t size);
+// keep weapon recoil damping and post-shot recovery hold independent of FPS (recoil_fps.cpp)
+float scale_recoil_lerp(float k_at_30hz, float dt);
+class RecoilHoldTracker {
+public:
+    void record_shot(uintptr_t key, float dt);
+    float consume_recovery_dt(uintptr_t key, float dt);
+
+private:
+    struct Slot {
+        uintptr_t key = 0;
+        float hold_remaining = 0.0f;
+    };
+    Slot *find(uintptr_t key);
+    Slot *find_or_alloc(uintptr_t key);
+    Slot slots_[8] = {};
+    size_t next_evict_ = 0;
+};
+bool install_recoil_fps(unsigned char *image, uint64_t size);
+// sign-extend team index -1 on tied Team Objective matches (obj_tie_signext.cpp)
+bool install_obj_tie_signext(unsigned char *image, uint64_t size);
+// request 16-byte alignment for NetEvent allocations written via vmovaps (netevent_align16.cpp)
+bool install_netevent_align16(unsigned char *image, uint64_t size);
+// guard against a null probe sub-object in the game-object collision probe (collision_probe_guard.cpp)
+bool install_collision_probe_guard(unsigned char *image, uint64_t size);
+// populate SpiderManagerNet flocking job-data pairs after group allocation (spider_job_data.cpp)
+void populate_spider_job_pairs(unsigned char *manager, int32_t group_count);
+bool install_spider_job_data(unsigned char *image, uint64_t size);
+// skip SolveWeaponIk cleanly when finalLocator is non-finite (weapon_ik_finite.cpp)
+bool install_weapon_ik_finite(unsigned char *image, uint64_t size);
+// sanitize invalid joint transforms before hkQsTransform::isOk (joint_transform_guard.cpp)
+bool sanitize_joint_transform(float *t, float last_valid_pos[3], bool *has_last_pos);
+bool install_joint_transform_guard(unsigned char *image, uint64_t size);
+// pin NetCharacter processes against heap compaction (netchar_pin.cpp)
+bool install_netchar_pin(unsigned char *image, uint64_t size);
+// prevent stack buffer overflow when formatting teammate spawn prompts (spawn_text_overflow.cpp)
+size_t copy_utf8_truncated(char *dst, size_t dst_cap, const char *src);
+bool install_spawn_text_overflow(unsigned char *image, uint64_t size);
+// single-rounding FMA online fade blend so Sudden Death completes above 40 FPS (sudden_death_fade.cpp)
+float blend_fade_step(float k, float rest, float target, float value);
+bool install_sudden_death_fade(unsigned char *image, uint64_t size);
+// cap dirty-triggered PhaseSnapshot sends to 30 Hz on high-FPS hosts (phase_snapshot_cadence.cpp)
+bool should_throttle_phase_snapshot(int32_t now_tick, int32_t next_send_tick, uint8_t dirty_flag);
+bool install_phase_snapshot_cadence(unsigned char *image, uint64_t size);
+
 }  // namespace u3fix

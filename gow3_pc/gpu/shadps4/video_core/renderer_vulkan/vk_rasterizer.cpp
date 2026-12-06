@@ -4554,8 +4554,13 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
         }
     }
 
-    bool uses_dma = false;
-    const Shader::Info* dma_stage = nullptr;
+    std::array<const Shader::Info*, Shader::MaxStageTypes> dma_stages{};
+    size_t dma_stage_count = 0;
+    const auto record_dma_stage = [&](const Shader::Info* stage) {
+        if (stage->uses_dma && dma_stage_count < dma_stages.size()) {
+            dma_stages[dma_stage_count++] = stage;
+        }
+    };
 
     static const bool stats = std::getenv("GOW3_FRAME_STATS") != nullptr;
     if (stats && ((helper_full + helper_partial + helper_serial) & 1023) == 0) {
@@ -4599,10 +4604,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
                 g_bind_phase_ns[2] += u64(std::chrono::duration_cast<std::chrono::nanoseconds>(bt3 - bt2).count());
                 g_bind_phase_ns[3] += u64(std::chrono::duration_cast<std::chrono::nanoseconds>(bt4 - bt3).count());
             }
-            uses_dma |= stage->uses_dma;
-            if (stage->uses_dma) {
-                dma_stage = stage;
-            }
+            record_dma_stage(stage);
         }
     } else {
         // gow3: textures on the helper, buffers here. Without mip arrays every stage's
@@ -4639,10 +4641,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
             binding.buffer += num_buffers;
             binding.unified += num_descriptors;
             set_write_index += num_descriptors;
-            uses_dma |= stage->uses_dma;
-            if (stage->uses_dma) {
-                dma_stage = stage;
-            }
+            record_dma_stage(stage);
         }
         bind_helper.Fork(&RunTextureTask, this);
         for (u32 i = 0; i < task.count; ++i) {
@@ -4669,8 +4668,10 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     }
 
     const auto bt5 = bind_timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    if (uses_dma) {
-        SyncDmaMemory(dma_stage);
+    if (dma_stage_count != 0) {
+        for (size_t i = 0; i < dma_stage_count; ++i) {
+            SyncDmaMemory(dma_stages[i]);
+        }
         fault_process_pending = true;
     }
     if (bind_timed) {
@@ -5333,6 +5334,29 @@ bool Rasterizer::IsComputeImageCopy(const Pipeline* pipeline) {
     const AmdGpu::Buffer buf1 = desc1.GetSharp(info);
     if (buf0.GetSize() != buf1.GetSize() || cs_pgm.dim_x != (buf0.GetSize() / 256)) {
         return false;
+    }
+
+    // Intercept raw compute copies between depth-stencil stencil planes.
+    const VAddr src_addr = desc0.is_written ? buf1.base_address : buf0.base_address;
+    const VAddr dst_addr = desc0.is_written ? buf0.base_address : buf1.base_address;
+    if (const auto src_depth_id = texture_cache.FindDepthForStencil(src_addr, buf0.GetSize())) {
+        if (const auto dst_depth_id = texture_cache.FindDepthForStencil(dst_addr, buf0.GetSize())) {
+            VideoCore::Image& src_depth = texture_cache.GetImage(src_depth_id);
+            VideoCore::Image& dst_depth = texture_cache.GetImage(dst_depth_id);
+            const bool can_copy_stencil =
+                src_depth.backing && dst_depth.backing && src_depth.backing->num_samples == 1 &&
+                dst_depth.backing->num_samples == 1 &&
+                (src_depth.aspect_mask & vk::ImageAspectFlagBits::eStencil) &&
+                (dst_depth.aspect_mask & vk::ImageAspectFlagBits::eStencil) &&
+                src_depth.info.pixel_format == dst_depth.info.pixel_format &&
+                src_depth.info.size == dst_depth.info.size;
+            if (can_copy_stencil) {
+                if (src_depth_id != dst_depth_id) {
+                    runtime.CopyStencil(&src_depth, &dst_depth);
+                }
+                return true;
+            }
+        }
     }
 
     // Find images the buffer alias

@@ -76,6 +76,9 @@ enum : std::uint64_t {
     /// On by default (bit set: off): an end-of-pipe fence after ray-cast readbacks does not stop
     /// the draw recording thread for the copies before it (liverpool.cpp RunEventWriteEop).
     EopNoWait = 1ull << 61,
+    /// On by default (bit set: off): expanding a depth target with the same HTILE address keeps
+    /// its recorded HTILE clear bitmask across image recreation (texture_cache.cpp).
+    DepthGrowClears = 1ull << 62,
     // Bits 20-29 are used as raw debug toggles by the camera/object motion and the upscaler.
 };
 inline bool Disabled(std::uint64_t bit) {

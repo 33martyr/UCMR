@@ -38,6 +38,8 @@
 #include <new>
 
 extern "C" {
+void runtime_near_reserve_init(const unsigned char *image, uint64_t size, size_t reserve_bytes);
+unsigned char *runtime_near_reserve_alloc(size_t bytes);
 uint64_t runtime_redzone_install(unsigned char *image, uint64_t size, const uint64_t *segments, uint64_t count);
 void runtime_redzone_after_fault(void *context);
 /* runtime_isa.cpp (instructions older CPUs lack): see there. */
@@ -516,9 +518,86 @@ static void isa_short_sites(const RzFunction *functions, size_t count) {
     printf("CPU emulation: %" PRIu64 " sites under 5 bytes moved to stubs with the instructions after them\n", groups);
 }
 
+/* Near-image virtual arena reserved before GPU initialization claims nearby address space, so
+ * rel32 trampoline chunks stay reachable from the guest image without consuming RAM until committed. */
+struct NearImageArena {
+    unsigned char *base = nullptr;
+    size_t capacity = 0;
+    std::atomic<size_t> cursor{0};
+};
+static NearImageArena g_near_arena;
+
+static unsigned char *reserve_near_region(uintptr_t lo, uintptr_t hi, size_t bytes) {
+#ifdef _WIN32
+    MEMORY_BASIC_INFORMATION info{};
+    for (uintptr_t addr = lo; addr < hi && VirtualQuery(reinterpret_cast<void *>(addr), &info, sizeof(info));) {
+        const uintptr_t region_base = reinterpret_cast<uintptr_t>(info.BaseAddress);
+        const uintptr_t region_end = region_base + info.RegionSize;
+        if (region_end <= addr) break;
+        if (info.State == MEM_FREE) {
+            const uintptr_t start = (region_base + 0xffffu) & ~uintptr_t{0xffffu};
+            if (start >= lo && start < hi && start < region_end &&
+                bytes <= hi - start && bytes <= region_end - start) {
+                void *p = VirtualAlloc(reinterpret_cast<void *>(start), bytes, MEM_RESERVE, PAGE_NOACCESS);
+                if (p) return static_cast<unsigned char *>(p);
+            }
+        }
+        addr = region_end;
+    }
+    return nullptr;
+#elif defined(__APPLE__) || defined(__linux__)
+    return host_linux_alloc_between(lo, hi, bytes, PROT_NONE);
+#else
+    (void)lo; (void)hi; (void)bytes;
+    return nullptr;
+#endif
+}
+
+static bool commit_near_region(unsigned char *ptr, size_t bytes) {
+#ifdef _WIN32
+    return VirtualAlloc(ptr, bytes, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+#else
+    return mprotect(ptr, bytes, PROT_READ | PROT_WRITE) == 0;
+#endif
+}
+
+extern "C" void runtime_near_reserve_init(const unsigned char *image, uint64_t size, size_t reserve_bytes) {
+    if (!image || !size || !reserve_bytes || g_near_arena.base) return;
+    constexpr uintptr_t kReach = UINT64_C(0x60000000);
+    const uintptr_t base = reinterpret_cast<uintptr_t>(image);
+    const uintptr_t lo = base > kReach ? base - kReach : uintptr_t{0x10000};
+    const uintptr_t hi = base + static_cast<uintptr_t>(size) + kReach;
+    for (size_t attempt = (reserve_bytes + 0xffffu) & ~size_t{0xffffu};
+         attempt >= (size_t{1} << 20); attempt >>= 1) {
+        if (unsigned char *region = reserve_near_region(lo, hi, attempt)) {
+            g_near_arena.base = region;
+            g_near_arena.capacity = attempt;
+            g_near_arena.cursor.store(0, std::memory_order_relaxed);
+            return;
+        }
+    }
+}
+
+extern "C" unsigned char *runtime_near_reserve_alloc(size_t bytes) {
+    if (!g_near_arena.base || !bytes) return nullptr;
+    const size_t aligned = (bytes + 0xfffu) & ~size_t{0xfffu};
+    if (aligned < bytes) return nullptr;
+    size_t offset = g_near_arena.cursor.load(std::memory_order_relaxed);
+    for (;;) {
+        if (offset > g_near_arena.capacity || aligned > g_near_arena.capacity - offset) return nullptr;
+        if (g_near_arena.cursor.compare_exchange_weak(offset, offset + aligned,
+                                                      std::memory_order_acq_rel,
+                                                      std::memory_order_relaxed)) {
+            unsigned char *slot = g_near_arena.base + offset;
+            return commit_near_region(slot, aligned) ? slot : nullptr;
+        }
+    }
+}
+
 /* Stub space within relative-jump range of the image (as allocate_near_image in probe.c: free
  * regions within +-1.5 GiB, below the image too). */
 static unsigned char *allocate_near(size_t bytes) {
+    if (unsigned char *reserved = runtime_near_reserve_alloc(bytes)) return reserved;
     const uintptr_t base = (uintptr_t)rz_image;
     const uintptr_t lo = base > UINT64_C(0x60000000) ? base - UINT64_C(0x60000000) : 0x10000;
     const uintptr_t hi = base + (uintptr_t)rz_size + UINT64_C(0x60000000);
@@ -529,8 +608,9 @@ static unsigned char *allocate_near(size_t bytes) {
     for (uintptr_t address = lo; address < hi && VirtualQuery((void *)address, &info, sizeof(info));
          address = (uintptr_t)info.BaseAddress + info.RegionSize) {
         if (info.State != MEM_FREE) continue;
+        const uintptr_t region_end = (uintptr_t)info.BaseAddress + info.RegionSize;
         const uintptr_t start = ((uintptr_t)info.BaseAddress + 0xffff) & ~(uintptr_t)0xffff;
-        if (start + bytes > (uintptr_t)info.BaseAddress + info.RegionSize) continue;
+        if (start >= hi || start >= region_end || bytes > hi - start || bytes > region_end - start) continue;
         void *p = VirtualAlloc((void *)start, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
         if (p) return (unsigned char *)p;
     }

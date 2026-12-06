@@ -780,8 +780,21 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
         auto& new_image = slot_images[new_image_id];
         new_image.usage = old_image.usage;
         new_image.flags &= ~ImageFlagBits::Dirty;
-        // When creating a depth buffer through overlap resolution don't clear it on first use.
-        new_image.info.meta_info.htile_clear_mask = 0;
+        // When creating a depth buffer through overlap resolution don't clear it on first use,
+        // unless an existing depth target is being expanded with the same HTILE metadata surface,
+        // in which case preserve the recorded per-slice clear bitmask before FreeImage removes it.
+        s32 preserved_clear_mask = 0;
+        if (!Gow3Toggle::Disabled(Gow3Toggle::DepthGrowClears) &&
+            binding == BindingType::DepthTarget && old_image.info.props.is_depth &&
+            requested_info.meta_info.htile_addr != 0 &&
+            old_image.info.meta_info.htile_addr == requested_info.meta_info.htile_addr) {
+            std::shared_lock metas_lock{metas_mutex};
+            if (const auto meta_it = surface_metas.find(requested_info.meta_info.htile_addr);
+                meta_it != surface_metas.end()) {
+                preserved_clear_mask = meta_it->second.clear_mask;
+            }
+        }
+        new_image.info.meta_info.htile_clear_mask = preserved_clear_mask;
         runtime.CopyColorAndDepth(&old_image, &new_image);
 
         // Free the cache image.
@@ -1317,6 +1330,26 @@ ImageId TextureCache::FindImageFromRange(VAddr address, size_t size, bool ensure
                     size);
     }
     return {};
+}
+
+ImageId TextureCache::FindDepthForStencil(VAddr address, size_t size) {
+    std::scoped_lock lock{mutex};
+    ImageId resolved{};
+    ForEachImageInRegion(address, size, [&](ImageId, Image& candidate) {
+        if (resolved || candidate.info.guest_address != address ||
+            !IsStencilProxyCandidate(candidate)) {
+            return;
+        }
+        const ImageId depth_id = GetAssociatedDepth(candidate);
+        if (!depth_id) {
+            return;
+        }
+        const Image& depth = slot_images[depth_id];
+        if (depth.info.stencil_addr == address && depth.info.stencil_size == size) {
+            resolved = depth_id;
+        }
+    });
+    return resolved;
 }
 
 bool TextureCache::CopySurfacePiece(VAddr src, VAddr dst, u64 size, const char* what) {

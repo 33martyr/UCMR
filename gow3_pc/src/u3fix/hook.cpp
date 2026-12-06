@@ -144,5 +144,21 @@ extern "C" int u3fix_install(unsigned char *image, uint64_t size) {
     applied += u3fix::install_split_pad(image, size) ? 1 : 0;
     applied += u3fix::install_pickup_log(image, size) ? 1 : 0;
     applied += u3fix::install_match_settings_netgame(image, size) ? 1 : 0;
+    applied += u3fix::install_reticle_scale(image, size) ? 1 : 0;
+    applied += u3fix::install_throw_tilt(image, size) ? 1 : 0;
+    applied += u3fix::install_reticle_query_refresh(image, size) ? 1 : 0;
+    applied += u3fix::install_aim_assist_fps(image, size) ? 1 : 0;
+    applied += u3fix::install_aim_curve_ps3(image, size) ? 1 : 0;
+    applied += u3fix::install_recoil_fps(image, size) ? 1 : 0;
+    applied += u3fix::install_obj_tie_signext(image, size) ? 1 : 0;
+    applied += u3fix::install_netevent_align16(image, size) ? 1 : 0;
+    applied += u3fix::install_collision_probe_guard(image, size) ? 1 : 0;
+    applied += u3fix::install_spider_job_data(image, size) ? 1 : 0;
+    applied += u3fix::install_weapon_ik_finite(image, size) ? 1 : 0;
+    applied += u3fix::install_joint_transform_guard(image, size) ? 1 : 0;
+    applied += u3fix::install_netchar_pin(image, size) ? 1 : 0;
+    applied += u3fix::install_spawn_text_overflow(image, size) ? 1 : 0;
+    applied += u3fix::install_sudden_death_fade(image, size) ? 1 : 0;
+    applied += u3fix::install_phase_snapshot_cadence(image, size) ? 1 : 0;
     return applied;
 }

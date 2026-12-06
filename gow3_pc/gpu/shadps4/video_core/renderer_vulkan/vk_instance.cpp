@@ -1130,16 +1130,17 @@ void Instance::CreateAllocator() {
             }
         }
         // 1 Nov 2026 (0.8.0, experimental): only when asked for. GOW3_LOW_VRAM=1: on,
-        // =auto: on discrete cards of 4.5 GiB or less; unset or anything else: off.
+        // =auto: on integrated GPUs or discrete cards of 4.5 GiB or less; unset or anything else: off.
         const char* env = std::getenv("GOW3_LOW_VRAM");
-        low_video_memory = (env && env[0] == '1') ||
-                           (env && std::string_view{env} == "auto" && !IsIntegrated() &&
-                            largest_local <= (u64{4608} << 20));
+        const bool auto_low = env && std::string_view{env} == "auto" &&
+                              (IsIntegrated() || largest_local <= (u64{4608} << 20));
+        low_video_memory = (env && env[0] == '1') || auto_low;
         g_low_video_memory = low_video_memory;
         if (low_video_memory) {
-            std::printf("GPU: low video memory mode on (%llu MiB card, experimental): smaller "
+            std::printf("GPU: low video memory mode on (%llu MiB%s, experimental): smaller "
                         "memory reserves (GOW3_LOW_VRAM)\n",
-                        static_cast<unsigned long long>(largest_local >> 20));
+                        static_cast<unsigned long long>(largest_local >> 20),
+                        IsIntegrated() ? " integrated" : " discrete");
         }
     }
     const VmaAllocatorCreateInfo allocator_info = {

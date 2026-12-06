@@ -1371,6 +1371,14 @@ struct PipelineCache::BackgroundWarmup {
     std::unique_ptr<WarmupPool> pool; ///< last: its jobs use the members above
 };
 
+bool PipelineCache::IsWarmupSyncActive() const {
+    if (!background || background->finished) {
+        return false;
+    }
+    static constexpr auto kMaxSyncWindow = std::chrono::seconds{90};
+    return (std::chrono::steady_clock::now() - background->started) < kMaxSyncWindow;
+}
+
 bool PipelineCache::StartBackgroundWarmUp() {
     if (!Storage::DataBase::Instance().ConcurrentReads()) {
         return false;

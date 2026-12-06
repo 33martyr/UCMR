@@ -73,8 +73,9 @@ private:
                                      VideoCore::MemoryType type);
     StagingBufferRef RequestLarge(u64 size, VideoCore::MemoryType type, bool deferred);
 
+    void PrewarmLargeHostBuffers();
     void TrimRing(Ring& ring, u64 keep, u64 idle_frames);
-    void TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_frames);
+    void TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_frames, u64 retain_bytes);
 
     void PublishStats() const;
 
@@ -83,6 +84,7 @@ private:
 
     std::array<Ring, NUM_TYPES> rings;
     u64 keep_blocks = 0; ///< gow3: ring blocks never trimmed
+    u64 large_host_budget = 0; ///< idle host large-buffer byte budget kept warm across frames
     std::array<std::vector<LargeBuffer>, NUM_TYPES> large_caches;
     u64 frame = 0;
 };

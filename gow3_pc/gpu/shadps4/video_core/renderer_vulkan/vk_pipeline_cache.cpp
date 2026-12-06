@@ -696,7 +696,7 @@ void PipelineCache::FinishCompilations() {
 }
 
 bool PipelineCache::AsyncCompilation() const {
-    return compiler && !sync_compile &&
+    return compiler && !sync_compile && !IsWarmupSyncActive() &&
            Gow3Settings::Get().async_shaders.load(std::memory_order_relaxed);
 }
 
@@ -728,7 +728,11 @@ void PipelineCache::SeedWorkerCaches() {
     }
     for (const auto& cache : worker_pipeline_caches) {
         const auto result = instance.GetDevice().mergePipelineCaches(*cache, *pipeline_cache);
-        ASSERT_MSG(result == vk::Result::eSuccess, "Failed to seed compiler pipeline cache");
+        if (result != vk::Result::eSuccess) {
+            LOG_WARNING(Render_Vulkan, "Failed to seed worker pipeline cache: {}",
+                        vk::to_string(result));
+            break;
+        }
     }
     std::atomic_ref<bool>{worker_caches_seeded}.store(true, std::memory_order_release);
 }

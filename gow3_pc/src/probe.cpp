@@ -68,6 +68,8 @@ static int gpu_enabled;
 int vulkan_smoke(void);
 int cpu_check_only(void);   /* cpu_selftest.cpp: --cpu-check */
 /* runtime_redzone.cpp: guest leaf functions' red zones kept clear of exception frames. */
+void runtime_near_reserve_init(const unsigned char *image, uint64_t size, size_t reserve_bytes);
+unsigned char *runtime_near_reserve_alloc(size_t bytes);
 uint64_t runtime_redzone_install(unsigned char *image, uint64_t size, const uint64_t *segments, uint64_t count);
 void runtime_redzone_after_fault(void *context);
 int runtime_isa_configure(uint32_t leaf1_ecx, uint32_t leaf7_ebx, uint32_t ext1_ecx, char *missing, size_t size);
@@ -1404,6 +1406,8 @@ static int probe_main(int argc, char **argv) {
     }
     image = low_image ? allocate_low_image(round_page(size)) : allocate(round_page(size));
     printf("Guest image base: %p (%s)\n",image,low_image ? "below 2 GiB" : "default range");
+    /* Reserve a near-image virtual region for rel32 trampolines before Vulkan / GPU memory grabs nearby holes. */
+    runtime_near_reserve_init(image, size, (size_t)16 << 20);
     if (fread(image, 1, size, f) != size || fgetc(f) != EOF) fail("incorrect memory image size");
     fclose(f);
     if (!cpu_only) {
