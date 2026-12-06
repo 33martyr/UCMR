@@ -727,7 +727,19 @@ void DumpDeviceFault(const Instance& instance) {
         for (const Scheduler* scheduler : g_crumb_schedulers) crumbs += scheduler->BreadcrumbText();
         WriteReport(crumbs);
     }
-    if (!instance.HasDeviceFault()) return;
+    if (!instance.HasDeviceFault()) {
+        // gow3 6 Dec 2026 (Mac M1, Uncharted 2: device lost seconds after the main menu, no cause
+        // in the log): MoltenVK has no device fault report. It marks the device lost first and
+        // writes Metal's reason to stderr afterwards ("Lost VkDevice after MTLCommandBuffer ...
+        // execution failed (code N): ...", then the encoders and the shader log), so the assertion
+        // that follows this report stopped the port before that line was written. The report lock
+        // is held for one more second: every thread that saw the loss waits here meanwhile.
+        if (instance.GetDriverID() == vk::DriverId::eMoltenvk) {
+            WriteReport("GPU fault: no fault report from this driver; waiting 1 s for its own log lines\n");
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+        return;
+    }
     const auto device=instance.GetDevice();
     vk::DeviceFaultCountsEXT counts{};
     if (device.getFaultInfoEXT(&counts,nullptr)!=vk::Result::eSuccess) {
