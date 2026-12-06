@@ -4554,8 +4554,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
         }
     }
 
-    bool uses_dma = false;
-    const Shader::Info* dma_stage = nullptr;
+    boost::container::static_vector<const Shader::Info*, Shader::MaxStageTypes> dma_stages;
 
     static const bool stats = std::getenv("GOW3_FRAME_STATS") != nullptr;
     if (stats && ((helper_full + helper_partial + helper_serial) & 1023) == 0) {
@@ -4599,9 +4598,8 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
                 g_bind_phase_ns[2] += u64(std::chrono::duration_cast<std::chrono::nanoseconds>(bt3 - bt2).count());
                 g_bind_phase_ns[3] += u64(std::chrono::duration_cast<std::chrono::nanoseconds>(bt4 - bt3).count());
             }
-            uses_dma |= stage->uses_dma;
             if (stage->uses_dma) {
-                dma_stage = stage;
+                dma_stages.push_back(stage);
             }
         }
     } else {
@@ -4639,9 +4637,8 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
             binding.buffer += num_buffers;
             binding.unified += num_descriptors;
             set_write_index += num_descriptors;
-            uses_dma |= stage->uses_dma;
             if (stage->uses_dma) {
-                dma_stage = stage;
+                dma_stages.push_back(stage);
             }
         }
         bind_helper.Fork(&RunTextureTask, this);
@@ -4669,8 +4666,18 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     }
 
     const auto bt5 = bind_timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    if (uses_dma) {
-        SyncDmaMemory(dma_stage);
+    if (!dma_stages.empty()) {
+        // Sync DMA memory for every stage that reads guest memory through pointers, not only the
+        // last bound stage. Draws where both vertex and fragment shaders use DMA pointers (such as
+        // Uncharted 3 particle draws) otherwise left earlier stages' windows unresident and caused
+        // AMD driver timeouts. GOW3_DMA_ALL_STAGES=0 restores syncing only the last stage.
+        static const bool all_stages = [] {
+            const char* env = std::getenv("GOW3_DMA_ALL_STAGES");
+            return !(env && env[0] == '0');
+        }();
+        for (size_t i = all_stages ? 0 : dma_stages.size() - 1; i < dma_stages.size(); ++i) {
+            SyncDmaMemory(dma_stages[i]);
+        }
         fault_process_pending = true;
     }
     if (bind_timed) {
