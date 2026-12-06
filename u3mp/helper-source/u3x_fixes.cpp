@@ -49950,6 +49950,7 @@ U3X_BSS uint8_t sig_pkt[75];
 LINK_RO const int8_t wide[8] = {0, 0, 1, 2, -1, 3, 0, 4};   // the wide candidates' port steps
 LINK_RO const char t_peer[] = "peer link to ";
 LINK_RO const char t_passive[] = ": activated by the other side (CONFIRM): passive connection record, connecting back";
+LINK_RO const char t_adopt[] = ": member slot took the new connection record (its earlier record was freed)"; // v7.300
 LINK_RO const char t_norec[] = ": up but no connection record any more: closed (FINISHED)";
 LINK_RO const char t_old_fin[] = ": FINISHED for a link that is not up here: a closing of an earlier link, answered, connecting goes on";   // v7.299
 LINK_RO const char t_blocked[] = ": activated by the other side, but its record cannot be made: closed";
@@ -50085,11 +50086,47 @@ LINK_FN void dead(uintptr_t base, Peer *p, int why) {
     dirty();
     free_records(base, name);
 }
+// v7.300: a record of that id is in use
+LINK_FN bool id_used(uintptr_t base, int32_t id) {
+    for (uint32_t i = 0; i < 32; i++) {
+        const uint8_t *e = cm_entry(base, i);
+        if (e[4] && *reinterpret_cast<const int32_t *>(e) == id) return true;
+    }
+    return false;
+}
+// v7.300: when a player's link closed (its FINISHED, 60 s) its records were freed while it stayed in the party / match
+// room; the record made for its next link has a new id, and the member slots kept the old one, so the party messages
+// to it and the late-join link check used a dead id (a 0x102 / 0x10e / 0x11b never left this PC). The slots of that
+// name in both rooms whose id has no record take the live record, one reference each (the member's release balances).
+LINK_FN void adopt_slots(uintptr_t base, const Peer *p) {
+    uint8_t *live = nullptr;
+    for (uint32_t i = 0; i < 32 && !live; i++) {
+        uint8_t *e = cm_entry(base, i);
+        if (e[4] && same(reinterpret_cast<const char *>(e + 7), p->name)) live = e;
+    }
+    if (!live) return;
+    const int32_t id = *reinterpret_cast<const int32_t *>(live);
+    int32_t n = 0;
+    for (uint32_t k = 0; k < 2; k++) {
+        uint8_t *s = reinterpret_cast<uint8_t *>(base + (k ? MATCH : PARTY));
+        for (uint32_t i = 0; i < 10; i++) {
+            uint8_t *m = s + SLOTS + i * SLOT;
+            int32_t *c = reinterpret_cast<int32_t *>(m + 0x34);
+            if (!m[0x25] || *c == id || id_used(base, *c) || !same(reinterpret_cast<const char *>(m), p->name)) continue;
+            *c = id;
+            n++;
+        }
+    }
+    if (!n) return;
+    *reinterpret_cast<int32_t *>(live + 0x38) += n;
+    note(p, t_adopt);
+}
 // the copy of the address into the game's records (ESTABLISHED / MUTUAL_ACTIVATED)
 LINK_FN void fill(uintptr_t base, Peer *p) {
     p->gip = p->ip;
     p->gport = p->port;
     u3x_cm_fill(base, p->name, p->ip, p->port, 1);
+    adopt_slots(base, p);   // v7.300
 }
 // our CONNECT was answered: ACTIVE (ESTABLISHED)
 LINK_FN void established(uintptr_t base, Peer *p, int32_t now) {
@@ -53594,6 +53631,9 @@ JP_RO const char t_out[] = "0x11b out to ", t_room[] = ": room ", t_held[] = "0x
                  t_held_rules[] = ": the rules refuse a late join now", t_old[] = "0x11b not sent to ",
                  t_old2[] = ": level ", t_old3[] = " (older route: member data / 0x1f0)",
                  t_noplay[] = ": PS3 player, crossplay off or no PS3 net game";
+// v7.300: the two drops that wrote no line
+JP_RO const char t_nomark[] = ": no member data mark in 5 s (an old PC or no member data): no 0x11b",
+                 t_inmatch[] = ": already in the match room, no 0x11b";
 JP_RO const char t_in[] = "0x11b in from ", t_ns[] = ", net state ";
 JP_RO const char t_acc[] = ": accepted, entry 0 -> 4, lobby mode 2, following (0xb -> 0xf -> 0x12, JOINING page)",
                  t_retry[] = ": room late-joined 4 of the last 5 times: dialog 0x2850cf6f, party left",
@@ -53821,8 +53861,12 @@ JP_FN void lock_after(uintptr_t base) {
 // ---- owner: 0x11b to members that join the party while this PC's match runs (R1, R12)
 JP_FN void owner_tick(uintptr_t base, uint32_t ns, uint32_t t) {
     uint8_t *ps = sess(base, PARTY), *ms = sess(base, MATCH);
-    const bool runs = self_v2(base) && hs::gate_on(base) && pmsg::owns(ms) && ns == 0x1d &&
-                      at<uint32_t>(base + xp::NET_MENU_MODE) != 1;
+    // v7.300: "on" = this PC's match runs (Playing 0x1d, or 0x1e while a round resets); a member that joins the party
+    // while it is on stays due through every frame of it, and the 0x11b goes out on a Playing frame (one frame that
+    // was not 0x1d, such as a round reset, cancelled it for good before; PS3 sends at once)
+    const bool on = self_v2(base) && pmsg::owns(ms) && rd<uint64_t>(ms, v7252::S_ROOM) && (ns == 0x1d || ns == 0x1e) &&
+                    at<uint32_t>(base + xp::NET_MENU_MODE) != 1;
+    const bool runs = on && ns == 0x1d && hs::gate_on(base);
     const bool party = rd<uint64_t>(ps, v7252::S_ROOM) != 0;
     bool busy = false;
     const uint32_t *slots = reinterpret_cast<const uint32_t *>(base + JIP_STATUS);
@@ -53830,7 +53874,7 @@ JP_FN void owner_tick(uintptr_t base, uint32_t ns, uint32_t t) {
         if (slots[i] >= 1 && slots[i] <= 3) busy = true;
     const bool slot_busy = busy;
     if (st.last_to[0]) {
-        if (!runs || t - st.last_t > LAST_WAIT || (pmsg::in_session(ms, st.last_to) && !busy)) st.last_to[0] = 0;
+        if (!on || t - st.last_t > LAST_WAIT || (pmsg::in_session(ms, st.last_to) && !busy)) st.last_to[0] = 0;
         else busy = true;
     }
     const bool refused = runs && !(game_call<int>(base + FN_LATE_OK, reinterpret_cast<void *>(base + NGM)) & 0xff);
@@ -53843,12 +53887,16 @@ JP_FN void owner_tick(uintptr_t base, uint32_t ns, uint32_t t) {
         if (!present || !same16(st.name[i], name)) {
             if (present) copy16(st.name[i], name);
             else st.name[i][0] = 0;
-            st.due[i] = present && runs && st.inited;   // joined while the match runs (not the ones there before)
+            st.due[i] = present && on && st.inited;   // joined while the match runs (not the ones there before)
             st.due_since[i] = t;
             st.noted[i] = 0;
         }
-        if (!runs) st.due[i] = 0;
+        if (!on) st.due[i] = 0;
         if (!st.due[i]) continue;
+        if (!runs) {   // v7.300: a round reset (or the game link gate off): wait, the member stays due
+            st.due_since[i] = t;
+            continue;
+        }
         int level = hs::member_level(base, m);
         const bool ps3 = level == hs::LEVEL_PS3;
         if (ps3 && (xp::st.off || xp::ps3_index(static_cast<uint32_t>(at<int16_t>(base + xp::LOBBY_SEL))) == xp::NO_PS3)) {
@@ -53859,7 +53907,8 @@ JP_FN void owner_tick(uintptr_t base, uint32_t ns, uint32_t t) {
             put(base, l.s(t_noplay));
             continue;
         }
-        int a = owner_step(level, pmsg::in_session(ms, name), busy, refused, t - st.due_since[i]);
+        const bool in_match = pmsg::in_session(ms, name);
+        int a = owner_step(level, in_match, busy, refused, t - st.due_since[i]);
         Line l;
         l.s(t_pre);
         if (a == O_SEND) {   // v7.279: only over an active game link (a message to a pending connection is dropped)
@@ -53882,6 +53931,9 @@ JP_FN void owner_tick(uintptr_t base, uint32_t ns, uint32_t t) {
             if (level > 0 && level < LEVEL_V2) {
                 xp::name16(l.s(t_old), name);
                 put(base, l.s(t_old2).d(static_cast<uint32_t>(level)).s(t_old3));
+            } else {   // v7.300: these two wrote no line
+                xp::name16(l.s(t_old), name);
+                put(base, l.s(in_match ? t_inmatch : t_nomark));
             }
         } else if (a == O_HOLD) {
             const uint8_t why = busy ? 1 : 2;

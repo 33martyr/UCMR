@@ -4866,7 +4866,7 @@ JPX static int fl_decide(LanBe *be,uintptr_t base,ProfileState *s,uint8_t *m,uin
  if((m[0x40+0x32]&4)&&(m[0x40+0x32]&0x20)){static uint8_t once EXT_BSS;   /* v7.109 join */
   if(once!=((uint8_t)room|1)){once=(uint8_t)room|1;static const char t_n[]="join in progress: the host's match takes no late joiner now (game type, rules or too late): staying in the party";so_note(t_n,0,-1,0);}
   return 0;}
- fl_jip=(!be&&(m[0x40+0x32]&4))?1:0;   /* host plays (net state 0x1d, x022): join in progress */
+ fl_jip=(!be&&((m[0x40+0x32]&4)||(fj_hi.ok&&fj_hi.room==room&&(fj_hi.flags&1))))?1:0;   /* host plays (net state 0x1d, x022): join in progress; v7.300: or its 0x1f0 for this room said so (a party made for this join can carry the mark one block late) */
  if(fl_jip&&u3x_jip2_md_skip(base,m,room)){fl_jip=0;return 0;}   /* v7.254 jip (R13): a JIP v2 leader is joined in its match only by a 0x11b */
  if(fl_jip){static const char t_j[]="join in progress: host playing, joining its room";so_note(t_j,0,-1,0);}
  return 1;}
