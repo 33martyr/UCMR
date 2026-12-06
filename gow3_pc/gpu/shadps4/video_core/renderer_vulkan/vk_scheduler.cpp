@@ -1014,6 +1014,35 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
 
     // Apply pending operations
     PopPendingOperations();
+    RunIdleOperations();
+}
+
+void Scheduler::RunIdleOperations() {
+    std::vector<Common::UniqueFunction<void>> ops;
+    {
+        std::scoped_lock lk(idle_ops_mutex);
+        if (idle_ops.empty()) {
+            return;
+        }
+        ops.swap(idle_ops);
+    }
+    // Called from SubmitExecution with the submit lock held: every scheduler submits to the
+    // graphics queue under it, and presents take it unless the present queue is a separate one.
+    const auto start = std::chrono::steady_clock::now();
+    (void)instance.GetGraphicsQueue().waitIdle();
+    if (instance.SeparatePresentQueue()) {
+        (void)instance.GetPresentQueue().waitIdle();
+    }
+    for (auto& op : ops) {
+        op();
+    }
+    static u32 logged = 0;
+    if (++logged <= 20) {
+        std::printf("GPU: %zu operation(s) run with the queues idle (waited %.1f ms)\n", ops.size(),
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                        .count());
+        std::fflush(stdout);
+    }
 }
 
 void Scheduler::PriorityPendingOpsThread(std::stop_token stoken) {

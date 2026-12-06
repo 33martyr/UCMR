@@ -943,9 +943,21 @@ public:
         priority_pending_ops_cv.notify_one();
     }
 
+    /// gow3 6 Dec 2026: runs `func` when no queue of this device has work left: at the end of this
+    /// scheduler's next submission, under the submit lock (no queue gets new work meanwhile), after
+    /// the graphics and present queues are idle. For frees that must wait for every command buffer
+    /// sent so far (Instance::FreeWaitsForSubmittedWork); defer it with DeferOperation first so the
+    /// work recorded now is part of what was sent.
+    void DeferUntilIdle(Common::UniqueFunction<void>&& func) {
+        std::scoped_lock lk(idle_ops_mutex);
+        idle_ops.emplace_back(std::move(func));
+    }
+
     static std::mutex submit_mutex;
 
 private:
+    void RunIdleOperations();
+
     void AllocateWorkerCommandBuffers();
 
     std::unique_ptr<RecordChunk> AcquireChunk();
@@ -985,6 +997,8 @@ private:
     std::atomic<u32> num_pending_ops{0}; ///< gow3: pending_ops.size(), checked without the lock
     std::queue<PendingOp> priority_pending_ops;
     std::mutex priority_pending_ops_mutex;
+    std::mutex idle_ops_mutex;
+    std::vector<Common::UniqueFunction<void>> idle_ops; ///< see DeferUntilIdle
     std::condition_variable_any priority_pending_ops_cv;
     std::jthread priority_pending_ops_thread;
     RenderState render_state;

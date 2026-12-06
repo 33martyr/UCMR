@@ -400,6 +400,13 @@ bool Instance::CreateDevice() {
     // (FitsPushDescriptors); larger sets go through ordinary descriptor sets there.
     if (vk12_props.driverID == vk::DriverId::eMoltenvk) {
         push_slot_limit = 16;
+        // gow3 6 Dec 2026: MoltenVK marks every buffer with a device address as used by every
+        // command buffer it encodes; one freed while any of them still runs ends the device
+        // ("Invalid Resource", a Mac log after an arena merge). GOW3_FREE_WAITS_FOR_SUBMITTED=0/1.
+        free_waits_for_submitted = true;
+    }
+    if (const char* env = std::getenv("GOW3_FREE_WAITS_FOR_SUBMITTED"); env && env[0]) {
+        free_waits_for_submitted = env[0] == '1';
     }
     if (const char* env = std::getenv("GOW3_PUSH_DESCRIPTOR_SLOTS"); env && env[0]) {
         push_slot_limit = static_cast<u32>(std::strtoul(env, nullptr, 10));

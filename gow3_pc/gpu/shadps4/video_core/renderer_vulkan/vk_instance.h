@@ -480,6 +480,13 @@ public:
                samplers <= push_slot_limit;
     }
 
+    /// gow3 6 Dec 2026: true when every command buffer the driver encodes keeps every buffer with
+    /// a device address in use (MoltenVK), so freeing one must wait for all work submitted so far,
+    /// not only for the work that names it (see BufferCache::RetireArena).
+    bool FreeWaitsForSubmittedWork() const {
+        return free_waits_for_submitted;
+    }
+
     /// Returns the maximum size of a single VkDeviceMemory
     vk::DeviceSize MaxMemoryAllocationSize() const {
         return vk11_props.maxMemoryAllocationSize;
@@ -639,6 +646,7 @@ private:
     u32 sparse_queue_family_index{0};
     bool sparse_buffers{false};
     u32 push_slot_limit{~0u}; ///< see FitsPushDescriptors
+    bool free_waits_for_submitted{}; ///< see FreeWaitsForSubmittedWork
     std::vector<vk::PhysicalDevice> physical_devices;
     std::vector<std::string> available_extensions;
     std::unordered_map<vk::Format, vk::FormatProperties3> format_properties;

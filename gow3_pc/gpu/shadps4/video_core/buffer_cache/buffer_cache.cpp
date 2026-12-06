@@ -3947,7 +3947,21 @@ void BufferCache::RetireArena(const Buffer* arena, const Buffer* into) {
     Gow3Stats::arena_memory_bytes -= arena->size_bytes;
     // The Buffer stays in `arenas` (pointers to it stay valid); its memory goes once the GPU has
     // finished what was recorded so far, this submission included.
-    scheduler.DeferOperation([buffer = const_cast<Buffer*>(arena)] { buffer->buffer.Destroy(); });
+    FreeArenaMemory(const_cast<Buffer*>(arena));
+}
+
+// gow3 6 Dec 2026: on MoltenVK every command buffer encoded while an arena exists uses it (every
+// buffer with a device address is made resident in each), so submissions sent after the work that
+// names it use it too: a Mac lost its device ("Invalid Resource") right after arenas merged. There
+// the free waits, after this work, for a moment when no queue has work (Scheduler::DeferUntilIdle).
+void BufferCache::FreeArenaMemory(Buffer* buffer) {
+    if (!instance.FreeWaitsForSubmittedWork()) {
+        scheduler.DeferOperation([buffer] { buffer->buffer.Destroy(); });
+        return;
+    }
+    scheduler.DeferOperation([this, buffer] {
+        scheduler.DeferUntilIdle([buffer] { buffer->buffer.Destroy(); });
+    });
 }
 
 void BufferCache::RemapMergedArena(const Buffer*& buffer, u64& offset) const {

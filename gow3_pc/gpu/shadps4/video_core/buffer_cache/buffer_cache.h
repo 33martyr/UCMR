@@ -349,6 +349,7 @@ private:
     const Buffer* GetFullArena(u64 first_block, u64 last_block);
     void MoveIntoArena(const Buffer* arena, std::span<const Buffer* const> old);
     void RetireArena(const Buffer* arena, const Buffer* into);
+    void FreeArenaMemory(Buffer* buffer);
     void ReclaimFullArenas(u64 limit, u16 age_epochs);
     void ReleaseFullArena(const Buffer* arena);
     /// Writes the page table entries of blocks [first, end): their address in `arena`, or 0.
