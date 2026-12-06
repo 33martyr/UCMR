@@ -697,7 +697,8 @@ void PipelineCache::FinishCompilations() {
 
 bool PipelineCache::AsyncCompilation() const {
     return compiler && !sync_compile &&
-           Gow3Settings::Get().async_shaders.load(std::memory_order_relaxed);
+           Gow3Settings::Get().async_shaders.load(std::memory_order_relaxed) &&
+           !SyncWarmupHolds();
 }
 
 namespace {

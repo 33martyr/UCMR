@@ -36,6 +36,7 @@ vk::ResultValue<vk::UniquePipeline> CreateCachedGraphicsPipeline(
     const GraphicsPipelineKey& key, const vk::PipelineBinaryKeyKHR& global_key,
     const std::filesystem::path& directory);
 void ReportPipelineBinaryCache();
+bool SyncWarmupHolds();
 
 void RegisterPipelineData(const ComputePipelineKey& key,
                           ComputePipeline::SerializationSupport& sdata);

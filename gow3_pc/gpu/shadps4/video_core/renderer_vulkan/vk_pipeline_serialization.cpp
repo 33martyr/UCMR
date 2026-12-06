@@ -64,6 +64,52 @@ static std::string ShaderBinaryName(u64 pgm_hash, size_t perm_idx, bool compute)
 
 namespace Vulkan {
 
+// While the background warm-up still builds cached pipelines at startup, wait synchronously for
+// draws whose pipeline is not ready yet instead of skipping them, preventing startup and initial
+// menu flashes. Bounded to 90 s in case warm-up never signals completion. GOW3_SYNC_WARMUP=0
+// restores dropping unready draws during warm-up.
+namespace {
+std::atomic<bool> g_sync_warmup{false};
+std::atomic<long long> g_sync_warmup_start_ms{0};
+
+long long SyncWarmupNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+void SyncWarmupBegin() {
+    const char* env = std::getenv("GOW3_SYNC_WARMUP");
+    if (env && env[0] == '0') {
+        std::printf("Pipeline warm-up: sync draw wait off (GOW3_SYNC_WARMUP=0)\n");
+        return;
+    }
+    g_sync_warmup_start_ms.store(SyncWarmupNowMs(), std::memory_order_relaxed);
+    g_sync_warmup.store(true, std::memory_order_release);
+    std::printf("Pipeline warm-up: draws wait for their pipeline until warm-up ends "
+                "(GOW3_SYNC_WARMUP=0: off)\n");
+}
+
+void SyncWarmupEnd(const char* why) {
+    if (g_sync_warmup.exchange(false, std::memory_order_acq_rel)) {
+        std::printf("Pipeline warm-up: async compilation active again (%s, %.1f s)\n", why,
+                    (SyncWarmupNowMs() - g_sync_warmup_start_ms.load(std::memory_order_relaxed)) /
+                        1000.0);
+    }
+}
+} // namespace
+
+bool SyncWarmupHolds() {
+    if (!g_sync_warmup.load(std::memory_order_acquire)) {
+        return false;
+    }
+    if (SyncWarmupNowMs() - g_sync_warmup_start_ms.load(std::memory_order_relaxed) > 90000) {
+        SyncWarmupEnd("90 s limit");
+        return false;
+    }
+    return true;
+}
+
 namespace PipelineBinaryCache {
 bool ValidKey(const Key& key) {
     return !key.empty() && key.size() <= VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR;
@@ -1399,6 +1445,7 @@ bool PipelineCache::StartBackgroundWarmUp() {
         return true;
     });
     std::printf("Pipeline warm-up: loading in the background (%u threads)\n", warm.threads);
+    SyncWarmupBegin();
     return true;
 }
 
@@ -1655,6 +1702,7 @@ void PipelineCache::PumpWarmUp() {
                 warm.loaded, warm.total.load(),
                 std::chrono::duration<double>(now - warm.started).count(), warm.threads);
     LOG_INFO(Render, "Preloaded {} pipelines in the background", warm.loaded);
+    SyncWarmupEnd("warm-up done");
     std::printf("Pipeline warm-up: skipped %u cached pipelines with motion vectors (%u of them name a "
                 "vertex shader that is no motion one now) and %u with a stage replaced since\n",
                 g_motion_fragment_pipelines.load(), g_motion_fragment_pairs.load(),
@@ -1699,6 +1747,7 @@ void PipelineCache::StopWarmUp() {
     // while the game ran crashed in ntdll (RtlWakeAllConditionVariable). Join them once the
     // cause is known.
     background = nullptr;
+    SyncWarmupEnd("warm-up stopped");
     Gow3Overlay::SetBackgroundLoading(0, 0);
 }
 
