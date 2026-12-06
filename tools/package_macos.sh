@@ -163,6 +163,7 @@ qt_window() {
         sips -z "$size" "$size" -s format png launcher-qt/assets/icon.png --out "$set/$size.png" > /dev/null
         { printf '%s' "$type"; be32 $(( $(wc -c < "$set/$size.png") + 8 )); cat "$set/$size.png"; } >> "$body"
     done
+    mkdir -p "$app/Contents/Resources"   # the built app has no Resources folder before macdeployqt
     { printf 'icns'; be32 $(( $(wc -c < "$body") + 8 )); cat "$body"; } > "$app/Contents/Resources/UCMR.icns"
     "$qt_bins/macdeployqt" "$app" -verbose=1 > "$obj/macdeployqt.log" 2>&1 ||
         { cat "$obj/macdeployqt.log" >&2; exit 1; }
@@ -343,5 +344,11 @@ name=UCMR_macos   # the x64 package; the release names it UCMR_macos_x64
 rm -rf dist/UCMR.app "dist/$name.zip" "dist/$name.dmg"
 mv "$app" dist/UCMR.app
 ditto -c -k --sequesterRsrc --keepParent dist/UCMR.app "dist/$name.zip"
-hdiutil create -quiet -volname UCMR -srcfolder dist/UCMR.app -ov -format UDZO "dist/$name.dmg"
+# hdiutil now and then fails with "Resource busy" on a build machine: three tries, its message shown
+for try in 1 2 3; do
+    hdiutil create -volname UCMR -srcfolder dist/UCMR.app -ov -format UDZO "dist/$name.dmg" > "$obj/hdiutil.log" 2>&1 && break
+    cat "$obj/hdiutil.log" >&2
+    [[ $try == 3 ]] && { echo "the disk image could not be made" >&2; exit 1; }
+    sleep 5
+done
 du -sh dist/UCMR.app "dist/$name.zip" "dist/$name.dmg"
