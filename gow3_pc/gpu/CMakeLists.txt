@@ -201,6 +201,8 @@ file(GLOB GOW3_RUNTIME CONFIGURE_DEPENDS ../src/runtime*.cpp)
 file(GLOB GOW3_U2MP CONFIGURE_DEPENDS ../src/u2mp/*.cpp)
 # u3fix: Uncharted 3 fixes, C++ (src/u3fix/u3fix.h)
 file(GLOB GOW3_U3FIX CONFIGURE_DEPENDS ../src/u3fix/*.cpp)
+# its stub pages come from the near-image reserve (src/near_reserve.h), so every program with u3fix has it
+list(APPEND GOW3_U3FIX ../src/near_reserve.cpp)
 # the PS3 colour table bake runs in round toward zero with its own fused multiply-adds: no contraction, no folding in
 # the default rounding mode (clang and GCC)
 set_source_files_properties(../src/u3fix/lut_grading.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-frounding-math")
@@ -597,6 +599,16 @@ add_executable(page-state-test EXCLUDE_FROM_ALL ../tests/test_page_state.cpp)
 target_include_directories(page-state-test PRIVATE ../tests/stubs shim shadps4)
 target_link_libraries(page-state-test PRIVATE Boost::headers)
 target_compile_options(page-state-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+# small renderer rules over plain numbers: HTILE clears of a grown depth image, stencil-plane copies, DMA windows of
+# all shader stages, the low video memory rule, large staging buffer reuse and trimming
+add_executable(gpu-rules-test EXCLUDE_FROM_ALL ../tests/test_gpu_rules.cpp)
+target_include_directories(gpu-rules-test PRIVATE shadps4)
+target_compile_options(gpu-rules-test PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wno-missing-field-initializers)
+# the stub space near the guest image (src/near_reserve.cpp): its piece cursor and its memory on this system
+add_executable(near-reserve-test EXCLUDE_FROM_ALL ../tests/test_near_reserve.cpp ../src/near_reserve.cpp)
+target_include_directories(near-reserve-test PRIVATE ../src)
+target_compile_options(near-reserve-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+target_link_libraries(near-reserve-test PRIVATE -pthread)
 
 add_executable(fsr4-bench EXCLUDE_FROM_ALL tools/fsr4_bench.cpp
     shadps4/video_core/renderer_vulkan/fsr411/fsr411.cpp)

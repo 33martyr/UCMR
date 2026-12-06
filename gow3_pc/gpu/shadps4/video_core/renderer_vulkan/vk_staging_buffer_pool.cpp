@@ -32,12 +32,18 @@ constexpr u64 RING_IDLE_FRAMES = 3000;
 constexpr u64 LARGE_IDLE_FRAMES = 3000;
 constexpr u64 LARGE_IDLE_FRAMES_LOW_VRAM = 120;
 constexpr u64 PREWARM_BLOCKS = 8;
-constexpr u64 LARGE_MIN_GRANULARITY = 64_KB;
 constexpr u64 BLOCK_SIZE = 16_MB;
+// gow3 6 Dec 2026: large host staging buffers are separate driver allocations, and a new one
+// made while recording took 20-75 ms (the OS provides and clears its pages). Two are made at
+// start (32 and 64 MiB, written once), host requests take a free buffer up to 2 x their size,
+// and idle host buffers are kept while their type holds at most GOW3_STAGING_HOST_KEEP_MB (96;
+// 0: none made at start, 1.25 x reuse and the 3000-frame trim for every type). Video memory
+// staging keeps its own rules (low video memory).
+constexpr u64 HOST_KEEP_MB_DEFAULT = 96;
+constexpr std::array<u64, 2> HOST_START_SIZES = {32_MB, 64_MB};
 
-u64 RoundAllocationSize(u64 size) {
-    const u64 step = std::max(std::bit_floor(size) / 4, LARGE_MIN_GRANULARITY);
-    return Common::AlignUp(size, step);
+bool IsHostType(u32 type) {
+    return type == u32(MemoryType::HostUncached) || type == u32(MemoryType::HostCached);
 }
 
 /// gow3 21 Oct 2026 (GPU worker): time of a staging allocation (Gow3Stats::t_staging, the Stall
@@ -77,6 +83,31 @@ StagingBufferPool::StagingBufferPool(const Instance& instance_, Scheduler& sched
         if (!block.buffer->mapped_data.empty()) {
             std::memset(block.buffer->mapped_data.data(), 0, block.buffer->mapped_data.size());
         }
+    }
+    const char* keep_env = std::getenv("GOW3_STAGING_HOST_KEEP_MB");
+    host_keep_bytes =
+        (keep_env && keep_env[0] ? std::strtoull(keep_env, nullptr, 10) : HOST_KEEP_MB_DEFAULT) *
+        1_MB;
+    if (host_keep_bytes != 0) {
+        auto& cache = large_caches[u32(MemoryType::HostUncached)];
+        for (const u64 size : HOST_START_SIZES) {
+            LargeBuffer& entry = cache.emplace_back(LargeBuffer{
+                .buffer = std::make_unique<VideoCore::Buffer>(instance, 0, size,
+                                                              MemoryType::HostUncached,
+                                                              "StagingBufferPool:Dedicated"),
+                .tick = 0,
+                .last_used_frame = frame,
+                .held = false,
+                .permanent = true,
+            });
+            if (!entry.buffer->mapped_data.empty()) {
+                std::memset(entry.buffer->mapped_data.data(), 0, entry.buffer->mapped_data.size());
+            }
+        }
+        std::printf("Staging: large host buffers of 32 and 64 MiB made at start; idle host buffers "
+                    "kept up to %llu MiB per type (GOW3_STAGING_HOST_KEEP_MB)\n",
+                    static_cast<unsigned long long>(host_keep_bytes >> 20));
+        std::fflush(stdout);
     }
 }
 
@@ -136,12 +167,12 @@ StagingBufferRef StagingBufferPool::RequestFromRing(Ring& ring, u64 size, u64 al
 
 StagingBufferRef StagingBufferPool::RequestLarge(u64 size, MemoryType type, bool deferred) {
     auto& cache = large_caches[u32(type)];
-    const u64 max_size = std::max(size + size / 4, RoundAllocationSize(size));
+    const bool host_keep = host_keep_bytes != 0 && IsHostType(u32(type));
 
     LargeBuffer* best{};
     for (LargeBuffer& entry : cache) {
         const u64 entry_size = entry.buffer->SizeBytes();
-        if (entry.held || entry_size < size || entry_size > max_size ||
+        if (entry.held || !StagingLargeFits(entry_size, size, host_keep) ||
             !scheduler.IsFree(entry.tick)) {
             continue;
         }
@@ -151,9 +182,9 @@ StagingBufferRef StagingBufferPool::RequestLarge(u64 size, MemoryType type, bool
     }
 
     if (!best) {
-        const NewAllocationTimer timer{"large buffer", type, RoundAllocationSize(size)};
+        const NewAllocationTimer timer{"large buffer", type, StagingAllocationSize(size)};
         best = &cache.emplace_back(LargeBuffer{
-            .buffer = std::make_unique<VideoCore::Buffer>(instance, 0, RoundAllocationSize(size),
+            .buffer = std::make_unique<VideoCore::Buffer>(instance, 0, StagingAllocationSize(size),
                                                           type, "StagingBufferPool:Dedicated"),
             .tick = 0,
             .last_used_frame = frame,
@@ -199,9 +230,10 @@ void StagingBufferPool::TickFrame() {
                  low ? LARGE_IDLE_FRAMES_LOW_VRAM : RING_IDLE_FRAMES);
     }
     for (u32 i = 0; i < NUM_TYPES; ++i) {
-        TrimLarge(large_caches[i], i == u32(MemoryType::DeviceLocal) && g_low_video_memory
-                                       ? LARGE_IDLE_FRAMES_LOW_VRAM
-                                       : LARGE_IDLE_FRAMES);
+        TrimLarge(large_caches[i],
+                  i == u32(MemoryType::DeviceLocal) && g_low_video_memory ? LARGE_IDLE_FRAMES_LOW_VRAM
+                                                                          : LARGE_IDLE_FRAMES,
+                  IsHostType(i) ? host_keep_bytes : 0);
     }
     PublishStats();
     // gow3 statistics: the pool's size over time (a growing pool means growing per-use scans
@@ -247,11 +279,38 @@ void StagingBufferPool::TrimRing(Ring& ring, u64 keep, u64 idle_frames) {
     }
 }
 
-void StagingBufferPool::TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_frames) {
-    std::erase_if(cache, [this, idle_frames](const LargeBuffer& entry) {
-        return !entry.held && frame - entry.last_used_frame >= idle_frames &&
-               scheduler.IsFree(entry.tick);
-    });
+void StagingBufferPool::TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_frames,
+                                  u64 keep_bytes) {
+    trim_entries.clear();
+    bool any = false;
+    for (const LargeBuffer& entry : cache) {
+        // The GPU is only asked about buffers that could go (idle long enough, not held).
+        const bool gpu_done = !entry.permanent && !entry.held &&
+                              frame - entry.last_used_frame >= idle_frames &&
+                              scheduler.IsFree(entry.tick);
+        any |= gpu_done;
+        trim_entries.push_back({
+            .size = entry.buffer->SizeBytes(),
+            .last_used_frame = entry.last_used_frame,
+            .held = entry.held,
+            .gpu_done = gpu_done,
+            .permanent = entry.permanent,
+        });
+    }
+    if (!any) {
+        return;
+    }
+    ChooseStagingToFree(trim_entries, frame, idle_frames, keep_bytes);
+    size_t kept = 0;
+    for (size_t i = 0; i < cache.size(); ++i) {
+        if (!trim_entries[i].free) {
+            if (kept != i) {
+                cache[kept] = std::move(cache[i]);
+            }
+            ++kept;
+        }
+    }
+    cache.resize(kept);
 }
 
 void StagingBufferPool::PublishStats() const {

@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <array>
+#include <span>
 #include <vector>
 #include "common/recursive_lock.h"
 #include "common/shared_first_mutex.h"
@@ -370,6 +371,8 @@ private:
 
     bool IsComputeMetaClear(const Pipeline* pipeline);
     bool IsComputeImageCopy(const Pipeline* pipeline);
+    /// gow3: a compute copy between two stencil planes, done on the linked depth images.
+    bool CopyStencilPlane(const AmdGpu::Buffer& src, const AmdGpu::Buffer& dst);
     bool IsComputeImageClear(const Pipeline* pipeline);
 
 private:
@@ -630,7 +633,7 @@ private:
     /// gow3 diagnostics: a resource-table walk faulted: the tables it read, now and 3 ms later.
     void ReportSrtFault(const Shader::Info& info);
     u64 srt_syncs = 0, srt_sync_reports = 0;
-    void SyncDmaMemory(const Shader::Info* stage);
+    void SyncDmaMemory(std::span<const Shader::Info* const> stages);
     /// VS of the draw whose dynamic state is being set (diagnostic overrides).
     mutable u32 dynamic_vs_hash = 0;
     /// gow3 21 Oct 2026: its pixel shader (GOW3_DEPTH_PROBE_FILE shader filter).

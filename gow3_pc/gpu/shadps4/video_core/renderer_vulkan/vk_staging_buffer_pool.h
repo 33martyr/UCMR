@@ -9,6 +9,7 @@
 
 #include "common/types.h"
 #include "video_core/buffer_cache/buffer.h"
+#include "video_core/renderer_vulkan/vk_staging_rules.h"
 
 namespace Vulkan {
 
@@ -65,6 +66,7 @@ private:
         u64 tick;
         u64 last_used_frame;
         bool held;
+        bool permanent = false; ///< one of the host buffers made at start: never trimmed
     };
 
     static constexpr size_t NUM_TYPES = 3;
@@ -74,7 +76,8 @@ private:
     StagingBufferRef RequestLarge(u64 size, VideoCore::MemoryType type, bool deferred);
 
     void TrimRing(Ring& ring, u64 keep, u64 idle_frames);
-    void TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_frames);
+    /// Frees idle large buffers; with `keep_bytes` (host types) only while the type holds more.
+    void TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_frames, u64 keep_bytes);
 
     void PublishStats() const;
 
@@ -84,6 +87,8 @@ private:
     std::array<Ring, NUM_TYPES> rings;
     u64 keep_blocks = 0; ///< gow3: ring blocks never trimmed
     std::array<std::vector<LargeBuffer>, NUM_TYPES> large_caches;
+    u64 host_keep_bytes = 0; ///< gow3: idle large host buffers kept per type (GOW3_STAGING_HOST_KEEP_MB)
+    std::vector<StagingTrimEntry> trim_entries; ///< TrimLarge's working list
     u64 frame = 0;
 };
 

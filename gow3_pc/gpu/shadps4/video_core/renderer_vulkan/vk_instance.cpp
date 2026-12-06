@@ -20,6 +20,7 @@
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_dlss.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_low_vram.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 
 #include <vk_mem_alloc.h>
@@ -1130,16 +1131,20 @@ void Instance::CreateAllocator() {
             }
         }
         // 1 Nov 2026 (0.8.0, experimental): only when asked for. GOW3_LOW_VRAM=1: on,
-        // =auto: on discrete cards of 4.5 GiB or less; unset or anything else: off.
+        // =auto: on for any GPU whose largest device-local heap is at most 4.5 GiB (integrated
+        // ones too: a laptop APU's small carve-out); unset or anything else: off.
         const char* env = std::getenv("GOW3_LOW_VRAM");
-        low_video_memory = (env && env[0] == '1') ||
-                           (env && std::string_view{env} == "auto" && !IsIntegrated() &&
-                            largest_local <= (u64{4608} << 20));
+        low_video_memory = LowVideoMemoryWanted(env, largest_local);
         g_low_video_memory = low_video_memory;
+        const char* const kind = IsIntegrated() ? "integrated" : "discrete";
         if (low_video_memory) {
-            std::printf("GPU: low video memory mode on (%llu MiB card, experimental): smaller "
+            std::printf("GPU: low video memory mode on (%llu MiB, %s GPU, experimental): smaller "
                         "memory reserves (GOW3_LOW_VRAM)\n",
-                        static_cast<unsigned long long>(largest_local >> 20));
+                        static_cast<unsigned long long>(largest_local >> 20), kind);
+        } else if (env && std::string_view{env} == "auto") {
+            std::printf("GPU: low video memory mode stays off (auto: %llu MiB device-local, %s GPU; "
+                        "on at 4608 MiB or less)\n",
+                        static_cast<unsigned long long>(largest_local >> 20), kind);
         }
     }
     const VmaAllocatorCreateInfo allocator_info = {

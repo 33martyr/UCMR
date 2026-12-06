@@ -2,6 +2,7 @@
 #include "u3fix.h"
 #include "u3fix_hook.h"
 #include "../../gpu/shim/gow3_netgame.h"
+#include "../near_reserve.h"
 
 #include <climits>
 #include <cstdio>
@@ -28,14 +29,22 @@ uint64_t find_unique(const unsigned char *image, uint64_t size, const unsigned c
 }
 
 unsigned char *stub_page_near(const unsigned char *image, uint64_t size) {
-#ifdef _WIN32
-    // Windows reserves memory in 64 KiB blocks: one block holds 16 stub pages, handed out in turn, so the fixes do not
-    // use up the free space within jump range of the image (each page is made executable on its own by finish_stub)
+    // One 64 KiB block holds 16 stub pages, handed out in turn, so the fixes do not use up the space within jump range
+    // of the image (each page is made executable on its own by finish_stub). The block comes from the runtime's
+    // near-image reserve (near_reserve.h) while it lasts.
     static unsigned char *pool = nullptr;
     static const unsigned char *pool_image = nullptr;
     static unsigned pool_used = 16;
     if (pool && pool_image == image && pool_used < 16) return pool + 0x1000 * pool_used++;
-    // free regions within +-1.5 GiB of the image (below it too: modules and runtime reservations fill the space above)
+    if (unsigned char *block = near_reserve_take(0x10000, false)) {
+        pool = block;
+        pool_image = image;
+        pool_used = 1;
+        return pool;
+    }
+#ifdef _WIN32
+    // Windows reserves memory in 64 KiB blocks: the pool's next block from the free regions within +-1.5 GiB of the
+    // image (below it too: modules and runtime reservations fill the space above)
     const uintptr_t img = reinterpret_cast<uintptr_t>(image);
     const uintptr_t lo = img > 0x60000000u ? img - 0x60000000u : 0x10000;
     const uintptr_t hi = img + static_cast<uintptr_t>(size) + 0x60000000u;

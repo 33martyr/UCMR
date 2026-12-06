@@ -22,6 +22,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
 #include "video_core/texture_cache/aliasing.h"
+#include "video_core/texture_cache/depth_plane_rules.h"
 #include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include "gow3_netgame.h"
@@ -781,7 +782,23 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
         new_image.usage = old_image.usage;
         new_image.flags &= ~ImageFlagBits::Dirty;
         // When creating a depth buffer through overlap resolution don't clear it on first use.
-        new_image.info.meta_info.htile_clear_mask = 0;
+        // gow3 6 Dec 2026: except for the slices of a depth image made again with more layers
+        // whose HTILE still says "cleared, not drawn since": those keep their pending clear
+        // (FreeImage below drops the old registration). GOW3_HTILE_GROW_CARRY=0 turns it off.
+        new_image.info.meta_info.htile_clear_mask =
+            GrowCarryHtileClears() ? CarriedHtileClears(old_image, requested_info) : 0;
+        if (const s32 mask = new_image.info.meta_info.htile_clear_mask; mask != 0) {
+            static std::atomic<int> lines{0};
+            if (lines.fetch_add(1, std::memory_order_relaxed) < 8) {
+                std::printf("GPU: depth %ux%u at %#llx re-created with %u layers (was %u): pending "
+                            "HTILE clears kept for slices %#x (GOW3_HTILE_GROW_CARRY=0 turns it off)\n",
+                            new_image.info.size.width, new_image.info.size.height,
+                            (unsigned long long)new_image.info.guest_address,
+                            new_image.info.resources.layers, old_image.info.resources.layers,
+                            static_cast<unsigned>(mask));
+                std::fflush(stdout);
+            }
+        }
         runtime.CopyColorAndDepth(&old_image, &new_image);
 
         // Free the cache image.
@@ -1531,6 +1548,44 @@ bool TextureCache::KeepHtileClears() {
         return value && value[0] == '1';
     }();
     return enabled;
+}
+
+ImageId TextureCache::FindStencilPlaneDepth(VAddr address, u64 size, u64& plane_size) {
+    ImageId depth_id{};
+    plane_size = 0;
+    ForEachImageInRegion(address, size, [&](ImageId, Image& candidate) {
+        if (depth_id || candidate.info.guest_address != address ||
+            !IsStencilProxyCandidate(candidate)) {
+            return;
+        }
+        if (const ImageId linked = GetAssociatedDepth(candidate)) {
+            depth_id = linked;
+            plane_size = candidate.info.guest_size;
+        }
+    });
+    return depth_id;
+}
+
+bool TextureCache::GrowCarryHtileClears() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("GOW3_HTILE_GROW_CARRY");
+        return !(value && value[0] == '0');
+    }();
+    return enabled;
+}
+
+s32 TextureCache::CarriedHtileClears(const Image& old_image, const ImageInfo& request) const {
+    const VAddr htile = old_image.info.meta_info.htile_addr;
+    std::optional<s32> live_mask;
+    if (htile != 0) {
+        std::shared_lock lock{metas_mutex};
+        if (const auto it = surface_metas.find(htile);
+            it != surface_metas.end() && it->second.type == MetaType::HTile) {
+            live_mask = it->second.clear_mask;
+        }
+    }
+    return GrownDepthClearMask(old_image.info.props.is_depth, request.props.is_depth, htile,
+                               request.meta_info.htile_addr, live_mask);
 }
 
 bool TextureCache::ClearRetiredMeta(VAddr address) {

@@ -23,7 +23,7 @@ if (( ${#tests[@]} == 0 )); then
         depth-stencil-state-test blend-rewrite-test aliasing-test async-fetch-snapshot-test png-decode-test
         upscaler-support-test orb-multiplier-test stat-multipliers-test perf-overlay-test toast-test graphics-settings-test
         cheat-hooks-test signatures-test readback-queue-test fence-parts-test readback-sources-test wait-diagnostics-test
-        page-state-test actor-hook-test cheat-hook-test fiber-test videodec2-test
+        page-state-test actor-hook-test cheat-hook-test fiber-test videodec2-test gpu-rules-test
         # the renderer, linked with gow3gpu and its runtime stubs
         pipeline-binary-cache-test pipeline-binary-initialization-test motion-shader-test scene-resolution-test
         taa-shader-test camera-motion-test
@@ -33,7 +33,7 @@ if (( ${#tests[@]} == 0 )); then
         tsc-clock-test pokes-test name-dictionary-test debug-menus-test u3-tonemap-test u3-lut-grading-test u3-job-trace-test
         u2mp-net-test u2mp-voice-test u2mp-progression-test u2mp-events-test u2mp-roster-test u2mp-gamenet-test
         u2mp-cinema-test u2mp-peer-rules-test u2mp-overlay-test u2mp-clantag-test u2mp-start-rules-test
-        u2mp-presence-test u2mp-coop-rules-test u2mp-host-memory-test host-api-test isa-test
+        u2mp-presence-test u2mp-coop-rules-test u2mp-host-memory-test host-api-test isa-test near-reserve-test
     )
 fi
 # test arguments (data files, relative to gpu/)

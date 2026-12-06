@@ -376,6 +376,16 @@ public:
     /// depth images that were freed when another image took their memory (GOW3_HTILE_KEEP_CLEARS,
     /// texture_cache.cpp). Whether it is on.
     static bool KeepHtileClears();
+    /// gow3: a depth image made again with more layers keeps the pending HTILE clears of the one
+    /// it replaces (GOW3_HTILE_GROW_CARRY, on unless 0). Whether it is on.
+    static bool GrowCarryHtileClears();
+    /// The HTILE clear bits the image made for `request` takes over from `old_image`
+    /// (GrownDepthClearMask over the old image's live HTILE registration).
+    s32 CarriedHtileClears(const Image& old_image, const ImageInfo& request) const;
+    /// gow3: the depth image linked to the stencil-plane image that starts exactly at `address`
+    /// ({} if none), and that plane's size in guest memory (a guest compute copy of a stencil
+    /// plane, which only the depth images hold here).
+    ImageId FindStencilPlaneDepth(VAddr address, u64 size, u64& plane_size);
     /// Net games: the stencil bits of the depth image that held a stencil plane, copied to the
     /// one taking it over (GOW3_STENCIL_CARRY, texture_cache.cpp).
     void CarryStencil(Image& from, Image& to);

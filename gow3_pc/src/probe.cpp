@@ -22,6 +22,7 @@
 #include "cpu_check.h"
 #include "runtime_mouselook.h"
 #include "runtime_gamesettings.h"
+#include "near_reserve.h"
 #if !defined(__x86_64__) || !defined(__GNUC__)
 #error This prototype requires x86-64 GCC or Clang (including MinGW).
 #endif
@@ -752,8 +753,10 @@ static int install_jump(uint64_t at, unsigned length, unsigned char *stub) {
 }
 
 /* gow3 1 Nov 2026: stub space for runtime_isa.c (the old-CPU instruction stubs, 64 KiB chunks)
- * within relative-jump range of the image, from the free space around it. */
+ * within relative-jump range of the image: from the near-image reserve (near_reserve.h), else from the free space
+ * around it. */
 unsigned char *runtime_near_image_alloc(size_t bytes, int executable) {
+    if (unsigned char *piece = near_reserve_take(bytes, executable != 0)) return piece;
 #ifdef _WIN32
     bytes = (bytes + 0xffff) & ~(size_t)0xffff;
     const uintptr_t lo = (uintptr_t)image > UINT64_C(0x60000000) ? (uintptr_t)image - UINT64_C(0x60000000) : 0x10000;
@@ -778,8 +781,9 @@ unsigned char *runtime_near_image_alloc(size_t bytes, int executable) {
 }
 
 /* A page for hook stubs within relative-jump range of the image (the image sits below 2 GiB with
- * --low-image; a page anywhere may be out of range). */
+ * --low-image; a page anywhere may be out of range): the near-image reserve first, as above. */
 static unsigned char *allocate_near_image(uint64_t size) {
+    if (unsigned char *piece = near_reserve_take(page_size, false)) return piece;
 #ifdef _WIN32
     /* Free regions within +-1.5 GiB of the image (below it too: the linked modules and runtime
      * reservations can fill the space right above it). */
@@ -1406,6 +1410,9 @@ static int probe_main(int argc, char **argv) {
     printf("Guest image base: %p (%s)\n",image,low_image ? "below 2 GiB" : "default range");
     if (fread(image, 1, size, f) != size || fgetc(f) != EOF) fail("incorrect memory image size");
     fclose(f);
+    /* stub space within jump range of the image, taken before the GPU driver and its threads fill the space around
+     * it (near_reserve.h) */
+    near_reserve_init(image, round_page(size));
     if (!cpu_only) {
         char title[128]="UCMR", serial[16]="UNKNOWN", sfo[4096];
         uint32_t attributes=0;
@@ -1570,6 +1577,7 @@ static int probe_main(int argc, char **argv) {
     host_linux_start_exec_watch();   /* host_linux.cpp: perf-event breakpoints */
 #endif
     pokes_start(image);   /* src/pokes.cpp (C++): GOW3_POKE, the launcher's cheats and debug switches */
+    near_reserve_report();
     entered_game=1;
     struct { uint64_t argc; const char *argv[17]; } params = {(uint64_t)guest_argc, {NULL}};
     for (int i=0;i<guest_argc;++i) params.argv[i]=guest_argv[i];

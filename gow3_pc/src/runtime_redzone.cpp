@@ -50,6 +50,7 @@ void runtime_isa_finish(void);
 }
 #define ISA_ROOM 112u
 
+#include "near_reserve.h"
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -67,8 +68,9 @@ static unsigned char *rz_image;
 static uint64_t rz_size, rz_code_end;
 static uint8_t *rz_targets, *rz_starts;      /* one bit per image byte up to rz_code_end */
 static ZydisDecoder rz_decoder;
-/* Stub space: 64 KiB chunks within jump range of the image (the runtime's reservations leave
- * only small free holes near the low image, so there is no one large block). */
+/* Stub space: 64 KiB chunks within jump range of the image, from the near-image reserve while it
+ * lasts; after that from the free holes the runtime's reservations and the GPU driver leave near
+ * the low image (there is no one large block there by then). */
 #define RZ_CHUNK ((size_t)64 << 10)
 #define RZ_MAX_CHUNKS 128
 static unsigned char *rz_chunk[RZ_MAX_CHUNKS];
@@ -516,9 +518,10 @@ static void isa_short_sites(const RzFunction *functions, size_t count) {
     printf("CPU emulation: %" PRIu64 " sites under 5 bytes moved to stubs with the instructions after them\n", groups);
 }
 
-/* Stub space within relative-jump range of the image (as allocate_near_image in probe.c: free
- * regions within +-1.5 GiB, below the image too). */
+/* Stub space within relative-jump range of the image: the near-image reserve (near_reserve.h), else as
+ * allocate_near_image in probe.cpp: free regions within +-1.5 GiB, below the image too. */
 static unsigned char *allocate_near(size_t bytes) {
+    if (unsigned char *piece = near_reserve_take(bytes, false)) return piece;
     const uintptr_t base = (uintptr_t)rz_image;
     const uintptr_t lo = base > UINT64_C(0x60000000) ? base - UINT64_C(0x60000000) : 0x10000;
     const uintptr_t hi = base + (uintptr_t)rz_size + UINT64_C(0x60000000);

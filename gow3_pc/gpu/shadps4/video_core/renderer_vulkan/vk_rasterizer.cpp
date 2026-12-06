@@ -8,6 +8,7 @@
 #include <chrono>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 #include <filesystem>
 #include <boost/container/small_vector.hpp>
@@ -31,6 +32,8 @@
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_depth_stencil_state.h"
+#include "video_core/renderer_vulkan/vk_dma_windows.h"
+#include "video_core/texture_cache/depth_plane_rules.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
@@ -3707,7 +3710,28 @@ void Rasterizer::OnSubmit() {
 // (file, read live) selects the mode: "full", "off", or "pointers <KiB>" = only windows of that
 // size around the guest addresses in the stage's user data and flattened SRT data.
 // GOW3_DMA_SYNC sets the start mode the same way. GOW3_FRAME_STATS adds 5 s statistics.
-void Rasterizer::SyncDmaMemory(const Shader::Info* stage) {
+// gow3 6 Dec 2026: `stages` are all the draw's stages that read guest memory this way (a vertex
+// and a pixel shader can both do it); their windows go into one list, so a window two stages
+// share is made resident once. GOW3_DMA_EVERY_STAGE=0 takes only the last of them (the old way:
+// the other stages read pages that were not resident or still being uploaded).
+void Rasterizer::SyncDmaMemory(std::span<const Shader::Info* const> stages) {
+    static const bool every_stage = [] {
+        const char* value = std::getenv("GOW3_DMA_EVERY_STAGE");
+        return !(value && value[0] == '0');
+    }();
+    if (!every_stage && stages.size() > 1) {
+        stages = stages.last(1);
+    }
+    if (every_stage && stages.size() > 1) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            std::printf("GPU DMA sync: a draw reads guest memory in %u shader stages; all of them "
+                        "are synced (GOW3_DMA_EVERY_STAGE=0: last stage only)\n",
+                        static_cast<unsigned>(stages.size()));
+            std::fflush(stdout);
+        }
+    }
     enum class Mode { Full, Off, Pointers };
     static Mode mode = Mode::Full;
     static u64 window = 1_MB;
@@ -3789,25 +3813,15 @@ void Rasterizer::SyncDmaMemory(const Shader::Info* stage) {
     const u64 bytes_before = Gow3Stats::buffer_upload_bytes.load(std::memory_order_relaxed);
     const auto start = std::chrono::steady_clock::now();
     u32 windows = 0;
-    if (mode == Mode::Full || !stage) {
+    if (mode == Mode::Full || stages.empty()) {
         buffer_cache.SynchronizeDmaBuffers();
     } else if (mode == Mode::Pointers) {
         // Guest addresses: dword pairs (V# base or raw pointer) in the direct memory range.
         boost::container::small_vector<VAddr, 16> bases;
-        const auto scan = [&](std::span<const u32> data) {
-            for (size_t i = 0; i + 1 < data.size(); ++i) {
-                const VAddr address = data[i] | (VAddr(data[i + 1] & 0xFFFF) << 32);
-                if (address < 0x1000000000ULL || address >= 0x3000000000ULL) {
-                    continue;
-                }
-                const VAddr base = Common::AlignDown(address, 4_KB);
-                if (std::ranges::find(bases, base) == bases.end()) {
-                    bases.push_back(base);
-                }
-            }
-        };
-        scan(stage->user_data);
-        scan(stage->flattened_ud_buf);
+        for (const Shader::Info* stage : stages) {
+            AddDmaWindowBases(std::span<const u32>(stage->user_data), bases);
+            AddDmaWindowBases(std::span<const u32>(stage->flattened_ud_buf), bases);
+        }
         // ObtainBuffer makes the window resident and uploads its CPU writes: a DMA read of a
         // page the GPU page table does not map yet returns 0 and is only mapped after the
         // submission (FaultManager), so per-frame data on fresh pages flickered (Uncharted hair
@@ -4554,8 +4568,9 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
         }
     }
 
-    bool uses_dma = false;
-    const Shader::Info* dma_stage = nullptr;
+    // Stages that read guest memory through computed addresses (SyncDmaMemory).
+    std::array<const Shader::Info*, Shader::MaxStageTypes> dma_stages{};
+    u32 num_dma_stages = 0;
 
     static const bool stats = std::getenv("GOW3_FRAME_STATS") != nullptr;
     if (stats && ((helper_full + helper_partial + helper_serial) & 1023) == 0) {
@@ -4599,9 +4614,8 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
                 g_bind_phase_ns[2] += u64(std::chrono::duration_cast<std::chrono::nanoseconds>(bt3 - bt2).count());
                 g_bind_phase_ns[3] += u64(std::chrono::duration_cast<std::chrono::nanoseconds>(bt4 - bt3).count());
             }
-            uses_dma |= stage->uses_dma;
             if (stage->uses_dma) {
-                dma_stage = stage;
+                dma_stages[num_dma_stages++] = stage;
             }
         }
     } else {
@@ -4639,9 +4653,8 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
             binding.buffer += num_buffers;
             binding.unified += num_descriptors;
             set_write_index += num_descriptors;
-            uses_dma |= stage->uses_dma;
             if (stage->uses_dma) {
-                dma_stage = stage;
+                dma_stages[num_dma_stages++] = stage;
             }
         }
         bind_helper.Fork(&RunTextureTask, this);
@@ -4669,8 +4682,8 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     }
 
     const auto bt5 = bind_timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    if (uses_dma) {
-        SyncDmaMemory(dma_stage);
+    if (num_dma_stages != 0) {
+        SyncDmaMemory(std::span<const Shader::Info* const>(dma_stages.data(), num_dma_stages));
         fault_process_pending = true;
     }
     if (bind_timed) {
@@ -5309,6 +5322,61 @@ bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
     return false;
 }
 
+// gow3 6 Dec 2026: a guest compute copy between two stencil planes (each buffer starts exactly at
+// a stencil-plane image linked to its depth image, FindDepthTarget) is done as a copy of the
+// stencil aspect between the two depth images. Guest memory at the destination is not written,
+// as with the image copy below. GOW3_STENCIL_PLANE_COPY=0 turns it off.
+bool Rasterizer::CopyStencilPlane(const AmdGpu::Buffer& src, const AmdGpu::Buffer& dst) {
+    static const bool enabled = [] {
+        const char* value = std::getenv("GOW3_STENCIL_PLANE_COPY");
+        return !(value && value[0] == '0');
+    }();
+    if (!enabled) {
+        return false;
+    }
+    const u64 size = src.GetSize();
+    const auto side = [&](const AmdGpu::Buffer& buffer, VideoCore::ImageId& depth_id) {
+        VideoCore::StencilPlaneSide facts{};
+        depth_id = texture_cache.FindStencilPlaneDepth(buffer.base_address, size, facts.plane_size);
+        if (!depth_id) {
+            return facts;
+        }
+        const VideoCore::Image& depth = texture_cache.GetImage(depth_id);
+        facts.found = true;
+        facts.depth_id = depth_id.index;
+        facts.has_stencil = bool(depth.aspect_mask & vk::ImageAspectFlagBits::eStencil);
+        facts.format = static_cast<u32>(depth.info.pixel_format);
+        facts.width = depth.info.size.width;
+        facts.height = depth.info.size.height;
+        facts.samples = depth.backing ? depth.backing->num_samples : 0;
+        return facts;
+    };
+    VideoCore::ImageId src_id{}, dst_id{};
+    const VideoCore::StencilPlaneSide src_facts = side(src, src_id);
+    if (!src_facts.found) {
+        return false;
+    }
+    const VideoCore::StencilPlaneSide dst_facts = side(dst, dst_id);
+    if (!VideoCore::IsStencilPlaneCopy(src_facts, dst_facts, size)) {
+        return false;
+    }
+    VideoCore::Image& src_depth = texture_cache.GetImage(src_id);
+    VideoCore::Image& dst_depth = texture_cache.GetImage(dst_id);
+    runtime.CopyStencil(&src_depth, &dst_depth);
+    static std::set<std::pair<VAddr, VAddr>> logged;
+    const std::pair<VAddr, VAddr> pair{src_depth.info.guest_address, dst_depth.info.guest_address};
+    if (logged.size() < 8 && !logged.contains(pair)) {
+        logged.insert(pair);
+        std::printf("GPU: compute copy of a stencil plane: stencil of depth %#llx copied to depth "
+                    "%#llx (%ux%u; GOW3_STENCIL_PLANE_COPY=0 turns it off)\n",
+                    static_cast<unsigned long long>(src_depth.info.guest_address),
+                    static_cast<unsigned long long>(dst_depth.info.guest_address),
+                    dst_depth.info.size.width, dst_depth.info.size.height);
+        std::fflush(stdout);
+    }
+    return true;
+}
+
 bool Rasterizer::IsComputeImageCopy(const Pipeline* pipeline) {
     if (!pipeline->IsCompute()) {
         return false;
@@ -5322,17 +5390,29 @@ bool Rasterizer::IsComputeImageCopy(const Pipeline* pipeline) {
     }
 
     // Those 2 buffers must both be formatted. One must be source and another destination.
+    // Buffers must have the same size and each thread of the dispatch must copy 1 dword of data
     const auto& desc0 = info.buffers[0];
     const auto& desc1 = info.buffers[1];
-    if (!desc0.is_formatted || !desc1.is_formatted || desc0.is_written == desc1.is_written) {
+    const AmdGpu::Buffer buf0 = desc0.GetSharp(info);
+    const AmdGpu::Buffer buf1 = desc1.GetSharp(info);
+    const VideoCore::SurfaceCopyDispatch dispatch{
+        .threads_x = cs_pgm.num_thread_x.full,
+        .num_buffers = static_cast<u32>(info.buffers.size()),
+        .num_images = static_cast<u32>(info.images.size()),
+        .formatted = {desc0.is_formatted, desc1.is_formatted},
+        .written = {desc0.is_written, desc1.is_written},
+        .size = {buf0.GetSize(), buf1.GetSize()},
+        .dim_x = cs_pgm.dim_x,
+    };
+    if (!VideoCore::IsSurfaceCopyDispatch(dispatch)) {
         return false;
     }
 
-    // Buffers must have the same size and each thread of the dispatch must copy 1 dword of data
-    const AmdGpu::Buffer buf0 = desc0.GetSharp(info);
-    const AmdGpu::Buffer buf1 = desc1.GetSharp(info);
-    if (buf0.GetSize() != buf1.GetSize() || cs_pgm.dim_x != (buf0.GetSize() / 256)) {
-        return false;
+    // gow3 6 Dec 2026: a copy of one stencil plane into another. The stencil lives only in the
+    // depth images here (never in guest memory), so the dispatch would copy stale bytes and
+    // leave the destination depth image's stencil as it was: the linked depth images copy it.
+    if (CopyStencilPlane(desc0.is_written ? buf1 : buf0, desc0.is_written ? buf0 : buf1)) {
+        return true;
     }
 
     // Find images the buffer alias

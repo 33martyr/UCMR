@@ -722,13 +722,31 @@ bool SmallTargetDraw(const AmdGpu::Regs& regs) {
 }
 } // namespace
 
+// gow3 6 Dec 2026: seeding only saves compile time. No compiler uses its cache yet (they wait for
+// worker_caches_seeded), and a cache a failed merge left empty or partly filled stays valid, so a
+// failure is logged per compiler and the others are still seeded (it used to stop the game at
+// start on some drivers). GOW3_SEED_WORKER_CACHES=0 skips seeding: every compiler starts empty.
 void PipelineCache::SeedWorkerCaches() {
     if (!compiler || worker_caches_seeded) {
         return;
     }
-    for (const auto& cache : worker_pipeline_caches) {
-        const auto result = instance.GetDevice().mergePipelineCaches(*cache, *pipeline_cache);
-        ASSERT_MSG(result == vk::Result::eSuccess, "Failed to seed compiler pipeline cache");
+    static const bool seed = [] {
+        const char* value = std::getenv("GOW3_SEED_WORKER_CACHES");
+        return !(value && value[0] == '0');
+    }();
+    if (!seed) {
+        std::printf("GPU: compiler caches not seeded (GOW3_SEED_WORKER_CACHES=0)\n");
+        std::fflush(stdout);
+    }
+    for (u32 i = 0; seed && i < worker_pipeline_caches.size(); ++i) {
+        const auto result =
+            instance.GetDevice().mergePipelineCaches(*worker_pipeline_caches[i], *pipeline_cache);
+        if (result != vk::Result::eSuccess) {
+            std::printf("GPU: compiler cache %u not seeded from the main pipeline cache (%s); it "
+                        "starts empty, compiles there take longer\n",
+                        i, vk::to_string(result).c_str());
+            std::fflush(stdout);
+        }
     }
     std::atomic_ref<bool>{worker_caches_seeded}.store(true, std::memory_order_release);
 }
