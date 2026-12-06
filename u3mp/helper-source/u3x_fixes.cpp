@@ -577,11 +577,12 @@ extern "C" U3X_FN [[clang::minsize]] void u3x_ev_scan(uintptr_t b, uint32_t peer
             *head = nullptr;
         }
         const uint32_t next = *head ? rd<uint32_t>(*head, 8) : expected;
+        const uint32_t clock = at<uint32_t>(b + 0x17b4ba4);
         if (!*head || next == expected) {
             u3x_ev.stuck[peer] = 0;
         } else if (!u3x_ev.stuck[peer]) {
-            u3x_ev.stuck[peer] = frame | 1u;
-        } else if (frame - u3x_ev.stuck[peer] >= 60u) {
+            u3x_ev.stuck[peer] = clock ? clock : 1u;
+        } else if (static_cast<int32_t>(clock - u3x_ev.stuck[peer]) >= 3000) {
             ev_note(b, log, peer, t_evskip, expected, next - 1u);
             expected = next;
             u3x_ev.stuck[peer] = 0;
@@ -1819,6 +1820,7 @@ extern "C" U3X_FN int32_t u3x_queue_post(uintptr_t base, const uint8_t *id, uint
     if (length + 4 >= 0x200 || count == 0x40) return -1;
     uint8_t *e = reinterpret_cast<uint8_t *>(base + 0x1b6d3d0) + count * 0x40;
     for (int k = 0; k < 0x24; ++k) e[k] = id[k];
+    *reinterpret_cast<uint32_t *>(e + 0x24) = 0;
     *reinterpret_cast<uint32_t *>(e + 0x28) = type;
     *reinterpret_cast<uint32_t *>(e + 0x38) = length;
     *reinterpret_cast<uint64_t *>(e + 0x30) = 0;
@@ -43401,7 +43403,12 @@ U3X_FN void send_all(uintptr_t base, uint32_t now, Log log) {
         uint32_t next = f_add(t->data, F_DATA_GAP);
         if (f_not_above(next, now)) next = f_add(now, F_DATA_GAP);
         t->data = next;
-        if (!f_not_above(t->keep, now) && !u3x_gt_has_data(base, sub) && !u3x_vc_due(index)) continue;
+        const uint8_t *rhead = rd<const uint8_t *>(sub, 0x130);
+        const uint32_t out_seq = rd<uint32_t>(sub, 8);
+        const bool ack_gap = ptr_ok(rhead) && rd<uint32_t>(rhead, 8) != rd<uint32_t>(sub, 0x148) &&
+                             out_seq - rd<uint32_t>(sub, 0x18) < 31 &&
+                             rd<uint32_t>(sub, 0x1c + 4 * (out_seq & 31)) != rd<uint32_t>(sub, 0xc);
+        if (!f_not_above(t->keep, now) && !u3x_gt_has_data(base, sub) && !u3x_vc_due(index) && !ack_gap) continue;
         t->keep = f_add(now, F_KEEP_ALIVE);
         clear_packet();
         GtStream out;
@@ -48323,7 +48330,7 @@ PM_FN uint8_t answer(uintptr_t base, const char *name) {
         if (rd<uint32_t>(e, 0x28) != 0x10d || !xp::same(reinterpret_cast<const char *>(e), name)) continue;
         const uint8_t *d = rd<const uint8_t *>(e, 0x30);
         const uint8_t a = d && rd<uint32_t>(e, 0x38) && d[0] ? 1 : 0xff;
-        if (at<uint32_t>(base + xp::NET_STATE) != 0xb) {
+        if (at<uint32_t>(base + xp::NET_STATE) != 0xb || u3x_start_pc_led(base)) {
             uint32_t conn = 0, n = 1;
             uint8_t b = 0;
             game_call<void>(base + TAKE, i, &conn, static_cast<void *>(&b), &n);
@@ -48718,10 +48725,6 @@ XP_FN void u3x_xp_after_read(uintptr_t base, Log log, uint32_t index, const uint
             pmsg::swap(type, d, n);   // v7.253 pm: every type's fields, then PS3 net game indexes as the PC's
             pmsg::map_ng(type, d, n, false);
             if (type == 0x100 && n > 0x1c0) *reinterpret_cast<uint32_t *>(e + 0x38) = 0x1c0;   // I3a, as the Read hook does
-        }
-        if (!e[0]) {   // no sender id: the PS3 player's name
-            for (int c = 0; c < 0x24; c++) e[c] = 0;
-            for (int c = 0; c < 16 && name[c]; c++) e[c] = static_cast<uint8_t>(name[c]);
         }
     }
 }
@@ -49684,19 +49687,18 @@ A0_FN void u3x_a0_after_read(uintptr_t base, Log log, uint32_t index, const uint
     if (ps3) u3x_xp_after_read(base, log, index, entry, stream, length, fresh, queued);
     const char *name = xp::entry_name(entry);
     const uint32_t count = at<uint32_t>(base + xp::MQ_COUNT);
-    // v7.259: a PC peer's party messages come out of the game's read without a sender (name and id empty, connection
-    // 0), as a PS3 player's do (xp fills those in). The message layer takes a message as the leader's only by the
-    // sender, so a PC leader's 0x102 / 0x10e (Custom Game start, the follow) never counted on a PC member. The sender's
-    // name goes in here the same way, for the messages this packet posted.
-    if (!ps3 && name && name[0])
-        for (uint32_t i = queued; i < count && i < 64; i++) {
-            uint8_t *e = reinterpret_cast<uint8_t *>(base + xp::MQ) + i * 0x40;
-            if (e[0]) continue;
-            for (int c = 0; c < 0x24; c++) e[c] = 0;
-            for (int c = 0; c < 16 && name[c]; c++) e[c] = static_cast<uint8_t>(name[c]);
-        }
+    // Event 59 calls PostMessage with conn = 0 and never clears e[0..0x23]; GetMessage shifts remaining entries down
+    // without wiping the vacated slot, leaving the previous sender's name behind. Stamp every message posted by this
+    // packet unconditionally with this peer's name and connection id (CE_ID) for both PC and PS3 peers so stale names
+    // never stick, PostMessage's (type, conn, size, data) duplicate check does not drop a second member's identical
+    // 0x10d {1} in the same tick, and PS4's own conn == leader->M_CONNECTION check (0x110) matches.
+    const uint32_t conn = rd<uint32_t>(entry, 0);
     for (uint32_t i = queued; i < count && i < 64; i++) {
-        const uint8_t *e = reinterpret_cast<const uint8_t *>(base + xp::MQ) + i * 0x40;
+        uint8_t *e = reinterpret_cast<uint8_t *>(base + xp::MQ) + i * 0x40;
+        for (int c = 0; c < 0x24; c++) e[c] = 0;
+        if (name)
+            for (int c = 0; c < 16 && name[c]; c++) e[c] = static_cast<uint8_t>(name[c]);
+        *reinterpret_cast<uint32_t *>(e + 0x24) = conn;
         msg(0, 1, rd<uint32_t>(e, 0x28), name, rd<const uint8_t *>(e, 0x30), rd<uint32_t>(e, 0x38));
     }
     const uint32_t *words = *static_cast<const uint32_t *const *>(stream);
@@ -49718,7 +49720,7 @@ A0_FN void u3x_a0_before_write(uintptr_t base, Log log, uint32_t index, const ui
     using namespace a0;
     if (index >= 32) return;
     const char *name = xp::entry_name(entry);
-    const int32_t id = rd<int32_t>(entry, 0x34);
+    const int32_t id = rd<int32_t>(entry, 0);
     if (st.rel_id[index] != id) {   // another player on this entry: its numbers start again
         st.rel_id[index] = id;
         st.rel_seen &= ~xp::bit(index);
@@ -53239,6 +53241,8 @@ ST_FN int u3x_start_park(uintptr_t base) {
     case P_ABORT:
         say(t_abort);
         v7252::leave_room(ms);
+        if (u3h_active_page(base) == 0x471007a1u)   // PAGE_POPUP ("Starting Game...") does not handle 0x13
+            game_call<int>(base + 0x652200, reinterpret_cast<void *>(base + 0x17bd080), 0);
         set_state(base, 0x13);
         return 1;
     default: return 1;
