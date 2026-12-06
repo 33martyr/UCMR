@@ -350,6 +350,7 @@ private:
     void MoveIntoArena(const Buffer* arena, std::span<const Buffer* const> old);
     void RetireArena(const Buffer* arena, const Buffer* into);
     void FreeArenaMemory(Buffer* buffer);
+    void FreeArenaMemory(vk::DeviceMemory memory);
     void ReclaimFullArenas(u64 limit, u16 age_epochs);
     void ReleaseFullArena(const Buffer* arena);
     /// Writes the page table entries of blocks [first, end): their address in `arena`, or 0.
@@ -825,6 +826,20 @@ private:
         u64 blocks;
     };
     std::vector<FreeRun> free_runs, quarantined_runs;
+    /// gow3 6 Dec 2026: each driver allocation of the sparse arenas, its size and how many of its
+    /// blocks are bound (GiveBackArenaMemory frees one with none bound).
+    struct ArenaMemoryUse {
+        u64 bytes;
+        u64 bound_blocks;
+    };
+    std::unordered_map<VkDeviceMemory, ArenaMemoryUse> arena_memory_use;
+    u64 arena_limit_bytes = 0; ///< ReclaimArenaMemory's limit (GOW3_ARENA_LIMIT_MB)
+    void NoteArenaMemoryBound(vk::DeviceMemory memory, s64 blocks) {
+        arena_memory_use[static_cast<VkDeviceMemory>(memory)].bound_blocks += static_cast<u64>(blocks);
+    }
+    /// Frees arena allocations with nothing bound once their unbinds are submitted, keeping at
+    /// most GOW3_ARENA_KEEP_FREE_MB of free runs (called at the end of SubmitPendingArenaBinds).
+    void GiveBackArenaMemory();
     u64 resident_in_use_blocks = 0;
     bool has_pending_unbinds = false;
     void TouchArenaWindows(u64 first_block, u64 last_block) {

@@ -30,6 +30,7 @@
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_memory_rules.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/texture_cache.h"
@@ -276,8 +277,8 @@ std::optional<u32> FindMemoryType(const vk::PhysicalDeviceMemoryProperties& prop
 // gow3 18 Oct 2026: AMD's Windows driver needs ~0.6 ms per MiB to allocate video memory (it
 // clears it): one allocation per newly resident arena range stalled the GPU thread for 25-110 ms
 // per frame in the first seconds of a level (Radeon 780M). Resident ranges now come from 64 MiB
-// chunks, two of them allocated ahead on this thread; arena memory is never freed, so a chunk is
-// used front to back. Larger ranges, or none left in reserve: one allocation, as before.
+// chunks, two of them allocated ahead on this thread; a chunk is used front to back (it is freed
+// only once none of it is bound and it is no longer current, GiveBackArenaMemory). Larger ranges, or none left in reserve: one allocation, as before.
 // GOW3_RESIDENCY_CHUNKS=0: always one allocation per range.
 // gow3 1 Nov 2026 (2 GB cards): with low video memory (Instance::IsLowVideoMemory) the chunks are
 // 32 MiB and one is allocated ahead: the reserve held 128-190 MiB that a small card lacks.
@@ -321,6 +322,12 @@ struct BufferCache::ResidencyPool {
         offset = current.used;
         current.used += bytes;
         return true;
+    }
+
+    /// gow3 6 Dec 2026: the chunk ranges are taken from now (it cannot be freed).
+    bool IsCurrent(vk::DeviceMemory memory) {
+        std::scoped_lock lock{mutex};
+        return current.memory == memory;
     }
 
 private:
@@ -3797,6 +3804,8 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
     const u64 end_block = (first_addr + total_size) >> block_shift;
     auto* new_arena = &arenas.emplace_back(instance, first_addr, total_size, MemoryType::Sparse);
     auto* bind = BindsForArena(new_arena);
+    // (The old arenas keep their bindings to this memory, which GiveBackArenaMemory may free
+    // later: they are never accessed again, address_space names the new one.)
     resident_ranges.ForEachInRange(base_block, end_block, [&](const Backing& backing) {
         const u64 start = std::max(base_block, backing.start);
         const u64 end = std::min(end_block, backing.end);
@@ -3964,6 +3973,18 @@ void BufferCache::FreeArenaMemory(Buffer* buffer) {
     });
 }
 
+// gow3 6 Dec 2026: a sparse arena allocation given back (GiveBackArenaMemory), the same timing.
+void BufferCache::FreeArenaMemory(vk::DeviceMemory memory) {
+    const vk::Device device = instance.GetDevice();
+    if (!instance.FreeWaitsForSubmittedWork()) {
+        scheduler.DeferOperation([device, memory] { device.freeMemory(memory); });
+        return;
+    }
+    scheduler.DeferOperation([this, device, memory] {
+        scheduler.DeferUntilIdle([device, memory] { device.freeMemory(memory); });
+    });
+}
+
 void BufferCache::RemapMergedArena(const Buffer*& buffer, u64& offset) const {
     for (auto it = retired_arenas.find(buffer); it != retired_arenas.end() && it->second;
          it = retired_arenas.find(buffer)) {
@@ -4046,14 +4067,18 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         vk::DeviceMemory device_memory{};
         u8* mapped = nullptr;
         u64 memory_offset{};
-        if (!residency_pool ||
-            !residency_pool->Take(fresh_bytes, device_memory, mapped, memory_offset)) {
+        if (residency_pool &&
+            residency_pool->Take(fresh_bytes, device_memory, mapped, memory_offset)) {
+            arena_memory_use.try_emplace(static_cast<VkDeviceMemory>(device_memory),
+                                         ArenaMemoryUse{residency_pool->ChunkSize, 0});
+        } else {
             const vk::MemoryAllocateInfo alloc_info = {
                 .allocationSize = fresh_bytes,
                 .memoryTypeIndex = arena_memory_type_index,
             };
             device_memory = Vulkan::Check(instance.GetDevice().allocateMemory(alloc_info));
             Gow3Stats::arena_memory_bytes += fresh_bytes;
+            arena_memory_use[static_cast<VkDeviceMemory>(device_memory)] = {fresh_bytes, 0};
             if (arena_host_mapped) {
                 auto [map_result, pointer] =
                     instance.GetDevice().mapMemory(device_memory, 0, VK_WHOLE_SIZE);
@@ -4090,6 +4115,9 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         backing.offset = piece.offset;
         backing.mapped = piece.mapped;
         resident_ranges.Add(backing);
+        if (sparse_arenas) {
+            NoteArenaMemoryBound(piece.memory, s64(piece.end - piece.start));
+        }
 
         LOG_INFO(Render, "Making range start={}, end={} resident", backing.start, backing.end);
 
@@ -4254,6 +4282,7 @@ u64 BufferCache::ReleaseArenaBlocks(u64 first_block, u64 end_block) {
             .size = size,
         });
         quarantined_runs.push_back({piece.memory, piece.offset, piece.mapped, piece.end - piece.start});
+        NoteArenaMemoryBound(piece.memory, -s64(piece.end - piece.start));
         // The guest copy is the only one now: the next use uploads it (and a static range whose
         // fast path skipped uploads takes the stream path, see UseArenaForStatic).
         memory_tracker->MarkRegionAsCpuModified(address, size);
@@ -4332,6 +4361,7 @@ void BufferCache::ReclaimArenaMemory() {
         const int seconds = env && env[0] ? std::atoi(env) : 60;
         return static_cast<u16>(std::clamp(seconds, 6, 2 * (int(ReclaimEpochRing) - 4)) / 2);
     }();
+    arena_limit_bytes = limit; // for GiveBackArenaMemory
     if (!sparse_arenas) {
         ReclaimFullArenas(limit, age_epochs);
         return;
@@ -4727,12 +4757,119 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
 
     pending_binds.clear();
+    // gow3 6 Dec 2026: binds the driver refused were not applied: memory whose unbinds were in
+    // them may still be bound, so it is neither reused nor given back (counted as bound again).
+    if (has_pending_unbinds && submit_result != vk::Result::eSuccess) {
+        has_pending_unbinds = false;
+        for (const auto& run : quarantined_runs) {
+            NoteArenaMemoryBound(run.memory, s64(run.blocks));
+        }
+        std::printf("GPU: arena memory binds not submitted (%s): %zu runs given back are kept "
+                    "out of use\n",
+                    vk::to_string(submit_result).c_str(), quarantined_runs.size());
+        std::fflush(stdout);
+        quarantined_runs.clear();
+    }
     // gow3 20 Oct 2026: memory whose unbinds are now submitted may be bound elsewhere.
     if (has_pending_unbinds) {
         has_pending_unbinds = false;
         free_runs.insert(free_runs.end(), quarantined_runs.begin(), quarantined_runs.end());
         quarantined_runs.clear();
+        GiveBackArenaMemory();
     }
+}
+
+// gow3 6 Dec 2026: memory given back by ReclaimArenaMemory only waited in free runs for reuse:
+// the driver's usage stayed at the arenas' peak (4 GB card, 15 min co-op: 1360 MiB in use at the
+// peak, usage past the card's size, FPS halved, never lower after the level unloaded). Now an
+// allocation none of whose blocks are bound, its unbinds submitted, goes back to the driver once
+// the GPU has finished the work submitted after them (FreeArenaMemory's timing), while the free
+// runs hold more than the room left up to the arena limit, or, under memory pressure, more than
+// GOW3_ARENA_KEEP_FREE_MB (default 64; 0: keep none; off: keep all, as before). Only a whole
+// allocation goes: a 64 MiB reserve chunk shared by ranges still in use stays.
+void BufferCache::GiveBackArenaMemory() {
+    // Without memory pressure the free runs keep the room up to the arena limit (growth to it
+    // needs no driver allocation on this thread); under pressure only the setting.
+    static const u64 setting_bytes = [this] {
+        const u64 bytes = Vulkan::ArenaKeepFreeBytes(std::getenv("GOW3_ARENA_KEEP_FREE_MB"));
+        if (bytes == UINT64_MAX) {
+            std::printf("GPU: buffer arenas keep all memory given back for reuse "
+                        "(GOW3_ARENA_KEEP_FREE_MB=off)\n");
+        } else {
+            std::printf("GPU: buffer arenas free unused arena memory to the driver: above the "
+                        "arena limit (%llu MiB), or above %llu MiB kept for reuse while video "
+                        "memory use is at or above 85%% of the driver's budget%s "
+                        "(GOW3_ARENA_KEEP_FREE_MB; off: keep all)\n",
+                        static_cast<unsigned long long>(arena_limit_bytes >> 20),
+                        static_cast<unsigned long long>(bytes >> 20),
+                        instance.CanReportMemoryUsage() ? "" : " (no budget reading: limit only)");
+        }
+        std::fflush(stdout);
+        return bytes;
+    }();
+    u64 total_free = 0;
+    std::unordered_map<VkDeviceMemory, u64> free_by_memory;
+    for (const auto& run : free_runs) {
+        total_free += run.blocks;
+        free_by_memory[static_cast<VkDeviceMemory>(run.memory)] += run.blocks;
+    }
+    if (total_free <= (setting_bytes >> block_shift)) {
+        return; // the keep is never below the setting
+    }
+    const bool under_pressure =
+        instance.CanReportMemoryUsage() &&
+        Vulkan::UnderMemoryPressure(instance.GetDeviceMemoryUsage(),
+                                    instance.GetDeviceMemoryBudgetNow());
+    const u64 keep_blocks = Vulkan::ArenaKeepBytes(setting_bytes, under_pressure, arena_limit_bytes,
+                                                   resident_in_use_blocks << block_shift) >>
+                            block_shift;
+    if (total_free <= keep_blocks) {
+        return;
+    }
+    std::vector<VkDeviceMemory> memories;
+    std::vector<Vulkan::ArenaMemoryEntry> entries;
+    for (const auto& [memory, free_blocks] : free_by_memory) {
+        const auto it = arena_memory_use.find(memory);
+        if (it == arena_memory_use.end()) {
+            continue;
+        }
+        memories.push_back(memory);
+        entries.push_back({
+            .bound_blocks = it->second.bound_blocks,
+            .free_blocks = free_blocks,
+            .handing_out = residency_pool && residency_pool->IsCurrent(vk::DeviceMemory{memory}),
+        });
+    }
+    Vulkan::ChooseArenaMemoryToFree(entries, total_free, keep_blocks);
+    u64 freed_bytes = 0;
+    u32 freed = 0;
+    std::unordered_set<VkDeviceMemory> gone;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (!entries[i].free) {
+            continue;
+        }
+        const auto it = arena_memory_use.find(memories[i]);
+        freed_bytes += it->second.bytes;
+        ++freed;
+        total_free -= entries[i].free_blocks;
+        Gow3Stats::arena_memory_bytes -= it->second.bytes;
+        arena_memory_use.erase(it);
+        gone.insert(memories[i]);
+        FreeArenaMemory(vk::DeviceMemory{memories[i]});
+    }
+    if (!freed) {
+        return;
+    }
+    std::erase_if(free_runs, [&](const FreeRun& run) {
+        return gone.contains(static_cast<VkDeviceMemory>(run.memory));
+    });
+    std::printf("GPU: buffer arenas freed %llu MiB of arena memory to the driver (%u allocations); "
+                "%llu MiB free kept for reuse, %llu MiB allocated%s (GOW3_ARENA_KEEP_FREE_MB)\n",
+                static_cast<unsigned long long>(freed_bytes >> 20), freed,
+                static_cast<unsigned long long>((total_free << block_shift) >> 20),
+                static_cast<unsigned long long>(Gow3Stats::arena_memory_bytes.load() >> 20),
+                under_pressure ? ", under memory pressure" : "");
+    std::fflush(stdout);
 }
 
 } // namespace VideoCore
