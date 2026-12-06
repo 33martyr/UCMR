@@ -191,6 +191,19 @@ int runtime_file_add_overlay(const char *root) {
     ++overlay_count;
     return 0;
 }
+/* Fall back to speech/english/ when an overlay-only multiplayer voice file is missing in the
+ * requested language folder, unless the base game mount already provides that localized file.
+ * GOW3_SPEECH_FALLBACK=0 disables this fallback. */
+static constexpr char kSpeechKeyPrefix[] = "u3data/build/main/sound1/streams/speech/";
+static bool speech_fallback_enabled() {
+    static const bool on = [] {
+        const char *e = getenv("GOW3_SPEECH_FALLBACK");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+static unsigned speech_fallbacks = 0;
+
 /* Resolve a guest path to a host path (through the /app0 overlays unless base_only);
  * returns 0 or a host errno. */
 static int resolve(const char *guest,char *out,size_t size,int base_only) {
@@ -209,8 +222,31 @@ static int resolve(const char *guest,char *out,size_t size,int base_only) {
     int result=0;
     char key[1024];
     const Overlay *layer=NULL; const OverlayEntry *hit=NULL;
-    if (m && overlay_count && !base_only && overlay_mount(m->guest) && overlay_key(buffer+best,key,sizeof(key))>0)
+    if (m && overlay_count && !base_only && overlay_mount(m->guest) && overlay_key(buffer+best,key,sizeof(key))>0) {
         for (size_t i=0;i<overlay_count && !hit;++i) if ((hit=overlay_find(&overlays[i],key))) layer=&overlays[i];
+        if (!hit && speech_fallback_enabled() && !strncmp(key,kSpeechKeyPrefix,sizeof(kSpeechKeyPrefix)-1)) {
+            const char *lang=key+sizeof(kSpeechKeyPrefix)-1, *slash=strchr(lang,'/');
+            if (slash && slash>lang && strncmp(lang,"english/",8) && slash[1] && !strchr(slash+1,'/')) {
+                char base_path[2048];
+                HostStat st;
+                const bool in_base=(size_t)snprintf(base_path,sizeof(base_path),"%s%s",m->host,buffer+best)<sizeof(base_path) &&
+                                   host_stat(base_path,&st)==0;
+                if (!in_base) {
+                    char alt[1100];
+                    if ((size_t)snprintf(alt,sizeof(alt),"%senglish%s",kSpeechKeyPrefix,slash)<sizeof(alt)) {
+                        for (size_t i=0;i<overlay_count && !hit;++i) {
+                            const OverlayEntry *cand=overlay_find(&overlays[i],alt);
+                            if (cand && !cand->dir) { hit=cand; layer=&overlays[i]; }
+                        }
+                    }
+                    if (hit && ++speech_fallbacks<=3) {
+                        printf("Runtime: speech fallback: missing %.*s voice %s, using English\n",
+                               (int)(slash-lang),lang,slash+1);
+                    }
+                }
+            }
+        }
+    }
     if (!m) result=ENOENT;
     else if (hit) { if ((size_t)snprintf(out,size,"%s/%s",layer->root,hit->rel)>=size) result=ENAMETOOLONG; }
     else if ((size_t)snprintf(out,size,"%s%s",m->host,buffer+best)>=size) result=ENAMETOOLONG;
