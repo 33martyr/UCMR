@@ -61,6 +61,27 @@ struct NewAllocationTimer {
     }
 };
 
+// Large host-memory staging allocations (20-51 MiB texture uploads) can stall the driver for
+// 40-75 ms mid-frame. Pre-allocate two host buffers at startup, reuse free buffers up to twice
+// the requested size before allocating, and retain idle host buffers up to
+// GOW3_STAGING_LARGE_KEEP_MB (default 192 MiB) per type. Device-local staging keeps its existing
+// trimming rules (including low video memory mode). GOW3_STAGING_RESERVE=0 disables this.
+bool StagingReserveOn() {
+    static const bool on = [] {
+        const char* env = std::getenv("GOW3_STAGING_RESERVE");
+        return !(env && env[0] == '0');
+    }();
+    return on;
+}
+
+u64 StagingReserveKeepBytes() {
+    static const u64 bytes = [] {
+        const char* env = std::getenv("GOW3_STAGING_LARGE_KEEP_MB");
+        return (env && env[0] ? std::strtoull(env, nullptr, 10) : 192) * 1_MB;
+    }();
+    return bytes;
+}
+
 } // Anonymous namespace
 
 StagingBufferPool::StagingBufferPool(const Instance& instance_, Scheduler& scheduler_)
@@ -77,6 +98,25 @@ StagingBufferPool::StagingBufferPool(const Instance& instance_, Scheduler& sched
         if (!block.buffer->mapped_data.empty()) {
             std::memset(block.buffer->mapped_data.data(), 0, block.buffer->mapped_data.size());
         }
+    }
+    if (StagingReserveOn()) {
+        auto& cache = large_caches[u32(MemoryType::HostUncached)];
+        for (const u64 size : {64_MB, 32_MB}) {
+            auto& entry = cache.emplace_back(LargeBuffer{
+                .buffer = std::make_unique<VideoCore::Buffer>(instance, 0, size,
+                                                              MemoryType::HostUncached,
+                                                              "StagingBufferPool:Dedicated"),
+                .tick = 0,
+                .last_used_frame = frame,
+                .held = false,
+            });
+            if (!entry.buffer->mapped_data.empty()) {
+                std::memset(entry.buffer->mapped_data.data(), 0, entry.buffer->mapped_data.size());
+            }
+        }
+        std::printf("Staging: 2 large host buffers ready (64 + 32 MiB), idle ones kept up to "
+                    "%llu MiB per type (GOW3_STAGING_RESERVE=0: off)\n",
+                    static_cast<unsigned long long>(StagingReserveKeepBytes() >> 20));
     }
 }
 
@@ -147,6 +187,19 @@ StagingBufferRef StagingBufferPool::RequestLarge(u64 size, MemoryType type, bool
         }
         if (!best || entry_size < best->buffer->SizeBytes()) {
             best = &entry;
+        }
+    }
+
+    if (!best && StagingReserveOn()) {
+        for (LargeBuffer& entry : cache) {
+            const u64 entry_size = entry.buffer->SizeBytes();
+            if (entry.held || entry_size < size || entry_size > 2 * size ||
+                !scheduler.IsFree(entry.tick)) {
+                continue;
+            }
+            if (!best || entry_size < best->buffer->SizeBytes()) {
+                best = &entry;
+            }
         }
     }
 
@@ -248,6 +301,29 @@ void StagingBufferPool::TrimRing(Ring& ring, u64 keep, u64 idle_frames) {
 }
 
 void StagingBufferPool::TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_frames) {
+    if (StagingReserveOn() && &cache != &large_caches[u32(MemoryType::DeviceLocal)]) {
+        u64 total = 0;
+        for (const LargeBuffer& entry : cache) {
+            total += entry.buffer->SizeBytes();
+        }
+        const u64 keep_bytes = StagingReserveKeepBytes();
+        while (total > keep_bytes) {
+            auto oldest = cache.end();
+            for (auto it = cache.begin(); it != cache.end(); ++it) {
+                if (!it->held && frame - it->last_used_frame >= idle_frames &&
+                    scheduler.IsFree(it->tick) &&
+                    (oldest == cache.end() || it->last_used_frame < oldest->last_used_frame)) {
+                    oldest = it;
+                }
+            }
+            if (oldest == cache.end()) {
+                break;
+            }
+            total -= oldest->buffer->SizeBytes();
+            cache.erase(oldest);
+        }
+        return;
+    }
     std::erase_if(cache, [this, idle_frames](const LargeBuffer& entry) {
         return !entry.held && frame - entry.last_used_frame >= idle_frames &&
                scheduler.IsFree(entry.tick);
