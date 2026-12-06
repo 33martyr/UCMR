@@ -4781,6 +4781,8 @@ U3X_FN static void room_changed(void *, uintptr_t, const uint8_t *, uint32_t);
 extern "C" int u3x_room_cookie_index(void *, uint32_t);
 
 namespace invite_room {
+U3X_RO const char t_solo_room[] =   // v7.299: the drop was silent
+    "Join answered with a room that holds only this PC, not the friend's room: dropped, room ";
 // A directed friend answer names a room. The service can answer that Join with
 // a different, unregistered room owned and occupied solely by the joiner.
 // Let the ordinary receiver handle creates, legitimate redirects and replies
@@ -4807,6 +4809,7 @@ U3X_FN bool u3x_refuse_solo_redirect(void *be, uintptr_t base, uint8_t *m, uint3
     at<int32_t>(reinterpret_cast<uintptr_t>(ss) + SS_JOIN_CODE) = -1;
     at<uint32_t>(reinterpret_cast<uintptr_t>(ss) + SS_JOINED) = 0;
     ss[SS_JOIN_DONE] = 1;
+    u3h_fw_line(t_solo_room, static_cast<uint32_t>(room), 8, nullptr, -1);   // v7.299
     // Ask the original inviter once for its current party within the existing
     // popup deadline. A native host receives the ordinary empty Join request.
     if (!join->retried) {
@@ -7874,6 +7877,8 @@ U3X_RO const char t_ask_fresh[] = ": leaving it, asking for a fresh party (0x10b
 U3X_RO const char t_ps3_no_retry[] = ": no 0x1f0 from this host (PS3): no retry, one 20-s window";   // v7.254 fam (PL-R2)
 U3X_RO const char t_fail_again[] = "join: failed (again not in the friend's room)";
 U3X_RO const char t_fail_server[] = "join: failed (the server refused the party room)";
+U3X_RO const char t_fail_left[] = "join: failed (the game left the party room again; see the Leave (307) lines)";   // v7.299
+U3X_RO const char t_stale_leave[] = "join: a leave request without a party room dropped (it would end the next party room)";   // v7.299
 U3X_RO const char t_link[] = "join: peer link to ";
 U3X_RO const char t_link_up[] = ": up";
 U3X_RO const char t_link_not_up[] = ": not up yet";
@@ -7949,6 +7954,16 @@ U3X_FN void party_step(uintptr_t base) { game_call<void>(base + PARTY_STEP, part
 U3X_FN void backend_leave(uint8_t *backend, uint8_t *session) {
     uint8_t *table = field<uint8_t *>(backend, 0);
     game_call<void>(field<uintptr_t>(table, 7 * sizeof(uintptr_t)), backend, session);
+}
+
+// v7.299: a leave request while the party session has no room and its machine idles has nothing to leave. Left set,
+// it ends the next room the session creates or joins about a second after its 305 (four joins and the own party of
+// one start were lost that way).
+U3X_FN void drop_stale_leave(uint8_t *ses) {
+    if (!field<uint8_t>(ses, S_LEAVE_ASKED) || field<uint64_t>(ses, S_ROOM) != 0) return;
+    if (field<uint32_t>(ses, S_STATE) != 0) return;
+    field<uint8_t>(ses, S_LEAVE_ASKED) = 0;
+    note(t_stale_leave);
 }
 
 // start watching a room id that waits for the party machine
@@ -8078,6 +8093,11 @@ U3X_FN void not_the_friends_room(uintptr_t base, void *s, int32_t now) {
     Join *j = join_state();
     if (ticks_since(now, j->noted_at) < static_cast<int32_t>(ONE_SECOND)) return;   // a member can be announced late
 
+    // v7.299: the game has left that room again (the "joined" mark stays): no room to leave, so no leave request
+    if (field<uint64_t>(party(base), S_ROOM) == 0) {
+        u3x_fj_fail(base, s, t_fail_left);
+        return;
+    }
     field<uint8_t>(party(base), S_LEAVE_ASKED) = 1;
     if (j->retried || !j->hint_ok) {   // v7.254 fam (PL-R2): no retry toward a PS3 host (no 0x1f0 info from it)
         if (!j->retried) u3h_fj_note(t_not_holding, j->from, t_ps3_no_retry, -1);
@@ -8211,6 +8231,7 @@ U3X_FN void u3x_pj_line(uintptr_t base, const char *what) {
 U3X_FN void u3x_pj_accept(uintptr_t base, uint64_t id, int flag) {
     uint8_t *ses = party(base);
     u3x_pj_line(base, t_answer_in);
+    drop_stale_leave(ses);   // v7.299
 
     // a join that has just finished is taken in first
     if (field<uint32_t>(ses, S_STATE) == 5 && field<uint8_t>(ses, S_JOIN_DONE)) party_step(base);
@@ -8264,6 +8285,7 @@ U3X_FN void u3x_pj_tick(uintptr_t base) {
     const int32_t now = clock_now(base);
 
     if (waiting == 0) {
+        drop_stale_leave(ses);   // v7.299
         if (j->pending_phase) {
             j->pending_phase = 0;
             u3x_pj_line(base, t_id_taken);
@@ -45247,6 +45269,8 @@ U3X_RO const char t_game[] = " room asked by the game at ";
 U3X_RO const char t_outside[] = " room asked from outside the game image (helper or runtime), first return ";
 U3X_RO const char t_state[] = "  ... net state then ";
 U3X_RO const char t_link[] = ", link to the match host + 10: ";
+U3X_RO const char t_request[] = "  ... party leave request then ";   // v7.299
+U3X_RO const char t_pstate[] = ", party state ";
 U3X_RO const char t_kick[] = "Kick (311) of member ";
 U3X_RO const char t_from[] = " from the ";
 U3X_RO const char t_entry[] = " room, its link state+1 ";
@@ -45269,6 +45293,7 @@ U3X_BSS uint32_t kicks_not_ours;      // this PC does not lead the room, or the 
 // ---- image offsets
 constexpr uintptr_t G_NET_STATE = 0x1b68810;       // u32: the game's net state word
 constexpr uintptr_t G_MATCH_SESSION = 0x17d6420;   // the match session object
+constexpr uintptr_t G_PARTY_SESSION = 0x17dc298;   // the party session object
 constexpr uintptr_t G_CLEAR_MEMBERS = 0x7a25f0;    // game function (session)
 
 // ---- session fields
@@ -45450,6 +45475,8 @@ extern "C" U3X_FN int64_t u3x_onb_s7(void *be, uint8_t *ss) {
         u3h_fw_line(finish(line), static_cast<uint32_t>(return_address - base), 8, nullptr, -1);
     const int32_t host_link = u3h_fw_host_link(base);
     u3h_fw_line(t_state, at<uint32_t>(base + G_NET_STATE), 2, t_link, host_link + 10);
+    if (ss == reinterpret_cast<uint8_t *>(base + G_PARTY_SESSION))   // v7.299: whether a leave request ended this party room
+        u3h_fw_line(t_request, ss[0x1334], 1, t_pstate, static_cast<int32_t>(field<uint32_t>(ss, 0x1338)));
 
     const int k = u3x_onb_bound(be, ss);
     if (k < 0) return -1;
@@ -49285,6 +49312,165 @@ XP_FN int weapon_numbers(uintptr_t base, uint64_t *r) {
     return 1;
 }
 
+// ===== v7.299 kd: knocked-down give-up prompt diagnostic (maintainer-tools/research/ps3-pickup-prompt/SPEC-pickup-weapon-
+// number.md 5.1, 8.1..8.5); "U3MP kd:" lines, plain memory reads only, no game call, nothing written to the game.
+//  * u3x_kd_poll (every frame from u3x_coop_tick, MP active): per screen 0 / 1 the triple (prompt id is give-up 0x5d6ad07a,
+//    flag 0x100, local record downed) on change, at most one line per screen per second; the start of "give-up prompt
+//    while the local player is not downed" always (held 1 s after it ends), then one line per in-use player record; every
+//    change of a record's downed byte. 80 lines, then one "stopped" line.
+//  * ev_out (u3x_a0_before_write): events 60 / 75 / 84 / 85 queued for a PS3 player, each object once, 40 lines.
+//  * ev_in (u3x_xp_hook sub 22): the same types made by the factory while a PS3 player's packet is read, 10 per type.
+namespace kd {
+constexpr uintptr_t SCREENS = 0x1805fa8, SCREEN_SIZE = 0x270, S_PROMPT = 0x218, P_ID = 0x938, NGM = 0x17cb060,
+                    LOCAL = NGM + 0x370, RECORDS = NGM + 0x390, REC_SIZE = 0x9c0, R_CHAR = 0x10, R_NAME = 0xe1,
+                    R_GONE = 0x5e4, R_DOWNED = 0x770, MP_ACTIVE = 0x17d5c61, CLOCK = 0x17b4ba4;
+constexpr uint32_t GIVE_UP = 0x5d6ad07au, LINES = 80, OUT_LINES = 40, IN_EACH = 10, SECOND = 300;
+U3X_RO const char t_kd[] = "U3MP kd: ", t_stop[] = "80 lines written, kd log stopped",
+                  t_bad[] = "GIVE-UP PROMPT WHILE NOT DOWN: ", t_scr[] = "screen ", t_prompt[] = " prompt ",
+                  t_flag[] = " flag ", t_down[] = " down ", t_t[] = " t ", t_char[] = " char ", t_s[] = " scr ",
+                  t_cnet[] = " cnet ", t_nochar[] = " no character", t_pl[] = "player ", t_sp[] = " ", t_loc[] = " local",
+                  t_rem[] = " remote", t_net[] = " net ", t_arrow[] = " -> ", t_minus[] = "-", t_out[] = "to PS3 ",
+                  t_ev[] = ": event ", t_14[] = " +0x14 ", t_18[] = " +0x18 ", t_2c[] = " +0x2c ",
+                  t_in[] = "from PS3: event ", t_count[] = " read, count ";
+struct Seen { const uint8_t *ev; uint32_t at; };
+struct State {
+    uint32_t lines, out_lines, next;
+    uint32_t last[2], logged_at[2], bad[2], bad_at[2];   // per screen: the triple last logged and when; occurrence
+    uint8_t down[10];                                    // per record: the downed byte last seen
+    uint32_t in_count[4];
+    Seen seen[8];                                        // event objects already logged (refreshed while queued)
+};
+U3X_BSS State st;
+
+[[gnu::always_inline]] inline uint8_t *record(uintptr_t base, uint32_t i) {
+    return reinterpret_cast<uint8_t *>(base + RECORDS + REC_SIZE * i);
+}
+// 0..3 for the event types 60, 75, 84, 85; 4 for any other
+[[gnu::always_inline]] inline uint32_t ev_slot(uint32_t type) {
+    return type == 60 ? 0 : type == 75 ? 1 : type == 84 ? 2 : type == 85 ? 3 : 4;
+}
+// begins a line while the cap allows; at the cap writes the "stopped" line once
+U3X_FN bool head(Line &l, uintptr_t base, Log log) {
+    if (st.lines > LINES) return false;
+    l.s(t_kd);
+    if (st.lines++ < LINES) return true;
+    log(base, l.s(t_stop).z());
+    return false;
+}
+// the character of a record (spec 8.2 handle check): class, screen +0x1c68 (signed), net id +0x3f8
+U3X_FN void chr(Line &l, uint8_t *r) {
+    const uint8_t *c = r ? u3x_handle_obj(r + R_CHAR) : nullptr;
+    if (!c) {
+        l.s(t_nochar);
+        return;
+    }
+    const int32_t s = rd<int32_t>(c, 0x1c68);
+    l.s(t_char).x(rd<uint32_t>(c, 0x30), 8).s(t_s);
+    if (s < 0) l.s(t_minus);
+    l.d(s < 0 ? 0u - static_cast<uint32_t>(s) : static_cast<uint32_t>(s)).s(t_cnet).x(rd<uint32_t>(c, 0x3f8), 8);
+}
+// "player <slot> <name> local|remote net <id>" (net id by spec 8.3)
+U3X_FN void who(Line &l, uintptr_t base, uint32_t i, uint8_t *r) {
+    const uint32_t lo = rd<uint32_t>(r, 0x1e4) & 0xfffu;
+    const uint32_t id = rd<uint32_t>(r, 0x1e8) * 0x1000u + ((lo && r[0x1ec]) ? lo + 0x800u : lo);
+    const bool local = r == at<uint8_t *>(base + LOCAL) || r == at<uint8_t *>(base + LOCAL + 8);
+    l.s(t_pl).d(i).s(t_sp);
+    xp::name16(l, reinterpret_cast<const char *>(r + R_NAME));
+    l.s(local ? t_loc : t_rem).s(t_net).x(id, 8);
+}
+// PC -> PS3 (u3x_a0_before_write, PS3 player's connection): each queued 60 / 75 / 84 / 85 object once
+U3X_FN void ev_out(uintptr_t base, Log log, const char *name, const uint8_t *ev, uint32_t type) {
+    if (!log || st.out_lines >= OUT_LINES || ev_slot(type) > 3) return;
+    const uint32_t now = at<uint32_t>(base + CLOCK);
+    for (Seen &s : st.seen)
+        if (s.ev == ev && now - s.at < SECOND) {   // still queued (seen within the last second): the same object
+            s.at = now;
+            return;
+        }
+    Seen &s = st.seen[st.next++ & 7u];
+    s.ev = ev;
+    s.at = now;
+    st.out_lines++;
+    Line l;
+    l.s(t_kd).s(t_out);
+    xp::name16(l, name);
+    l.s(t_ev).d(type);
+    if (type == 60) l.s(t_2c).x(rd<uint32_t>(ev, 0x2c), 8);
+    else l.s(t_14).x(rd<uint32_t>(ev, 0x14), 8).s(t_18).x(rd<uint32_t>(ev, 0x18), 8);
+    log(base, l.s(t_t).d(now).z());
+}
+// PS3 -> PC (u3x_xp_hook sub 22 while a PS3 player's packet is read): the factory made one of the four types
+U3X_FN void ev_in(uintptr_t base, uint32_t type) {
+    const uint32_t k = ev_slot(type);
+    if (k > 3) return;
+    const uint32_t n = ++st.in_count[k];
+    if (n > IN_EACH || !xp::st.log) return;
+    Line l;
+    xp::st.log(base, l.s(t_kd).s(t_in).d(type).s(t_count).d(n).z());
+}
+}  // namespace kd
+
+// every frame (u3x_coop_tick): the screens' give-up prompt and the records' downed bytes (spec 8.4 "Poll")
+extern "C" U3X_FN void u3x_kd_poll(uintptr_t base, Log log) {
+    using namespace kd;
+    if (!log || !at<uint8_t>(base + MP_ACTIVE) || st.lines > LINES) return;
+    const uint32_t now = at<uint32_t>(base + CLOCK);
+    for (uint32_t k = 0; k < 2; k++) {
+        const uintptr_t s = base + SCREENS + SCREEN_SIZE * k;
+        const uint8_t *obj = at<const uint8_t *>(s + S_PROMPT);
+        uint8_t *lr = at<uint8_t *>(base + LOCAL + 8 * k);
+        if (!ptr_ok(obj)) obj = nullptr;
+        if (!ptr_ok(lr)) lr = nullptr;
+        if (!obj && !lr) continue;
+        const uint32_t id = obj ? rd<uint32_t>(obj, P_ID) : 0u, flag = at<uint32_t>(s) >> 8 & 1u,
+                       down = lr ? lr[R_DOWNED] : 0u;
+        const uint32_t tri = static_cast<uint32_t>(id == GIVE_UP) | flag << 1 | static_cast<uint32_t>(down != 0) << 2;
+        bool start = false;
+        if (id == GIVE_UP && !down) {
+            start = !st.bad[k];
+            st.bad[k] = 1;
+            st.bad_at[k] = now;
+        } else if (st.bad[k] && now - st.bad_at[k] >= SECOND) {
+            st.bad[k] = 0;
+        }
+        if (!start && (tri == st.last[k] || now - st.logged_at[k] < SECOND)) continue;
+        st.last[k] = tri;
+        st.logged_at[k] = now;
+        Line l;
+        if (!head(l, base, log)) return;
+        if (start) l.s(t_bad);
+        l.s(t_scr).d(k).s(t_prompt).x(id, 8).s(t_flag).d(flag).s(t_down).d(down).s(t_t).d(now);
+        chr(l, lr);
+        log(base, l.z());
+        if (start)
+            for (uint32_t i = 0; i < 10; i++) {
+                uint8_t *r = record(base, i);
+                if (!r[R_NAME] || r[R_GONE]) continue;
+                Line p;
+                if (!head(p, base, log)) return;
+                who(p, base, i, r);
+                p.s(t_down).d(r[R_DOWNED]);
+                chr(p, r);
+                log(base, p.z());
+            }
+    }
+    for (uint32_t i = 0; i < 10; i++) {
+        uint8_t *r = record(base, i);
+        const bool used = r[R_NAME] && !r[R_GONE];
+        const uint8_t d = used ? r[R_DOWNED] : 0, was = st.down[i];
+        if (d == was) continue;
+        st.down[i] = d;
+        if (!used) continue;
+        Line l;
+        if (!head(l, base, log)) return;
+        who(l, base, i, r);
+        l.s(t_down).d(was).s(t_arrow).d(d).s(t_t).d(now);
+        chr(l, r);
+        log(base, l.z());
+    }
+}
+// ===== v7.299 kd end =====
+
 // kind 244 subs 10..23 (n_kind): the value stubs on the event functions (add_xp_hooks). r = the saved registers
 // {r11 = sub, r10, r9, r8, rdi, rsi, rdx, rcx, rax}: rdi = the event (the type for the factory), rsi = the stream.
 // 1 = done here (the function returns rax = r[8]), 0 = the function runs as it is. Nothing changes unless the
@@ -49296,6 +49482,7 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
     if (sub == 22 && a0::st.reading) {   // v7.253 A0: a listed event made while a packet is read (any peer)
         const uint32_t k = a0::ev_index(static_cast<uint32_t>(r[4]));
         if (k < a0::EVS) a0::st.got[k]++;
+        if (st.peer) kd::ev_in(base, static_cast<uint32_t>(r[4]));   // v7.299 kd: 60 / 75 / 84 / 85 from a PS3 player
     }
     if (sub == 22 && st.peer && static_cast<uint32_t>(r[4]) == EV_HIT) hit.out_left = HIT_STATES;   // v7.291 diagnostic
     if ((sub == 22 || sub == 23) && u3x_sync_made(base, r, static_cast<int>(st.peer))) return 1;   // v7.253 sync: R12, R3
@@ -49552,6 +49739,7 @@ A0_FN void u3x_a0_before_write(uintptr_t base, Log log, uint32_t index, const ui
                 l.s(xp::xt_ev3).x(rd<uintptr_t>(ev, 0) - base, 7);
                 xp::put(base, log, l);
             }
+            if (ps3) kd::ev_out(base, log, name, ev, type);   // v7.299 kd: 60 / 75 / 84 / 85 objects for a PS3 player
             if (q == 0x110) {   // reliable: queued until acknowledged, each number counts once
                 const uint32_t number = rd<uint32_t>(node, 8);
                 if ((st.rel_seen & xp::bit(index)) && static_cast<int32_t>(number - st.rel[index]) <= 0) continue;
@@ -49763,6 +49951,7 @@ LINK_RO const int8_t wide[8] = {0, 0, 1, 2, -1, 3, 0, 4};   // the wide candidat
 LINK_RO const char t_peer[] = "peer link to ";
 LINK_RO const char t_passive[] = ": activated by the other side (CONFIRM): passive connection record, connecting back";
 LINK_RO const char t_norec[] = ": up but no connection record any more: closed (FINISHED)";
+LINK_RO const char t_old_fin[] = ": FINISHED for a link that is not up here: a closing of an earlier link, answered, connecting goes on";   // v7.299
 LINK_RO const char t_blocked[] = ": activated by the other side, but its record cannot be made: closed";
 LINK_RO const char t_v2[] = ": link v2 helper (PS3 packet form)";
 LINK_RO const char t_layout[] = "peer link: PlPeer layout differs from the C++ one, link off; bytes ";
@@ -50193,6 +50382,16 @@ LINK_FN void u3x_link_sig(uintptr_t base, const uint8_t *d, uint32_t ip, uint32_
     case FIN:
         sig(p, FIN_ACK, 0, 0);
         if (st == IDLE) set_state(p, FREE);
+        // v7.299: a FINISHED before this link exists on either side (not active here, not activated by the peer) is the
+        // peer still closing an earlier link, for example the one of the game start before this one. It is answered
+        // and nothing is freed: freeing the records there took the party owner's connection away, and the game left
+        // the party room it had just joined.
+        else if (st != ACTIVE && !p->peer_act) {
+            if (!(p->said & 8)) {
+                p->said |= 8;
+                note(p, t_old_fin);
+            }
+        }
         else dead(base, p, 1);
         break;
     case INFO:
@@ -51806,6 +52005,7 @@ extern "C" U3X_FN int u3x_coop_vox(uintptr_t base, void *s, const uint64_t *r, L
 // every frame (from the C part's co-op stage tick): R10
 extern "C" U3X_FN void u3x_coop_tick(uintptr_t base, void *s, Log log) {
     using namespace coop253;
+    u3x_kd_poll(base, log);   // v7.299 kd: give-up prompt / downed diagnostic (MP active)
     if (!at<uint8_t>(base + MP_ACTIVE) || at<uint32_t>(base + MATCH_STATE) != PLAYING) return;
     if (at<int32_t>(base + FORCED_INDEX) >= 0) return;
     if (static_cast<uint32_t>(u3x_netgame_type(base, s)) != ADVENTURE) return;
