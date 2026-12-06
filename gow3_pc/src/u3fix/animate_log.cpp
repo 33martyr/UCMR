@@ -106,42 +106,6 @@ constexpr unsigned char kSoundSite[] = {0x48, 0x8d, 0x05, 0x3c, 0xff, 0x58, 0x01
                                         0x84, 0x60, 0x4c, 0x00, 0x00};
 constexpr unsigned kLeaLength = 7;   // the lea: replaced by the jump; the stub loads the same address into rax
 
-// a stub that keeps every volatile register, calls handler with the registers moved as `arguments` says, then runs
-// `tail` (the replaced instruction, or its equal) and jumps back to image + back
-unsigned char *call_stub(unsigned char *image, uint64_t size, std::initializer_list<unsigned char> arguments,
-                         uint64_t handler, const unsigned char *tail, unsigned tail_length, uint64_t back) {
-    unsigned char *stub = stub_page_near(image, size);
-    if (!stub) return nullptr;
-    unsigned n = 0;
-    auto put = [&](std::initializer_list<unsigned char> b) { for (unsigned char ch : b) stub[n++] = ch; };
-    put({0x50, 0x57, 0x56, 0x52, 0x51, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53});   // push rax..r11 (9)
-    put({0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xe4, 0xf0});                               // push rbp; mov rbp,rsp; and rsp,-16
-    put({0x48, 0x81, 0xec, 0x00, 0x01, 0x00, 0x00});                                     // sub rsp,0x100
-    auto xmm = [&](unsigned char op, unsigned x) {   // movdqu [rsp+16x],xmmx (op 0x7f) or back (op 0x6f)
-        stub[n++] = 0xf3;
-        if (x >= 8) stub[n++] = 0x44;
-        put({0x0f, op, static_cast<unsigned char>(0x84 | ((x & 7) << 3)), 0x24});
-        const uint32_t disp = 16 * x;
-        std::memcpy(stub + n, &disp, 4);
-        n += 4;
-    };
-    for (unsigned x = 0; x < 16; x++) xmm(0x7f, x);
-    put(arguments);
-    put({0x48, 0xb8});         // mov rax, handler
-    std::memcpy(stub + n, &handler, 8);
-    n += 8;
-    put({0xff, 0xd0});         // call rax
-    for (unsigned x = 0; x < 16; x++) xmm(0x6f, x);
-    put({0x48, 0x89, 0xec, 0x5d});                                                       // mov rsp,rbp; pop rbp
-    put({0x41, 0x5b, 0x41, 0x5a, 0x41, 0x59, 0x41, 0x58, 0x59, 0x5a, 0x5e, 0x5f, 0x58});   // pop r11..rax
-    std::memcpy(stub + n, tail, tail_length);
-    n += tail_length;
-    put({0xff, 0x25, 0, 0, 0, 0});                                                       // jmp [rip]: back
-    const uint64_t to = reinterpret_cast<uint64_t>(image + back);
-    std::memcpy(stub + n, &to, 8);
-    return finish_stub(stub) ? stub : nullptr;
-}
-
 bool install_effect_sound_log(unsigned char *image, uint64_t size) {
     const uint64_t at = find_unique(image, size, kSoundSite, sizeof kSoundSite);
     if (at == kNotFound) return false;

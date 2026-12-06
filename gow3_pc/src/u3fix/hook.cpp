@@ -4,8 +4,10 @@
 #include "../../gpu/shim/gow3_netgame.h"
 #include "../near_reserve.h"
 
+#include <chrono>
 #include <climits>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #ifdef _WIN32
@@ -103,6 +105,68 @@ bool jump_to(unsigned char *image, uint64_t at, unsigned length, const unsigned 
     return true;
 }
 
+unsigned char *call_stub(unsigned char *image, uint64_t size, std::initializer_list<unsigned char> arguments,
+                         uint64_t handler, const unsigned char *tail, unsigned tail_length, uint64_t back) {
+    unsigned char *stub = stub_page_near(image, size);
+    if (!stub) return nullptr;
+    unsigned n = 0;
+    auto put = [&](std::initializer_list<unsigned char> b) { for (unsigned char ch : b) stub[n++] = ch; };
+    put({0x50, 0x57, 0x56, 0x52, 0x51, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53});   // push rax..r11 (9)
+    put({0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xe4, 0xf0});                               // push rbp; mov rbp,rsp; and rsp,-16
+    put({0x48, 0x81, 0xec, 0x00, 0x01, 0x00, 0x00});                                     // sub rsp,0x100
+    auto xmm = [&](unsigned char op, unsigned x) {   // movdqu [rsp+16x],xmmx (op 0x7f) or back (op 0x6f)
+        stub[n++] = 0xf3;
+        if (x >= 8) stub[n++] = 0x44;
+        put({0x0f, op, static_cast<unsigned char>(0x84 | ((x & 7) << 3)), 0x24});
+        const uint32_t disp = 16 * x;
+        std::memcpy(stub + n, &disp, 4);
+        n += 4;
+    };
+    for (unsigned x = 0; x < 16; x++) xmm(0x7f, x);
+    put(arguments);
+    put({0x48, 0xb8});         // mov rax, handler
+    std::memcpy(stub + n, &handler, 8);
+    n += 8;
+    put({0xff, 0xd0});         // call rax
+    for (unsigned x = 0; x < 16; x++) xmm(0x6f, x);
+    put({0x48, 0x89, 0xec, 0x5d});                                                       // mov rsp,rbp; pop rbp
+    put({0x41, 0x5b, 0x41, 0x5a, 0x41, 0x59, 0x41, 0x58, 0x59, 0x5a, 0x5e, 0x5f, 0x58});   // pop r11..rax
+    if (tail_length) std::memcpy(stub + n, tail, tail_length);
+    n += tail_length;
+    put({0xff, 0x25, 0, 0, 0, 0});                                                       // jmp [rip]: back
+    const uint64_t to = reinterpret_cast<uint64_t>(image + back);
+    std::memcpy(stub + n, &to, 8);
+    return finish_stub(stub) ? stub : nullptr;
+}
+
+bool switched_off(const char *name) {
+    const char *value = std::getenv(name);
+    if (!value || std::strcmp(value, "0") != 0) return false;
+    std::printf("Uncharted 3: %s=0: that fix is left off\n", name);
+    std::fflush(stdout);
+    return true;
+}
+
+void bytes_differ(const char *fix) {
+    std::printf("Uncharted 3: %s: the game's bytes differ from the expected ones, left alone\n", fix);
+    std::fflush(stdout);
+}
+
+uint64_t EventCount::add(bool *line_due) {
+    using namespace std::chrono;
+    const uint64_t n = total.fetch_add(1, std::memory_order_relaxed) + 1;
+    const int64_t now = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+    *line_due = false;
+    if (n == 1) {
+        next_line.store(now + 60000, std::memory_order_relaxed);
+        return n;
+    }
+    int64_t due = next_line.load(std::memory_order_relaxed);
+    if (due != 0 && now >= due)
+        *line_due = next_line.compare_exchange_strong(due, now + 60000, std::memory_order_relaxed);
+    return n;
+}
+
 void guest_text(const char *p, char *text, size_t max) {
     bool ok = p != nullptr;
 #ifdef _WIN32
@@ -153,5 +217,14 @@ extern "C" int u3fix_install(unsigned char *image, uint64_t size) {
     applied += u3fix::install_split_pad(image, size) ? 1 : 0;
     applied += u3fix::install_pickup_log(image, size) ? 1 : 0;
     applied += u3fix::install_match_settings_netgame(image, size) ? 1 : 0;
+    applied += u3fix::install_throw_tilt(image, size) ? 1 : 0;
+    applied += u3fix::install_recoil_rate(image, size) ? 1 : 0;
+    applied += u3fix::install_tie_team(image, size) ? 1 : 0;
+    applied += u3fix::install_netevent_align(image, size) ? 1 : 0;
+    applied += u3fix::install_probe_guard(image, size) ? 1 : 0;
+    applied += u3fix::install_spider_pairs(image, size) ? 1 : 0;
+    applied += u3fix::install_weapon_ik_guard(image, size) ? 1 : 0;
+    applied += u3fix::install_spawn_text(image, size) ? 1 : 0;
+    applied += u3fix::install_phase_rate(image, size) ? 1 : 0;
     return applied;
 }

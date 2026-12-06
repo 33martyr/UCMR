@@ -403,6 +403,11 @@ target_compile_options(u3-lut-grading-test PRIVATE -UNDEBUG -Wall -Wextra -Werro
 add_executable(u3-job-trace-test EXCLUDE_FROM_ALL ../tests/test_u3_job_trace.cpp ${GOW3_U3FIX})
 target_compile_options(u3-job-trace-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_include_directories(u3-job-trace-test PRIVATE ../src)
+# u3fix: nine game fixes' byte changes and stubs on a stand-in image, and their rules (src/u3fix/throw_tilt.cpp and
+# the others listed in the test)
+add_executable(u3-game-fixes-test EXCLUDE_FROM_ALL ../tests/test_u3_game_fixes.cpp ${GOW3_U3FIX})
+target_compile_options(u3-game-fixes-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+target_include_directories(u3-game-fixes-test PRIVATE ../src)
 add_executable(shared-handles-test EXCLUDE_FROM_ALL ../tests/test_shared_handles.cpp)
 target_compile_options(shared-handles-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_link_libraries(shared-handles-test PRIVATE -pthread)

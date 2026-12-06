@@ -3,6 +3,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <atomic>
+#include <initializer_list>
+
 namespace u3fix {
 
 constexpr uint64_t kNotFound = ~uint64_t{0};
@@ -18,6 +21,61 @@ bool jump_to(unsigned char *image, uint64_t at, unsigned length, const unsigned 
 // a short copy of a guest string for the log: at most max characters, never past the end of its memory page; "(?)"
 // when the pointer is null or its memory cannot be read. text must hold max + 1 bytes.
 void guest_text(const char *p, char *text, size_t max);
+// a stub that keeps every volatile register (rax, rcx, rdx, rsi, rdi, r8..r11, xmm0..xmm15), calls handler with the
+// registers moved as `arguments` says (rsp then points at the saved xmm0..xmm15, 16 bytes each, which the handler may
+// change: they are loaded back after the call), then runs `tail` (the replaced instruction, or its equal) and jumps
+// back to image + back. nullptr when no stub page is free.
+unsigned char *call_stub(unsigned char *image, uint64_t size, std::initializer_list<unsigned char> arguments,
+                         uint64_t handler, const unsigned char *tail, unsigned tail_length, uint64_t back);
+// true (with one log line) when the environment variable `name` is "0": the fix it names stays off
+bool switched_off(const char *name);
+// one log line: the fix found part of its bytes but not all of them as expected, so it changed nothing
+void bytes_differ(const char *fix);
+// a repeated event (a skip a fix makes): add() counts one and sets *line_due when a count line is due, at most once a
+// minute while it keeps happening (never for the first one, which the caller reports itself); returns the total
+struct EventCount {
+    std::atomic<uint64_t> total{0};
+    std::atomic<int64_t> next_line{0};   // steady clock, ms
+    uint64_t add(bool *line_due);
+};
+
+// throws ignore the motion-sensor throw option, as the runtime has no motion data (throw_tilt.cpp)
+bool install_throw_tilt(unsigned char *image, uint64_t size);
+// weapon recoil follows and returns at the same speed at any frame rate (recoil_rate.cpp)
+bool install_recoil_rate(unsigned char *image, uint64_t size);
+// the reference rates: net games as PS3 multiplayer, the campaign as the PS4 version
+constexpr float kRecoilRateNetGame = 30.0f;
+constexpr float kRecoilRateCampaign = 60.0f;
+// the follow fraction for a frame of dt seconds at reference rate `rate`: the game's per-frame fraction k (clamped as
+// the game clamps it: above 1 or NaN gives 1, below 0 gives 0) turned into 1 - (1 - c)^(rate * dt); c itself when dt
+// is not finite or not above 0
+float recoil_follow_fraction(float k, float dt, float rate);
+// the hold after a shot frame of dt seconds: max(0, 1/rate - dt)
+float recoil_hold_after_shot(float dt, float rate);
+// a frame without a shot: the time the return steps use, max(0, dt - hold); hold becomes max(0, hold - dt). With a dt
+// that is not finite or not above 0: dt, hold unchanged.
+float recoil_return_time(float &hold, float dt);
+// a tied team round reads team -1 with the sign kept instead of crashing (tie_team.cpp)
+bool install_tie_team(unsigned char *image, uint64_t size);
+// five net events written with aligned vector stores are allocated 16-byte aligned (netevent_align.cpp)
+bool install_netevent_align(unsigned char *image, uint64_t size);
+// the collision probe skips an object without a probe part (probe_guard.cpp)
+bool install_probe_guard(unsigned char *image, uint64_t size);
+uint64_t probe_skips();   // objects skipped so far
+// the net spider manager fills its flocking job data pairs like the base class (spider_pairs.cpp)
+bool install_spider_pairs(unsigned char *image, uint64_t size);
+// the pairs {group i, settings} at +0x340 + 0x10 i for the groups created (at most 2) of the manager at self
+void fill_spider_pairs(unsigned char *self, int32_t groups);
+// weapon IK is skipped for a frame whose final locator is not finite (weapon_ik_guard.cpp)
+bool install_weapon_ik_guard(unsigned char *image, uint64_t size);
+uint64_t weapon_ik_skips();   // frames skipped so far
+// the teammate spawn prompt is formatted without overrunning its 64-byte stack buffer (spawn_text.cpp)
+bool install_spawn_text(unsigned char *image, uint64_t size);
+// the length of the longest prefix of text (length bytes) that is at most max bytes and does not end inside a UTF-8
+// character
+size_t utf8_prefix(const char *text, size_t length, size_t max);
+// PhaseSnapshot sends of moving objects at most once per 10-tick slot of the 300 Hz clock (phase_rate.cpp)
+bool install_phase_rate(unsigned char *image, uint64_t size);
 
 // the general malloc pool (0x15, Wrapped Malloc) raised to 3 MiB; its use printed every 30 s (net_pool.cpp)
 bool raise_net_process_pool(unsigned char *image, uint64_t size);
