@@ -84,6 +84,7 @@ static int plat_sock_recvfrom(plat_sock f,void *b,int n);
 static int plat_sock_timeout(plat_sock f,int opt,int32_t ms);
 static int plat_sock_nonblock(plat_sock f,uint32_t on);
 static int plat_sock_err(void);
+static uint32_t plat_sock_local(plat_sock f);   /* v7.297: the local IPv4 address of a connected socket (network order), 0 unknown */
 static int plat_resolve(const char *host,uint32_t *addr);       /* 0 ok (*addr set), -1 not found (*addr untouched) */
 
 /* ---- absolute pointers in writable data (plat_tls.inc / u3_bearssl.inc vtables) --------------------

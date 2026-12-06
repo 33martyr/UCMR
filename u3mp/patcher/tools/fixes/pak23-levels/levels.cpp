@@ -291,9 +291,74 @@ fs::path ps3_source(const Row &row, const std::map<std::pair<std::string, std::s
     return p;
 }
 
+// A HUD texture's name: its path below art/, without the file type, in lower case.
+std::string hud_name(const std::string &path) {
+    std::string name = path;
+    const size_t mark = name.find("/art/");
+    if (mark != std::string::npos) name = name.substr(mark + 5);
+    const size_t cut = name.rfind(".tga/");
+    if (cut != std::string::npos) name = name.substr(0, cut);
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return name;
+}
+
+// One level of a BC1 picture as RGBA (PS3: plain blocks, the levels back to back; PS4: every level tiled and padded).
+tc::Img hud_level(const Pak &p, const PakTexture &t, uint32_t want) {
+    const Bytes data = p.vram_bytes(t.vramOffset, t.vramSize);
+    uint32_t w = t.width, h = t.height;
+    size_t at = 0;
+    for (uint32_t level = 0;; level++) {
+        const auto [bw, bh] = tc::blocks(w, h, true);
+        const size_t len = size_t(bw) * bh * 8, tiled = size_t(tc::ps4_tiled_size(w, h, 1, 8));
+        if (level == want) {
+            if (at + (p.ps3 ? len : tiled) > data.size()) throw Stop("ValueError: HUD texture " + t.path + " is cut short");
+            Bytes lin = p.ps3 ? Bytes(data.begin() + std::ptrdiff_t(at), data.begin() + std::ptrdiff_t(at + len))
+                              : tc::detile_mip(data.data() + at, tiled, bw, bh, 8);
+            lin.resize(len);
+            return tc::decode(lin, w, h, "DXT1");
+        }
+        at += p.ps3 ? len : tiled;
+        w = std::max(1u, w >> 1), h = std::max(1u, h >> 1);
+    }
+}
+
+// A BC1 level at twice the size: each texel becomes 2x2 texels. A block keeps its two colours and only its sixteen
+// choices spread over four blocks, so the result holds exactly the texels of the level it was made from.
+Bytes hud_double(const uint8_t *lin, uint32_t bw, uint32_t bh) {
+    Bytes out(size_t(bw) * 2 * bh * 2 * 8);
+    for (uint32_t by = 0; by < bh * 2; by++)
+        for (uint32_t bx = 0; bx < bw * 2; bx++) {
+            const uint8_t *s = lin + (size_t(by / 2) * bw + bx / 2) * 8;
+            uint8_t *d = &out[(size_t(by) * bw * 2 + bx) * 8];
+            std::copy(s, s + 4, d);
+            for (uint32_t y = 0; y < 4; y++) {
+                const uint8_t row = s[4 + (by & 1) * 2 + y / 2];
+                uint8_t v = 0;
+                for (uint32_t x = 0; x < 4; x++) v |= uint8_t(((row >> (((bx & 1) * 2 + x / 2) * 2)) & 3) << (x * 2));
+                d[4 + y] = v;
+            }
+        }
+    return out;
+}
+
+// True when the PS4 picture is another drawing than the PS3 one: at the PS3's size, at least one texel in a hundred
+// is far off (a colour channel differs by more than 64 of 255). A picture that was only enlarged stays far below that.
+bool hud_redrawn(const tc::Img &ps3, const tc::Img &ps4) {
+    const size_t n = size_t(ps3.w) * ps3.h;
+    size_t off = 0;
+    for (size_t i = 0; i < n; i++) {
+        int worst = 0;
+        for (int c = 0; c < 3; c++) worst = std::max(worst, std::abs(int(ps3.px[4 * i + c]) - int(ps4.px[4 * i + c])));
+        off += worst > 64;
+    }
+    return off * 100 >= n;
+}
+
 // overlay-r3 hud.pak: the PS4 game kept small copies of two HUD textures (gun-galil-trans, the distress font); their
 // full-size PS3 DXT1 texels are tiled 1:1 as PS4 BC1 and appended to the VRAM in this order. Only the two VRAM_DESC
 // records (VRAM offset, size, format 0x47, mips, width, height, flag 3) and the header VRAM size change.
+// After them come the multiplayer pictures: every redrawn HUD texture gets a block that holds its PS4 texels and the
+// PS3 picture in the same layout (see the loop below); only that record's VRAM offset and size change.
 Bytes hud_convert(const fs::path &retail, const fs::path &ps3) {
     const Pak r(retail), p(ps3);
     Bytes d = r.d;
@@ -320,6 +385,53 @@ Bytes hud_convert(const fs::path &retail, const fs::path &ps3) {
         put32(b + 0x2c, t3.height);
         put32(b + 0x34, 3);
         vram.insert(vram.end(), til.begin(), til.end());
+    }
+    // Multiplayer shows the PS3 game's HUD pictures where the remaster drew new ones (bullets, crosshairs, weapon
+    // pictures, ...); the campaign keeps the remaster's. Such a texture's record gets new texels at the end of the
+    // VRAM: {the PS4 picture as it is, the PS3 picture in the same layout, a 512-byte tail}, and the record's size
+    // covers all three. The game loads the whole block and shows its first picture; in a net game the helper
+    // exchanges the two pictures (the tail tells it that a block is one of these, and which picture is in front).
+    // The PS3 picture in the PS4 layout: the PS3 levels are the PS4 levels below the top one, and the top level is the
+    // PS3 top level with every texel doubled. Controller button pictures stay the PS4's.
+    std::map<std::string, const PakTexture *> ps3_by_name;
+    for (const PakTexture &t : t3s) ps3_by_name[hud_name(t.path)] = &t;
+    for (const PakTexture &t4 : t4s) {
+        const std::string name = hud_name(t4.path);
+        if (name.rfind("general/hud/", 0) != 0 && name.rfind("general/net/", 0) != 0) continue;
+        if (name.rfind("general/hud/buttons/", 0) == 0) continue;
+        const auto it = ps3_by_name.find(name);
+        if (it == ps3_by_name.end()) continue;
+        const PakTexture &t3 = *it->second;
+        const auto f = tc::ps3_format(t3);
+        if (!f || f->kind != "DXT1" || (t4.format != 0x47 && t4.format != 0x48) || t4.unk34 != 3) continue;
+        const bool twice = t4.width == 2 * t3.width && t4.height == 2 * t3.height && t4.mips == t3.mips + 1;
+        const bool same = t4.width == t3.width && t4.height == t3.height && t4.mips == t3.mips;
+        if ((!twice && !same) || t3.width < 4 || t3.height < 4) continue;
+        const uint64_t size = tc::ps4_tiled_size(t4.width, t4.height, t4.mips, 8);
+        const uint64_t ps3_size = tc::ps3_linear_size(t3.width, t3.height, t3.mips, 8);
+        if (t4.vramSize != size || t3.vramSize < ps3_size) continue;
+        if (!hud_redrawn(hud_level(p, t3, 0), hud_level(r, t4, twice ? 1 : 0))) continue;
+        const Bytes src = p.vram_bytes(t3.vramOffset, t3.vramSize);
+        Bytes lin;
+        if (twice) {
+            const auto [bw, bh] = tc::blocks(t3.width, t3.height, true);
+            lin = hud_double(src.data(), bw, bh);
+        }
+        lin.insert(lin.end(), src.begin(), src.begin() + std::ptrdiff_t(ps3_size));
+        const Bytes other = tc::ps3_to_ps4_texels(lin, t4.width, t4.height, t4.mips, 8);
+        if (other.size() != size) throw Stop("AssertionError: HUD picture " + name + " has " + std::to_string(other.size()) + " bytes");
+        const Bytes own = r.vram_bytes(t4.vramOffset, t4.vramSize);
+        Bytes tail(512, 0);
+        const char mark[] = "U3HUDPS3";
+        std::copy(mark, mark + 8, tail.begin());
+        for (int i = 0; i < 4; i++) tail[8 + i] = uint8_t(size >> (8 * i)), tail[12 + i] = uint8_t(t4.hash >> (8 * i));
+        const uint64_t b = r.pbase(t4.page) + t4.off + 0x20;
+        put32(b + 8, uint32_t(vram.size()));
+        put32(b + 12, uint32_t(uint64_t(vram.size()) >> 32));
+        put32(b + 0x10, uint32_t(2 * size + tail.size()));
+        vram.insert(vram.end(), own.begin(), own.end());
+        vram.insert(vram.end(), other.begin(), other.end());
+        vram.insert(vram.end(), tail.begin(), tail.end());
     }
     put32(0x20, uint32_t(vram.size()));
     Bytes out(d.begin(), d.begin() + r.vram_base);

@@ -21696,6 +21696,7 @@ U3X_FN void u3x_pinfo_process(uintptr_t base, const uint8_t *msg) {
         const uint8_t hats_off = msg[0x6a];
         const uint32_t taunt = rd<uint32_t>(msg, 0xc0);
         record[0x208] = flags & 7;
+        record[0x20a] = static_cast<uint8_t>(profile_flag);   // v7.294: the 1.19 badge mark where PS3 keeps it (score record + 0xe)
         uint8_t *info = info_entry(infos, i);
         info[6] = static_cast<uint8_t>(profile_flag);
         info[4] = msg[0x69];
@@ -46005,9 +46006,264 @@ extern "C" void u3x_cg_tick(uintptr_t base, Log log);   // v7.253 cg block (end 
 extern "C" void u3x_svc_tick(uintptr_t base, Log log);   // v7.254 svc block (end of the file)
 extern "C" void u3x_fam_tick(uintptr_t base, Log log);   // v7.254 fam block (end of the file)
 
+// ===== v7.295: multiplayer shows the PS3 game's HUD pictures (bullets, crosshairs, weapon and kickback pictures) =====
+// The import keeps, for every HUD texture the remaster drew anew, the PS3 picture behind the PS4 one in that texture's
+// own texels: {PS4 picture, PS3 picture in the same layout, a tail: "U3HUDPS3", u32 bytes of one picture, u32 name id,
+// u32 at +0x10 = which picture is in front (0 PS4, 1 PS3)}. In a net game the PS3 picture belongs in front, anywhere
+// else (campaign, menus) the PS4 one; the two are exchanged in place, so every draw of that texture shows the one in
+// front and nothing else of the texture changes. Looked at about once a second: every texture of every material in
+// the HUD's material table (UI +0x20; a material's collections at +0x18 / +0x20, a texture entry is two textures).
+// A texture without the tail (an import made before the PS3 pictures were added, or a picture that was not redrawn) is left alone.
+namespace hud_art {
+
+constexpr uint64_t MARK = 0x3353504455483355ull;   // "U3HUDPS3"
+
+struct State { uint32_t frame, front, changed, lines; };
+U3X_BSS State st;
+U3X_RO const char t_line[] = "Uncharted 3: HUD pictures, PS3 in front ";
+U3X_RO const char t_count[] = ", textures exchanged ";
+
+// bytes of a BC1 texture's levels: each level is padded to a multiple of 8x8 blocks
+U3X_FN uint32_t texel_bytes(uint32_t w, uint32_t h, uint32_t levels) {
+    uint32_t n = 0;
+    for (uint32_t l = 0; l < levels; ++l) {
+        const uint32_t lw = w >> l ? w >> l : 1, lh = h >> l ? h >> l : 1;
+        n += (((lw + 3) / 4 + 7) & ~7u) * (((lh + 3) / 4 + 7) & ~7u) * 8;
+    }
+    return n;
+}
+
+// One texture, by its 32-byte description for the graphics chip (address / 256 in the low 38 bits, format in bits
+// 52..57, width - 1 and height - 1 in the next word, last level in bits 48..51 of the second half, kind in its top 4
+// bits): puts the wanted picture in front when the texels end in the tail. 1 when the pictures were exchanged.
+U3X_FN int one(const uint8_t *t, uint32_t want) {
+    if (!ptr_ok(t)) return 0;
+    const uint32_t w0 = rd<uint32_t>(t, 0), w1 = rd<uint32_t>(t, 4), w2 = rd<uint32_t>(t, 8), w3 = rd<uint32_t>(t, 0xc);
+    if ((w3 >> 28) != 9 || ((w1 >> 20) & 0x3f) != 0x23) return 0;   // a 2D texture in BC1
+    const uint32_t w = (w2 & 0x3fff) + 1, h = ((w2 >> 14) & 0x3fff) + 1, levels = ((w3 >> 16) & 0xf) + 1;
+    if (w > 2048 || h > 2048) return 0;
+    uint8_t *px = reinterpret_cast<uint8_t *>((static_cast<uint64_t>(w1 & 0x3f) << 40) | (static_cast<uint64_t>(w0) << 8));
+    if (!ptr_ok(px)) return 0;
+    const uint32_t size = texel_bytes(w, h, levels);
+    uint8_t *tail = px + 2 * static_cast<uintptr_t>(size);
+    if (rd<uint64_t>(tail, 0) != MARK || rd<uint32_t>(tail, 8) != size) return 0;
+    uint32_t *front = reinterpret_cast<uint32_t *>(tail + 0x10);
+    if (*front > 1 || *front == want) return 0;
+    uint64_t *a = reinterpret_cast<uint64_t *>(px), *b = reinterpret_cast<uint64_t *>(px + size);
+    for (uint32_t i = 0; i < size / 8; ++i) {
+        const uint64_t v = a[i];
+        a[i] = b[i];
+        b[i] = v;
+    }
+    *front = want;
+    return 1;
+}
+
+U3X_FN [[clang::minsize]] void tick(uintptr_t base, Log log) {
+    if ((st.frame++ & 63) != 0) return;
+    const uint32_t want = at<uint8_t>(base + 0x17d5c61) ? 1 : 0;   // the net game byte
+    const uint8_t *ui = at<const uint8_t *>(base + 0x1b24bc8);
+    const uint8_t *table = ptr_ok(ui) ? rd<const uint8_t *>(ui, 0x20) : nullptr;
+    if (!ptr_ok(table)) return;
+    const uint32_t count = rd<uint16_t>(table, 2);
+    const uint8_t *mats = rd<const uint8_t *>(table, 8);
+    if (!ptr_ok(mats)) return;
+    uint32_t done = 0;
+    for (uint32_t m = 0; m < count && m < 1024; ++m) {
+        const uint8_t *mat = mats + static_cast<uintptr_t>(m) * 0x28;
+        const int32_t nc = rd<int32_t>(mat, 0x18);
+        const uint8_t *cols = rd<const uint8_t *>(mat, 0x20);
+        if (nc <= 0 || nc > 64 || !ptr_ok(cols)) continue;
+        for (int32_t c = 0; c < nc; ++c) {
+            const uint32_t nt = rd<uint32_t>(cols + c * 16, 4);
+            const uint8_t *list = rd<const uint8_t *>(cols + c * 16, 8);
+            if (!ptr_ok(list)) continue;
+            for (uint32_t k = 0; k < nt && k < 8; ++k) {
+                const uint8_t *e = rd<const uint8_t *>(list, 8 * k);
+                if (!ptr_ok(e)) continue;
+                done += static_cast<uint32_t>(one(rd<const uint8_t *>(e, 0), want) + one(rd<const uint8_t *>(e, 8), want));
+            }
+        }
+    }
+    if (!done) return;
+    st.front = want;
+    st.changed += done;
+    if (!log || st.lines >= 20) return;
+    st.lines++;
+    Line l;
+    l.s(t_line).d(want).s(t_count).d(done);
+    log(base, l.z());
+}
+
+}  // namespace hud_art
+
+// v7.295: clan tags in the names over players' heads. The game builds a net player's shown name once, when it makes
+// the player: "[tag] name" when the match room already holds that member's lobby data with a clan tag and chat is
+// not restricted, the plain name otherwise. A PS3 host's lobby data reaches this PC after its player was made, so its
+// tag never showed. About once a second in a net game: a first-screen player whose shown name is still the plain one
+// gets the tagged form once its lobby data holds a tag, in the two name fields the game itself fills (+0x161 and
+// +0xe1, at most 0x40 bytes each). The same pass writes a boot.log line whenever a player's partner id changes
+// (the id the partner frame over a team mate's head is drawn from).
+// v7.296: three more places, all from the same lobby data (SPEC-v7.296-clan-tags-lobby-rules.md):
+//  - the tag is also looked up in the party room, which holds a PS3 member's lobby data long before the match room;
+//  - the two score keepers copy every player's name once, at the match setup (scoreboard, co-op player list): a
+//    keeper record of the player that still holds the plain name gets the shown name (0x1f characters at most);
+//  - the party list (u3x_party_tags): a row whose text is another member's plain name is answered with the tag.
+namespace name_tag {
+struct State { uint32_t frame, lines, plines; uint32_t partner[10]; };
+U3X_BSS State st;
+U3X_BSS char rows[16][0x30];   // the party list's tagged row texts
+U3X_RO const char t_tag[] = "Uncharted 3: clan tag added to the shown name of player ";
+U3X_RO const char t_partner[] = "Uncharted 3: partner: player ";
+U3X_RO const char t_id[] = " id ";
+U3X_RO const char t_has[] = " has partner id ";
+U3X_RO const char t_local[] = ", local ";
+constexpr uintptr_t MATCH = 0x17d6420, PARTY = 0x17dc298;   // the two room objects (same layout)
+
+// The clan tag (4 characters at most, not always ended by a NUL) another member named `name` carries in room object
+// `room`: ten members of 0x120 bytes at +0x680 {name +0, in use +0x25, member id +0x2c, data size +0x3c, 0x40 bytes
+// of lobby data +0x40, the tag at data +0x11}. Null: no room, no such member, no data yet or no tag. This machine's
+// own member (id at +0x12e4) has its data in the room's own copy, as the game reads it: size +0x12f0, data +0x12f4.
+U3X_FN [[clang::minsize]] const uint8_t *member_tag(uintptr_t base, uintptr_t room, const char *name) {
+    const uint8_t *r = reinterpret_cast<const uint8_t *>(base + room);
+    if (rd<uint64_t>(r, 0x18) == 0) return nullptr;
+    for (int i = 0; i < 10; ++i) {
+        const uint8_t *m = r + 0x680 + static_cast<uintptr_t>(i) * 0x120;
+        if (m[0x25] == 0) continue;
+        int k = 0;
+        while (k < 0x24 && name[k] && static_cast<uint8_t>(name[k]) == m[k]) ++k;
+        if (k >= 0x24 || name[k] || m[k]) continue;
+        const bool own = rd<uint32_t>(m, 0x2c) == rd<uint32_t>(r, 0x12e4);
+        const uint8_t *data = own ? r + 0x12f4 : m + 0x40;
+        if (rd<uint32_t>(own ? r : m, own ? 0x12f0 : 0x3c) != 0x40 || data[0x11] == 0) return nullptr;
+        return data + 0x11;
+    }
+    return nullptr;
+}
+// "[tag] name" into `out` (`room` bytes with the NUL); the count of characters written
+U3X_FN [[clang::minsize]] int tagged(char *out, int room, const uint8_t *tag, const char *name) {
+    int n = 0;
+    out[n++] = '[';
+    for (int t = 0; t < 4 && tag[t]; ++t) out[n++] = static_cast<char>(tag[t]);
+    out[n++] = ']';
+    out[n++] = ' ';
+    while (*name && n < room - 1) out[n++] = *name++;
+    out[n] = 0;
+    return n;
+}
+// the score keepers' records of player `id` that still hold the plain name get the shown name
+U3X_FN [[clang::minsize]] void keeper_names(uintptr_t base, uint32_t id, const char *name, const char *shown) {
+    const uintptr_t keepers[2] = {base + 0x17dd780, base + 0x17e8388};
+    for (uintptr_t k : keepers) {
+        for (int j = 0; j < 16; ++j) {
+            uint8_t *rec = reinterpret_cast<uint8_t *>(k + 0x50e4 + static_cast<uintptr_t>(j) * 0xa4);
+            if (rd<uint32_t>(rec, 0) != id) continue;
+            char *kept = reinterpret_cast<char *>(rec + 0x1c);
+            int c = 0;
+            while (c < 0x1f && name[c] && name[c] == kept[c]) ++c;
+            if (c == 0 || (c < 0x1f && (name[c] || kept[c]))) continue;   // not the plain name (cut at 0x1f)
+            for (c = 0; c < 0x1f && shown[c]; ++c) kept[c] = shown[c];
+            kept[c] = 0;
+        }
+    }
+}
+
+U3X_FN [[clang::minsize]] void tick(uintptr_t base, Log log) {
+    if ((st.frame++ & 63) != 32) return;
+    if (!at<uint8_t>(base + 0x17d5c61)) {
+        for (uint32_t &p : st.partner) p = 0;
+        return;
+    }
+    const bool tags = at<uint8_t>(base + 0x17d6041) == 0;   // chat is not restricted
+    for (int i = 0; i < 10; ++i) {
+        uint8_t *np = reinterpret_cast<uint8_t *>(base + 0x17cb3f0 + static_cast<uintptr_t>(i) * 0x9c0);
+        if (!u3x_net_player_in_game(np)) continue;
+        const uint32_t partner = rd<uint32_t>(np, 0x674);
+        if (partner != st.partner[i]) {
+            st.partner[i] = partner;
+            if (log && st.plines < 40) {
+                st.plines++;
+                const bool local = at<uint8_t *>(base + 0x17cb060 + 0x370) == np || at<uint8_t *>(base + 0x17cb060 + 0x378) == np;
+                Line l;
+                l.s(t_partner).d(static_cast<uint32_t>(i)).s(t_id).x(u3x_net_player_id(np), 4).s(t_has).x(partner, 4);
+                l.s(t_local).d(local ? 1 : 0);
+                log(base, l.z());
+            }
+        }
+        if (!tags || rd<uint32_t>(np, 0x1e8) != 0) continue;
+        const char *name = reinterpret_cast<const char *>(np + 0x5b8);
+        char *shown = reinterpret_cast<char *>(np + 0x161);
+        int k = 0;
+        while (k < 0x20 && name[k] && name[k] == shown[k]) ++k;
+        if (k >= 0x20 || name[0] == 0) continue;
+        if (k != 0 && !name[k] && !shown[k]) {   // the shown name is the plain name
+            const uint8_t *tag = member_tag(base, MATCH, name);
+            if (!tag) tag = member_tag(base, PARTY, name);
+            if (!tag) continue;
+            char text[0x40];
+            const int n = tagged(text, 0x40, tag, name);
+            for (int t = 0; t <= n; ++t) {
+                shown[t] = text[t];
+                np[0xe1 + t] = static_cast<uint8_t>(text[t]);
+            }
+            if (log && st.lines < 20) {
+                st.lines++;
+                Line l;
+                l.s(t_tag).d(static_cast<uint32_t>(i));
+                log(base, l.z());
+            }
+        }
+        if (shown[0] == '[') keeper_names(base, u3x_net_player_id(np), name, shown);
+    }
+}
+}  // namespace name_tag
+
+// v7.296: the party list. After the list's own answer (u3x_lobby_source): a text answer that is another party or
+// match member's plain name is given again as "[tag] name" when that member's lobby data holds a clan tag and chat is
+// not restricted, as the game's own lists show it. One text per row, kept until the row is asked again.
+extern "C" U3X_FN [[clang::minsize]] void u3x_party_tags(uintptr_t base, int32_t *ev) {
+    using namespace name_tag;
+    if (ev[0] != 2 || at<uint8_t>(base + 0x17d6041)) return;
+    const uint8_t *source = rd<const uint8_t *>(ev, 0x98);
+    if (!source || rd<uint32_t>(source, 0x1c) != 0x4c414eadu) return;   // the party list's source tag
+    const char *text = rd<const char *>(ev, 0x40);
+    if (!ptr_ok(text) || text[0] == 0 || text[0] == '[') return;
+    const uint8_t *tag = member_tag(base, PARTY, text);
+    if (!tag) tag = member_tag(base, MATCH, text);
+    if (!tag) return;
+    char *out = rows[static_cast<uint32_t>(ev[1]) & 15];
+    tagged(out, 0x30, tag, text);
+    *reinterpret_cast<const char **>(reinterpret_cast<uint8_t *>(ev) + 0x40) = out;
+}
+
+// v7.294: a score record made before its player's legacy and 1.19 badge mark arrived (player + 0x208 and + 0x20a,
+// where PS3 1.19 keeps them; the image's list repair and u3x_pinfo_process store them) gets the player's values.
+// Zeros only, as u3x_x53_levels does for the level. Both score keepers, 16 records each.
+U3X_FN [[clang::minsize]] static void legacy_fill(uintptr_t base) {
+    for (int i = 0; i < 10; ++i) {
+        const uint8_t *np = reinterpret_cast<const uint8_t *>(base + 0x17cb3f0 + static_cast<uintptr_t>(i) * 0x9c0);
+        if (!u3x_net_player_in_game(np)) continue;
+        const uint8_t legacy = np[0x208], mark = np[0x20a];
+        const uint32_t id = u3x_net_player_id(np);
+        if (id == 0 || (legacy == 0 && mark == 0)) continue;
+        const uintptr_t keepers[2] = {base + 0x17dd780, base + 0x17e8388};
+        for (uintptr_t k : keepers) {
+            for (int j = 0; j < 16; ++j) {
+                uint8_t *rec = reinterpret_cast<uint8_t *>(k + 0x50e4 + static_cast<uintptr_t>(j) * 0xa4);
+                if (rd<uint32_t>(rec, 0) != id) continue;
+                if (rec[0xc] == 0) rec[0xc] = legacy;
+                if (rec[0xe] == 0) rec[0xe] = mark;
+            }
+        }
+    }
+}
+
 // once per frame in a net game: a boot.log line every ~30 s when the counts changed (40 at most)
 extern "C" U3X_FN [[clang::minsize]] void u3x_ring_tick(uintptr_t base, Log log) {
     using namespace ring_tint;
+    legacy_fill(base);   // v7.294: scoreboard legacy and badge mark of records made too early
+    hud_art::tick(base, log);   // v7.295: the PS3 HUD pictures in a net game, the PS4 ones elsewhere
+    name_tag::tick(base, log);   // v7.295: clan tags that arrive after a player was made; partner id log
     u3x_pinfo_pull_tick(base, log);   // v7.225: player infos asked for again (every frame, net game or not)
     u3x_mm_play_tick(base);   // v7.263 (PR #50): the match loading page's 0x30 step when a guest skipped it, late kits
     u3x_cg_tick(base, log);   // v7.253 cg: DLC word held On (R9), the party's content mask line (R2)
@@ -47285,6 +47541,7 @@ struct State {
     uint32_t types[32][8];       // event types seen queued for each PS3 entry
     uint64_t leader_room;        // the PS3 party leader's match room (0x102), 0 = none
     uint32_t leader_mode;        // its lobby mode (0x110)
+    uint32_t mode_ours;          // v7.294: 1 while the game's lobby mode 2 was set here (member of a PS3 leader)
     uint32_t at30;               // clock when this PC reached net state 0x30 behind a PS3 host, | 1 (0 = not there)
     uint32_t note;               // the last "not following" reason shown (1 no member data, 2 a guest)
     uint32_t ready_logged;       // PS3 members counted ready at 0x2c: bit per party slot
@@ -47944,6 +48201,8 @@ PM_RO const uint8_t runs[] = {
 PM_RO const char t_in[] = "U3MP pm: party message in ";
 PM_RO const char t_conn[] = " conn ";
 PM_RO const char t_lobby[] = "U3MP pm: party leader's lobby (0x104): net game ";
+PM_RO const char t_lrules[] = "U3MP pm: party leader's rules (0x104): goal ";
+PM_RO const char t_lrules2[] = ", first mode byte (co-op difficulty) ";
 PM_RO const char t_go[] = "U3MP pm: 0x10e to the PS3 members told 0x102: ";
 PM_RO const char t_rate[] = "U3MP pm: messages to a PS3 peer held back (32 in 10 s), type ";
 PM_RO const char t_queue[] = "; message queue / held back ";
@@ -48080,17 +48339,48 @@ PM_FN void lobby_out(uintptr_t base, bool on) {
     if (!same && to) to_all(base, xp::PARTY, 0x104, b, 0x30);
 }
 
+// v7.296: the member's side of the option block in 0x104 (SPEC-option-block section 2: on every 0x104 from its
+// leader a PS3 member selects the leader's net game with the leader's rules, so its lobby shows them at once). This PC
+// took only the mode and the selection: its lobby kept its own rules until the settings event of the match start,
+// seen as the leader's co-op difficulty never changing on the PC's lobby card. The seven words (PC order here) go to
+// the manager's own block, the inverse of xp::ps3_rules: goal, time limit, rounds, then of the last word the two mode
+// bytes (the first is the co-op difficulty), bit 15 the block's flag and bits 14..10 its five toggles. Respawn time,
+// health, weapon mode and bits 9..5 are the Advanced Settings group, which the settings event carries. A block of
+// zeros (a leader that fills none) changes nothing.
+PM_FN void rules_in(uintptr_t base, const uint8_t *d) {
+    const uint32_t goal = rd<uint32_t>(d, 0x14), time = rd<uint32_t>(d, 0x18), rounds = rd<uint32_t>(d, 0x1c);
+    const uint32_t f = rd<uint32_t>(d, 0x2c);
+    if (!(goal | time | rounds | f)) return;
+    const uintptr_t rules = base + 0x17cb060 + 0x6a38;
+    uint8_t *r = reinterpret_cast<uint8_t *>(rules);
+    const uint8_t was = r[0x10];
+    at<uint32_t>(rules) = goal;
+    at<uint32_t>(rules + 4) = time;
+    at<uint32_t>(rules + 0xc) = rounds;
+    r[8] = f & 0x8000u ? 1 : 0;
+    r[0x10] = static_cast<uint8_t>(f >> 24);
+    r[0x11] = static_cast<uint8_t>(f >> 16);
+    for (uint32_t k = 0; k < 5; k++) r[0x12 + k] = f & (0x4000u >> k) ? 1 : 0;
+    if (was != r[0x10] && xp::may_log(xp::st.log)) {
+        Line l;
+        xp::put(base, xp::st.log, l.s(t_lrules).d(goal).s(t_lrules2).d(r[0x10]));
+    }
+}
+
 // the member's side of 0x104: lobby mode, and the leader's net game selected as the game selects it
 PM_FN void lobby_in(uintptr_t base, const uint8_t *d) {
     xp::st.leader_mode = rd<uint32_t>(d, 0);
     const int16_t sel = rd<int16_t>(d, 4);
-    if (sel < 0 || at<int16_t>(base + xp::LOBBY_SEL) == sel) return;
-    at<int16_t>(base + xp::LOBBY_SEL) = sel;
-    u3x_ng_select(base, u3h_fl_state());
-    if (xp::may_log(xp::st.log)) {
-        Line l;
-        xp::put(base, xp::st.log, l.s(t_lobby).d(static_cast<uint32_t>(sel)));
+    if (sel < 0) return;
+    if (at<int16_t>(base + xp::LOBBY_SEL) != sel) {
+        at<int16_t>(base + xp::LOBBY_SEL) = sel;
+        u3x_ng_select(base, u3h_fl_state());
+        if (xp::may_log(xp::st.log)) {
+            Line l;
+            xp::put(base, xp::st.log, l.s(t_lobby).d(static_cast<uint32_t>(sel)));
+        }
     }
+    rules_in(base, d);   // v7.296: with the leader's rules, as a PS3 member takes them
 }
 
 // a lobby deadline (net clock) as network time (microseconds) and back (300 ticks a second); 0 / unchanged without
@@ -48469,6 +48759,22 @@ XP_FN int u3x_xp_member_tick(uintptr_t base, uint64_t followed, Log log) {
     pmsg::votes_out(base);
 
     uint8_t *leader = leader_slot(base);
+    // v7.294: as a member of a PS3 leader the game's lobby mode follows the leader's Custom Game mode (PS3 1.19 sets
+    // it from the leader's 0x110 and 0x104). PS4's own 0x110 reader did not take it over from a PS3 leader (the mode
+    // stayed 0 in the log of 6 Dec 2026), so the Custom Game lobby page showed no map card: it answers only in mode 2.
+    // Only a mode this code set is taken back when the leader leaves the Custom Game lobby.
+    {
+        uint32_t &mode = at<uint32_t>(base + NET_MENU_MODE);
+        if (!leader || !is_ps3(reinterpret_cast<const char *>(leader))) {
+            st.mode_ours = 0;
+        } else if (st.leader_mode == 2 && mode == 0) {
+            mode = 2;
+            st.mode_ours = 1;
+        } else if (st.leader_mode != 2 && st.mode_ours) {
+            if (mode == 2) mode = 0;
+            st.mode_ours = 0;
+        }
+    }
     if (!leader || !is_ps3(reinterpret_cast<const char *>(leader))) {
         st.leader_room = 0;
         st.leader_mode = 0;

@@ -1427,9 +1427,20 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
         }
         const auto& hint = CbExtent(cb);
         const u32 tag = 1;
+        // gow3: the pipeline key may name another number format than the registers (the
+        // net-game HUD writes the sRGB display buffer through its UNORM format:
+        // DisplaySpaceBlend in vk_pipeline_cache.cpp). The view follows the key.
+        const AmdGpu::NumberFormat number_format = key.color_buffers[cb].num_format;
         const auto found = FindTargetMemoized(
-            desc, last_targets[cb], [&] { std::construct_at(&desc, col_buf, hint); }, tag,
-            col_buf, hint);
+            desc, last_targets[cb],
+            [&] {
+                std::construct_at(&desc, col_buf, hint);
+                if (number_format != col_buf.GetNumberFmt()) {
+                    desc.view_info.format =
+                        LiverpoolToVK::SurfaceFormat(col_buf.GetDataFmt(), number_format);
+                }
+            },
+            tag, col_buf, hint, number_format);
         if (!found) {
             image_id = {}; // garbage registers (FindTargetMemoized): no attachment
             continue;

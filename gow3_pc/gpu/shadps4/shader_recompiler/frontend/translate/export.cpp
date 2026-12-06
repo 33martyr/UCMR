@@ -47,6 +47,16 @@ static u32 MaskFromExportFormat(u8 mask, AmdGpu::ShaderExportFormat export_forma
     }
 }
 
+// gow3: linear light to the sRGB encoding, as the GPU does when it writes an sRGB target. Used
+// where the target is written through its UNORM format (PsColorBuffer::display_encode).
+static IR::F32 EncodeForDisplay(IR::IREmitter& ir, const IR::F32& linear) {
+    const IR::F32 x{ir.FPSaturate(linear)};
+    const IR::F32 low{ir.FPMul(x, ir.Imm32(12.92f))};
+    const IR::F32 high{ir.FPSub(
+        ir.FPMul(ir.FPPow(x, ir.Imm32(1.0f / 2.4f)), ir.Imm32(1.055f)), ir.Imm32(0.055f))};
+    return IR::F32{ir.Select(ir.FPLessThanEqual(x, ir.Imm32(0.0031308f)), low, high)};
+}
+
 void Translator::ExportRenderTarget(const GcnInst& inst) {
     const auto& exp = inst.control.exp;
     const IR::Attribute mrt{exp.target};
@@ -103,11 +113,26 @@ void Translator::ExportRenderTarget(const GcnInst& inst) {
                                     color_buffer.data_format == AmdGpu::DataFormat::Format8_8 ||
                                     color_buffer.data_format == AmdGpu::DataFormat::Format8_8_8_8);
 
+    // gow3 (display_encode): the colour leaves the shader encoded for the display, so the blend
+    // that follows works on display values as the PS3 game's did. A colour that is already
+    // multiplied by its alpha is divided by it first and multiplied again afterwards.
+    const IR::F32 alpha = components[color_buffer.swizzle.Map(3)];
+    const bool premultiplied = color_buffer.display_encode == 2 && !alpha.IsEmpty();
+
     // Swizzle components and export
     for (u32 i = 0; i < 4; ++i) {
-        const auto swizzled_comp = components[color_buffer.swizzle.Map(i)];
+        auto swizzled_comp = components[color_buffer.swizzle.Map(i)];
         if (swizzled_comp.IsEmpty()) {
             continue;
+        }
+        if (color_buffer.display_encode != 0 && i < 3) {
+            if (premultiplied) {
+                const IR::F32 safe_alpha{ir.FPMax(alpha, ir.Imm32(1.0f / 4096.0f))};
+                const IR::F32 straight{ir.FPDiv(swizzled_comp, safe_alpha)};
+                swizzled_comp = IR::F32{ir.FPMul(EncodeForDisplay(ir, straight), alpha)};
+            } else {
+                swizzled_comp = EncodeForDisplay(ir, swizzled_comp);
+            }
         }
         auto converted = ApplyWriteNumberConversion(ir, swizzled_comp, color_buffer.num_conversion);
         if (needs_unorm_fixup) {

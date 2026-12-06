@@ -121,6 +121,7 @@ static int plat_sock_recvfrom(plat_sock f,void *b,int n){return plat_ps4_fail(((
 static int plat_sock_timeout(plat_sock f,int opt,int32_t ms){int32_t us=ms*1000;return plat_ps4_fail(((int32_t(*)(int,int,int,const void*,uint32_t))X.net[NETF_SETSOCKOPT])((int)f,0xffff,opt,&us,4));}   /* SO_*TIMEO in microseconds */
 static int plat_sock_nonblock(plat_sock f,uint32_t on){int32_t v=(int32_t)on;return plat_ps4_fail(((int32_t(*)(int,int,int,const void*,uint32_t))X.net[NETF_SETSOCKOPT])((int)f,0xffff,0x1200,&v,4));}   /* SCE_NET_SO_NBIO */
 static int plat_sock_err(void){return plat_ps4.err;}
+static uint32_t plat_sock_local(plat_sock f){(void)f;return 0;}   /* v7.297: not asked on the console (no gateway port mapping there) */
 #define PLAT_EWOULDBLOCK 35   /* SCE_NET_EWOULDBLOCK / EAGAIN */
 #define PLAT_ETIMEDOUT 60     /* SCE_NET_ETIMEDOUT */
 static int plat_resolve(const char *host,uint32_t *addr){   /* sceNetResolverCreate / StartNtoa / Destroy */

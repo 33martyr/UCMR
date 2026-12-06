@@ -115,6 +115,7 @@ static int plat_sock_recvfrom(plat_sock f,void *b,int n){return PH->recvfrom_(f,
 static int plat_sock_timeout(plat_sock f,int opt,int32_t ms){return PH->setopt_(f,0xffff,opt,&ms,4);}
 static int plat_sock_nonblock(plat_sock f,uint32_t on){return PH->ioctl_(f,&on);}   /* FIONBIO */
 static int plat_sock_err(void){return PH->lasterr();}
+static uint32_t plat_sock_local(plat_sock f){WinSa a;int n=16;clear(&a,sizeof(a));return PH->getname_(f,&a,&n)?0:a.addr;}   /* v7.297 */
 #define PLAT_EWOULDBLOCK 10035   /* WSAEWOULDBLOCK (the table reports Winsock numbers on Linux too) */
 #define PLAT_ETIMEDOUT 10060     /* WSAETIMEDOUT */
 

@@ -25,6 +25,7 @@
 #include "shader_recompiler/ir/passes/ir_passes.h"
 #include "shader_recompiler/recompiler.h"
 #include "shader_recompiler/runtime_info.h"
+#include "gow3_netgame.h"
 #include "gow3_settings.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/cache_storage.h"
@@ -32,6 +33,7 @@
 #include "video_core/renderer_vulkan/vk_depth_stencil_state.h"
 #include "video_core/renderer_vulkan/motion_history.h"
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
+#include "video_core/renderer_vulkan/vk_frame_capture.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -720,6 +722,71 @@ bool SmallTargetDraw(const AmdGpu::Regs& regs) {
     }
     return any;
 }
+
+// gow3 6 Dec 2026 (Uncharted 3 net games): the HUD blends in display space, as on PS3.
+// The PS4 game draws its HUD into the sRGB display buffer: its shaders put out linear light,
+// the GPU blends that with the picture in linear light and encodes the result. The PS3 game
+// blended display values. Opaque HUD pixels are equal on both, but everything blended differs:
+// measured on screenshots of one match, a 61% black shadow lets 0.65 of the picture through
+// here where PS3 shows 0.39, and thin antialiased lines (crosshair, digits) come out up to
+// twice as bold. In a net game (multiplayer and co-op: Gow3NetGame) a blended draw whose only
+// target is the display buffer therefore writes through the buffer's UNORM format and its
+// shader encodes the colour itself (PsColorBuffer::display_encode): the same colours, blended
+// as PS3 blended them. Returns 0 (the PS4 way), 1 (encode the colour) or 2 (the colour is
+// already multiplied by its alpha). Only the usual "over" and additive blends are taken; draws
+// without blending (the game's copy of its finished frame) and the campaign keep the PS4 way.
+// GOW3_UI_DISPLAY_BLEND=0 turns it off.
+// A first version read the HUD's sRGB textures undecoded instead: right for plain textures, but
+// the game hands over its tint colours in linear light, so the score bars came out too dark.
+u32 DisplaySpaceBlend(const AmdGpu::Regs& regs) {
+    static const bool enabled = [] {
+        const char* value = std::getenv("GOW3_UI_DISPLAY_BLEND");
+        return !(value && value[0] == '0');
+    }();
+    if (!enabled || !Gow3NetGame::Active()) {
+        return 0;
+    }
+    const auto& display = regs.color_buffers[0];
+    const auto& blend = regs.blend_control[0];
+    if (!display || !blend.enable || display.info.blend_bypass ||
+        display.GetNumberFmt() != AmdGpu::NumberFormat::Srgb) {
+        return 0;
+    }
+    for (u32 cb = 1; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+        if (regs.color_buffers[cb] && regs.color_target_mask.GetMask(cb)) {
+            return 0;
+        }
+    }
+    if (!FrameCapture::IsDisplayBuffer(display.Address())) {
+        return 0;
+    }
+    using Factor = AmdGpu::BlendControl::BlendFactor;
+    const Factor src = blend.color_src_factor;
+    const Factor dst = blend.color_dst_factor;
+    u32 mode = 0;
+    if (blend.color_func == AmdGpu::BlendControl::BlendFunc::Add) {
+        if (src == Factor::SrcAlpha && (dst == Factor::OneMinusSrcAlpha || dst == Factor::One)) {
+            mode = 1; // colour over the picture, or added to it, by its alpha
+        } else if (src == Factor::One && dst == Factor::One) {
+            mode = 1; // added
+        } else if (src == Factor::One && dst == Factor::OneMinusSrcAlpha) {
+            mode = 2; // over the picture, the colour already multiplied by its alpha
+        }
+    }
+    // The log names each kind of blend once: which ones the HUD uses, and which are left alone.
+    static std::atomic<u64> seen{0};
+    const u32 kind = (static_cast<u32>(src) * 21 + static_cast<u32>(dst)) % 64;
+    const u64 bit = 1ULL << kind;
+    if (blend.color_func == AmdGpu::BlendControl::BlendFunc::Add && !(seen.fetch_or(bit) & bit)) {
+        std::printf("Uncharted 3: net-game HUD blend, source factor %u, target factor %u: %s\n",
+                    static_cast<u32>(src), static_cast<u32>(dst),
+                    mode == 0   ? "left the PS4 way"
+                    : mode == 1 ? "blended in display space, as on PS3"
+                                : "blended in display space, as on PS3 (colour times alpha)");
+        std::fflush(stdout);
+    }
+    return mode;
+}
 } // namespace
 
 // gow3 6 Dec 2026: seeding only saves compile time. No compiler uses its cache yet (they wait for
@@ -1298,7 +1365,12 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
         // Fill color target information
         auto& color_buffer = key.color_buffers[cb];
         color_buffer.data_format = col_buf.GetDataFmt();
-        color_buffer.num_format = col_buf.GetNumberFmt();
+        // DisplaySpaceBlend: the rasterizer reads the number format back from this key, the
+        // fragment shader the encoding.
+        const u32 display_encode = cb == 0 ? DisplaySpaceBlend(regs) : 0;
+        color_buffer.num_format =
+            display_encode != 0 ? AmdGpu::NumberFormat::Unorm : col_buf.GetNumberFmt();
+        color_buffer.display_encode = display_encode;
         color_buffer.num_conversion = col_buf.GetNumberConversion();
         color_buffer.export_format = regs.color_export_format.GetFormat(cb);
         color_buffer.swizzle = col_buf.Swizzle();

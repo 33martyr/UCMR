@@ -6799,9 +6799,9 @@
 {
 "overlay": "overlay-r3",
 "path": "u3data/build/main/pak23/ps4/hud.pak",
-"size": 29839008,
-"sha256": "313ef95d8d50d9fa9647acbfde0a6117dbfe9a442ae909ddef82dfb37b6e6e63",
-"mtime": 1793270881
+"size": 33060512,
+"sha256": "5dc368d0168248843a629910e0b6cf4eb30074e768e19d46f7c510686d34a4c0",
+"mtime": 1796552529
 },
 {
 "overlay": "overlay-r3",
