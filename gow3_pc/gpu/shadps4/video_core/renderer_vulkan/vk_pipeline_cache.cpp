@@ -728,7 +728,12 @@ void PipelineCache::SeedWorkerCaches() {
     }
     for (const auto& cache : worker_pipeline_caches) {
         const auto result = instance.GetDevice().mergePipelineCaches(*cache, *pipeline_cache);
-        ASSERT_MSG(result == vk::Result::eSuccess, "Failed to seed compiler pipeline cache");
+        // AMD drivers can fail this merge while startup warm-up is running; seeding only saves
+        // compile time, so keep the worker's empty cache and continue.
+        if (result != vk::Result::eSuccess) {
+            std::printf("Compiler: worker pipeline cache not seeded (%s)\n",
+                        vk::to_string(result).c_str());
+        }
     }
     std::atomic_ref<bool>{worker_caches_seeded}.store(true, std::memory_order_release);
 }
