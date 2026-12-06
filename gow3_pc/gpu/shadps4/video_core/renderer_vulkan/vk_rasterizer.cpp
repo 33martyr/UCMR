@@ -5335,6 +5335,43 @@ bool Rasterizer::IsComputeImageCopy(const Pipeline* pipeline) {
         return false;
     }
 
+    // Intercept compute copies between stencil planes of depth-stencil buffers. The stencil plane
+    // lives on the owning depth image rather than in guest memory, so copying via guest buffers
+    // leaves the destination stencil zeroed (breaking crosshair character stencil checks).
+    // GOW3_STENCIL_COPY=0 disables this interception.
+    static const bool stencil_copy = [] {
+        const char* env = std::getenv("GOW3_STENCIL_COPY");
+        return !(env && env[0] == '0');
+    }();
+    if (stencil_copy) {
+        const AmdGpu::Buffer& from = desc0.is_written ? buf1 : buf0;
+        const AmdGpu::Buffer& to = desc0.is_written ? buf0 : buf1;
+        const auto from_id = texture_cache.FindStencilOwner(from.base_address, from.GetSize());
+        const auto to_id = from_id ? texture_cache.FindStencilOwner(to.base_address, to.GetSize())
+                                   : VideoCore::ImageId{};
+        if (from_id && to_id && from_id != to_id) {
+            VideoCore::Image& source = texture_cache.GetImage(from_id);
+            VideoCore::Image& target = texture_cache.GetImage(to_id);
+            if ((source.aspect_mask & target.aspect_mask & vk::ImageAspectFlagBits::eStencil) &&
+                source.info.pixel_format == target.info.pixel_format &&
+                source.info.size.width == target.info.size.width &&
+                source.info.size.height == target.info.size.height &&
+                source.info.num_samples == 1 && target.info.num_samples == 1 &&
+                u64(source.info.size.width) * source.info.size.height <= from.GetSize()) {
+                runtime.CopyStencil(&source, &target);
+                static std::atomic<int> lines{0};
+                if (lines.fetch_add(1, std::memory_order_relaxed) < 4) {
+                    std::printf("GPU: stencil of depth %#llx copied to depth %#llx (%ux%u, GOW3_STENCIL_COPY)\n",
+                                static_cast<unsigned long long>(source.info.guest_address),
+                                static_cast<unsigned long long>(target.info.guest_address),
+                                source.info.size.width, source.info.size.height);
+                    std::fflush(stdout);
+                }
+                return true;
+            }
+        }
+    }
+
     // Find images the buffer alias
     const auto image0_id = texture_cache.FindImageFromRange(buf0.base_address, buf0.GetSize());
     if (!image0_id) {

@@ -1289,6 +1289,16 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     return image_id;
 }
 
+ImageId TextureCache::FindStencilOwner(VAddr address, size_t size) {
+    ImageId depth_id{};
+    ForEachImageInRegion(address, size, [&](ImageId, Image& image) {
+        if (!depth_id && image.info.guest_address == address && IsStencilProxyCandidate(image)) {
+            depth_id = GetAssociatedDepth(image);
+        }
+    });
+    return depth_id;
+}
+
 ImageId TextureCache::FindImageFromRange(VAddr address, size_t size, bool ensure_valid) {
     ImageIds image_ids;
     ForEachImageInRegion(address, size, [&](ImageId image_id, Image& image) {
