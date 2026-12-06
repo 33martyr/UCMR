@@ -1130,15 +1130,22 @@ void Instance::CreateAllocator() {
             }
         }
         // 1 Nov 2026 (0.8.0, experimental): only when asked for. GOW3_LOW_VRAM=1: on,
-        // =auto: on discrete cards of 4.5 GiB or less; unset or anything else: off.
+        // =auto: on integrated GPUs and discrete cards of 4.5 GiB or less; unset or anything else: off.
+        // Integrated GPUs can expose small device-local heaps (e.g. 256 MiB on laptop Radeons) that
+        // cannot hold the full memory reserves alongside the game.
         const char* env = std::getenv("GOW3_LOW_VRAM");
+        const bool low_video_memory_auto = env && std::string_view{env} == "auto";
         low_video_memory = (env && env[0] == '1') ||
-                           (env && std::string_view{env} == "auto" && !IsIntegrated() &&
-                            largest_local <= (u64{4608} << 20));
+                           (low_video_memory_auto &&
+                            (IsIntegrated() || largest_local <= (u64{4608} << 20)));
         g_low_video_memory = low_video_memory;
         if (low_video_memory) {
             std::printf("GPU: low video memory mode on (%llu MiB card, experimental): smaller "
                         "memory reserves (GOW3_LOW_VRAM)\n",
+                        static_cast<unsigned long long>(largest_local >> 20));
+        } else if (low_video_memory_auto) {
+            std::printf("GPU: low video memory mode off (%llu MiB card; GOW3_LOW_VRAM=auto keeps "
+                        "it for integrated GPUs and cards of 4.5 GiB or less)\n",
                         static_cast<unsigned long long>(largest_local >> 20));
         }
     }
