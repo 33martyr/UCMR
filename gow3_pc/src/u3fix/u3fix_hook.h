@@ -102,6 +102,8 @@ bool install_split_pad(unsigned char *image, uint64_t size);
 bool install_pickup_log(unsigned char *image, uint64_t size);
 // a party member takes the host's match settings net game by name, not by the host's index (match_settings_netgame.cpp)
 bool install_match_settings_netgame(unsigned char *image, uint64_t size);
+// PhaseSnapshot sends capped to 30 Hz so high-FPS hosts do not starve reliable packets (phase_snapshot_cadence.cpp)
+bool install_phase_snapshot_cadence(unsigned char *image, uint64_t size);
 // one frame of the game's pad update (image 0x10ddd90, given as update): twice, second player first, while the game
 // has a second local player, else once
 using SplitPadUpdate = uint32_t(__attribute__((sysv_abi)) *)(unsigned char *ports);
