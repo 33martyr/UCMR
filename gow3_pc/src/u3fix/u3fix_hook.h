@@ -102,6 +102,8 @@ bool install_split_pad(unsigned char *image, uint64_t size);
 bool install_pickup_log(unsigned char *image, uint64_t size);
 // a party member takes the host's match settings net game by name, not by the host's index (match_settings_netgame.cpp)
 bool install_match_settings_netgame(unsigned char *image, uint64_t size);
+// online fade uses single-rounding FMA so Sudden Death reaches 1.0f above 40 FPS (sudden_death_fade.cpp)
+bool install_sudden_death_fade(unsigned char *image, uint64_t size);
 // one frame of the game's pad update (image 0x10ddd90, given as update): twice, second player first, while the game
 // has a second local player, else once
 using SplitPadUpdate = uint32_t(__attribute__((sysv_abi)) *)(unsigned char *ports);
