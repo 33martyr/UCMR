@@ -721,6 +721,23 @@ void TextureCache::UnmapMemory(VAddr cpu_addr, size_t size) {
     unmapping_images = false;
 }
 
+// Local-light shadow arrays are HTILE-cleared once for all slices, then rendered slice by slice.
+// ResolveDepthOverlap recreates the depth image one layer larger on each new slice; carry pending
+// HTILE clears across the recreation so newly exposed slices do not sample stale/undefined depth
+// and flash black. GOW3_DEPTH_GROW_CLEARS=0 or toggle 1 << 62 disables this.
+static bool DepthGrowClears() {
+    static const bool enabled = [] {
+        const char* env = std::getenv("GOW3_DEPTH_GROW_CLEARS");
+        const bool on = !(env && env[0] == '0');
+        std::printf("GPU: depth images recreated larger %s their pending HTILE clears "
+                    "(GOW3_DEPTH_GROW_CLEARS=0 or toggle 1 << 62: off)\n",
+                    on ? "keep" : "drop");
+        std::fflush(stdout);
+        return on;
+    }();
+    return enabled && !Gow3Toggle::Disabled(Gow3Toggle::DepthGrowClears);
+}
+
 ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, BindingType binding,
                                           ImageId cache_image_id) {
     auto& cache_image = slot_images[cache_image_id];
@@ -780,8 +797,20 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
         auto& new_image = slot_images[new_image_id];
         new_image.usage = old_image.usage;
         new_image.flags &= ~ImageFlagBits::Dirty;
-        // When creating a depth buffer through overlap resolution don't clear it on first use.
+        // When creating a depth buffer through overlap resolution don't clear it on first use,
+        // except when growing an existing depth array that shares the same HTILE surface and still
+        // has pending slice clears.
         new_image.info.meta_info.htile_clear_mask = 0;
+        if (old_image.info.props.is_depth && new_image.info.props.is_depth &&
+            old_image.info.meta_info.htile_addr &&
+            old_image.info.meta_info.htile_addr == new_image.info.meta_info.htile_addr &&
+            DepthGrowClears()) {
+            std::shared_lock metas_lock{metas_mutex};
+            if (const auto it = surface_metas.find(old_image.info.meta_info.htile_addr);
+                it != surface_metas.end()) {
+                new_image.info.meta_info.htile_clear_mask = it->second.clear_mask;
+            }
+        }
         runtime.CopyColorAndDepth(&old_image, &new_image);
 
         // Free the cache image.
