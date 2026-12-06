@@ -4351,7 +4351,10 @@ void u3x_lead_party_start(uintptr_t base, Crossplay &st, Party &pst) {
             if (s.mode == 2) send(m, 0x115, nullptr, 0);
             uint32_t d = mode;
             if (ps3) send(m, 0x110, &d, 4);
-            if (mode == 2) send(m, 0x114, nullptr, 0);
+            // v7.291: no 0x114 here. PS3 1.19 sends it only together with its own "Starting in" popup (send points
+            // 0x298910, 0x298c18, 0x298cc4, 0x355050), and a PS3 member answers it with that popup (0x2846e8): sent
+            // on entering the Custom Game lobby it showed "starting game" on the PS3 before the leader pressed start.
+            // The countdown sends it (v7.276, u3x_pmsg_ps3).
             s.mode = mode;
         }
         if (!ps3 && !u3x_start_pc_led(base)) continue;   // v7.253 start (A5 R9): level-2 PC members on the PS3 path too
@@ -4451,24 +4454,96 @@ bool not_found(uint32_t id);
 extern "C" uint8_t *u3x_art_tab(uint8_t *group);
 extern "C" int32_t u3x_tab_find(uint8_t *table, uint32_t id);
 
-// Resolve campaign clips in a shared group. The native multiplayer group's
-// live table also lacks the laugh, even when the PC has it in that group.
+// ===== v7.292: the multiplayer animation group as a PS3 1.19 numbers it =====
+// A state in the short form names an animation by its position in its art group's table (12 bits); the table is in
+// name id order. The PS3 1.19 update (archive dlc-patch18) took 17 celebration animations out of the group
+// "anim-proto-multiplayer" and gave each a package of its own: a PS3 holds 588 animations there, the PC 605 (the 588
+// are the same on both). So from the first of the 17 on, a position a PS3 sent named an animation up to 17 places too
+// early on the PC: the PS3 player showed another animation of that group, and when that one has another frame count
+// its phase was read in the wrong width and the rest of the state could not be read (boot.log: netanim decode errors
+// 11 / 2 / 1 in the middle of a state, 886 of 9698 frames in the match of 6 Dec 2026).
+// The 17 are looked up in this PC's own table, so a PC whose group does not hold them changes nothing. A player's
+// other groups ("proto", "anim-proto-shield") are the same on both.
+// Research: maintainer-tools/research/ps3net/SPEC-v7.292-anim-table-numbering.md.
+extern "C" int u3x_xp_ps3_present(void);
+namespace ps3anim {
+constexpr uint32_t GROUP = 0x67adb399;   // anim-proto-multiplayer
+constexpr uint32_t COUNT = 17;
+// name ids in rising order: multi-celebrate- flurry, pump-2-point, yessss, pump-t-1000, loser, kiss-ma-ass, uppercut,
+// heart-you--f, flex, ohsnap, liz-lemmon-dance, laugh, heart-you, footlong, kiss, loser--f, pump
+U3X_RO const uint32_t moved[COUNT] = {0x050b3387, 0x1067f10c, 0x1f920fc2, 0x29bc1add, 0x3bd4664a, 0x3bef4edc,
+                                     0x68627aa9, 0x69ac04ad, 0x7095af3c, 0x732698fb, 0x8a6cc09c, 0xc56be227,
+                                     0xc7cedadc, 0xde66a6a2, 0xf19110cb, 0xf830b80d, 0xf9b94866};
+}  // namespace ps3anim
+
+// 1 = a PS3 1.19 has no animation with this name id in the group with that name id
+extern "C" U3X_FN [[clang::minsize]] int u3x_ps3_anim_moved(uint32_t group_sid, uint32_t sid) {
+    if (group_sid != ps3anim::GROUP) return 0;
+    for (uint32_t i = 0; i < ps3anim::COUNT; i++)
+        if (ps3anim::moved[i] == sid) return 1;
+    return 0;
+}
+
+// the position in this PC's table of the animation a PS3 names by `index` in `group`
+extern "C" U3X_FN [[clang::minsize]] int32_t u3x_ps3_anim_index(uint8_t *group, uint32_t index) {
+    if (!group || rd<uint32_t>(group, 0x18) != ps3anim::GROUP) return static_cast<int32_t>(index);
+    uint8_t *table = u3x_art_tab(group);
+    if (!table) return static_cast<int32_t>(index);
+    // each of the 17 at or before the position moves it one on; they are tried in rising order, as the table is
+    for (uint32_t i = 0; i < ps3anim::COUNT; i++) {
+        const int32_t at = u3x_tab_find(table, ps3anim::moved[i]);
+        if (at >= 0 && static_cast<uint32_t>(at) <= index) index++;
+    }
+    return static_cast<int32_t>(index);
+}
+
+// v7.293: the name id of the package a PS3 1.19 holds one of the 17 in, 0 for any other animation. A package and its
+// art group carry the celebration's name ("multi-celebrate-<name>"), which is also the id a player equips; the two
+// female forms ("...--f") lie in the package of the plain name.
+extern "C" U3X_FN [[clang::minsize]] uint32_t u3x_ps3_taunt_group(uint32_t sid) {
+    if (sid == 0x69ac04ad) return 0xc7cedadc;   // heart-you--f
+    if (sid == 0xf830b80d) return 0x3bd4664a;   // loser--f
+    return u3x_ps3_anim_moved(ps3anim::GROUP, sid) ? sid : 0;
+}
+
+namespace svc { uint8_t *profile(uintptr_t base, uint32_t user); }
+
+// 1 = a local player has this celebration equipped (profile +0x784, the id the player info and the team assignment
+// carry to every other player)
+U3X_FN [[clang::minsize]] bool u3x_taunt_equipped(uintptr_t base, uint32_t taunt) {
+    for (uint32_t user = 0; user < 2; user++) {
+        const uint8_t *profile = svc::profile(base, user);
+        if (profile && rd<uint32_t>(profile, 0x784) == taunt) return true;
+    }
+    return false;
+}
+
+// Resolve campaign clips in a shared group. v7.292: a PS3 1.19 does not have the 17 celebration animations in the
+// multiplayer group (above; until v7.291 only the laugh was known) and stops when it is sent an animation it cannot
+// find: for each of them the neutral pose is sent, as it was for the laugh.
+// v7.293: the PC player stood still on a PS3 while celebrating. A PS3 loads the package of the celebration each
+// player has equipped when that player's info arrives, and names the animation by that package's art group. So the
+// equipped celebration is sent the same way: its own name id, in the group with the package's name id. Any other of
+// the 17 (not equipped: a PS3 has not loaded its package) is still sent as the neutral pose.
 template<class Notes>
-U3X_FN bool u3x_shared_animation_notes(Notes &notes, uint8_t **tabs, uint32_t neutral) {
+U3X_FN bool u3x_shared_animation_notes(uintptr_t base, Notes &notes, uint8_t **tabs, uint32_t neutral) {
     using r2_G39::g39p1::SP_PROTO_SID;
     using r2_S02::s02::SID_PROTO;
-    U3X_RO static const char laugh_name[] = "multi-celebrate-laugh";
-    const uint32_t laugh = u3h_crc_sid(laugh_name);
     for (uint32_t i = 0; i < notes.entries; ++i) {
         uint32_t wanted = notes.sid[i];
-        const bool missing_laugh = notes.gsid[i] == SID_PROTO && wanted == laugh;
-        if (notes.gsid[i] && notes.gsid[i] != SP_PROTO_SID && !missing_laugh) continue;
+        const bool moved = u3x_ps3_anim_moved(notes.gsid[i], wanted) != 0;
+        if (notes.gsid[i] && notes.gsid[i] != SP_PROTO_SID && !moved) continue;
+        const uint32_t package = u3x_ps3_taunt_group(wanted);
+        if (package && u3x_taunt_equipped(base, package)) {
+            notes.gsid[i] = package;
+            continue;
+        }
         int32_t index = -1;
         uint32_t slot = 0;
-        for (; !missing_laugh && slot < 8; ++slot) {
+        for (; !moved && slot < 8; ++slot) {
             const uint8_t *group = tabs[slot];
             const uint32_t name = group ? rd<uint32_t>(group, 0x18) : 0;
-            if (!name || name == SP_PROTO_SID || (name == SID_PROTO && wanted == laugh)) continue;
+            if (!name || name == SP_PROTO_SID || u3x_ps3_anim_moved(name, wanted)) continue;
             uint8_t *table = u3x_art_tab(tabs[slot]);
             if (table && (index = u3x_tab_find(table, wanted)) >= 0) break;
         }
@@ -4529,7 +4604,7 @@ U3X_FN uint32_t u3x_pack_network_pose(uintptr_t base, uint8_t *msg, uint8_t *bs,
         ec()[70] += 1;
         return 0;
     }
-    if (wide && !u3x_shared_animation_notes(notes, tabs, param5 ? ANIM_TENSE_IDLE : ANIM_BINDPOSE)) return 0;
+    if (wide && !u3x_shared_animation_notes(base, notes, tabs, param5 ? ANIM_TENSE_IDLE : ANIM_BINDPOSE)) return 0;
     write_table(bs, &notes);
     write_commands(base, bs, list, param6, &notes, tabs);
     return rd<uint32_t>(bs, 8);
@@ -13922,6 +13997,9 @@ extern "C" U3X_FN void u3x_decode_anim(void *visitor, uint8_t *bits, uint32_t nb
     Reader *r = &reader;
     u3x_bits_init(r, bits, nbytes);
     const bool wide = u3x_bits_read(r, 1) != 0;
+    // v7.292: with a PS3 player in the session every PC sends the wide form (v7.280), so a state in the short form is
+    // a PS3's, and its positions count the animations a PS3 1.19 holds (u3x_ps3_anim_index)
+    const bool ps3_positions = !wide && u3x_xp_ps3_present();
     v->attach_id = u3x_bits_read(r, 1) ? u3x_bits_read(r, 13) : 0;
     u3x_bits_frame(base, r, v->frame);
     if (flags & 1) {   // camera block: read and dropped
@@ -13962,6 +14040,7 @@ extern "C" U3X_FN void u3x_decode_anim(void *visitor, uint8_t *bits, uint32_t nb
             uint8_t *anim;
             if (id == DEFAULT_ANIM) anim = tabs[0] ? u3x_anim_by_index(tabs[0], a6) : nullptr;
             else if (wide) anim = u3x_anim_by_sid(group, id);
+            else if (ps3_positions) anim = u3x_anim_by_index(group, u3x_ps3_anim_index(group, id));
             else anim = u3x_anim_by_index(group, static_cast<int32_t>(id));
             if (!anim || !rd<uint8_t *>(anim, 0x28)) { u3x_v_error(v, 4); break; }
 
@@ -14530,6 +14609,33 @@ U3X_FN [[clang::minsize]] void note(uint32_t code, uint32_t used, uint32_t row, 
     st.v[BIT] = bit;
     st.pending = 1;
 }
+
+// v7.292 diagnostic: the first 3 states that fail to decode on their own are written to boot.log as their 32-bit
+// words, 9 per line (a line holds 190 characters), for the state decoder of the research tools. Nothing else changes.
+constexpr uint32_t DUMPS = 3, DUMP_WORDS = 64, DUMP_LINE = 9;
+struct Dump {
+    uint32_t w[DUMP_WORDS];
+    uint32_t bytes, flags, code;
+    uint8_t held, count;
+};
+U3X_BSS Dump dump;
+U3X_RO const char t_dump[] = "U3MP netanim: state dump, failed code ";
+U3X_RO const char t_dump_flags[] = " flags ";
+U3X_RO const char t_dump_bits[] = ", bits ";
+U3X_RO const char t_dump_space[] = " ";
+
+U3X_FN [[clang::minsize]] void keep(const uint8_t *snap, uint32_t code) {
+    if (dump.held || dump.count >= DUMPS) return;
+    const uint8_t *bits = rd<const uint8_t *>(snap, 8);
+    const uint32_t bytes = snap[0];
+    if (!ptr_ok(bits) || !bytes) return;
+    for (uint32_t i = 0; i < DUMP_WORDS; i++) dump.w[i] = i * 4 < bytes ? rd<uint32_t>(bits, i * 4) : 0;
+    dump.bytes = bytes;
+    dump.flags = rd<uint32_t>(snap, 0x308);
+    dump.code = code;
+    dump.held = 1;
+    dump.count++;
+}
 }  // namespace netanim_safe
 
 // Diagnostic for a second possible cause: the generator's two ice copies are sized at its creation (PS4 0x682f0b..
@@ -14627,7 +14733,9 @@ extern "C" U3X_FN [[clang::minsize]] int u3x_anim_commands_safe(uintptr_t base, 
         } else {
             r2_G51::g51::pose_commands(base, visitor, generator, first);
         }
-        if (!r2_G51::g51::error_of(visitor)) break;
+        const int32_t error = r2_G51::g51::error_of(visitor);
+        if (!error) break;
+        if (t < 3) keep(t == 1 ? s0 + SNAPSHOT : s0, static_cast<uint32_t>(error));
         field<uint32_t>(commands, 0x0c) = pos;
         field<uint32_t>(commands, 0x10) = top;
         for (int i = 0; i < 8; i++) field<uint64_t>(generator, 8 + static_cast<uintptr_t>(i) * 8) = ice[i];
@@ -14665,6 +14773,16 @@ extern "C" U3X_FN [[clang::minsize]] uint32_t u3x_anim_pack_checked(uintptr_t ba
 extern "C" U3X_FN [[clang::minsize]] void u3x_netanim_report(uintptr_t base, Log log) {
     using namespace netanim_safe;
     if (!log) return;
+    if (dump.held) {
+        dump.held = 0;
+        const uint32_t words = (dump.bytes + 3) / 4;
+        for (uint32_t w = 0; w < words;) {
+            Line l;
+            l.s(t_dump).d(dump.code).s(t_dump_flags).d(dump.flags).s(t_dump_bits).d(dump.bytes * 8);
+            for (uint32_t k = 0; k < DUMP_LINE && w < words; k++, w++) l.s(t_dump_space).x(dump.w[w], 8);
+            log(base, l.z());
+        }
+    }
     if (st.pending) {
         st.pending = 0;
         st.seen |= 1u << st.v[CODE];
@@ -45933,6 +46051,7 @@ extern "C" U3X_FN [[clang::minsize]] void u3x_ring_tick(uintptr_t base, Log log)
 //    new player id in a slot clear "fresh";
 //  - 5 s into the game, this machine's info is broadcast once more (it reaches members without a direct link too).
 // boot.log: one line per match when the first 30 s are over.
+extern "C" int u3x_xp_ps3_present(void);   // v7.288: a PS3 player is in the party or match session (xp)
 namespace pinfo_pull {
 constexpr uintptr_t NGM_ = 0x17cb060, RECORDS = 0x390, RECORD_SIZE = 0x9c0, NET_GAME_ = 0x17d5c61, NET_STATE_ = 0x1b68810;
 constexpr uintptr_t MSG_COUNT = 0x1b6d3c0, MSGS = 0x1b6d3d0, MSG_TAKE = 0x7762c0, MSG_SEND = 0x6b85a0;
@@ -46047,9 +46166,12 @@ extern "C" U3X_FN [[clang::minsize]] void u3x_pinfo_pull_tick(uintptr_t base, Lo
     // sound and the remote bodies (2026-11-26: +0xe0 set by hand on a guest brought its HUD on). Also NET+0x18 (the
     // owner gets it in owner_wait; matchmaking guests never did): the object setup 0xcd261a gives new characters
     // their bit 8 at +0x4d1 only while it is set.
+    // v7.288: also in any other net game while a PS3 player is in the session. A PS3 player's net message leaves the
+    // byte at 0 (2026-12-06: PC host + RPCS3 guest in a custom game, record +0xe0 = 0, no HUD and no in-game sound on
+    // the PC; +0xe0 set by hand brought the HUD back). Records that already have it (PC players) are left as they are.
     {
         const uint32_t mode = at<uint32_t>(base + 0x17d603c);
-        if (mode == 1 && ((net_state >= 0x2c && net_state <= 0x30) || net_state == 0x1d)) {
+        if ((mode == 1 || u3x_xp_ps3_present()) && ((net_state >= 0x2c && net_state <= 0x30) || net_state == 0x1d)) {
             uint32_t marked = 0, net18 = 0;
             for (int i = 0; i < 10; i++) {
                 uint8_t *rec = ngm + RECORDS + RECORD_SIZE * static_cast<uintptr_t>(i);
@@ -47494,6 +47616,31 @@ XP_FN void ll_write(uint8_t *ev, Bits *b, bool to_pc = false) {
         group_line(xt_ll_out, g, learned ? nullptr : xt_ll_def);
     }
 }
+// v7.289: this PC's match rules for PC net game word `key` as the seven words of PS3 1.19's option block (values, not
+// bytes: the message layer turns each word for a PS3 peer): score goal, time limit (f32), rounds, respawn time (f32),
+// health (f32), weapon mode, then one word {mode byte, mode byte, 16 flag bits}: bit 15 the block's flag, bits 14..10
+// its five toggles in order, 9 buddy spawning, 8 sprinting, 7 medal kickbacks, 6 grenade rethrowing, 5 boosters. The
+// first five fields are the net game manager's own block (+0x6a38: goal, time, flag byte, rounds, two mode bytes, five
+// toggle bytes); the Advanced Settings are the group a LoadLevel to a PS3 carries (ll_write), so the lobby and the
+// match start tell a PS3 the same rules.
+XP_FN void ps3_rules(uintptr_t base, uint32_t key, uint32_t *w) {
+    constexpr uintptr_t RULES = 0x17cb060 + 0x6a38;
+    const uint8_t *r = reinterpret_cast<const uint8_t *>(base + RULES);
+    bool learned = false;
+    State::Group g = group_for(key, &learned);
+    uint32_t o[8];
+    if (u3x_start_group_out(base, key, 0, o)) g.a = o[0], g.p = o[1], g.b = o[2], g.q = o[3], g.c = o[4], g.r = o[5], g.s = o[6], g.t = o[7];
+    w[0] = rd<uint32_t>(r, 0);
+    w[1] = rd<uint32_t>(r, 4);
+    w[2] = rd<uint32_t>(r, 0xc);
+    w[3] = g.a;
+    w[4] = g.b;
+    w[5] = g.c;
+    uint32_t f = static_cast<uint32_t>(r[0x10]) << 24 | static_cast<uint32_t>(r[0x11]) << 16 | (r[8] ? 0x8000u : 0u);
+    for (uint32_t k = 0; k < 5; k++)
+        if (r[0x12 + k]) f |= 0x4000u >> k;
+    w[6] = f | (g.p ? 0x200u : 0u) | (g.q ? 0x100u : 0u) | (g.r ? 0x80u : 0u) | (g.t ? 0x40u : 0u) | (g.s ? 0x20u : 0u);
+}
 // v7.253 start (A5 R6): from_pc = a level-2 PC peer (index as it is; the group is applied after the owner check, in
 // the v7.252 LoadLevel handle); a PS3 host's group is applied here (only the room owner sends LoadLevel)
 XP_FN void ll_read(uint8_t *ev, Bits *b, bool from_pc = false) {
@@ -47730,7 +47877,8 @@ A0_FN bool ev_first(uint32_t dir, uint32_t k, uint32_t times, Line &l, const cha
 //    only in lobby mode 2; 0x10e {0} from the leader leaves; 0x106 is left (KEEP) for u3x_pinfo_pull_tick
 //    (no net time sync restart). 0x107 0x108 0x114 0x115 0x118 0x11c 0x11f and unknown ids: logged, dropped; 0x11b
 //    goes to the jip block (v7.254, A7).
-//  * Leader (R4): 0x114 / 0x115 on entering / leaving the Custom Game lobby and 0x104 on a change of the block or of
+//  * Leader (R4): 0x115 on leaving the Custom Game lobby (0x114 only at the countdown since v7.291: PS3 1.19 sends it
+//    with its "Starting in" popup, never on entering the lobby) and 0x104 on a change of the block or of
 //    the members it goes to, to PS3 and v2 members; 0x110 to PS3 members; to PS3 members 0x102 with this PC's 36-byte
 //    member id in its match room, then each one's 0x10d (looked at in net state 0xb, where PS4 code tallies it, taken
 //    otherwise): 0x10e {1} once every one answered 1, {0} on a failure or after 10 s (the 0x11b of a running match:
@@ -47784,7 +47932,7 @@ PM_RO const uint16_t tab[35] = {
 // the multi-byte fields: {type - 0x100, offset / 2, size << 4 | count}
 PM_RO const uint8_t runs[] = {
     0x00, 0, 0x81, 0x00, 4, 0x41, 0x00, 0xde, 0x4c,   // 0x100 u64 room, u32 count, 12 u32 guest words (+0x1bc)
-    0x01, 0x14, 0x81, 0x02, 0x14, 0x81, 0x03, 0, 0x81, 0x04, 0, 0x4a,   // u64 room +0x28 / +0x28 / +0; 0x104: 10 words
+    0x01, 0x14, 0x81, 0x02, 0x14, 0x81, 0x03, 0, 0x81, 0x04, 0, 0x4c,   // u64 room +0x28 / +0x28 / +0; 0x104: 12 words (v7.289)
     0x05, 0, 0x41, 0x05, 4, 0x81,                     // 0x105 u32, u64 +8
     0x09, 0, 0x81, 0x09, 4, 0x41, 0x09, 8, 0x81,      // 0x109 u64 room, s32 net game, u64 network time
     0x0a, 0, 0x81, 0x0a, 4, 0x41,                     // 0x10a u64 room, u32 choice
@@ -47900,9 +48048,17 @@ PM_FN uint8_t answer(uintptr_t base, const char *name) {
 }
 
 // the leader's lobby block 0x104 (R4): {lobby mode 2, selection, record word (0: unknown on PC), page, net state, the
-// 0x1c-byte Custom Game option block}, sent while `on` when it or the members it goes to change
+// 0x1c-byte Custom Game option block}, sent while `on` when it or the members it goes to change.
+// v7.289: the option block is PS3 1.19's (xp::ps3_rules). Before, the seven words were the helper's own Advanced
+// Settings struct {selection + 1, respawn, health, weapon mode, toggles}, one field off from PS3's {goal, time, rounds,
+// respawn, health, weapon mode, flags}, and a PS3 member takes the block as its match rules on every 0x104: goal =
+// selection + 1, a time limit of the respawn time (8 s, clock 0:00) and a health of about 0, so its player died at
+// every spawn. And no block goes out while this PC loads or plays (net states 0x2c..0x33, 0x1d): a PS3 leader sends
+// it from its lobby page only, and a member selects the net game again on every one.
 PM_FN void lobby_out(uintptr_t base, bool on) {
     const uint8_t *ps = reinterpret_cast<const uint8_t *>(base + xp::PARTY);
+    const uint32_t ns = at<uint32_t>(base + xp::NET_STATE);
+    if ((ns >= 0x2c && ns <= 0x33) || ns == 0x1d) on = false;
     uint32_t to = 0;
     for (uint32_t i = 0; i < 10 && on; i++) {
         const uint8_t *m = ps + xp::SLOTS + i * xp::SLOT;
@@ -47913,11 +48069,10 @@ PM_FN void lobby_out(uintptr_t base, bool on) {
     b[1] = static_cast<uint32_t>(static_cast<int32_t>(at<int16_t>(base + xp::LOBBY_SEL)));
     b[2] = 0;
     b[3] = u3h_active_page(base);
-    b[4] = at<uint32_t>(base + xp::NET_STATE);
-    const uint8_t *adv = u3h_adv_rules();
+    b[4] = ns;
+    xp::ps3_rules(base, b[1], b + 5);
     bool same = to == pst.block_to;
     for (uint32_t k = 0; k < 12; k++) {
-        if (k >= 5) b[k] = adv ? rd<uint32_t>(adv, 4 * (k - 5)) : 0;
         same = same && b[k] == pst.block[k];
         pst.block[k] = b[k];
     }
@@ -48695,6 +48850,32 @@ XP_FN void turn_words(uint8_t *p, uint32_t words) {
         p[2] = c;
     }
 }
+// v7.291 diagnostic (open report: on a PS3 the PC player's body breaks while the PS3 player's shots hit it; the other
+// way round looks right). After a hit event (type 17) from a PS3 player the next 3 states this PC sends to a PS3 are
+// written to boot.log, and after a hit event of this PC to a PS3 player the next 3 states a PS3 sends: the stream's
+// 32-bit words in PC order, 11 per line, 60 lines per direction at most. Nothing else changes.
+namespace xp {
+struct HitDump { uint8_t out_left, in_left, out_lines, in_lines; };
+U3X_BSS HitDump hit;
+XP_RO const char xt_hit_out[] = "hit dump, own state to a PS3 after its hit, bits ";
+XP_RO const char xt_hit_in[] = "hit dump, a PS3's state after this PC's hit, bits ";
+XP_RO const char xt_hit_sp[] = " ";
+constexpr uint32_t HIT_STATES = 3, HIT_LINES = 60, EV_HIT = 17;
+XP_FN void hit_dump(uintptr_t base, const uint8_t *stream, uint32_t bits, bool out) {
+    uint8_t &left = out ? hit.out_left : hit.in_left;
+    uint8_t &lines = out ? hit.out_lines : hit.in_lines;
+    if (!left || !st.log) return;
+    left--;
+    const uint32_t words = bits <= 300 * 8 ? (bits + 31) / 32 : 0;
+    for (uint32_t w = 0; w < words && lines < HIT_LINES; lines++) {
+        Line l;
+        l.s(xt_xp).s(out ? xt_hit_out : xt_hit_in).d(bits);
+        // v7.292: 11 words (the 12th was cut by the line's 190 characters)
+        for (uint32_t k = 0; k < 11 && w < words; k++, w++) l.s(xt_hit_sp).x(rd<uint32_t>(stream, w * 4), 8);
+        st.log(base, l.z());
+    }
+}
+}  // namespace xp
 XP_FN int anim16(uintptr_t base, uint64_t *r, bool write) {
     using namespace xp;
     const uintptr_t own = trampoline(base, write ? 39 : 40);
@@ -48706,6 +48887,7 @@ XP_FN int anim16(uintptr_t base, uint64_t *r, bool write) {
     uint32_t bits = rd<uint32_t>(ev, LEN);
     if (write) {
         const uint32_t words = bits <= MAX_BITS ? (bits + 31) / 32 : 0;
+        hit_dump(base, ev + AT, bits, true);
         turn_words(ev + AT, words);
         reinterpret_cast<Fn>(own)(ev, stream);
         turn_words(ev + AT, words);
@@ -48715,6 +48897,17 @@ XP_FN int anim16(uintptr_t base, uint64_t *r, bool write) {
         const uint32_t words = bits <= MAX_BITS ? (bits + 31) / 32 : 0;
         for (uint32_t i = (bits + 7) / 8; i < words * 4; i++) ev[AT + i] = 0;
         turn_words(ev + AT, words);
+        hit_dump(base, ev + AT, bits, false);
+        // v7.291: the length becomes a whole number of words. The game keeps a state as its first (bits + 7) / 8 bytes
+        // in memory; in a last word that is only partly used those are, after the turn, its low (zero) bytes, and
+        // the state's last bits, in its high bytes, were left behind (the v7.246 fault, from the PS3 side: a PS3
+        // does not pad). Every PS3 state whose length was not a multiple of 4 bytes failed to decode on the PC
+        // (boot.log: netanim decode errors 11 / 2 / 1 in the last byte), and the PS3 player slid around in the
+        // fallback pose. The reader stops at the state's end code, so the zero bits after it are never read. A state
+        // over 252 bytes keeps its length: the game holds the byte count in one byte.
+        const uint32_t whole = words * 32;
+        if (words && words <= 63 && whole != bits)
+            for (uint32_t i = 0; i < 4; i++) ev[LEN + i] = static_cast<uint8_t>(whole >> (i * 8));
     }
     const uint32_t once = write ? 16u : 32u;
     if (st.log && !(st.group_logged & once)) {
@@ -48755,6 +48948,37 @@ XP_FN int glass_local(uintptr_t base, uint64_t *r) {
     return 1;
 }
 
+// v7.290: the weapon numbers of network events, as PS3 1.19 numbers them (maintainer spec SPEC-weapon-numbers.md).
+// An event carries a weapon as a number: the fixed kinds first, then the script's weapon list in its order. PS3 1.19
+// has 20 fixed kinds, the PC game's event code 19, so every weapon of the list was one off between the two (a PC
+// rifle arrived as the PS3's rocket launcher). The builder (add_weapon_number_fix) sends the 40 list lookups of the
+// event code here (sub 42, rdi = the list's symbol): the answer is a list with PS3's 20th fixed kind ahead of the
+// script's weapons, so the game's own "19 + place in the list" gives PS3's number for every weapon, both ways. The
+// script's list itself is not changed (other game code searches it by its order), nor are the weapon numbers of the
+// kill records (never sent). 0 = the game's own lookup runs (no list, or one this cannot hold).
+struct WeaponList {
+    uint32_t count, unused;
+    const uint32_t *ids;
+    uint32_t list[64];
+};
+U3X_BSS WeaponList weapon_list;
+XP_FN int weapon_numbers(uintptr_t base, uint64_t *r) {
+    constexpr uintptr_t FN_SCRIPT_DATA = 0x11f2e30;
+    constexpr uint32_t FIXED_KIND_20 = 0x2daa4324u;   // PS3 1.19's 20th fixed kind
+    const uint8_t *game = game_call<const uint8_t *>(base + FN_SCRIPT_DATA, static_cast<uint32_t>(r[4]));
+    if (!game) return 0;
+    const uint32_t count = rd<uint32_t>(game, 0);
+    const uint32_t *ids = rd<const uint32_t *>(game, 8);
+    if (!ids || count >= 64 || (count && ids[0] == FIXED_KIND_20)) return 0;
+    WeaponList &w = weapon_list;
+    w.list[0] = FIXED_KIND_20;
+    for (uint32_t k = 0; k < count; k++) w.list[1 + k] = ids[k];
+    w.ids = w.list;
+    w.count = count + 1;
+    r[8] = reinterpret_cast<uint64_t>(&w);
+    return 1;
+}
+
 // kind 244 subs 10..23 (n_kind): the value stubs on the event functions (add_xp_hooks). r = the saved registers
 // {r11 = sub, r10, r9, r8, rdi, rsi, rdx, rcx, rax}: rdi = the event (the type for the factory), rsi = the stream.
 // 1 = done here (the function returns rax = r[8]), 0 = the function runs as it is. Nothing changes unless the
@@ -48762,10 +48986,12 @@ XP_FN int glass_local(uintptr_t base, uint64_t *r) {
 XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
     using namespace xp;
     const uint32_t sub = static_cast<uint32_t>(r[0]);
+    if (sub == 42) return weapon_numbers(base, r);   // v7.290: PS3's weapon numbers in network events
     if (sub == 22 && a0::st.reading) {   // v7.253 A0: a listed event made while a packet is read (any peer)
         const uint32_t k = a0::ev_index(static_cast<uint32_t>(r[4]));
         if (k < a0::EVS) a0::st.got[k]++;
     }
+    if (sub == 22 && st.peer && static_cast<uint32_t>(r[4]) == EV_HIT) hit.out_left = HIT_STATES;   // v7.291 diagnostic
     if ((sub == 22 || sub == 23) && u3x_sync_made(base, r, static_cast<int>(st.peer))) return 1;   // v7.253 sync: R12, R3
     if (!st.peer && (sub == 10 || sub == 11) && u3x_start_peer_v2()) {   // v7.253 start (A5 R6): a level-2 PC peer
         Bits *b = reinterpret_cast<Bits *>(r[5]);
@@ -49024,6 +49250,7 @@ A0_FN void u3x_a0_before_write(uintptr_t base, Log log, uint32_t index, const ui
                 const uint32_t number = rd<uint32_t>(node, 8);
                 if ((st.rel_seen & xp::bit(index)) && static_cast<int32_t>(number - st.rel[index]) <= 0) continue;
                 st.rel[index] = number;
+                if (ps3 && type == xp::EV_HIT) xp::hit.in_left = xp::HIT_STATES;   // v7.291 diagnostic (hit_dump)
                 st.rel_seen |= xp::bit(index);
             }
             if (type == 59) {

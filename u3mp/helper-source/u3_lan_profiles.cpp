@@ -10035,6 +10035,7 @@ EXT static int n_kind(uintptr_t base,int kind,ProfileState *s,uint64_t *r){
  if(r[0]==37||r[0]==38)return u3x_svc_hook(base,r);   /* v7.254 svc: the report / network-start wait popup handlers (builder subs 37 / 38) */
  if(r[0]==39||r[0]==40)return u3x_xp_hook(base,r);   /* v7.274 xp: type 16 Write / Read, the animation stream in PS3 word order (builder subs 39 / 40) */
  if(r[0]==41)return u3x_xp_hook(base,r);   /* v7.287: the co-op Monastery window glass on the sending machine (builder sub 41, the script net event sender 0x6b8890) */
+ if(r[0]==42)return u3x_xp_hook(base,r);   /* v7.290: the weapon list for network events, PS3 1.19 numbering (builder sub 42, add_weapon_number_fix) */
  if(r[0]>=43&&r[0]<=47)return u3x_fam_hook(base,s,r);   /* v7.254 fam: 43 loadout rename action, 44 its page (builder requests) */
  return n03_hdr(base,r);}
 #pragma clang section text="" rodata=""
