@@ -4933,8 +4933,8 @@ JPX static int fw_link_gate(uintptr_t base){
  static const char t_w[]="following member: waiting for the peer link to the match host before loading (state ",t_c[]=")",
   t_u[]="following member: peer link to the match host up after (s) ",t_t[]="following member: no peer link to the match host after 20 s, leaving its match room (state ";
  int32_t c=fw_host_link(base);uint32_t now=*(uint32_t*)(base+0x17b4a90u+0x114);
+ if(c==2){if(fw_seen!=2){fw_line(t_u,0,0,0,(int32_t)(fw_wait_on?(now-fw_wait_t)/300:0));fw_seen=2;}fw_wait_on=0;return 1;}
  fw_seen=1;if(!fw_wait_on){fw_wait_on=1;fw_wait_t=now;fw_last=0xee;}
- if(c==2){fw_line(t_u,0,0,0,(int32_t)((now-fw_wait_t)/300));fw_wait_on=0;return 1;}
  if(now-fw_wait_t>20*300){fw_line(t_t,(uint32_t)c,8,t_c,-1);fw_wait_on=0;   /* v7.110 link: Leave (slot 7); fw_abort follows */
   {uint8_t *ms=LNB_SESS_MATCH(base),*be=*(uint8_t**)(ms+8);if(be&&*(uintptr_t**)be)((int64_t(*)(void*,void*))(*(uintptr_t**)be)[7])(be,ms);}
   return 0;}
