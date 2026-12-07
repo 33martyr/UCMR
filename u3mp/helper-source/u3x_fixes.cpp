@@ -7578,6 +7578,7 @@ constexpr uint32_t HOLD_MAX = 4;
 
 U3X_RO static const char t_join[] = "join: ";
 U3X_RO static const char t_locked[] = " party locked (presence): not asked";
+U3X_RO static const char t_offline[] = " is offline on the account server: not asked";   // v7.305
 U3X_RO static const char t_held[] = "held join request from ";
 U3X_RO static const char t_accepted[] = " accepted";
 U3X_RO static const char t_refused_locked[] = " refused: locked";
@@ -7631,6 +7632,11 @@ extern "C" U3X_FN void u3x_join_party(uintptr_t base, void *s, uintptr_t callbac
     zero(presence, sizeof presence);
     if (u3h_presence(base, target, presence) != 0) {   // no presence: ask without a party id
         u3x_send_join(base, target, 0, callback);
+        return;
+    }
+    if (rd<uint32_t>(presence, 0x188) == 0) {   // v7.305: offline on the account server: nobody can answer
+        u3h_show_dialog(base, s, 0x4d972420u, 0xc6467f2du, 0xa8cda6e0u, 0, 0, 0xe1e040aau);
+        u3h_fj_note(t_join, target, t_offline, -1);
         return;
     }
     const uint8_t *data = presence + 0x100;   // the presence data, taken as it is
@@ -7892,6 +7898,7 @@ U3X_RO const char t_id_not_taken[] = "join: id NOT taken in 5 s";
 U3X_RO const char t_forced[] = " for 5 s with an id waiting: forced on";
 U3X_RO const char t_late_room[] = "join: a party room came after its join was dropped: left";
 U3X_RO const char t_gave_up[] = "join: gave up after 20 s (PS3 timeout): ";
+U3X_RO const char t_went_off[] = "join: stopped at once: the player we asked went offline (account server)";   // v7.305
 U3X_RO const char t_no_answer[] = "no 0x10c answer";
 U3X_RO const char t_no_room[] = "the party room was not joined (no 305 for the party session)";
 U3X_RO const char t_no_friend[] = "the friend is not in the room we got";
@@ -8055,6 +8062,22 @@ U3X_FN void timed_out(uintptr_t base, void *s, Room room, const uint8_t *mate) {
         note(t_leaving);
         failed_dialog(base, s);
     }
+}
+
+// v7.305: the player we asked is offline on the account server (its friend entry says so): no answer can come, so
+// the popup closes now instead of after 20 s. Only a friend has a presence; anyone else waits as before.
+U3X_FN bool asked_offline(uintptr_t base, const uint8_t *who) {
+    uint8_t p[0x190];
+    if (!who[0] || u3h_presence(base, who, p) != 0) return false;
+    return rd<uint32_t>(p, 0x188) == 0;
+}
+U3X_FN void went_offline(uintptr_t base, void *s) {
+    Join *j = join_state();
+    game_call<void>(base + CLOSE_POPUP, reinterpret_cast<void *>(base + MENU), 0);
+    note(t_went_off);
+    j->waiting = 0;
+    u3x_pj_giveup(base);
+    failed_dialog(base, s);
 }
 
 // 5.9 step 5: our own party follows us into the friend's room
@@ -8427,6 +8450,10 @@ U3X_FN void u3x_fj_cb(uintptr_t base, void *s, int32_t *ev) {
     const Room room = room_status(ses);
     uint8_t *mate = j->answered ? u3x_fj_member(ses, j->from) : nullptr;   // the friend's member slot
 
+    if (!j->answered && asked_offline(base, ask.to)) {   // v7.305
+        went_offline(base, s);
+        return;
+    }
     if (now > j->timeout) {
         timed_out(base, s, room, mate);
     } else if (!j->answered) {
