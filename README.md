@@ -25,7 +25,7 @@
   <a href="https://discord.com/invite/T545xWcpSw"><img src="https://img.shields.io/badge/JOIN-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white"></a>
 </p>
 
-A free, **NON-COMMERCIAL** fan project that aims to run PS4 *Uncharted: The Nathan Drake Collection* natively on Windows & Linux (and, as a preview, macOS), using your own copy. Includes *Drake's Fortune*, *Among Thieves* and *Drake's Deception*, plus **Among Thieves & Drake's Deception multiplayer restoration**.
+A free, **NON-COMMERCIAL** fan project that aims to run PS4 *Uncharted: The Nathan Drake Collection* natively on Windows & Linux and macOS, using your own copy. Includes *Drake's Fortune*, *Among Thieves* and *Drake's Deception*, plus **Among Thieves & Drake's Deception multiplayer restoration**.
 
 The games' x86-64 code runs directly on your PC, with a runtime for PS4 system libraries and a Vulkan renderer.
 
