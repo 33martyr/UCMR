@@ -4,6 +4,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <bitset>
 #include <cstring>
 #include <vector>
@@ -200,7 +202,9 @@ union Regs {
 struct RegDirty {
     static constexpr u32 BlockWords = 32;
     static constexpr u32 NumBlocks = Regs::NumRegs / BlockWords;
-    std::bitset<NumBlocks> blocks;
+    static constexpr u32 NumBitWords = (NumBlocks + 63) / 64;
+    /// One bit per block, 64 blocks per word: a scan visits only the words with a bit set.
+    std::array<u64, NumBitWords> bits{};
     bool reset = false; ///< ClearState: defaults, then only the blocks marked after it
 
     void Mark(u32 word, u32 count) {
@@ -209,7 +213,7 @@ struct RegDirty {
         }
         const u32 last = std::min(word + count, Regs::NumRegs) - 1;
         for (u32 block = word / BlockWords; block <= last / BlockWords; ++block) {
-            blocks.set(block);
+            bits[block / 64] |= u64(1) << (block % 64);
         }
     }
     template <typename T>
@@ -219,8 +223,17 @@ struct RegDirty {
         Mark(u32(offset / sizeof(u32)), u32((sizeof(T) + sizeof(u32) - 1) / sizeof(u32)));
     }
     void Clear() {
-        blocks.reset();
+        bits.fill(0);
         reset = false;
+    }
+    /// Calls f(block) for each marked block, in ascending order.
+    template <typename F>
+    void ForEach(F&& f) const {
+        for (u32 i = 0; i < NumBitWords; ++i) {
+            for (u64 word = bits[i]; word != 0; word &= word - 1) {
+                f(i * 64 + u32(std::countr_zero(word)));
+            }
+        }
     }
 };
 
@@ -233,13 +246,11 @@ struct RegDelta {
         reset = dirty.reset;
         blocks.clear();
         words.clear();
-        for (u32 block = 0; block < RegDirty::NumBlocks; ++block) {
-            if (dirty.blocks.test(block)) {
-                blocks.push_back(u16(block));
-                const u32* src = regs.reg_array.data() + block * RegDirty::BlockWords;
-                words.insert(words.end(), src, src + RegDirty::BlockWords);
-            }
-        }
+        dirty.ForEach([&](u32 block) {
+            blocks.push_back(u16(block));
+            const u32* src = regs.reg_array.data() + block * RegDirty::BlockWords;
+            words.insert(words.end(), src, src + RegDirty::BlockWords);
+        });
     }
     void Apply(Regs& regs) const {
         if (reset) {
