@@ -37,7 +37,23 @@
 #define PLAT_DATA_DIR "/data"                /* the runtime's --user dir, as before */
 #endif
 #define PLAT_PATH(n) ((n)-5+(int)sizeof(PLAT_DATA_DIR)-1)
+#ifdef U3_PLAT_PS4
+/* PS4: a file read (flags 0) that the title's own folder does not have yet comes from the update package's copy,
+ * /app0/u3mp/<name> (read-only: the files the package maker made from the player's PS3 game, such as u3-session.key,
+ * u3-ps3-values.bin and net18.bin); whatever the helper writes goes to PLAT_DATA_DIR as before. */
+static inline int64_t plat_open(ProfileState *s,const char *path,int flags,int mode){
+ int64_t fd=((int64_t(*)(const char*,int,int))s->open)(path,flags,mode);
+ if(fd<0&&flags==0){
+  static const char own[]=PLAT_DATA_DIR "/",shipped[]="/app0/u3mp/";char p[160];int i=0,j=0;
+  while(own[i]&&path[i]==own[i])i++;
+  if(!own[i]){while(shipped[j]){p[j]=shipped[j];j++;}while(path[i]&&j<(int)sizeof p-1)p[j++]=path[i++];p[j]=0;
+   fd=((int64_t(*)(const char*,int,int))s->open)(p,0,0);}
+ }
+ return fd;
+}
+#else
 static inline int64_t plat_open(ProfileState *s,const char *path,int flags,int mode){return ((int64_t(*)(const char*,int,int))s->open)(path,flags,mode);}
+#endif
 static inline int64_t plat_read(ProfileState *s,int fd,void *b,uint64_t n){return ((int64_t(*)(int,void*,uint64_t))s->read)(fd,b,n);}
 static inline int64_t plat_write(ProfileState *s,int fd,const void *b,uint64_t n){return ((int64_t(*)(int,const void*,uint64_t))s->write)(fd,b,n);}
 static inline int64_t plat_close(ProfileState *s,int fd){return ((int64_t(*)(int))s->close)(fd);}

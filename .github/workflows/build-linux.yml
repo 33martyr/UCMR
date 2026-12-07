@@ -271,6 +271,25 @@ jobs:
           APPLY_FILES="$files" "$files/apply" "$GITHUB_WORKSPACE"
           rm -rf "$files"
 
+      # The console package makers (u3mp/patcher/ps4pkg, ps3pkg; the Multiplayer tabs' Crossplay rows), built here from
+      # their own private repository: the variable PACKAGE_PKG_REPO names it, PACKAGE_PKG_TOKEN (else the private files'
+      # token) reads it. Without them: a package without the makers (a release needs them).
+      - name: Console package makers
+        env:
+          PKG_REPO: ${{ vars.PACKAGE_PKG_REPO }}
+          PKG_TOKEN: ${{ secrets.PACKAGE_PKG_TOKEN || secrets.PACKAGE_EXTRA_TOKEN }}
+        run: |
+          if [[ -z $PKG_REPO || -z $PKG_TOKEN ]]; then
+            [[ $IS_RELEASE == true ]] && { echo "::error::the console package makers are not set up"; exit 1; }
+            echo "no console package makers: building without them"
+            exit 0
+          fi
+          src=$RUNNER_TEMP/pkg-makers
+          git clone -q --depth 1 "https://x-access-token:${PKG_TOKEN}@github.com/${PKG_REPO}.git" "$src" > /dev/null 2>&1 ||
+            { echo "::error::the console package makers could not be fetched"; exit 1; }
+          CXX=clang++${LLVM_VERSION:+-$LLVM_VERSION} bash tools/console_makers.sh "$src"
+          rm -rf "$src"
+
       - name: Package
         run: |
           export QT_DIR=$(ls -d "$HOME/Qt/$QT_VERSION"/*gcc_64 | head -1)
@@ -789,6 +808,25 @@ jobs:
             { echo "::error::the private package files' apply program did not build"; exit 1; }
           APPLY_FILES="$files" "$files/apply" "$GITHUB_WORKSPACE"
           rm -rf "$files"
+
+      # The console package makers (u3mp/patcher/ps4pkg, ps3pkg; the Multiplayer tabs' Crossplay rows), built here from
+      # their own private repository: the variable PACKAGE_PKG_REPO names it, PACKAGE_PKG_TOKEN (else the private files'
+      # token) reads it. Without them: a package without the makers (a release needs them).
+      - name: Console package makers
+        env:
+          PKG_REPO: ${{ vars.PACKAGE_PKG_REPO }}
+          PKG_TOKEN: ${{ secrets.PACKAGE_PKG_TOKEN || secrets.PACKAGE_EXTRA_TOKEN }}
+        run: |
+          if [[ -z $PKG_REPO || -z $PKG_TOKEN ]]; then
+            [[ $IS_RELEASE == true ]] && { echo "::error::the console package makers are not set up"; exit 1; }
+            echo "no console package makers: building without them"
+            exit 0
+          fi
+          src=$RUNNER_TEMP/pkg-makers
+          git clone -q --depth 1 "https://x-access-token:${PKG_TOKEN}@github.com/${PKG_REPO}.git" "$src" > /dev/null 2>&1 ||
+            { echo "::error::the console package makers could not be fetched"; exit 1; }
+          CXX=clang++${LLVM_VERSION:+-$LLVM_VERSION} bash tools/console_makers.sh "$src"
+          rm -rf "$src"
 
       - name: Package
         run: |

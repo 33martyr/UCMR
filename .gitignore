@@ -41,3 +41,6 @@ u3mp/bin/
 
 # the no-python hook, built on first use from .claude/hooks/no_python.cpp
 /.claude/hooks/*.exe
+# the console package makers, put here by tools/console_makers.sh in the package builds
+u3mp/patcher/ps4pkg/
+u3mp/patcher/ps3pkg/
