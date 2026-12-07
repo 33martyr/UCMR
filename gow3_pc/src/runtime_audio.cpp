@@ -39,6 +39,7 @@ typedef struct {
     uint64_t next_deadline_ns; /* next return of sceAudioOutOutput */
     int64_t adjust_ns; int window_min, window_count; /* queue level control */
     uint64_t last_output_us;
+    uint64_t retry_ns;              /* no stream yet: next try to bind one to the shared device */
     pthread_mutex_t lock;
     FILE *dump;                     /* GOW3_AUDIO_DUMP: raw converted PCM per port */
     FILE *input_dump;               /* Diagnostic PCM before gain/channel conversion. */
@@ -53,6 +54,11 @@ static pthread_mutex_t table_lock=PTHREAD_MUTEX_INITIALIZER;
 static Port ports[PORTS];
 static int initialized, sdl_ready=-1;
 static size_t buffers_out, ports_opened;
+/* The playback device every port shares (shared_device). */
+static pthread_mutex_t device_lock=PTHREAD_MUTEX_INITIALIZER;
+static SDL_AudioDeviceID audio_device;
+static uint64_t device_retry_ns;
+static unsigned device_opens, device_failures;
 
 static uint64_t now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (uint64_t)t.tv_sec*1000000000u+(uint64_t)t.tv_nsec; }
 static void sleep_until(uint64_t deadline) {
@@ -82,6 +88,51 @@ static int sdl_audio(void) {
         printf("Runtime: audio backend %s\n", sdl_ready ? SDL_GetCurrentAudioDriver() : "timer (silent)");
     }
     return sdl_ready;
+}
+/* gow3 7 Dec 2026: one playback device for every port, opened once and kept open; each port is an
+   SDL stream bound to it. A device per port (SDL_OpenAudioDeviceStream) set the Windows audio client
+   up again at every port open, and on some PCs every setup after the first failed ("WASAPI can't
+   initialize audio client"): the game ran in silence. Returns 0 while no device opens (tried again
+   at most every 2 s; the first failure and the recovery are logged). */
+static SDL_AudioDeviceID shared_device(void) {
+    pthread_mutex_lock(&device_lock);
+    if (!audio_device && sdl_audio()) {
+        const uint64_t now=now_ns();
+        if (now>=device_retry_ns) {
+            audio_device=SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,NULL);
+            if (audio_device) {
+                ++device_opens;
+                SDL_ResumeAudioDevice(audio_device);
+                SDL_AudioSpec spec; int frames=0;
+                if (!SDL_GetAudioDeviceFormat(audio_device,&spec,&frames)) spec.channels=spec.freq=0;
+                printf("Runtime: audio device open (%d ch, %d Hz, %d frames), shared by every port%s\n",spec.channels,spec.freq,frames,
+                       device_failures ? " (after it failed to open)" : "");
+            } else {
+                if (!device_failures++)
+                    fprintf(stderr,"Runtime: audio device failed to open (%s); the game stays silent until it opens (tried every 2 s)\n",
+                            SDL_GetError());
+                device_retry_ns=now+2000000000u;
+            }
+        }
+    }
+    const SDL_AudioDeviceID device=audio_device;
+    pthread_mutex_unlock(&device_lock);
+    return device;
+}
+/* The port's stream (its format in, the device's format out), bound to the shared device. Called
+   before the port is in use or with its lock held. 0: no device yet, the port follows the clock. */
+static int attach_stream(Port *p) {
+    const SDL_AudioDeviceID device=shared_device();
+    if (!device) return 0;
+    const SDL_AudioSpec spec={p->is_float ? SDL_AUDIO_F32 : SDL_AUDIO_S16, p->downmix ? 2 : p->channels, 48000};
+    SDL_AudioStream *stream=SDL_CreateAudioStream(&spec,&spec);
+    if (stream && SDL_BindAudioStream(device,stream)) {
+        p->stream=stream;
+        return 1;
+    }
+    fprintf(stderr,"Runtime: audio port %d stream failed (%s)\n",(int)(p-ports),SDL_GetError());
+    if (stream) SDL_DestroyAudioStream(stream);
+    return 0;
 }
 static int port_range(int type, int *first, int *last) {
     switch (type) {
@@ -154,10 +205,10 @@ static ABI int32_t audio_open(int32_t user, int32_t type, int32_t index, uint32_
         SDL_AudioSpec device; int device_frames;
         p->downmix=p->channels==8 && SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&device,&device_frames)
                    && device.channels==2;
-        SDL_AudioSpec spec={p->is_float ? SDL_AUDIO_F32 : SDL_AUDIO_S16, p->downmix ? 2 : p->channels, 48000};
-        p->stream=SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&spec,NULL,NULL);
-        if (p->stream) SDL_ResumeAudioStreamDevice(p->stream);
-        else fprintf(stderr,"Runtime: SDL audio stream failed (%s); port %d uses the timer sink\n",SDL_GetError(),id);
+        if (!attach_stream(p)) {
+            fprintf(stderr,"Runtime: audio port %d has no sound device yet; it follows the clock silently until one opens\n",id);
+            p->retry_ns=now_ns()+2000000000u;
+        }
     }
     p->stats=getenv("GOW3_AUDIO_STATS")!=NULL;
     const char *dump=getenv("GOW3_AUDIO_DUMP");
@@ -237,6 +288,10 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             if (!p->next_deadline_ns || now>p->next_deadline_ns+8*period) p->next_deadline_ns=now; /* start or stall: restart cadence */
             else sleep_until(p->next_deadline_ns);
             p->next_deadline_ns+=period;
+        }
+        if (!p->stream && sdl_ready>0 && now_ns()>=p->retry_ns) {
+            if (attach_stream(p)) printf("Runtime: audio port %d plays again (sound device open)\n",(int)(p-ports));
+            else p->retry_ns=now_ns()+2000000000u;
         }
         if (p->stream) {
             /* The device drains the queue in quanta (21 ms on PipeWire), so the level

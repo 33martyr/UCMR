@@ -39,5 +39,28 @@ int main(void) {
     assert(s[0]==16383 && s[1]==0);
     assert(s[2]==32767 && s[3]==32767);
     puts("audio downmix ok");
+
+    /* Ports share one playback device: closing a port never closes it, so opening the next one
+       never sets the device up again (a PC refused every setup after the first: silent game). */
+    SDL_SetHint(SDL_HINT_AUDIO_DRIVER,"dummy");
+    assert(audio_init()==0);
+    if (!sdl_audio()) {
+        puts("audio ports: no dummy audio driver, skipped");
+        return 0;
+    }
+    const int32_t probe=audio_open(1,0,0,256,48000,5);              /* main, 8 ch float */
+    assert(probe>0 && ports[probe & 0xff].stream);
+    assert(audio_close(probe)==0);
+    const int32_t main_port=audio_open(1,0,0,1024,48000,5);
+    const int32_t voice=audio_open(1,2,0,1024,48000,3);              /* voice, 1 ch float */
+    assert(main_port>0 && voice>0);
+    assert(ports[main_port & 0xff].stream && ports[voice & 0xff].stream);
+    assert(device_opens==1 && audio_device);
+    static float frames[1024*8];
+    assert(audio_output(main_port,frames)==1024*8);
+    assert(SDL_GetAudioStreamQueued(ports[main_port & 0xff].stream)>0);
+    assert(audio_close(main_port)==0 && audio_close(voice)==0);
+    assert(device_opens==1);
+    puts("audio ports ok");
     return 0;
 }
