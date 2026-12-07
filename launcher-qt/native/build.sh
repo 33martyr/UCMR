@@ -4,6 +4,7 @@
 # On Linux it builds libuncharted_native.so and game_starter instead (docs/WINDOWS-DEPENDENCIES.md §4.1, §7.4), on macOS
 # libuncharted_native.dylib and game_starter.
 set -euo pipefail
+source "$(dirname -- "$0")/../../tools/maintainer_key.sh"   # official with the maintainer key, else a test build
 cd -- "$(dirname -- "$0")"
 SOURCES=(session_value appimage steam hang memstat config display controls system gamepads patcher starter runtime_env starter_files
          patch_tables prepare link start play updater gamefiles gameupdate netcheck pages shortcuts ps4save actions updates core apply)

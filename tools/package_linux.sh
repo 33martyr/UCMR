@@ -18,6 +18,7 @@
 #   QT_DIR     the Qt 6 (6.5 or newer) to build against and ship, e.g. ~/Qt/6.8.3/gcc_64; default: qtpaths6 on PATH
 # The runtime needs a C++23 compiler and its libraries (gow3_pc/build.sh); "package_linux.sh runtime" stages only it.
 set -euo pipefail
+source "$(dirname -- "$0")/maintainer_key.sh"   # official with the maintainer key, else a test build
 cd -- "$(dirname -- "$0")/.."
 
 # ---------------------------------------------------------------------------------------------------------- setup
@@ -303,6 +304,7 @@ texts() {
     cp tools/linux_starter/UCMR_Launcher.sh "$out/UCMR_Launcher"
     chmod 755 "$out/UCMR_Launcher"
     cp tools/VERSION "$out/VERSION"   # the update check compares this with the releases
+    ucmr_mark_build "$out"   # TEST_BUILD without the maintainer key (tools/maintainer_key.sh)
     cp tools/README-Linux.txt "$out/README.txt"
     cp recomplauncher.json "$out/"
     cp gow3_pc/LICENSE "$out/LICENSE.txt"

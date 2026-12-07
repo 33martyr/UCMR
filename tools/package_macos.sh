@@ -21,6 +21,7 @@
 #   DEPS_PREFIX the folder with the runtime's libraries (the CI's ~/deps: the Vulkan loader, MoltenVK, licenses)
 # "package_macos.sh runtime" stages only the game runtime (dist/runtime).
 set -euo pipefail
+source "$(dirname -- "$0")/maintainer_key.sh"   # official with the maintainer key, else a test build
 cd -- "$(dirname -- "$0")/.."
 
 ffmpeg=downloads/ffmpeg-8.1.1-min-macos   # tools/build_ffmpeg.sh
@@ -265,6 +266,7 @@ launcher_core() {   # the launcher's native code: its core and the game starter
 
 texts() {
     cp tools/VERSION "$out/VERSION"   # the update check compares this with the releases
+    ucmr_mark_build "$out"   # TEST_BUILD without the maintainer key (tools/maintainer_key.sh)
     cp tools/README-macOS.txt "$out/README.txt"
     cp recomplauncher.json "$out/"
     cp gow3_pc/LICENSE "$out/LICENSE.txt"

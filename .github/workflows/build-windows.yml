@@ -47,6 +47,11 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Maintainer key
+        uses: ./.github/actions/maintainer-key
+        with:
+          key: ${{ secrets.UCMR_MAINTAINER_KEY }}
+
       # Compiled objects shared by every C++ program in the package. The key is per commit, so a commit never
       # overwrites another commit's cache; a new commit restores the newest older entry and ccache itself decides,
       # from the compiler and the preprocessed source, which objects are still valid.
@@ -300,6 +305,11 @@ jobs:
       # no submodules: they belong to the game runtime, which this job takes from the x64 package (licenses included)
       - name: Check out
         uses: actions/checkout@v4
+
+      - name: Maintainer key
+        uses: ./.github/actions/maintainer-key
+        with:
+          key: ${{ secrets.UCMR_MAINTAINER_KEY }}
 
       - name: Restore the compiler cache
         uses: actions/cache@v4

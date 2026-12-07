@@ -1515,6 +1515,7 @@ bool act_tools(const std::string &id, const std::string &kind, Changes &changes)
 // ------------------------------------------------------------------------------------------------ launcher
 
 extern "C" UN_API int un_update_installed(const un_path_char *root, char *out, int cap);   // updater.cpp
+extern "C" UN_API int un_update_test_build(const un_path_char *root);   // updater.cpp
 
 const Options UPDATE_MODES = {{"auto", "Automatic"}, {"manual", "Manual"}};
 
@@ -1547,8 +1548,10 @@ Value page_launcher(const State &state) {
                        "UPDATE button installs it.",
                        choice(p + "update_mode", mode ? *mode : Value::text("manual"), UPDATE_MODES, "")));
     const std::string version = installed_version(state);
+    const bool test_build = un_update_test_build(port::arg(widen_utf8(state.root)).c_str()) != 0;
     rows.push_back(row(p + "row:check_updates", "Check for updates at start",
-                       "Installed: " + (version.empty() ? std::string("source checkout (update it with git)") : version) + ".",
+                       "Installed: " + (version.empty() ? std::string("source checkout (update it with git)") : version) +
+                           (test_build ? " (unofficial test build, not an official release: it does not update itself)" : "") + ".",
                        toggle(p + "check_updates", config_bool(state, "check_updates", true))));
     rows.push_back(row(p + "row:check_now", "Check for a new version", "", button(p + "check_now", "Check now", "secondary")));
     Value page = array();

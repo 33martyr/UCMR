@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.21)
 # from C++, no QML. Open this folder in Qt Creator to edit it. The launcher itself is native/uncharted_native.dll's core,
 # which this program runs (see README.md).
 project(UCMRLauncherQt VERSION 1.0 LANGUAGES CXX)
+include("${CMAKE_CURRENT_LIST_DIR}/../tools/maintainer_key.cmake")   # official with the maintainer key, else a test build
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

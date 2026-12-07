@@ -68,8 +68,10 @@ or other contributed material.
 steps in the [README](README.md#contributing), keep each PR focused on one change, and rebase your branch
 on the latest `main` before submitting.
 
-Describe the problem, how to reproduce it, what you changed and how you tested it. Contributions must be
-reviewed and tested by the maintainer before they are merged.
+Describe the problem, how to reproduce it, what you changed and how you tested it. Build and test your change before sending it: without the maintainer key
+(`tools/maintainer_key.sh`) the build scripts make an unofficial test build, whose launcher says so and never updates
+itself. Official builds and releases come from the maintainer only, who reviews and tests every contribution before
+it is merged.
 
 ## 🔄 5. Develop against current supported versions
 

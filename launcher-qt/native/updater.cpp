@@ -26,6 +26,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <system_error>
 #include "port.h"
 #ifdef _WIN32
 #include <windows.h>
@@ -1369,6 +1371,13 @@ UN_API int un_update_installed(const un_path_char *root, char *out, int cap) {
     const std::vector<long long> v = installed_version(port::wtext(root, L"."));
     if (v.empty()) return give("", out, cap) < 0 ? -1 : 2;
     return give(version_text(v), out, cap);
+}
+
+// 1 when root holds TEST_BUILD: an unofficial test build (made without the maintainer key, tools/maintainer_key.sh).
+// Such a build never updates itself, so a release never replaces it without the player knowing.
+UN_API int un_update_test_build(const un_path_char *root) {
+    std::error_code ec;
+    return std::filesystem::is_regular_file(port::path(join(port::wtext(root, L"."), L"TEST_BUILD")), ec) ? 1 : 0;
 }
 
 // Looks up the best release above `current` (e.g. "0.10.62") and writes it to out as JSON with version (a list), tag,

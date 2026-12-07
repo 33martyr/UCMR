@@ -90,7 +90,7 @@ Press **IMPORT** and follow the progress log.  Conversion takes approximately 12
 
 ## Contributing
 
-A small number of regular contributors are welcome through fork-based pull requests.
+A small number of regular contributors are welcome through fork-based pull requests. Official builds and releases come from the maintainer only (they need the maintainer key); without the key everything still builds as an unofficial test build, so you can test a change before sending it.
 
 **In scope:** Game-breaking glitches (crashes, freezes, soft-locks, broken audio or controls) and visual issues (colours, textures, geometry, effects or HUD).
 

@@ -1,0 +1,22 @@
+# The maintainer key (tools/maintainer_key.sh): with it a build is official. It comes from the repository secret
+# UCMR_MAINTAINER_KEY; a run without it (a pull request from a fork) builds an unofficial test build, and a release
+# (IS_RELEASE=true) fails in the package step.
+name: Maintainer key
+description: Writes the maintainer key to a file and points UCMR_MAINTAINER_KEY_FILE at it
+inputs:
+  key:
+    description: the maintainer key (the secret UCMR_MAINTAINER_KEY; empty in a pull request from a fork)
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        MAINTAINER_KEY: ${{ inputs.key }}
+      run: |
+        if [[ -z $MAINTAINER_KEY ]]; then echo "::notice::no maintainer key: an unofficial test build"; exit 0; fi
+        dir=$RUNNER_TEMP
+        if command -v cygpath > /dev/null 2>&1; then dir=$(cygpath -m "$RUNNER_TEMP"); fi
+        printf '%s' "$MAINTAINER_KEY" > "$dir/ucmr-maintainer.key"
+        echo "UCMR_MAINTAINER_KEY_FILE=$dir/ucmr-maintainer.key" >> "$GITHUB_ENV"

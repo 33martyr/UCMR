@@ -20,6 +20,7 @@
 # Run on Linux from the repository root after tools/package_linux.sh. Needs mksquashfs (squashfs-tools 4.4 or newer,
 # zstd), objdump (binutils) and curl; zsyncmake (zsync) for the .zsync file.
 set -euo pipefail
+source "$(dirname -- "$0")/maintainer_key.sh"   # official with the maintainer key, else a test build
 cd -- "$(dirname -- "$0")/.."
 
 RUNTIME_RELEASE=20251108

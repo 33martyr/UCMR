@@ -19,6 +19,7 @@
 #   X64_PACKAGE             arm64 package only: the unpacked x64 package of the same commit (the game runtime's source)
 #   NVIDIA_DLSS_LICENSE     the DLSS SDK's license file, when the DLSS files were fetched (tools/fetch_aa_files.sh)
 set -euo pipefail
+source "$(dirname -- "$0")/maintainer_key.sh"   # official with the maintainer key, else a test build
 cd -- "$(dirname -- "$0")/.."
 
 # ---------------------------------------------------------------------------------------------------------- setup
@@ -365,6 +366,7 @@ qt_window() {
 
 texts() {
     cp tools/VERSION "$out/VERSION"   # the update check compares this with the releases
+    ucmr_mark_build "$out"   # TEST_BUILD without the maintainer key (tools/maintainer_key.sh)
     cp tools/README-Windows.txt "$out/README.txt"
     cp recomplauncher.json "$out/"   # RecompLauncher reads it from the top of the zip (docs/RECOMPLAUNCHER.md)
     cp gow3_pc/LICENSE "$out/LICENSE.txt"

@@ -35,6 +35,7 @@
 extern "C" {   // updater.cpp
 UN_API int un_update_installed(const un_path_char *root, char *out, int cap);
 UN_API int un_update_latest(const char *current, int timeout, char *out, int cap);
+UN_API int un_update_test_build(const un_path_char *root);
 UN_API int un_update_download(const char *release_json, const un_path_char *root, char *out, int cap);
 UN_API void un_update_progress(long long *done, long long *total);
 UN_API int un_update_stage(const un_path_char *archive, const un_path_char *root, const char *version, char *out, int cap);
@@ -145,6 +146,10 @@ void show_button(Value &out, bool shown) {
 }
 
 void check(const Host &h, bool manual, Value &out) {
+    if (un_update_test_build(port::arg(h.root).c_str())) {   // made without the maintainer key: never updates itself
+        if (manual) out.set("dialog", dialog("info", "This is an unofficial test build, not an official release: it does not update itself."));
+        return;
+    }
     const std::string current = installed(h.root);
     if (current.empty()) {
         if (manual) out.set("dialog", dialog("info", "This is a source checkout: update it with git."));

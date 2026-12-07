@@ -8,6 +8,7 @@
 
 cmake_minimum_required(VERSION 3.20)
 project(gow3_dlss LANGUAGES CXX RC)
+include("${CMAKE_CURRENT_LIST_DIR}/../../../tools/maintainer_key.cmake")   # official with the maintainer key, else a test build
 
 set(DLSS_SDK_ROOT "" CACHE PATH "NVIDIA DLSS SDK root (contains include/ and lib/)")
 set(VULKAN_INCLUDE "" CACHE PATH "Vulkan-Headers include directory")

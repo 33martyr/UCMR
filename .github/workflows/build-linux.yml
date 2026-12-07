@@ -37,6 +37,11 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
+      - name: Maintainer key
+        uses: ./.github/actions/maintainer-key
+        with:
+          key: ${{ secrets.UCMR_MAINTAINER_KEY }}
+
       # the compiled objects of main's newest build (ccache decides which are still valid); only main saves them
       - name: Restore the compiler cache
         uses: actions/cache/restore@v4
@@ -110,6 +115,11 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
+      - name: Maintainer key
+        uses: ./.github/actions/maintainer-key
+        with:
+          key: ${{ secrets.UCMR_MAINTAINER_KEY }}
+
       # the compiled objects of main's newest build (ccache decides which are still valid); only main saves them
       - name: Restore the compiler cache
         uses: actions/cache/restore@v4
@@ -171,6 +181,11 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v4
+
+      - name: Maintainer key
+        uses: ./.github/actions/maintainer-key
+        with:
+          key: ${{ secrets.UCMR_MAINTAINER_KEY }}
 
       # the compiled objects of main's newest build (ccache decides which are still valid); only main saves them
       - name: Restore the compiler cache
@@ -653,6 +668,11 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
+      - name: Maintainer key
+        uses: ./.github/actions/maintainer-key
+        with:
+          key: ${{ secrets.UCMR_MAINTAINER_KEY }}
+
       - name: Restore the compiler cache
         uses: actions/cache/restore@v4
         with:
@@ -963,6 +983,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Maintainer key
+        uses: ./.github/actions/maintainer-key
+        with:
+          key: ${{ secrets.UCMR_MAINTAINER_KEY }}
 
       # the compiled objects of main's newest build (ccache decides which are still valid); only main saves them
       - name: Restore the compiler cache

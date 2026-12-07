@@ -3,6 +3,7 @@
 # Windows (docs/WINDOWS-DEPENDENCIES.md §13 phase 2), with u3fix's code ids. Run from the repository root; CXX picks the
 # compiler (default clang++), OUT the folder (default out/importers). tools/importer_smoke.sh checks the programs.
 set -euo pipefail
+source "$(dirname -- "$0")/maintainer_key.sh"   # official with the maintainer key, else a test build
 CXX=${CXX:-clang++}
 # ccache is optional (the CI installs it and restores its cache); it wraps the compiles only. "$CXX" --version, which
 # goes into u3fix's code ids, and the links keep the plain compiler.
