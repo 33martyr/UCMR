@@ -4784,6 +4784,14 @@ extern "C" U3X_FN void u3x_follow_monitor(uintptr_t base, int arg) {
 }
 // End of followed-room handshake.
 
+// v7.305: the rooms the late-join lock (318, jip lock_set) keeps closed, [0] match, [1] party. While a room is held
+// here a game call that opens it (backend slot 8) and a server room-attribute message (319) leave it closed; before,
+// either one cleared the byte and lock_set closed the room again every frame (two 318s per frame on a PC host).
+namespace lockhold {
+U3X_BSS uint64_t room[2];
+[[gnu::always_inline]] inline bool held(uint64_t r) { return r && (r == room[0] || r == room[1]); }
+}  // namespace lockhold
+
 namespace r2_G13::g13p2 {
 extern const uintptr_t PARTY_SESSION, SS_JOIN_DONE, SS_JOIN_CODE, SS_JOINED;
 extern const uint32_t RECORD_SIZE;
@@ -33059,8 +33067,10 @@ extern "C" U3X_FN void u3x_jip_enter(uintptr_t base) {
     fld<uint32_t>(net, 0x408) = 4;
     game_call<void, void *, int, int, int, int, int>(base + FN_MATCH_SETUP, manager, 1, 1, 0, 0, 0);
 
+    // v7.305 (owner's choice): the late-join page waits 15 s (4500 ticks) before the player goes in; PS3 waits 30 s.
+    // The page still waits for the level load as well, so a slow load is never cut short.
     const uint32_t now = at<uint32_t>(base + GAME_CLOCK);
-    fld<int32_t>(net, 0x2c) = static_cast<int32_t>(now + 9000u);
+    fld<int32_t>(net, 0x2c) = static_cast<int32_t>(now + 4500u);
     game_call<void, void *, uint32_t, int, int>(base + FN_SHOW_PAGE, img(base, MENU), PAGE_LATE_JOIN, 0, 0);
     at<uint32_t>(base + NET_STATE) = 0x31;
     at<uint32_t>(base + NET_STATE_SINCE) = now;
@@ -44953,7 +44963,7 @@ U3X_FN static void room_changed(void *be, uintptr_t base, const uint8_t *m, uint
         ext_eb()[146]++;
         u3x_onb_peer_begin(base, ss);
     } else if (type == 319) {
-        fld<uint8_t>(ss, SS_ATTRIBUTE) = rd<uint8_t>(m, 4) & 1;
+        fld<uint8_t>(ss, SS_ATTRIBUTE) = lockhold::held(room_of(ss)) ? 1 : rd<uint8_t>(m, 4) & 1;   // v7.305
     } else {
         fld<uint32_t>(ss, SS_ROOM_FLAGS) = value;
     }
@@ -45351,6 +45361,7 @@ namespace g14_room_life {
 U3X_RO const char t_create[] = "Create (303): ";
 U3X_RO const char t_old[] = " (the old one), cookie ";
 U3X_RO const char t_join[] = "Join (304) asked by the ";
+U3X_RO const char t_zero[] = "Join (304): the game gave no room, using the followed match room 0x";   // v7.305
 U3X_RO const char t_cookie[] = ", cookie ";
 U3X_RO const char t_leave[] = "Leave (307) of the ";
 U3X_RO const char t_game[] = " room asked by the game at ";
@@ -45525,6 +45536,18 @@ extern "C" U3X_FN int64_t u3x_onb_s6(void *be, uint8_t *ss, uint64_t room) {
     if (k < 0) return -1;
     const uintptr_t base = base_of(be);
     const uint32_t cookie = u3x_room_cookie_out(be, k);   // v7.244: k + 1, or the PS3 match / party cookie
+
+    // v7.305: a match join with no room (the game's target cleared after the follow wrote it) takes the followed room.
+    // The service answers a Join of room 0 with the player's own old room, alone, and the follow then waited 20 s
+    // for a link to itself.
+    if (!room && ss == reinterpret_cast<uint8_t *>(base + G_MATCH_SESSION)) {
+        const uint8_t *target = reinterpret_cast<const uint8_t *>(at<uintptr_t>(base + 0x1b69050));
+        room = target ? rd<uint64_t>(target, 0) : 0;
+        if (room) {
+            at<uint64_t>(base + 0x17d5c58 + 0x78) = room;
+            u3h_fw_line(t_zero, static_cast<uint32_t>(room), 8, nullptr, -1);
+        }
+    }
 
     u3h_onb_pj()[k] = room;
     u3x_onb_wire(base, t_join, ss, room, t_cookie, static_cast<int32_t>(cookie));
@@ -45762,6 +45785,7 @@ U3X_FN int64_t u3x_onb_s8(void *be, uint8_t *ss, uint32_t v) {
     u3x_onb_note(8);
     if (!attached(be, ss)) return -1;
     const uint8_t value = static_cast<uint8_t>(v);
+    if (!value && lockhold::held(room_of(ss))) return -1;   // v7.305: the late-join lock keeps it closed
     if ((value != 0) == (ss[SS_ATTR] != 0)) return -1;   // no change
     ss[SS_ATTR] = value;
     const uint64_t room = room_of(ss);
@@ -51702,6 +51726,7 @@ HS_RO const char ht_made[] = "handshake: no net player of the host yet, made one
 HS_RO const uint8_t code_send_all[12] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x53, 0x49};
 // boot.log texts ("U3MP online: " + text, through the C part's so_note)
 HS_RO const char ht_open[] = "handshake: StartConnection out to ", ht_id[] = " (id ", ht_close[] = ")";
+HS_RO const char ht_again[] = "handshake: StartConnection sent again to the PS3 member ", ht_again2[] = " (no ConnectionDone yet), copy ";   // v7.305
 HS_RO const char ht_hs[] = "handshake: ", ht_done[] = " connected after ms ";
 HS_RO const char ht_none[] = "handshake: ConnectionDone in, none open";
 HS_RO const char ht_gone[] = " gone: closed";
@@ -51719,6 +51744,8 @@ struct Leave { uint32_t id; int32_t connection; uint8_t name[16]; };
 struct State {
     uint32_t open_id, open_t, ec_t, kick_id[4];
     uint8_t open, answer, rank_sent, ec_watch, was_active, leave_n;
+    uint8_t resent;      // v7.305: StartConnection copies sent again to the open PS3 member
+    uint32_t resent_t;
     uint8_t open_name[16];
     uint64_t room, lobby_room;
     Leave leave[4];
@@ -51854,6 +51881,22 @@ HS_FN void u3x_hs_tick(uintptr_t base) {
         st.open = 0;
         note(ht_hs, st.open_name, ht_gone, -1, nullptr);
     }
+    // v7.305: a PS3 member drops a StartConnection that comes before it has the host's record (the PC host sends it
+    // 20 ms after the room join); the host then waited at 0x2c with the load box at 0 % until the game gave up. The
+    // open PS3 member gets the same StartConnection again every 1.5 s, at most 8 times; a member that had it answers
+    // ConnectionDone again, which marks the same record.
+    if (st.open && st.resent < 8 && xp::is_ps3(reinterpret_cast<const char *>(st.open_name)) &&
+        v7252::now(base) - st.resent_t >= 450) {
+        for (int i = 0; i < 10; i++) {
+            const uint8_t *r = recs[i];
+            if (!r[R_IN_USE] || r[R_GONE] || r[R_CONNECTED] || u3x_net_player_id(r) != st.open_id) continue;
+            st.resent++;
+            st.resent_t = v7252::now(base);
+            note(ht_again, st.open_name, ht_again2, st.resent, nullptr);
+            game_call<void>(base + SEND_START, rd<uint32_t>(r, v7252::R_ID));
+            break;
+        }
+    }
     for (int i = 0; i < 10; i++) {
         const uint8_t *r = recs[i];
         const int32_t c = rd<int32_t>(r, R_CONNECTION);
@@ -51870,6 +51913,8 @@ HS_FN void u3x_hs_tick(uintptr_t base) {
         st.open = 1;
         st.open_id = u3x_net_player_id(r);
         st.open_t = v7252::now(base);
+        st.resent = 0;
+        st.resent_t = st.open_t;
         for (int k = 0; k < 16; k++) st.open_name[k] = r[R_KEY + k];
         const uint32_t member_id = rd<uint32_t>(r, v7252::R_ID);
         note(ht_open, st.open_name, ht_id, static_cast<int32_t>(member_id), ht_close);
@@ -53950,7 +53995,10 @@ JP_FN bool lock_set(uintptr_t base, uintptr_t which, bool closed, int why, bool 
     if (!room || !online(ss) || (ss[S_ATTR] != 0) == closed) return false;
     uint8_t *be = rd<uint8_t *>(ss, 8);
     const uintptr_t fn = (*reinterpret_cast<uintptr_t *const *>(be))[8];
+    uint64_t &held = lockhold::room[which == MATCH ? 0 : 1];   // v7.305
+    held = 0;
     reinterpret_cast<int64_t (*)(void *, void *, uint32_t)>(fn)(be, ss, closed ? 1u : 0u);
+    if (closed) held = room;
     const uint32_t v = closed ? (at<uint32_t>(base + xp::NET_MENU_MODE) == 2 ? 1u : 3u) : 0u;
     Line l;
     l.s(t_pre).s(t_lock).x(room, 8).s(t_lock2).d(v).s(t_lock3).s(which == MATCH ? t_lock_m : t_lock_p);

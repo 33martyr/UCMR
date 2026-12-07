@@ -4942,6 +4942,17 @@ JPX static int fw_link_gate(uintptr_t base){
   return 0;}
  if((uint8_t)c!=fw_last){fw_last=(uint8_t)c;fw_line(t_w,(uint32_t)c,8,t_c,-1);}
  return 0;}
+/* v7.305: the service answered the follow's Join with another room (it hands back the player's own old room, alone, when
+ * the asked room is gone or the room id was 0), or this PC owns the match room: there is no host to wait for, so the
+ * room is left at once (fw_abort follows) instead of after the gate's 20 s. 1 = left. */
+JPX static int fw_wrong_room(uintptr_t base){
+ static const char t_r[]="following member: the server put us in a room that is not the host's (alone, or another room 0x",
+  t_r2[]="), leaving it now instead of waiting 20 s";
+ uint8_t *ms=LNB_SESS_MATCH(base);uint64_t room=*(uint64_t*)(ms+0x18);
+ if(!room||(room==lnb_followed&&(!*(uint32_t*)(ms+0x12e4)||*(uint32_t*)(ms+0x12e8)!=*(uint32_t*)(ms+0x12e4))))return 0;
+ fw_line(t_r,(uint32_t)room,8,t_r2,-1);fw_wait_on=0;fw_seen=1;
+ uint8_t *be=*(uint8_t**)(ms+8);if(be&&*(uintptr_t**)be)((int64_t(*)(void*,void*))(*(uintptr_t**)be)[7])(be,ms);
+ return 1;}
 /* v7.110 link: a follower that was in the host's match room at 0x12 and is not any more (left by the gate, kicked 312, room
  * destroyed 313): idle lobby again. Before, 0x12 went on to 0x11 and the follower started a match of its own. */
 JPX static void fw_abort(uintptr_t base){
@@ -5074,6 +5085,7 @@ uint8_t *ps=LNB_SESS_PARTY(base);
   return;}
  if(*(uint32_t*)(base+0x1b68810u)!=0x12)fw_seen=0;   /* v7.110 link */
  if(!be&&fw_seen&&lnb_followed&&!*(uint64_t*)(LNB_SESS_MATCH(base)+0x18)){fw_abort(base);return;}
+ if(!be&&lnb_followed&&*(uint32_t*)(base+0x1b68810u)==0x12&&fw_wrong_room(base))return;   /* v7.305 */
  if(fl_jip&&!be&&lnb_followed&&*(uint32_t*)(base+0x1b68810u)==0x12&&u3x_jip_wait(base,lnb_followed,0,ol01_print)>=0)return;   /* v7.252: the late join waits for the host LoadLevel */
  if(!be&&lnb_followed&&*(uint32_t*)(base+0x1b68810u)==0x12&&*(uint64_t*)(LNB_SESS_MATCH(base)+0x18)&&!fw_link_gate(base))return;   /* v7.108 follow */
  if(fl_jip&&!be&&lnb_followed&&*(uint32_t*)(base+0x1b68810u)==0x12&&*(uint64_t*)(LNB_SESS_MATCH(base)+0x18)){u3x_jip_wait(base,lnb_followed,1,ol01_print);return;}   /* v7.104 jip; v7.252: PS3 order (info + 0x1f1 now, the late join after the LoadLevel) */
@@ -6531,6 +6543,7 @@ out:
  if(rc_rvia&&ready){static const char t_d[]="RPCN: the launcher's session link closed; signing in again";so_note(t_d,0,-1,0);}
  if(ready&&res==RC_E_LOST&&rc_srv==1&&!__atomic_load_n(&rc_want,__ATOMIC_ACQUIRE)&&!u3x_lso_active())rc_auto=1;   /* rc02: dropped after the sign-in, not asked: sign in again */
  if(res==RC_E_DUP&&rp_launcher&&rp_lh_dup<3&&!__atomic_load_n(&rc_want,__ATOMIC_ACQUIRE)){rp_lh_dup++;rc_auto=1;}   /* v7.59 lh01: the launcher's sign-out may still be on its way */
+ if((res==RC_E_DNS||res==RC_E_CONN)&&!__atomic_load_n(&rc_want,__ATOMIC_ACQUIRE)&&!u3x_lso_active())rc_auto=1;   /* v7.305: a failed name lookup or connect (Wi-Fi waking up, a DNS hiccup) is tried again after 3, 8, 13 ... s, at most 5 times, as a drop is */
  m->nfr=0;rc_state=res;X.room[13]=(uint32_t)res;rc_running=0;return 0;}
 /* friends for PS3's NetFriends port (ONLINE-IFACE-A v3) */
 EXT static int32_t rc_fr_count(uintptr_t base){(void)base;return rc_state==RC_READY&&rc_m?rc_m->nfr:-1;}
@@ -6574,6 +6587,7 @@ EXT static void rc_auto_tick(uintptr_t base){
 /* rc02: Play Online waits while the sign-in or a session handshake runs, and while the profile GET of a running sign-in is not done */
 EXT static int rc_signing_in(void){
  RcMem *m=rc_m;if(m&&!X.ec[96]){int32_t st=__atomic_load_n(&m->sm_state,__ATOMIC_ACQUIRE);if(st==2||st==3)return 1;}
+ if(!rc_running&&rc_auto&&(rc_state==RC_E_DNS||rc_state==RC_E_CONN))return 1;   /* v7.305: a retry of a failed lookup / connect is on its way: Play Online waits for it */
  return rc_running&&!rc_relogin&&rc_state>=RC_CONNECT&&rc_state<=RC_TICKET;}
 EXT static int onp_pending(void){RcMem *m=rc_m;return m&&rc_running&&!rc_relogin&&__atomic_load_n(&m->pf_state,__ATOMIC_ACQUIRE)==0u;}
 /* ----- x034: RPCN never sees the typed password: RPCS3's derive_password = PBKDF2-HMAC-SHA3-256 (200000 rounds, fixed salt), 32 bytes as upper-case hex. A 64-digit hex value is taken
