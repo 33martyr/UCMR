@@ -2624,6 +2624,17 @@ extern "C" U3X_FN void u3x_page_show(uintptr_t base, void *s, uint32_t page, int
     const uintptr_t show = state_show_page(s);
     if (show) reinterpret_cast<int (*)(void *, uint32_t, int, int)>(show)(reinterpret_cast<void *>(base + 0x17bd080), page, a, 0);
 }
+// v7.301 (SPEC-late-join-popup): a page pushed over the page the player is on. The game's JOINING page is made to lie
+// over another page: its own failure exits and every end of a join go "back" from it, and the menu's back does
+// nothing on a page that is alone in the stack (the "fresh" show used before left it alone, so its wait popup could
+// never be closed). When the top page refuses to be covered, the page is shown alone as before.
+extern "C" U3X_FN void u3x_page_push(uintptr_t base, void *s, uint32_t page) {
+    u3x_page_show(base, s, page, 0);
+    const uint8_t *menu = reinterpret_cast<const uint8_t *>(base + 0x17bd080);
+    const uint32_t depth = rd<uint32_t>(menu, 0xdb0);
+    const uint8_t *top = depth < 160 ? rd<const uint8_t *>(menu, 0x8b0 + depth * 8) : nullptr;
+    if (!top || rd<uint32_t>(top, 0x10) != page) u3x_page_show(base, s, page, 1);
+}
 extern "C" void u3x_content_notice(uintptr_t base, void *s, uint32_t pack, uint32_t dc, uint32_t bit, uint32_t txt, int items);
 
 // ===== v7.177: next batch, part 26 (the Cinema film list rows) =====
@@ -51634,6 +51645,7 @@ HS_RO const char ht_in[] = "handshake: StartConnection in, ConnectionDone out to
 HS_RO const char ht_failed[] = "handshake: start failed: not all connected after 30 s: ";
 HS_RO const char ht_rank[] = "HostRank 322 out (", ht_rank2[] = " ids):", ht_sp[] = " ";
 HS_RO const char ht_note[] = "late join: the host does the handshake, no 0x1f1 to ";
+HS_RO const char ht_info[] = "late join: the host has this player's record now: player info sent again to ";
 HS_RO const char ht_left[] = "match room: ", ht_left2[] = " left: PlayerLeft step (id ";
 HS_RO const char ht_lobby[] = "lobby: became the owner: 0x12 -> 0x11";
 HS_RO const char ht_mon[] = "monitor: id ", ht_mon1[] = " kicked: entry dropped, or no entry and no signaling link (members check)",
@@ -51762,6 +51774,15 @@ HS_FN void u3x_hs_tick(uintptr_t base) {
         }
         if (ev && --ev[0xa] == 0) game_call<void>(rd<uintptr_t>(rd<const uint8_t *>(ev, 0), 8), ev);
         note(ht_in, host, ok ? nullptr : ht_not, -1, nullptr);
+        // v7.301: a late joiner sends its player info once more here. A PS3 host finds the sender's record by player
+        // id only and drops a PlayerInfo that has none; it makes the record when the room tells it of the new member,
+        // which can be after the PlayerInfo of the room join when the game link was up first (same PC: 0.3 s late).
+        // It then waits for "info received" for ever and never sends LoadLevel. StartConnection is the first proof
+        // that the record is there; the reader overwrites, so a second copy changes nothing on a host that had it.
+        if (v7252::st.wait_room) {
+            u3x_send_player_info(base);
+            note(ht_info, host, nullptr, -1, nullptr);
+        }
         return;
     }
     st.answer = 0;   // R1: the owner never answers
@@ -53593,21 +53614,35 @@ JP_FN uint8_t room_lock(bool slot_busy, bool refused, uint32_t members, uint32_t
 
 // O5 (SPEC-open 5): what a failed late join does. why: 1 0x103 for the room, 2 the owner's record gone, 3 no LoadLevel
 // in 9.3 s (give-up), 4 game mode not playable, 6 the abort flag (room kicked / destroyed), 7 the net game aborting.
-// page: 1 MULTIPLAYER (0xb808d03c), 2 the page stack closed (root page); state: the net state, KEEP = not written
-enum : uint8_t { PG_NONE, PG_MULTIPLAYER, PG_ROOT };
+// page: 1 MULTIPLAYER (0xb808d03c) shown, 0 none; state: the net state, KEEP = not written. v7.301: the give-up shows
+// no page (PS3 only closes its wait popup there; "the page stack closed" was a misreading), and every end closes the
+// wait popup and the joining page (menu_end), so the "close the top page" mark is gone
+enum : uint8_t { PG_NONE, PG_MULTIPLAYER };
 constexpr uint32_t KEEP = 0xffffffffu;
-struct EndPlan { uint8_t leave_party, close_top, page; uint32_t state; };
+struct EndPlan { uint8_t leave_party, page; uint32_t state; };
 JP_FN EndPlan end_plan(int why, bool cg) {
     const uint8_t party = cg ? 1 : 0;   // only a Custom Game join leaves the party
     switch (why) {
-    case 1: return {0, 1, PG_MULTIPLAYER, 0};                      // party kept
-    case 2: return {party, 0, PG_MULTIPLAYER, 0};
-    case 3: return {party, 1, PG_ROOT, cg ? 0x26u : 0x14u};      // give-up: no page pushed
-    case 4: return {party, 1, PG_MULTIPLAYER, 0};
-    case 6: return {party, 0, PG_MULTIPLAYER, 0};
-    case 7: return {0, 0, PG_MULTIPLAYER, KEEP};                   // nothing else
-    default: return {0, 1, PG_NONE, 0};
+    case 1: return {0, PG_MULTIPLAYER, 0};                      // party kept
+    case 2: return {party, PG_MULTIPLAYER, 0};
+    case 3: return {party, PG_NONE, cg ? 0x26u : 0x14u};      // give-up: the popup closed, nothing shown
+    case 4: return {party, PG_MULTIPLAYER, 0};
+    case 6: return {party, PG_MULTIPLAYER, 0};
+    case 7: return {0, PG_MULTIPLAYER, KEEP};                   // nothing else
+    default: return {0, PG_NONE, 0};
     }
+}
+
+// v7.301 (SPEC-late-join-popup): what the menu does at the end of a join attempt. PS3 has no joining page: its wait is
+// the wait popup ("Starting Game...") over the page the player was on. The give-up closes that popup and nothing else;
+// the other ends show the MULTIPLAYER page, which closes it too. Here the game's JOINING page lies between the two,
+// so: the open popup is closed, the JOINING page is left by the menu's back when it is the top page over another
+// page (alone in the stack the back does nothing), then MULTIPLAYER is shown where PS3 shows it. A closed menu
+// (mode 0) is left alone. mode = menu +8, popup = one is open, top / depth = the top page's id and stack index
+enum : uint8_t { ME_POPUP = 1, ME_BACK = 2, ME_SHOW = 4 };
+JP_FN uint8_t menu_end(uint32_t mode, bool popup, uint32_t top, uint32_t depth, bool multiplayer) {
+    if (!mode) return 0;
+    return (popup ? ME_POPUP : 0) | (top == 0x1af4bdd2u && depth ? ME_BACK : 0) | (multiplayer ? ME_SHOW : 0);
 }
 }  // namespace jip2
 // ===== v7.254 jip pure end =====
@@ -53634,6 +53669,7 @@ constexpr uintptr_t PARTY = 0x17dc298, MATCH = 0x17d6420, NGM = 0x17cb060, JIP_S
 // open items: the session's attribute byte (backend slot 8 keeps it: 318 lock), the abort byte (net game aborting),
 // the net game manager reset (the 10 net player records), the page set call of the post-match handler (G30)
 constexpr uintptr_t S_ATTR = 0x12ec, ABORT = 0x16e7170, FN_NGM_RESET = 0x720500, FN_SET_PAGE = 0x751aa0;
+constexpr uintptr_t FN_MENU_SOUND = 0x651fa0, FN_MENU_NOTE = 0x6531f0;   // v7.301: the popup close's sound and close note
 constexpr uint32_t PAGE_ROOT = 0x37656388u, PAGE_MP = 0x53cbb5f2u, PAGE_MULTIPLAYER = 0xb808d03cu, SET_PAGE_ARG = 0x5ef96af1u;
 constexpr uint32_t PAGE_JOINING = 0x1af4bdd2u, LINK_WAIT = 20 * TICKS;
 constexpr uint32_t LINES = 300;
@@ -53657,7 +53693,7 @@ JP_RO const char t_10d0[] = "0x10d {0} out to the leader ";
 JP_RO const char t_early[] = "late join ended before the joining page (RoomJoin or link failed), entry 0 -> 0, net state ";
 JP_RO const char t_103[] = "joining page: 0x103 in: match room left, top page closed, MULTIPLAYER (0xb808d03c), party kept";
 JP_RO const char t_gone[] = "joining page: the owner's record is gone: match room left (Custom Game: party too) -> MULTIPLAYER";
-JP_RO const char t_giveup[] = "joining page: no LoadLevel in 9.3 s: room in the failed list, net player records reset, match room left (Custom Game: party too, 0x26; matchmaking: 0x14), page stack closed";
+JP_RO const char t_giveup[] = "joining page: no LoadLevel in 9.3 s: room in the failed list, net player records reset, match room left (Custom Game: party too, 0x26; matchmaking: 0x14), wait popup closed";
 JP_RO const char t_mode[] = "joining page: the owner's game mode is not playable here: match room left (Custom Game: party too), top page closed -> MULTIPLAYER";
 JP_RO const char t_abort[] = "room lost (abort) -> MULTIPLAYER (kicked from or destroyed: the target match room; Custom Game: party left)";
 JP_RO const char t_aborting[] = "joining page: the net game is aborting -> MULTIPLAYER";
@@ -53778,11 +53814,30 @@ JP_FN void follow(uintptr_t base, uint64_t room, const uint8_t *id) {
     at<int32_t>(base + MATCH + S_JOIN_RESULT) = -1;
     at<uint32_t>(base + xp::NET_STATE) = 0xb;
     at<uint32_t>(base + v7252::NET_STATE_SINCE) = t;
-    if (s) u3x_page_show(base, s, PAGE_JOINING, 1);
+    if (s) u3x_page_push(base, s, PAGE_JOINING);   // v7.301: over the current page, not alone in the stack
 }
-// the attempt ended here: net state as given (KEEP: not written), the JOINING page closed when it is the top page
-// (back to the page under it) and close_top asks for it
-JP_FN void follow_end(uintptr_t base, uint32_t state, bool close_top = true) {
+// v7.301: the menu at the end of an attempt, by menu_end: the open popup closed PS3's way (u3x_close_popup), the
+// JOINING page left by the menu's back, MULTIPLAYER shown (the game's ShowPage, not fresh) when asked
+JP_RO const char t_me[] = "end of the join in the menu: wait popup closed ", t_me2[] = ", joining page left ",
+                 t_me3[] = ", MULTIPLAYER shown ", t_me4[] = ", menu mode ", t_me5[] = ", stack index ";
+JP_FN void menu_close(uintptr_t base, bool multiplayer) {
+    uint8_t *menu = reinterpret_cast<uint8_t *>(base + MENU);
+    const uint32_t mode = rd<uint32_t>(menu, 8), depth = rd<uint32_t>(menu, 0xdb0);
+    const uint8_t *top = depth < 160 ? rd<const uint8_t *>(menu, 0x8b0 + depth * 8) : nullptr;
+    void *s = u3h_fl_state();
+    uint8_t steps = menu_end(mode, rd<const uint8_t *>(menu, 0x898) != nullptr, top ? rd<uint32_t>(top, 0x10) : 0, depth,
+                             multiplayer && s);
+    if (steps & ME_POPUP)
+        u3x_close_popup(menu, reinterpret_cast<SoundFn>(base + FN_MENU_SOUND), reinterpret_cast<MenuNoteFn>(base + FN_MENU_NOTE));
+    if (steps & ME_BACK) game_call<int>(base + FN_BACK, static_cast<void *>(menu), 0);
+    if (steps & ME_SHOW) u3x_page_show(base, s, PAGE_MULTIPLAYER, 0);
+    Line l;
+    l.s(t_pre).s(t_me).s(steps & ME_POPUP ? v7252::t_yes : v7252::t_no).s(t_me2).s(steps & ME_BACK ? v7252::t_yes : v7252::t_no);
+    l.s(t_me3).s(steps & ME_SHOW ? v7252::t_yes : v7252::t_no).s(t_me4).x(mode, 2).s(t_me5).d(depth);
+    put(base, l);
+}
+// the attempt ended here: net state as given (KEEP: not written), the wait popup and the JOINING page closed
+JP_FN void follow_end(uintptr_t base, uint32_t state, bool multiplayer = false) {
     if (state != KEEP) {
         at<uint32_t>(base + xp::NET_STATE) = state;
         at<uint32_t>(base + v7252::NET_STATE_SINCE) = now(base);
@@ -53790,23 +53845,18 @@ JP_FN void follow_end(uintptr_t base, uint32_t state, bool close_top = true) {
     st.room = 0;
     st.waiting = 0;
     st.abort = 0;
-    if (!close_top) return;
-    const uint8_t *menu = reinterpret_cast<const uint8_t *>(base + MENU);
-    const uint32_t ui = rd<uint32_t>(menu, 8), dp = rd<uint32_t>(menu, 0xdb0);
-    const uint8_t *pg = ui != 7 && ui != 8 && dp < 160 ? rd<const uint8_t *>(menu, 0x8b0 + dp * 8) : nullptr;
-    if (pg && rd<uint32_t>(pg, 0x10) == PAGE_JOINING) game_call<int>(base + FN_BACK, reinterpret_cast<void *>(base + MENU), 0);
+    menu_close(base, multiplayer);
 }
-// O5: the page after a failed late join: MULTIPLAYER over root / the multiplayer menu, or only the root page (the page
-// stack closed); the page id stack is set the way the post-match handler (G30) sets it, then the page is shown
+// O5: the page ids after a failed late join that shows MULTIPLAYER: the page id stack is set the way the post-match
+// handler (G30) sets it, with MULTIPLAYER's remembered row (v7.301: the page itself is shown by menu_close; the
+// call here never showed anything)
 JP_FN void end_page(uintptr_t base, uint8_t page) {
-    if (page == PG_NONE) return;
+    if (page != PG_MULTIPLAYER) return;
     u3x_pm_pg_clear(base);
     u3x_pm_pg_push(base, PAGE_ROOT);
-    if (page == PG_MULTIPLAYER) {
-        u3x_pm_pg_push(base, PAGE_MP);
-        u3x_pm_pg_push(base, PAGE_MULTIPLAYER);
-    }
-    game_call<void>(base + FN_SET_PAGE, page == PG_MULTIPLAYER ? PAGE_MULTIPLAYER : PAGE_ROOT, SET_PAGE_ARG);
+    u3x_pm_pg_push(base, PAGE_MP);
+    u3x_pm_pg_push(base, PAGE_MULTIPLAYER);
+    game_call<void>(base + FN_SET_PAGE, PAGE_MULTIPLAYER, SET_PAGE_ARG);
 }
 // O5: an end of the attempt as SPEC-open 5 (why as end_plan); the caller has left the match room where it had to
 JP_FN void end_as_ps3(uintptr_t base, uint64_t room, int why) {
@@ -53817,7 +53867,7 @@ JP_FN void end_as_ps3(uintptr_t base, uint64_t room, int why) {
         game_call<void>(base + FN_NGM_RESET, reinterpret_cast<void *>(base + NGM));   // R3: the 10 net player records
     }
     at<uint32_t>(base + JIP_STATUS) = 0;
-    follow_end(base, p.state, p.close_top);   // (the C route's follow abort may still write net state 0 after this)
+    follow_end(base, p.state, p.page == PG_MULTIPLAYER);   // (the C route's follow abort may still write net state 0 after this)
     end_page(base, p.page);
 }
 
@@ -54121,6 +54171,9 @@ JP_FN void u3x_jip2_11b(uintptr_t base, const uint8_t *d, uint32_t n, const char
     at<uint32_t>(base + JIP_STATUS) = 4;
     follow(base, room, d);
 }
+
+// v7.301: the C part's follow abort closes the wait popup and the joining page the same way
+extern "C" JP_FN void u3x_jip2_page_close(uintptr_t base) { jip2::menu_close(base, false); }
 
 // u3x_jip_wait, the wait's start (link up, player info out): 0x10d {1} to the leader on the 0x11b route
 JP_FN void u3x_jip2_wait_start(uintptr_t base, uint64_t room) {

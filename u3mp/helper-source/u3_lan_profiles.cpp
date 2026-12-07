@@ -665,6 +665,8 @@ __attribute__((visibility("hidden"))) int u3x_split_screen(uintptr_t base);
 __attribute__((visibility("hidden"))) uint32_t u3x_popup_id(uintptr_t base);
 __attribute__((visibility("hidden"))) void u3x_send_player_info(uintptr_t base);
 __attribute__((visibility("hidden"))) void u3x_page_show(uintptr_t base,void *s,uint32_t page,int a);
+__attribute__((visibility("hidden"))) void u3x_page_push(uintptr_t base,void *s,uint32_t page);   /* v7.301 */
+__attribute__((visibility("hidden"))) void u3x_jip2_page_close(uintptr_t base);   /* v7.301 */
 __attribute__((visibility("hidden"))) void u3x_content_notice(uintptr_t base,void *s,uint32_t pack,uint32_t dc,uint32_t bit,uint32_t txt,int items);
 __attribute__((visibility("hidden"))) void u3x_multiplayer_page(uintptr_t base,void *s,int32_t *ev);
 /* v7.177: next batch, part 26 (u3x_fixes.cpp) */
@@ -4946,9 +4948,7 @@ JPX static void fw_abort(uintptr_t base){
  static const char t_a[]="following member: not in the host's match room any more (no peer link, or kicked): back to the party lobby";
  fw_line(t_a,0,0,0,-1);fw_seen=0;fw_wait_on=0;fl_jip=0;
  *(uint32_t*)(base+0x1b68810u)=0;*(uint32_t*)(base+0x1b68814u)=*(uint32_t*)(base+0x17b4a90u+0x114);
- {uint8_t *menu=(uint8_t*)(base+0x17bd080u);uint32_t ui=*(uint32_t*)(menu+8),dp=*(uint32_t*)(menu+0xdb0);   /* active_page, inline (its body is region A code) */
-  uint8_t *pg=(ui!=7&&ui!=8&&dp<160)?*(uint8_t**)(menu+0x8b0+(size_t)dp*8):0;
-  if(pg&&*(uint32_t*)(pg+0x10)==0x1af4bdd2u)((int(*)(void*,int))(base+0x652200u))((void*)(base+0x17bd080u),0);}}   /* PAGE_MULTIPLAYER_JOINING: back */
+ u3x_jip2_page_close(base);}   /* v7.301: the wait popup closed, then PAGE_MULTIPLAYER_JOINING left by back (was: one back, which with the popup up closed only the popup, and nothing on a page alone in the stack) */
 /* the connection monitor's member drops (counters set right after its gt_kick calls, region A) */
 JPX static void fw_monitor_log(void){
  static const char t_m[]="host connection monitor: member dropped, its connection entry is gone or flagged (f_286a7c), total ",
@@ -4983,7 +4983,7 @@ JPX static void fj_dir_tick(uintptr_t base,ProfileState *s){
  uint8_t *net=(uint8_t*)(base+0x17d5c58u);copy(net+0x78,lnb_target,0x2c);
  *(uintptr_t*)(base+0x1b69050u)=(uintptr_t)lnb_target;*(int32_t*)(base+0x17d6420u+0x1334)=-1;
  *(uint32_t*)(base+0x1b68810u)=0xb;*(uint32_t*)(base+0x1b68814u)=(uint32_t)now;
- pm_show(base,s,0x1af4bdd2u,1);}   /* PAGE_MULTIPLAYER_JOINING */
+ u3x_page_push(base,s,0x1af4bdd2u);}   /* PAGE_MULTIPLAYER_JOINING; v7.301: pushed over the current page, not alone */
 /* both PCs: g_lateJoinStatus (0x1b69530, 12 slots: host per joiner 1 -> 2 -> 0; joiner slot 0 = 6) and the late joiner's net states */
 JPX static void jip_tick(uintptr_t base){
  static const char t_s[]="late join slot ",t_s2[]=" status ",t_s3[]=" -> ",t_n[]="late joiner: net state 0x",
@@ -5112,7 +5112,7 @@ uint8_t *ps=LNB_SESS_PARTY(base);
   *(uintptr_t*)(base+0x1b69050u)=(uintptr_t)lnb_target;*(int32_t*)(base+0x17d6420u+0x1334)=-1;
   /* JOINING handler 0x6a6900: state 0xb calls the backend Join (+0x30) with net +0x78, then 0xf waits for the result. 0x13 is not a join state. */
   *(uint32_t*)(base+0x1b68810u)=0xb;*(uint32_t*)(base+0x1b68814u)=*(uint32_t*)(base+0x17b4a90u+0x114);
-  if(!bg)pm_show(base,s,0x1af4bdd2u,1);   /* PAGE_MULTIPLAYER_JOINING */
+  if(!bg)u3x_page_push(base,s,0x1af4bdd2u);   /* PAGE_MULTIPLAYER_JOINING; v7.301: pushed over the current page, not alone */
   return;}}
 /* v7.207 C++: the class slots 1..14, the solo room, the constructor and the vtable fill are u3x_lnb_* in u3x_fixes.cpp
  * (slot 0, Open, stays here; the vtable points straight at the C++ slots) */
