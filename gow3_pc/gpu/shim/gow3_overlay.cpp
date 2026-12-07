@@ -847,6 +847,10 @@ void ResetControls() {
     s.mouse_vertical = 1.0f;
     s.prompts = -1;
     s.stick_speed = 1.0f;
+    s.dead_zone_left = 0.0f;
+    s.dead_zone_right = 0.0f;
+    s.anti_dead_zone_left = 0.0f;
+    s.anti_dead_zone_right = 0.0f;
     Gow3Settings::ControlsChanged();
     dirty = true;
     ReloadControls();
@@ -1093,6 +1097,18 @@ void ControlsTab() {
                               "How fast the right stick turns the camera (Uncharted 2 and 3; not yet in every camera). For "
                               "aiming use the game's own Options > Controls > Aiming > Sensitivity (Uncharted 2: up "
                               "to five times its old maximum).");
+        changed |= PercentRow("Left stick dead zone", s.dead_zone_left, 0, 90,
+                              "Stick movement up to this part of its travel counts as none (against drift). 0%: every "
+                              "movement counts. The games keep their own small dead zone on top: see anti-dead zone.");
+        changed |= PercentRow("Right stick dead zone", s.dead_zone_right, 0, 90,
+                              "Stick movement up to this part of its travel counts as none (against drift). 0%: every "
+                              "movement counts. The games keep their own small dead zone on top: see anti-dead zone.");
+        changed |= PercentRow("Left stick anti-dead zone", s.anti_dead_zone_left, 0, 90,
+                              "The smallest movement past the dead zone starts at this part of the travel, so the "
+                              "game's own dead zone (about 15%) is skipped and small movements register.");
+        changed |= PercentRow("Right stick anti-dead zone", s.anti_dead_zone_right, 0, 90,
+                              "The smallest movement past the dead zone starts at this part of the travel, so the "
+                              "game's own dead zone (about 15%) is skipped and small movements register.");
         Row("Mouse");
         bool mouse = s.mouse;
         if (ImGui::Checkbox("##value", &mouse)) {

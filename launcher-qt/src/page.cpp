@@ -356,6 +356,9 @@ QQuickItem *NodeView::build()
         return choiceBar(this, n.value("opts").toList(), textOf(n, "v"), en.isValid() ? truthy(en) : true, id,
                          [b, id](const QString &v) { b->act(id, "choice", v); });
     }
+    if (m_kind == "slider")
+        return sliderBar(this, n.value("v").toInt(), n.value("min").toInt(), n.value("max").toInt(), textOf(n, "unit"), id,
+                         [b, id](int v) { b->act(id, "slider", v); });
     if (m_kind == "dropdown")
         return dropdownBox(this, n.value("opts").toList(), textOf(n, "v"), textOf(n, "label"), id,
                            [b, id](const QString &v) { b->act(id, "dropdown", v); });

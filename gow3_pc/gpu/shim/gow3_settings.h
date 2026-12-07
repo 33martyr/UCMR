@@ -117,6 +117,9 @@ struct Values {
     /// gow3 20 Oct 2026: mouse sensitivity while aiming (times mouse_sens) and up/down speed
     /// compared with left/right.
     std::atomic<float> mouse_aim_sens{1.0f}, mouse_vertical{1.0f};
+    /// GitHub #195 (7 Dec 2026): each controller stick's dead zone and anti-dead zone, parts of its full travel
+    /// (0 to 0.9; 0 and 0 leave the stick as it is). src/runtime_pad.cpp applies them.
+    std::atomic<float> dead_zone_left{0.0f}, dead_zone_right{0.0f}, anti_dead_zone_left{0.0f}, anti_dead_zone_right{0.0f};
     std::atomic<int> prompts{-1};
     std::atomic<unsigned> controls_generation{0};
     /// The controller shortcut for the in-game menu (GitHub #15: LT + R3 is also the sniper

@@ -9,6 +9,7 @@
 
 #include "native.h"
 #include "json.h"
+#include "stick_zones.h"
 
 #include <algorithm>
 #include <cctype>
@@ -308,6 +309,12 @@ Value to_ini(const Value &settings) {
     out.set("mouse_vertical", plain("mouse_vertical", "1.0"));
     out.set("mouse_invert_x", flag("mouse_invert_x", false));
     out.set("vibration", flag("vibration", true));
+    // the sticks' dead zones (GitHub #195): whole percent here, a part of the travel ("0.15") in the settings file
+    for (const char *zone : {"dead_zone_left", "dead_zone_right", "anti_dead_zone_left", "anti_dead_zone_right"}) {
+        char part[16];
+        std::snprintf(part, sizeof part, "%.2f", zone_percent(settings.get(zone)) / 100.0);
+        out.set(zone, text(part));
+    }
     return out;
 }
 
@@ -365,6 +372,12 @@ bool from_ini(const Value &values, Value &settings) {
     if (const Value *v = str("mouse_vertical")) settings.set("mouse_vertical", Value::text(option_value(v, MOUSE_FACTORS)));
     if (const Value *v = str("mouse_invert_x")) settings.set("mouse_invert_x", Value::boolean(v->equals_text("1")));
     if (const Value *v = str("vibration")) settings.set("vibration", Value::boolean(v->equals_text("1")));
+    for (const char *zone : {"dead_zone_left", "dead_zone_right", "anti_dead_zone_left", "anti_dead_zone_right"})
+        if (const Value *v = str(zone)) {
+            const double part = v->kind == Value::String ? std::atof(v->s.c_str()) : v->kind == Value::Float ? v->f : 0.0;
+            Value percent = Value::text(std::to_string(int(std::lround(part * 100.0))));
+            settings.set(zone, Value::text(std::to_string(zone_percent(&percent))));
+        }
     if (const Value *v = str("prompts")) {
         bool known = false;
         for (auto &p : PROMPT_MODES) known |= v->equals_text(p.first);

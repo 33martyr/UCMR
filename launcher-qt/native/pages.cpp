@@ -19,6 +19,7 @@
 #include <set>
 #include "native.h"
 #include "json.h"
+#include "stick_zones.h"
 #include "port.h"
 
 #include <algorithm>
@@ -151,6 +152,18 @@ Value toggle(const std::string &id, bool on) {
     t.set("id", Value::text(id));
     t.set("v", Value::boolean(on));
     return t;
+}
+
+// a slider of whole numbers from lo to hi, shown with unit after the number (GitHub #195)
+Value slider(const std::string &id, int v, int lo, int hi, const std::string &unit) {
+    Value s = Value::object();
+    s.set("t", Value::text("slider"));
+    s.set("id", Value::text(id));
+    s.set("v", Value::integer(v));
+    s.set("min", Value::integer(lo));
+    s.set("max", Value::integer(hi));
+    s.set("unit", Value::text(unit));
+    return s;
 }
 
 // a segmented choice; the recommended option's label carries a star (Segmented.text)
@@ -1737,6 +1750,16 @@ Value page_controls(const State &state) {
                       toggle(p + "vibration", setting("vibration", Value::boolean(true)).truthy())));
     pad.push_back(row(p + "row:prompts", "Button icons", "Auto follows the device you play with (a controller's own buttons).",
                       choice(p + "prompts", setting("prompts", Value::text("auto")), pairs_of("PROMPT_MODES"), "")));
+    // the sticks' dead zones (GitHub #195), in whole percent of the travel
+    const char *const zones[][3] = {
+        {"dead_zone_left", "Left stick dead zone", "Movement up to this much of the stick's travel counts as none (against drift). 0%: every movement counts."},
+        {"dead_zone_right", "Right stick dead zone", "Movement up to this much of the stick's travel counts as none (against drift). 0%: every movement counts."},
+        {"anti_dead_zone_left", "Left stick anti-dead zone", "Small movements past the dead zone start at this much, skipping the game's own dead zone (about 15%)."},
+        {"anti_dead_zone_right", "Right stick anti-dead zone", "Small movements past the dead zone start at this much, skipping the game's own dead zone (about 15%)."}};
+    for (auto &z : zones) {
+        const Value v = setting(z[0], Value::text("0"));
+        pad.push_back(row(p + "row:" + z[0], z[1], z[2], slider(p + z[0], zone_percent(&v), 0, 90, "%")));
+    }
     page.items.push_back(section(p + "controller", "Controller", with_separators(std::move(pad))));
 
     // Bindings: the hint, Reset controls, then the two columns of groups (keys / mouse, and the controller button)
@@ -1908,6 +1931,11 @@ bool act_controls(const State &state, const std::string &id, const std::string &
     // the mouse and controller settings (change_game_setting saves controls to the game's settings file too)
     if (kind == "toggle" && (key == "mouse" || key == "mouse_invert" || key == "mouse_invert_x" || key == "vibration")) {
         changes.game.set(key, Value::boolean(value.truthy()));
+        return true;
+    }
+    if (kind == "slider" && (key == "dead_zone_left" || key == "dead_zone_right" || key == "anti_dead_zone_left" ||
+                             key == "anti_dead_zone_right")) {
+        changes.game.set(key, Value::text(std::to_string(zone_percent(&value))));
         return true;
     }
     if (kind == "choice") {

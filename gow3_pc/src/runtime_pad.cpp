@@ -86,6 +86,20 @@ static int have_buffered;
 
 static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (uint64_t)t.tv_sec*1000000u+(uint64_t)t.tv_nsec/1000u; }
 static uint8_t axis(int16_t v) { int x=(v+32768)>>8; return (uint8_t)(x<0 ? 0 : x>255 ? 255 : x); }
+/* GitHub #195: a controller stick through its dead zone and anti-dead zone (Controls; parts of the travel, both 0:
+ * unchanged). Movement up to the dead zone (measured round, both axes together) counts as none; past it the rest of the
+ * travel is spread from the anti-dead zone to full, so the game's own dead zone can be skipped. */
+static void stick_axes(int16_t sx, int16_t sy, float dead, float anti, uint8_t *x, uint8_t *y) {
+    if (dead<=0.0f && anti<=0.0f) { *x=axis(sx); *y=axis(sy); return; }
+    float fx=sx/32767.0f, fy=sy/32767.0f;
+    const float m=sqrtf(fx*fx+fy*fy);
+    if (m<=dead || m<=0.0f) { *x=*y=128; return; }
+    const float scale=(anti+(1.0f-anti)*(m-dead)/(1.0f-dead))/m;
+    fx*=scale; fy*=scale;
+    const int ix=(int)lroundf(128.0f+fx*127.5f), iy=(int)lroundf(128.0f+fy*127.5f);
+    *x=(uint8_t)(ix<0 ? 0 : ix>255 ? 255 : ix);
+    *y=(uint8_t)(iy<0 ? 0 : iy>255 ? 255 : iy);
+}
 static uint8_t trigger(int16_t v) { int x=v>>7; return (uint8_t)(x<0 ? 0 : x>255 ? 255 : x); }
 static uint16_t touch_axis(float v, int max) {
     return (uint16_t)(v<=0.0f ? 0 : v>=1.0f ? max : (int)(v*max+0.5f));
@@ -670,8 +684,10 @@ static void sample_host(PadData *d, SDL_Gamepad *g, int keys, int player2) {
             const int source=pad_map.sticks[stick];
             if (source!=PAD_SRC_LSTICK && source!=PAD_SRC_RSTICK) continue;
             const int left=source==PAD_SRC_LSTICK;
-            const uint8_t x=axis(SDL_GetGamepadAxis(g,left ? SDL_GAMEPAD_AXIS_LEFTX : SDL_GAMEPAD_AXIS_RIGHTX));
-            const uint8_t y=axis(SDL_GetGamepadAxis(g,left ? SDL_GAMEPAD_AXIS_LEFTY : SDL_GAMEPAD_AXIS_RIGHTY));
+            uint8_t x, y;
+            stick_axes(SDL_GetGamepadAxis(g,left ? SDL_GAMEPAD_AXIS_LEFTX : SDL_GAMEPAD_AXIS_RIGHTX),
+                       SDL_GetGamepadAxis(g,left ? SDL_GAMEPAD_AXIS_LEFTY : SDL_GAMEPAD_AXIS_RIGHTY),
+                       gow3gpu_controls_dead_zone(!left),gow3gpu_controls_anti_dead_zone(!left),&x,&y);
             if (stick==0) { d->left_x=x; d->left_y=y; } else { d->right_x=x; d->right_y=y; }
         }
         /* Past half way: resting sticks that drift do not count as use. */

@@ -159,6 +159,69 @@ QQuickRectangle *choiceBar(QQuickItem *parent, const QVariantList &options, cons
     return bar;
 }
 
+// --- SliderBar ------------------------------------------------------------------------------------------------------
+
+// GitHub #195: whole numbers from lo to hi. The knob follows the mouse along the track and the value goes to the
+// launcher when it is let go; − and + (controller / keyboard focus) step by one.
+QQuickItem *sliderBar(QQuickItem *parent, int value, int lo, int hi, const QString &unit, const QString &navId,
+                      const std::function<void(int)> &changed)
+{
+    if (hi <= lo)
+        hi = lo + 1;
+    value = std::clamp(value, lo, hi);
+    auto *r = row(parent, 10);
+    auto step = [changed, value, lo, hi](int by) {
+        const int next = std::clamp(value + by, lo, hi);
+        if (next != value)
+            changed(next);
+    };
+    pillButton(r, QStringLiteral("−"), "secondary", false, navId + "=-", [step] { step(-1); });
+    auto *track = item(r);
+    track->setImplicitWidth(200);
+    track->setImplicitHeight(34);
+    auto *rail = rect(track, theme::field);
+    rail->setHeight(6);
+    rail->setRadius(3);
+    border(rail, theme::line);
+    auto *filled = rect(rail, theme::gold);
+    filled->setHeight(6);
+    filled->setRadius(3);
+    auto *knob = rect(track, theme::gold);
+    knob->setSize(QSizeF(18, 18));
+    knob->setRadius(9);
+    auto *shown = text(r, QString::number(value) + unit, theme::text, theme::fontBody, sansSemi);
+    shown->setWidth(44);
+    auto place = [track, rail, filled, knob, shown, lo, hi, unit](int v) {
+        const qreal w = track->width() - knob->width();
+        const qreal x = w * (v - lo) / qreal(hi - lo);
+        rail->setX(knob->width() / 2);
+        rail->setWidth(w);
+        rail->setY((track->height() - rail->height()) / 2);
+        filled->setWidth(x);
+        knob->setX(x);
+        knob->setY((track->height() - knob->height()) / 2);
+        shown->setText(QString::number(v) + unit);
+    };
+    vcenter(shown, r);
+    place(value);
+    QObject::connect(track, &QQuickItem::widthChanged, knob, [place, value] { place(value); });
+    auto *m = mouseArea(track, true, Qt::PointingHandCursor);
+    auto at = [track, knob, m, lo, hi]() {
+        const qreal w = track->width() - knob->width();
+        const qreal part = w > 0 ? (m->mouseX() - knob->width() / 2) / w : 0;
+        return std::clamp(lo + int(jsRound(part * (hi - lo))), lo, hi);
+    };
+    QObject::connect(m, &QQuickMouseArea::positionChanged, knob, [m, at, place] { if (m->isPressed()) place(at()); });
+    QObject::connect(m, &QQuickMouseArea::pressedChanged, knob, [m, at, place, changed, value] {
+        const int v = at();
+        place(v);
+        if (!m->isPressed() && v != value)
+            changed(v);
+    });
+    pillButton(r, QStringLiteral("+"), "secondary", false, navId + "=+", [step] { step(1); });
+    return r;
+}
+
 // --- DropdownBox ----------------------------------------------------------------------------------------------------
 
 namespace {

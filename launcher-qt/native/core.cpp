@@ -783,7 +783,8 @@ void follow_ini() {   // picks up the ini again after the in-game (Insert) menu 
 }
 
 const char *const CONTROL_KEYS[] = {"mouse", "mouse_sens", "mouse_invert", "prompts", "mouse_aim_sens", "mouse_vertical",
-                                    "mouse_invert_x", "vibration", "controls", "pad_controls"};
+                                    "mouse_invert_x", "vibration", "controls", "pad_controls",
+                                    "dead_zone_left", "dead_zone_right", "anti_dead_zone_left", "anti_dead_zone_right"};
 
 void change_ini(const std::string &key, const Value &value) {   // edits from a page switch the preset to Custom
     g.ini.set(key, value);
@@ -2273,6 +2274,8 @@ Value default_controls() {
     d.set("mouse_vertical", Value::text("1.0"));
     d.set("mouse_invert_x", Value::boolean(false));
     d.set("vibration", Value::boolean(true));
+    for (const char *zone : {"dead_zone_left", "dead_zone_right", "anti_dead_zone_left", "anti_dead_zone_right"})
+        d.set(zone, Value::text("0"));
     return d;
 }
 

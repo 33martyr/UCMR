@@ -23,6 +23,10 @@ QQuickItem *toggleSwitch(QQuickItem *parent, bool checked, const QString &navId,
 // A row of choices ([[value, label], ...]) in a rounded track; the chosen one is a yellow pill.
 QQuickRectangle *choiceBar(QQuickItem *parent, const QVariantList &options, const QString &value, bool active,
                            const QString &navId, const std::function<void(const QString &)> &picked);
+// A slider of whole numbers from lo to hi (the value and unit at its right), with − and + for the controller /
+// keyboard focus; changed gets the new value when the knob is let go or a step is taken.
+QQuickItem *sliderBar(QQuickItem *parent, int value, int lo, int hi, const QString &unit, const QString &navId,
+                      const std::function<void(int)> &changed);
 // A choice from a longer list: the current one in a rounded box, the list in a rounded popup.
 QQuickRectangle *dropdownBox(QQuickItem *parent, const QVariantList &options, const QString &value, const QString &label,
                              const QString &navId, const std::function<void(const QString &)> &picked);

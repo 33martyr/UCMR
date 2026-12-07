@@ -311,7 +311,9 @@ std::vector<std::pair<std::string, Value>> game_setting_defaults() {
             {"mouse_sens", Value::text("1.0")},      {"mouse_invert", Value::boolean(false)},
             {"prompts", Value::text("auto")},        {"mouse_aim_sens", Value::text("1.0")},
             {"mouse_vertical", Value::text("1.0")},  {"mouse_invert_x", Value::boolean(false)},
-            {"vibration", Value::boolean(true)}};
+            {"vibration", Value::boolean(true)},
+            {"dead_zone_left", Value::text("0")},    {"dead_zone_right", Value::text("0")},
+            {"anti_dead_zone_left", Value::text("0")}, {"anti_dead_zone_right", Value::text("0")}};
 }
 
 const Preset *preset_named(const Value &v) {

@@ -88,6 +88,12 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.mouse_sens = f > 0.0f ? Clamp(f, 0.1f, 10.0f) : 1.0f;
         return;
     }
+    if (key == "dead_zone_left" || key == "dead_zone_right" || key == "anti_dead_zone_left" ||
+        key == "anti_dead_zone_right") {
+        (key == "dead_zone_left" ? v.dead_zone_left : key == "dead_zone_right" ? v.dead_zone_right
+         : key == "anti_dead_zone_left" ? v.anti_dead_zone_left : v.anti_dead_zone_right) = Clamp(f, 0.0f, 0.9f);
+        return;
+    }
     if (key == "stick_speed") {
         v.stick_speed = f > 0.0f ? Clamp(f, 0.25f, 4.0f) : 1.0f;
         return;
@@ -278,6 +284,8 @@ void Load() {
         {"GOW3_MOUSE_AIM_SENS", "mouse_aim_sens"},    {"GOW3_MOUSE_VERTICAL", "mouse_vertical"},
         {"GOW3_MOUSE_INVERT_X", "mouse_invert_x"},    {"GOW3_VIBRATION", "vibration"},
         {"GOW3_PROMPTS", "prompts"},                  {"GOW3_STICK_SPEED", "stick_speed"},
+        {"GOW3_DEAD_ZONE_LEFT", "dead_zone_left"},    {"GOW3_DEAD_ZONE_RIGHT", "dead_zone_right"},
+        {"GOW3_ANTI_DEAD_ZONE_LEFT", "anti_dead_zone_left"}, {"GOW3_ANTI_DEAD_ZONE_RIGHT", "anti_dead_zone_right"},
     };
     for (const auto& [env, key] : env_keys) {
         if (const char* value = std::getenv(env); value && value[0]) {
@@ -438,6 +446,8 @@ KeyValues Current() {
     Append(text, "mouse_aim_sens=%.2f\nmouse_vertical=%.2f\nmouse_invert_x=%d\nvibration=%d\n",
            v.mouse_aim_sens.load(), v.mouse_vertical.load(), int(v.mouse_invert_x.load()),
            int(v.vibration.load()));
+    Append(text, "dead_zone_left=%.2f\ndead_zone_right=%.2f\nanti_dead_zone_left=%.2f\nanti_dead_zone_right=%.2f\n",
+           v.dead_zone_left.load(), v.dead_zone_right.load(), v.anti_dead_zone_left.load(), v.anti_dead_zone_right.load());
     {
         std::scoped_lock lock{ControlsMutex()};
         text += "pad_map=" + v.pad_map + "\nkey_map=" + v.key_map + "\nmouse_map=" + v.mouse_map + "\n";
@@ -544,6 +554,14 @@ extern "C" int gow3gpu_controls_vibration(void) {
 
 extern "C" float gow3gpu_controls_stick_speed(void) {
     return Gow3Settings::Get().stick_speed;
+}
+
+extern "C" float gow3gpu_controls_dead_zone(int right) {
+    return right ? Gow3Settings::Get().dead_zone_right : Gow3Settings::Get().dead_zone_left;
+}
+
+extern "C" float gow3gpu_controls_anti_dead_zone(int right) {
+    return right ? Gow3Settings::Get().anti_dead_zone_right : Gow3Settings::Get().anti_dead_zone_left;
 }
 
 extern "C" int gow3gpu_settings_fade_distance(void) {

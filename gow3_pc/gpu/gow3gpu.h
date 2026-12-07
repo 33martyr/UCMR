@@ -114,6 +114,9 @@ int gow3gpu_controls_mouse_invert_x(void);
 int gow3gpu_controls_vibration(void);
 int gow3gpu_controls_mouse_invert(void);
 float gow3gpu_controls_stick_speed(void);
+/* GitHub #195: a controller stick's dead zone and anti-dead zone (0 left stick, 1 right; parts of its travel). */
+float gow3gpu_controls_dead_zone(int right);
+float gow3gpu_controls_anti_dead_zone(int right);
 /* The games' draw and shadow distances (menu Image tab, percent of the game's own;
  * src/runtime_gamesettings.cpp). */
 int gow3gpu_settings_fade_distance(void);
