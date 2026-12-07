@@ -498,7 +498,7 @@ extern "C" U3X_FN uint32_t u3x_ring_state(const uint8_t *cmd, const uint32_t *en
 // every later event of that connection waits forever, and once more than 128 wait the 7-bit numbers wrap and newer
 // events land on old numbers (looks like many copies). After every data packet this keeps the queue moving:
 //   - a head numbered below the next expected one (a late second copy) is dropped;
-//   - a head numbered above it that has waited 1 s (60 pump ticks): the missing numbers are given up, +0x148 moves to
+//   - a head numbered above it that has waited 2 s (see the wait below): the missing numbers are given up, +0x148 moves to
 //     the head, and the game delivers the waiting events with its next read. A connection can send ~35 reliable events
 //     a second, so a gap is given up long before the 7-bit numbers could wrap (128); a whole-queue clear on a count
 //     (tried in the stop-gap watcher) dropped real events at that rate and is not done.
@@ -577,12 +577,16 @@ extern "C" U3X_FN [[clang::minsize]] void u3x_ev_scan(uintptr_t b, uint32_t peer
             *head = nullptr;
         }
         const uint32_t next = *head ? rd<uint32_t>(*head, 8) : expected;
+        // v7.302: the wait runs on the game's 300 Hz clock. It counted pump ticks before, but this scan runs once per
+        // packet: a second packet in the tick that first saw a gap gave it up at once. 600 ticks = 2 s: long enough
+        // for a lost packet's second copy on a slow link, and at ~35 reliable events a second well short of the 128
+        // waiting events at which the 7-bit numbers wrap (a gap of an acknowledged packet is never sent again).
         const uint32_t clock = at<uint32_t>(b + 0x17b4ba4);
         if (!*head || next == expected) {
             u3x_ev.stuck[peer] = 0;
         } else if (!u3x_ev.stuck[peer]) {
             u3x_ev.stuck[peer] = clock ? clock : 1u;
-        } else if (static_cast<int32_t>(clock - u3x_ev.stuck[peer]) >= 3000) {
+        } else if (static_cast<int32_t>(clock - u3x_ev.stuck[peer]) >= 600) {
             ev_note(b, log, peer, t_evskip, expected, next - 1u);
             expected = next;
             u3x_ev.stuck[peer] = 0;
@@ -1820,7 +1824,7 @@ extern "C" U3X_FN int32_t u3x_queue_post(uintptr_t base, const uint8_t *id, uint
     if (length + 4 >= 0x200 || count == 0x40) return -1;
     uint8_t *e = reinterpret_cast<uint8_t *>(base + 0x1b6d3d0) + count * 0x40;
     for (int k = 0; k < 0x24; ++k) e[k] = id[k];
-    *reinterpret_cast<uint32_t *>(e + 0x24) = 0;
+    *reinterpret_cast<uint32_t *>(e + 0x24) = 0;   // v7.302: no connection (the slot may hold an old one)
     *reinterpret_cast<uint32_t *>(e + 0x28) = type;
     *reinterpret_cast<uint32_t *>(e + 0x38) = length;
     *reinterpret_cast<uint64_t *>(e + 0x30) = 0;
@@ -43405,6 +43409,8 @@ U3X_FN void send_all(uintptr_t base, uint32_t now, Log log) {
         t->data = next;
         const uint8_t *rhead = rd<const uint8_t *>(sub, 0x130);
         const uint32_t out_seq = rd<uint32_t>(sub, 8);
+        // v7.302: one packet at once while received events wait behind a gap and the last packet sent does not yet
+        // carry the newest "in" number: the sender learns what arrived without waiting for the 2-s keep-alive
         const bool ack_gap = ptr_ok(rhead) && rd<uint32_t>(rhead, 8) != rd<uint32_t>(sub, 0x148) &&
                              out_seq - rd<uint32_t>(sub, 0x18) < 31 &&
                              rd<uint32_t>(sub, 0x1c + 4 * (out_seq & 31)) != rd<uint32_t>(sub, 0xc);
@@ -48330,7 +48336,7 @@ PM_FN uint8_t answer(uintptr_t base, const char *name) {
         if (rd<uint32_t>(e, 0x28) != 0x10d || !xp::same(reinterpret_cast<const char *>(e), name)) continue;
         const uint8_t *d = rd<const uint8_t *>(e, 0x30);
         const uint8_t a = d && rd<uint32_t>(e, 0x38) && d[0] ? 1 : 0xff;
-        if (at<uint32_t>(base + xp::NET_STATE) != 0xb || u3x_start_pc_led(base)) {
+        if (at<uint32_t>(base + xp::NET_STATE) != 0xb || u3x_start_pc_led(base)) {   // v7.302: also at 0xb when this PC leads the start
             uint32_t conn = 0, n = 1;
             uint8_t b = 0;
             game_call<void>(base + TAKE, i, &conn, static_cast<void *>(&b), &n);
@@ -49687,7 +49693,7 @@ A0_FN void u3x_a0_after_read(uintptr_t base, Log log, uint32_t index, const uint
     if (ps3) u3x_xp_after_read(base, log, index, entry, stream, length, fresh, queued);
     const char *name = xp::entry_name(entry);
     const uint32_t count = at<uint32_t>(base + xp::MQ_COUNT);
-    // Event 59 calls PostMessage with conn = 0 and never clears e[0..0x23]; GetMessage shifts remaining entries down
+    // v7.302: event 59 calls PostMessage with conn = 0 and never clears e[0..0x23]; GetMessage shifts remaining entries down
     // without wiping the vacated slot, leaving the previous sender's name behind. Stamp every message posted by this
     // packet unconditionally with this peer's name and connection id (CE_ID) for both PC and PS3 peers so stale names
     // never stick, PostMessage's (type, conn, size, data) duplicate check does not drop a second member's identical
@@ -53241,7 +53247,9 @@ ST_FN int u3x_start_park(uintptr_t base) {
     case P_ABORT:
         say(t_abort);
         v7252::leave_room(ms);
-        if (u3h_active_page(base) == 0x471007a1u)   // PAGE_POPUP ("Starting Game...") does not handle 0x13
+        // v7.302: the wait popup ("Starting Game...") is closed here; nothing else closes it at net state 0x13. The
+        // open popup is at menu +0x898, not on the page stack, so the test reads it there (u3x_popup_id)
+        if (u3x_popup_id(base) == 0x471007a1u)
             game_call<int>(base + 0x652200, reinterpret_cast<void *>(base + 0x17bd080), 0);
         set_state(base, 0x13);
         return 1;
