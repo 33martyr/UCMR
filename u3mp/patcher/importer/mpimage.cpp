@@ -147,9 +147,25 @@ G3Layout parse_g3(const Bytes &raw) {
 }
 
 // ------------------------------------------------------------------------------------------------ 1. base image
+namespace {
+// Size of the retail 1.02 game program (the one self_sha256 names), only used to explain a mismatch to the player.
+constexpr uint64_t RETAIL_SELF_BYTES = 25961642;
+
+std::string megabytes(uint64_t bytes) {
+    return bytes < 1000000 ? fmt("%llu bytes", (unsigned long long)bytes) : fmt("%.1f MB", bytes / 1e6);
+}
+} // namespace
+
+// The retail game program the multiplayer build is made for. When none of the places holds it, the error says in plain
+// words what was found (nothing, an empty file, or a different file) and what the player can do about it.
 fs::path find_retail_self(const fs::path &game, const BuildInfo &b, const std::optional<fs::path> &update) {
     const std::string want = text_of(b.info, "self_sha256");
-    std::vector<std::string> seen;
+    struct Seen {
+        fs::path path;
+        uint64_t bytes;
+        std::string sha;
+    };
+    std::vector<Seen> seen;
     std::vector<fs::path> folders;
     if (update) folders = {*update, *update / "backup"};
     for (const fs::path &f : {game, game / "backup", game / "uroot"}) folders.push_back(f);
@@ -159,16 +175,46 @@ fs::path find_retail_self(const fs::path &game, const BuildInfo &b, const std::o
         if (!fs::is_regular_file(c, ec)) continue;
         const std::string d = sha256_file(c);
         if (d == want) return c;
-        seen.push_back(fmt("%s (sha256 %s..., %llu bytes)", S(c).c_str(), d.substr(0, 12).c_str(), (unsigned long long)fs::file_size(c, ec)));
+        const uintmax_t size = fs::file_size(c, ec);
+        seen.push_back({c, ec ? 0 : uint64_t(size), d});
     }
-    std::string list;
-    for (const auto &s : seen) list += (list.empty() ? "" : "; ") + s;
     const std::string g = text_of(b.info, "game");
-    throw ImageError(fmt("The Uncharted 3 executable of this PS4 game folder is not the retail %s (sha256 %s...) the multiplayer build "
-                         "is made for: %s.  Supported: %s.  If you replaced it (for example with a patched PKG build), put the "
-                         "original back or keep it as backup/%s.",
-                         g.c_str(), want.substr(0, 12).c_str(), list.empty() ? (std::string("no ") + EXECUTABLE).c_str() : list.c_str(), g.c_str(),
-                         EXECUTABLE));
+    const std::string fix_102 = fmt("The multiplayer is built for %s; its game program comes with update 1.02.", g.c_str());
+    const std::string details = fmt("(Needed: %s, %s, sha256 %s...)", EXECUTABLE, megabytes(RETAIL_SELF_BYTES).c_str(),
+                                    want.substr(0, 12).c_str());
+    if (seen.empty()) {
+        throw ImageError(fmt("The Uncharted 3 game program (%s) is missing from the PS4 game folder you chose:\n%s\n"
+                             "Choose the folder that holds the Uncharted 3 files of the Nathan Drake Collection (CUSA02320 for "
+                             "Europe, CUSA02343 for the US), with update 1.02 copied over it or chosen as the update folder. %s\n%s",
+                             EXECUTABLE, S(game).c_str(), fix_102.c_str(), details.c_str()));
+    }
+    std::string found;
+    for (const Seen &s : seen) {
+        found += fmt("\n- %s: %s%s", S(s.path).c_str(), megabytes(s.bytes).c_str(),
+                     s.bytes == 0 ? " (empty)" : fmt(", sha256 %s...", s.sha.substr(0, 12).c_str()).c_str());
+    }
+    const auto empty = std::find_if(seen.begin(), seen.end(), [](const Seen &s) { return s.bytes == 0; });
+    if (empty != seen.end()) {
+        throw ImageError(fmt("The Uncharted 3 game program in your PS4 game folder is an empty file (0 bytes):\n%s\n"
+                             "The real one is about %s. This means the game files were not copied or extracted completely: "
+                             "for example the disk ran full, the extraction or copy was stopped before the end, or an antivirus "
+                             "emptied or removed the file. Other files of the folder may be broken the same way.\n"
+                             "Extract or copy the game again (base game, then update 1.02 over it) to a disk with enough free "
+                             "space, check that %s is about %s, and start the import again. %s\n%s",
+                             S(empty->path).c_str(), megabytes(RETAIL_SELF_BYTES).c_str(), EXECUTABLE,
+                             megabytes(RETAIL_SELF_BYTES).c_str(), fix_102.c_str(), details.c_str()));
+    }
+    const bool same_size = std::any_of(seen.begin(), seen.end(), [](const Seen &s) { return s.bytes == RETAIL_SELF_BYTES; });
+    throw ImageError(fmt("The Uncharted 3 game program in your PS4 game folder is not the original one from update 1.02:%s\n"
+                         "%s"
+                         "This happens when the folder has another version of the game (the base game without update 1.02, "
+                         "or another update), a version of another region, or a patched or modded game program. %s\n"
+                         "Copy update 1.02 over the game again, or choose it as the update folder. If you replaced the game "
+                         "program on purpose (for example with a patched build), put the original back, or keep the original "
+                         "as backup/%s in the game folder: the import looks there too.\n%s",
+                         found.c_str(),
+                         same_size ? "It has the right size but different contents, so it was changed or damaged.\n" : "",
+                         fix_102.c_str(), EXECUTABLE, details.c_str()));
 }
 
 namespace {
