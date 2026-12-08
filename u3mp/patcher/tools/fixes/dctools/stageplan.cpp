@@ -1037,6 +1037,22 @@ int water_kind_class(int64_t kind) { return kind == 4 || kind == 5 ? 1 : kind ==
 bool water_class_ok(int64_t kind3, const json::Value *tkind) {
     return !g_u2 && tkind && water_kind_class(kind3) != 0 && water_kind_class(kind3) == water_kind_class(tkind->i);
 }
+// U3: a PS3 water whose foam is off (no foam texture scale, no foam amount) draws no foam: its foam constants and foam
+// maps do not ask for a foam template
+bool ps3_foam_off(const bg::Params &ps) {
+    // a constant by its name or as one part of a packed name ('g_fFoamAmount_fFoamDensity_...')
+    auto val = [&](const std::string &k) {
+        for (const auto &[pk, pv] : ps) {
+            if (pk == k) return pv.empty() ? 0.0 : pv[0];
+            if (!starts_with(pk, "g_")) continue;
+            const std::vector<std::string> parts = split(pk.substr(2), '_');
+            for (size_t j = 0; j < parts.size() && j < pv.size(); j++)
+                if ("g_" + parts[j] == k) return pv[j];
+        }
+        return 0.0;
+    };
+    return !g_u2 && val("g_fFoamTextureScale") == 0 && val("g_fFoamAmount") == 0;
+}
 
 int water_score(const std::vector<std::string> &p3names, const std::vector<std::string> &texnames, const std::vector<std::string> &tparams,
                 const std::set<std::string> &tbinds, const std::vector<std::string> &tfeats) {
@@ -1221,17 +1237,18 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
         e.ps3params = p3_of(n);
         return e;
     };
-    // U3: a retail water.fx material on a mesh water surface (kind 4 / 5) that keeps the water depth in the alpha of the
-    // scene's refraction copy (ND_DEPTH_IN_ALPHA) needs render settings that ask for that copy (need-refraction-buffer):
-    // retail has such waters only in Syria, Sanctuary and the Yemen temple, and asks for the copy there. No co-op render
-    // settings ask for it, PS3's included: Syria co-op's cistern, an exact twin of the campaign's, read a never-written
-    // copy and drew a flickering purple / green sheet. For a PS3 mesh water neither a name twin nor a template may be
-    // one; the water template choice below then picks a water that does not need the copy. (Grid oceans, kind 7 / 8,
-    // keep theirs: retail draws Graveyard's without the copy.)
+    // U3: a water material that keeps the water depth in the alpha of the scene's refraction copy (ND_DEPTH_IN_ALPHA)
+    // needs render settings that ask for that copy (need-copy-buffer-for-refraction). Retail draws such a material
+    // on a grid ocean (WATER_DATA kind 7 / 8) anywhere, Graveyard's without the copy; on a mesh water surface (kind 4 /
+    // 5) or on plain background geometry (the h2o.fx wide oceans) only in Syria, Sanctuary, Columbia and the Yemen
+    // temple, whose render settings ask for the copy there. No co-op render settings ask for it, PS3's included: Syria
+    // co-op's cistern (an exact twin of the campaign's) and its puzzle-room underside (the Columbia ocean template), and
+    // Fort co-op's ocean read a never-written copy and drew a flickering purple / green sheet. Outside a grid ocean
+    // neither a name twin nor a template may be one; the choices below then pick a water that does not need the copy.
     auto depth_in_alpha = [&](const std::string &n, const std::vector<std::string> &f) {
+        if (g_u2 || std::find(f.begin(), f.end(), "ND_DEPTH_IN_ALPHA") == f.end()) return false;
         const auto wk = wkind.find(n);
-        return !g_u2 && wk != wkind.end() && water_kind_class(int64_t(wk->second)) == 1 &&
-               std::find(f.begin(), f.end(), "ND_DEPTH_IN_ALPHA") != f.end();
+        return wk == wkind.end() || water_kind_class(int64_t(wk->second)) != 2;
     };
     // exact first (greedy: prefer paks that cover many materials)
     std::map<std::string, std::vector<SEnt>> cand;
@@ -1240,7 +1257,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
         std::vector<SEnt> cs, all;
         if (auto ki = S->key_at.find(ps4key(n)); ki != S->key_at.end())
             for (const SEnt &c : S->keys[ki->second].ents)
-                if (!exclude.count(c.pak) && !(water.count(n) && depth_in_alpha(n, c.m->f))) {
+                if (!exclude.count(c.pak) && !depth_in_alpha(n, c.m->f)) {
                     all.push_back(c);
                     if (c.m->prime) cs.push_back(c);
                 }
@@ -1299,27 +1316,13 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 if (!cands.empty()) {
                     std::vector<std::string> p3names;
                     for (const auto &[k, v] : p3_of(n)) p3names.push_back(k);
-                    // U3: a PS3 water whose foam is off (no foam texture scale, no foam amount) draws no foam: its foam
-                    // constants and foam maps do not ask for a foam template. Counted, they drew Fort's water (the old
-                    // program: g_cRefracDepthColor, Fresnel incidence amounts) on a Chateau river template of the newer
-                    // program, whose own colour and reflection made it an opaque pale-green sheet
-                    if (!g_u2) {
-                        const bg::Params ps = p3_of(n);
-                        // a constant by its name or as one part of a packed name ('g_fFoamAmount_fFoamDensity_...')
-                        auto val = [&](const std::string &k) {
-                            for (const auto &[pk, pv] : ps) {
-                                if (pk == k) return pv.empty() ? 0.0 : pv[0];
-                                if (!starts_with(pk, "g_")) continue;
-                                const std::vector<std::string> parts = split(pk.substr(2), '_');
-                                for (size_t j = 0; j < parts.size() && j < pv.size(); j++)
-                                    if ("g_" + parts[j] == k) return pv[j];
-                            }
-                            return 0.0;
-                        };
-                        if (val("g_fFoamTextureScale") == 0 && val("g_fFoamAmount") == 0) {
-                            p3names.erase(std::remove_if(p3names.begin(), p3names.end(), [](const std::string &x) { return has(x, "Foam"); }), p3names.end());
-                            tx3.erase(std::remove_if(tx3.begin(), tx3.end(), [](const std::string &x) { return has(lower(x), "foam"); }), tx3.end());
-                        }
+                    // U3: a PS3 water whose foam is off asks for no foam template (ps3_foam_off). Counted, its foam
+                    // constants drew Fort's water (the old program: g_cRefracDepthColor, Fresnel incidence amounts) on a
+                    // Chateau river template of the newer program, whose own colour and reflection made it an opaque
+                    // pale-green sheet
+                    if (ps3_foam_off(p3_of(n))) {
+                        p3names.erase(std::remove_if(p3names.begin(), p3names.end(), [](const std::string &x) { return has(x, "Foam"); }), p3names.end());
+                        tx3.erase(std::remove_if(tx3.begin(), tx3.end(), [](const std::string &x) { return has(lower(x), "foam"); }), tx3.end());
                     }
                     const std::string *bestk = nullptr;
                     std::tuple<bool, bool, bool, bool, bool, int, int, int, int64_t, std::string> bestkey;
@@ -1468,8 +1471,9 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
             // shares with the PS3 material breaking ties. Its own program keeps the PS3 look and motion; a prime-shader
             // fallback makes the surface still and flat.
             std::vector<std::string> p3names;
+            const bool foam_off = ps3_foam_off(p3_of(n));   // (its foam constants ask for no foam template)
             for (const auto &[k, v] : p3_of(n))
-                if (k != "_Default_Maya_Color_") p3names.push_back(k);
+                if (k != "_Default_Maya_Color_" && !(foam_off && has(k, "Foam"))) p3names.push_back(k);
             const std::set<std::string> P = split_names(p3names);
             std::set<std::string> t3;
             if (auto mi3 = m3.find(n); mi3 != m3.end())
@@ -1487,7 +1491,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 for (const SEnt &c : k.ents) {
                     const std::string &sh = c.m->s;
                     if (exclude.count(c.pak) || c.m->prime || starts_with(sh, "u2parts") || starts_with(sh, "u3parts") || starts_with(sh, "hud/") ||
-                        sh == "lensflare.fx" || sh == "sky-clouds.fx")
+                        sh == "lensflare.fx" || sh == "sky-clouds.fx" || depth_in_alpha(n, c.m->f))
                         continue;
                     const auto rp = retail_params(pak_dir, c.pak);
                     auto ti = rp->find(c.m->n);

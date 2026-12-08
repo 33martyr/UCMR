@@ -711,6 +711,50 @@ bool zero_lightmap_triangle(const std::vector<uint32_t> &tri, size_t nv, const B
         if (zero(tri[k]) && zero(tri[k + 1]) && zero(tri[k + 2])) return true;
     return false;
 }
+// U3: a PS3 material that multiplies its diffuse colour by a '-detail' grime map and by one layer's tint and brightness
+// (colour * g_colorTint<d> * g_colorBrightness<d> * detail, d one of the colour layers 1..3: Fort co-op's walls,
+// brightness 2 on a dark erosion map; Ruins' customs floor tiles, 0.4), on a template that binds the detail to a mask
+// layer but has no tint for layer d: the factor is lost (Fort's walls drew at half their PS3 brightness). The template's colour layers blend linearly, so the factor moves onto each colour layer's
+// own tint and brightness (the same product). Only when layer d is no colour layer of the template and every colour
+// layer has a tint; 'params' are the template's parameter names. paramfix keeps those colour-layer values.
+struct GrimeTint {
+    int d = 0;                 // the PS3 layer whose tint / brightness moves (0: the rule does not apply)
+    double b = 1, t[3] = {1, 1, 1};
+    std::vector<int> layers;   // the template's colour layers that take it
+};
+GrimeTint grime_tint(const PlanMat &e, const std::vector<std::string> &params) {
+    GrimeTint g;
+    if (g_u2 || e.exact) return g;
+    auto has_param = [&](const std::string &x) { return std::find(params.begin(), params.end(), x) != params.end(); };
+    auto bound = [&](const std::string &x) {
+        return std::any_of(e.binds.begin(), e.binds.end(), [&](const auto &b) { return b.first == x; });
+    };
+    // the PS3 material has a grime map and the template a '-detail' mask slot (the PS3 map is bound there)
+    bool detail = false;
+    for (const auto &[pn, tx] : e.binds)
+        detail = detail || (starts_with(pn, "g_tNdFetchMask") && tex_role_final(tx) == std::optional<std::string>("detail"));
+    if (!detail || std::find(e.roles.begin(), e.roles.end(), "detail") == e.roles.end()) return g;
+    for (int d = 1; d <= 3; d++) {   // (layers 4..6 are the specular colour layers)
+        const std::string ds = std::to_string(d);
+        const std::vector<double> *b3 = bg::param(e.ps3params, "g_colorBrightness" + ds), *t3 = bg::param(e.ps3params, "g_colorTint" + ds);
+        if ((!b3 && !t3) || has_param("g_colorBrightness" + ds) || has_param("g_colorTint" + ds) || bound("g_tNdFetchColor" + ds + "Map")) continue;
+        if (g.d) return GrimeTint();   // two such layers: unclear which one the detail belongs to
+        g.d = d;
+        if (b3 && !b3->empty()) g.b = (*b3)[0];
+        if (t3)
+            for (size_t j = 0; j < 3 && j < t3->size(); j++) g.t[j] = (*t3)[j];
+    }
+    if (!g.d || (g.b == 1 && g.t[0] == 1 && g.t[1] == 1 && g.t[2] == 1)) return GrimeTint();
+    for (int c = 1; c <= 3; c++) {
+        const std::string cs = std::to_string(c);
+        if (!bound("g_tNdFetchColor" + cs + "Map")) continue;
+        if (!has_param("g_colorBrightness" + cs) || !has_param("g_colorTint" + cs)) return GrimeTint();
+        g.layers.push_back(c);
+    }
+    if (g.layers.empty()) return GrimeTint();
+    return g;
+}
+
 // Fort (fort-multi, fort-multi-stage): PS3's fragment program for ground/stone-steps draws the stone layer where the
 // converted material draws the grass one, so the two colour and the two normal bindings trade places (each colour keeps
 // its normal map). Applies to the level's only material of that name while Colour2 is not yet the stone colour.
@@ -1663,6 +1707,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 std::set<std::string> scaled;
                 for (const fp::DetailOnColour &dc : fp::detail_on_colour(progs, n)) {
                     std::smatch cm;
+                    if (dc.colour.empty()) continue;
                     const std::string cp = bound(leaf(dc.colour));
                     if (!bound(leaf(dc.detail)).empty() || !std::regex_match(cp, cm, COLN)) continue;
                     const std::string bp = "g_colorBrightness" + cm[1].str();
@@ -1675,6 +1720,43 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                             scaled.insert(bp);
                         }
                 }
+                // U3: the same lost detail on a template whose tint-only layer d (COLOR_d_APPLY_COLOR_TINT without a colour
+                // map or mask: it multiplies the whole colour) carries the PS3 g_colorBrightness<d> that the program
+                // multiplies with the detail: that brightness alone drew Fort co-op's moss-covered seawall at twice its
+                // colour instead of the PS3 colour * 2 * erosion detail (3.7 times as bright). Scaled by the detail's mean
+                auto feat = [&](const std::string &x) { return std::find(feats.begin(), feats.end(), x) != feats.end(); };
+                int tl = 0;
+                for (int d = 1; d <= 3 && tl >= 0; d++) {
+                    const std::string c = "COLOR_" + std::to_string(d) + "_APPLY_";
+                    if (feat(c + "COLOR_TINT") && !feat(c + "COLOR_MAP") && !feat(c + "MASK_TEXTURE") && bg::param(pe->ps3params, "g_colorBrightness" + std::to_string(d)))
+                        tl = tl ? -1 : d;   // (two such layers: unclear which one)
+                }
+                if (scaled.empty() && tl > 0)
+                    for (const fp::DetailOnColour &dc : fp::detail_on_colour(progs, n)) {
+                        if (!bound(leaf(dc.detail)).empty()) continue;
+                        const double v = fp::channel_mean(p, dc.detail, dc.chan, dc.gamma);
+                        if (!std::isfinite(v) || v <= 0) continue;
+                        const std::string bp = "g_colorBrightness" + std::to_string(tl);
+                        for (MatParam &mp : mw.rec.params)
+                            if (mp.name == bp) set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) * v));
+                        break;
+                    }
+                // U3: the detail kept in a mask slot but the tint of its layer lost: see grime_tint
+                std::vector<std::string> pnames;
+                for (const MatParam &mp : mw.rec.params) pnames.push_back(mp.name);
+                const GrimeTint gt = grime_tint(*pe, pnames);
+                for (int c : gt.layers)
+                    for (MatParam &mp : mw.rec.params) {
+                        if (mp.name == "g_colorBrightness" + std::to_string(c))
+                            set_first_float(mp.vals, py_round5(double(bg::param(pe->ps3params, mp.name) ? as_float(rd32le(mp.vals, 0)) : 1.0f) * gt.b));
+                        if (mp.name == "g_colorTint" + std::to_string(c)) {
+                            const bool own = bg::param(pe->ps3params, mp.name) != nullptr;
+                            Bytes nv;
+                            for (size_t j = 0; j + 4 <= mp.vals.size(); j += 4)
+                                put32(nv, j / 4 < 3 ? f32b(py_round5(double(own ? as_float(rd32le(mp.vals, j)) : 1.0f) * gt.t[j / 4])) : quiet(rd32le(mp.vals, j)));
+                            mp.vals = nv;
+                        }
+                    }
             }
             if (auto so = soft_override.find(n); so != soft_override.end())
                 for (MatParam &mp : mw.rec.params)
@@ -2926,6 +3008,13 @@ Bytes paramfix(Bytes d, const Plan &plan) {
             // the parts of packed PS3 names and the old shaders' one scroll speed count as set by the PS3 material (the
             // material writer took their values; g_fTimeScrollX / Y = g_timeScrollU1 / V1)
             for (const auto &[pk, pv] : packed_parts(e->ps3params)) own.insert(pk);
+            // the colour layers' tints that took a lost grime-layer tint (grime_tint) keep their written values
+            std::vector<std::string> pnames;
+            for (uint32_t kk = 0; kk < (pr ? npar : 0); kk++) pnames.push_back(S(pr->first, pr->second + 0x18 * kk));
+            for (int c : grime_tint(*e, pnames).layers) {
+                own.insert("g_colorBrightness" + std::to_string(c));
+                own.insert("g_colorTint" + std::to_string(c));
+            }
         }
         std::string em = n3;
         if (n3.find('/') != std::string::npos) {   // n3.rsplit('/', 2)[-2]

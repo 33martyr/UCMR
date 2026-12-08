@@ -1257,12 +1257,14 @@ std::vector<DetailOnColour> detail_on_colour(Ps3Programs &P, const std::string &
                     return r ? r : trace(s.a[1], *wx, depth + 1);
                 };
                 const Ps3Programs::Ref_ *cr = trace(u.a[size_t(1 - at)], int(j), 0);
-                if (cr && !is_detail(cr->shrt) && std::regex_search(cr->shrt, std::regex("color"))) {
+                const bool colour = cr && !is_detail(cr->shrt) && std::regex_search(cr->shrt, std::regex("color"));
+                // (a plain MUL whose other factor is no single colour read, e.g. the blend of two layers: colour stays '')
+                if (colour || (!cr && u.op == "MUL")) {
                     DetailOnColour d;
                     d.detail = dr->full;
                     d.chan = ch[0];
                     d.gamma = ((dr->fl[2] >> 20) >> xyzw(ch[0])) & 1;
-                    d.colour = cr->full;
+                    if (colour) d.colour = cr->full;
                     out.push_back(d);
                 }
                 break;

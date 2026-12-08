@@ -134,3 +134,34 @@ mean is 0.272. On a fallback template that binds the colour map but has no slot 
 5 and the ground came out about 3.7 times too bright. The layer's `g_colorBrightness<n>` is now multiplied by the
 detail channel's mean as the PS3 sampler reads it (the same average brightness; the detail's pattern is lost, as for the
 specular mask scale above). Exact twins and templates that bind the detail are unchanged (`ps4stage.cpp`).
+
+The same lost detail on a template whose layer d is a tint-only layer (`COLOR_d_APPLY_COLOR_TINT` without a colour
+map or mask: it multiplies the whole colour) that carries the PS3 `g_colorBrightness<d>` the program multiplies with
+the detail (Fort co-op's moss-covered seawall, `fort-seawallbricks-moss`: colour * 2 * erosion detail on PS3, colour * 2
+here, 3.7 times as bright; Monastery co-op's `mon-large-slab-leaves`) gets that brightness scaled by the detail's mean
+the same way.
+
+The other way round, a template that binds the detail to a mask layer but has no tint for the PS3 colour layer (1..3)
+the detail belongs to lost that layer's tint and brightness: the PS3 program is blend(colour layers) * tint<d> *
+brightness<d> * detail (`fort-crumbled`, `fort-plain-bricks-small`, `mon-external-brick`: brightness 2, drawn at half
+the PS3 brightness; Ruins' `ruins-roof-tiles-*` 2, `ruins-customs-tile-circle` 0.4). The template's colour layers blend
+linearly, so the factor now moves onto each colour layer's own tint and brightness (the same product), when every
+colour layer has a tint (`grime_tint`; paramfix keeps those values). Layers 4..6 (the specular colour layers) never
+move. Changed rows: the five Fort co-op paks, Fort, Monastery co-op (stage, front, courtyard, cloister, church, church
+exterior) and Ruins (multi, stage, wide). Materials whose templates have a colour layer without a tint
+(`fort-moss-piles`, Fort co-op cistern's `eroded-brick2red-brick` walls) are left as they were.
+
+## Water that needs the refraction copy (2026-12-08)
+
+A water material with `ND_DEPTH_IN_ALPHA` reads the water depth from the alpha of the scene's refraction copy. PS4
+makes that copy only where the level's render settings ask for it (`need-copy-buffer-for-refraction`, word 779 of the
+788-word render-settings record, the debug menu's "need-refraction-buffer"). Retail draws such water on a grid ocean
+(WATER_DATA kind 7 / 8) anywhere, but on a mesh water surface (kind 4 / 5) or on plain background geometry (`h2o.fx`)
+only in Syria, Sanctuary, Columbia and the Yemen temple, whose render settings ask for the copy there. No co-op or
+multiplayer render settings ask for it (PS3's own included), so on co-op Syria's puzzle-room underside (the Columbia
+wide-ocean template) and Fort co-op's ocean the depth came from a never-written copy: a flickering purple / green sheet.
+Outside a grid ocean neither a name twin nor a template may now be such a water (`depth_in_alpha` in `stageplan.cpp`,
+all three template paths). A PS3 water whose foam is off (no foam texture scale, no foam amount) also no longer asks for
+a foam template (`ps3_foam_off`): counted, its foam constants drew Fort's ocean on a river template as an opaque
+pale-green sheet. Changed rows: `coop-syria-connection` (the puzzle-room underside is now a Sanctuary waterfall
+material) and `fort-coop-tower-wide` (the ocean is now Sanctuary's cistern-plaza water, no depth-in-alpha).

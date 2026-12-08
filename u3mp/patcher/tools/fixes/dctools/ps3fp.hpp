@@ -93,9 +93,9 @@ double channel_mean(const Pak &p, const std::string &full, char c, bool gamma);
 // U3: a '-detail' (grime / streak) map that the PS3 program multiplies straight into one colour map's layer: one channel
 // of the detail read is a factor of the colour read (only copies and scalings in between: the layer's tint and
 // brightness), so on PS3 the layer is colour * tint * brightness * detail. Fort's stone ground: brightness 5 on a dark
-// erosion detail
+// erosion detail. A detail that multiplies something else (the blend of two layers) comes with an empty colour
 struct DetailOnColour {
-    std::string detail, colour;   // full texture paths
+    std::string detail, colour;   // full texture paths ('' colour: not one colour read)
     char chan = 0;                // the detail channel read
     bool gamma = false;           // the sampler decodes that channel as sRGB
 };
