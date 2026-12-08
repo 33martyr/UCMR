@@ -125,5 +125,19 @@ int main(int argc, char **argv) {
     check(n > name.size() && settings_file.compare(n - name.size(), name.size(), name) == 0 &&
               (settings_file[n - name.size() - 1] == '/' || settings_file[n - name.size() - 1] == '\\'),
           "un_play_env voice settings file", settings_file);
+
+    // Lower video memory use is no setting any more (the game decides it from the graphics card): no page shows a row
+    // for it, and PLAY passes no GOW3_LOW_VRAM, whatever an old settings file still holds
+    const std::string old_state = "{\"config\": {\"low_vram\": \"off\", \"game\": \"u3\", "
+                                  "\"games\": {\"u3\": {\"resolution\": \"1920x1080\"}}}, \"ini\": {}}";
+    for (const char *tab : {"performance", "graphics", "experimental"}) {
+        const std::string body = text([&](char *o, int c) { return page(tab, old_state.c_str(), o, c); }, status);
+        check(status == 0 && body.size() > 2 && body.find("low_vram") == std::string::npos,
+              (std::string("un_page ") + tab + ": no video memory row").c_str());
+    }
+    bool passes_vram = false;
+    for (const json::Value &p : pairs.items)
+        if (!p.items.empty() && p.items[0].s == "GOW3_LOW_VRAM") passes_vram = true;
+    check(!pairs.items.empty() && !passes_vram, "un_play_env: no GOW3_LOW_VRAM");
     return failed;
 }

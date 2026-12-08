@@ -4187,7 +4187,7 @@ void BufferCache::BindPageTablePages(u64 first_block, u64 end_block) {
             if (!warned) {
                 warned = true;
                 std::printf("GPU: page table reserve used up (%llu KiB): further guest memory is not "
-                            "visible to the GPU; turn off Save video memory (GOW3_LOW_VRAM=0)\n",
+                            "visible to the GPU (GOW3_LOW_VRAM=0: low video memory mode off)\n",
                             static_cast<unsigned long long>(pagetable_chunk_capacity >> 10));
                 std::fflush(stdout);
             }

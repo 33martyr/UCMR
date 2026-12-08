@@ -104,10 +104,6 @@ Value play_env(const Value &config, const std::wstring &user_dir) {
     set("UNCHARTED_TORCH_FORWARD", truthy_or(get("torch_forward"), true) ? "1" : "0");
     const std::string job = str_of(get("job_sleep"), "auto");
     set("UNCHARTED_JOB_SLEEP", job == "off" ? "0" : job == "on" ? "1" : "auto");
-    // read by renderer_vulkan/vk_instance.cpp: "1" forces it, "auto" enables it on GPUs with at most 4.5 GiB, other
-    // values disable it
-    const std::string vram = str_of(get("low_vram"), "off");
-    set("GOW3_LOW_VRAM", vram == "on" ? "1" : vram == "auto" ? "auto" : "0");
     set("UNCHARTED_LANGUAGE", str_of(get("language"), "1"));
     set("UNCHARTED_SPEAKERS", str_of(get("speakers"), "auto"));
     set("UNCHARTED_U3_EXPOSURE", str_of(get("u3_exposure"), "0"));

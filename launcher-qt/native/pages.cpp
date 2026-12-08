@@ -325,7 +325,6 @@ Options fps_options() {
 }
 const Options FRAMES_QUEUED = {{"1", "1"}, {"2", "2"}, {"0", "Unlimited"}};
 const Options JOB_SLEEP = {{"auto", "Auto"}, {"on", "Sleep"}, {"off", "Spin"}};
-const Options LOW_VRAM = {{"off", "Off"}, {"on", "On"}, {"auto", "Auto"}};
 
 bool has_option(const Options &options, const std::string &v) {
     for (auto &o : options) if (o.first == v) return true;
@@ -385,13 +384,9 @@ Value page_performance(const State &state) {
                                    JOB_SLEEP, "auto")));
     page.items.push_back(section(p + "cpu", "Processor", std::move(cpu)));
 
+    // the section keeps its id ("vram"): pages that move its rows look it up by that. Lower video memory use had a
+    // row here until 8 Dec 2026; the game now decides it from the graphics card (vk_low_vram.h)
     Value vram = array();
-    vram.items.push_back(row(p + "row:low_vram", "Lower video memory use (experimental)",
-                             "Shrinks the game's memory reserves by about 0.5 GB, aimed at graphics cards with 2 to 4 "
-                             "GB (Uncharted 2 at 720p dropped from 2.1 to 1.5 GB). This is new and hasn't been tried "
-                             "on a real 2 GB card yet. With Auto it applies to any card that has 4 GB or less.",
-                             choice(p + "low_vram", Value::text(config_choice(state, "low_vram", "off", LOW_VRAM)),
-                                    LOW_VRAM, "")));
     // above 60 FPS, a note in gold (Python's update_fps_note: int(limit) > 60)
     const std::string limit = text_of(ini_value(state, "fps_limit"));
     char *end = nullptr;
@@ -412,7 +407,6 @@ bool act_performance(const std::string &id, const std::string &kind, const Value
         if (key == "fps_limit" && has_option(fps_options(), v)) changes.ini.set(key, Value::text(v));
         else if (key == "frames_queued" && has_option(FRAMES_QUEUED, v)) changes.ini.set(key, Value::text(v));
         else if (key == "job_sleep" && has_option(JOB_SLEEP, v)) changes.config.set(key, Value::text(v));
-        else if (key == "low_vram" && has_option(LOW_VRAM, v)) changes.config.set(key, Value::text(v));
         else return false;
         return true;
     }
@@ -3519,7 +3513,7 @@ Value page_audio(const State &state) {
 
 Value page_experimental(const State &state) {
     Value perf = page_performance(state);
-    Value cpu = take_section(perf, "native:performance:cpu"), vram = take_section(perf, "native:performance:vram");
+    Value cpu = take_section(perf, "native:performance:cpu");
     Value page = array();
     page.items.push_back(label("native:experimental:intro",
                                "Features still being tested. They can cause glitches, slowdowns or crashes, so turn one "
@@ -3528,7 +3522,6 @@ Value page_experimental(const State &state) {
                                MUTED, CARD, 10));
     std::vector<Value> speed;
     speed.push_back(take_row(cpu, "native:performance:row:multithreaded"));
-    speed.push_back(take_row(vram, "native:performance:row:low_vram"));
     page.items.push_back(section("native:experimental:performance", "Performance", with_separators(std::move(speed))));
     std::vector<Value> quality;
     quality.push_back(toggle_row(state, "hires_shadows"));

@@ -412,9 +412,9 @@ public:
         return properties.deviceType == vk::PhysicalDeviceType::eIntegratedGpu;
     }
 
-    /// gow3 1 Nov 2026 (2 GB cards, experimental): GOW3_LOW_VRAM=1, or =auto on any GPU whose
-    /// largest device-local heap is at most 4.5 GiB; off otherwise. Memory reserves kept for speed
-    /// are smaller.
+    /// gow3 1 Nov 2026 (2 GB cards): GOW3_LOW_VRAM=1, or by default (auto, 8 Dec 2026) on a
+    /// discrete GPU whose largest device-local heap is at most 4.5 GiB; off otherwise. Memory
+    /// reserves kept for speed are smaller.
     bool IsLowVideoMemory() const {
         return low_video_memory;
     }

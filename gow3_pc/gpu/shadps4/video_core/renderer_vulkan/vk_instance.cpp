@@ -1137,20 +1137,19 @@ void Instance::CreateAllocator() {
                 largest_local = std::max<u64>(largest_local, memory_properties.memoryHeaps[i].size);
             }
         }
-        // 1 Nov 2026 (0.8.0, experimental): only when asked for. GOW3_LOW_VRAM=1: on,
-        // =auto: on for any GPU whose largest device-local heap is at most 4.5 GiB (integrated
-        // ones too: a laptop APU's small carve-out); unset or anything else: off.
+        // GOW3_LOW_VRAM=1: on; =auto or unset (8 Dec 2026: the default): on for a discrete GPU
+        // whose largest device-local heap is at most 4.5 GiB; anything else: off (vk_low_vram.h).
         const char* env = std::getenv("GOW3_LOW_VRAM");
-        low_video_memory = LowVideoMemoryWanted(env, largest_local);
+        low_video_memory = LowVideoMemoryWanted(env, largest_local, IsIntegrated());
         g_low_video_memory = low_video_memory;
         const char* const kind = IsIntegrated() ? "integrated" : "discrete";
         if (low_video_memory) {
-            std::printf("GPU: low video memory mode on (%llu MiB, %s GPU, experimental): smaller "
-                        "memory reserves (GOW3_LOW_VRAM)\n",
+            std::printf("GPU: low video memory mode on (%llu MiB, %s GPU): smaller memory reserves "
+                        "(GOW3_LOW_VRAM=0: off)\n",
                         static_cast<unsigned long long>(largest_local >> 20), kind);
-        } else if (env && std::string_view{env} == "auto") {
+        } else if (!env || !env[0] || std::string_view{env} == "auto") {
             std::printf("GPU: low video memory mode stays off (auto: %llu MiB device-local, %s GPU; "
-                        "on at 4608 MiB or less)\n",
+                        "on for a discrete GPU with 4608 MiB or less; GOW3_LOW_VRAM=1: on)\n",
                         static_cast<unsigned long long>(largest_local >> 20), kind);
         }
     }

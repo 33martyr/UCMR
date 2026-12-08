@@ -149,13 +149,18 @@ void TestDmaWindowBases() {
 
 void TestLowVideoMemory() {
     using Vulkan::LowVideoMemoryWanted;
-    assert(LowVideoMemoryWanted("1", 24 * 1024 * MiB));
-    assert(!LowVideoMemoryWanted("0", 512 * MiB));
-    assert(!LowVideoMemoryWanted(nullptr, 512 * MiB));
-    assert(!LowVideoMemoryWanted("yes", 512 * MiB));
-    assert(LowVideoMemoryWanted("auto", 4608 * MiB));
-    assert(!LowVideoMemoryWanted("auto", 4608 * MiB + 1));
-    assert(LowVideoMemoryWanted("auto", 512 * MiB));
+    // "1": on for any GPU; "0" or another word: off
+    assert(LowVideoMemoryWanted("1", 24 * 1024 * MiB, false));
+    assert(LowVideoMemoryWanted("1", 512 * MiB, true));
+    assert(!LowVideoMemoryWanted("0", 512 * MiB, false));
+    assert(!LowVideoMemoryWanted("yes", 512 * MiB, false));
+    // "auto", an empty setting and none at all: discrete GPUs up to 4.5 GiB
+    for (const char* setting : {"auto", "", static_cast<const char*>(nullptr)}) {
+        assert(LowVideoMemoryWanted(setting, 4608 * MiB, false));
+        assert(LowVideoMemoryWanted(setting, 512 * MiB, false));
+        assert(!LowVideoMemoryWanted(setting, 4608 * MiB + 1, false));
+        assert(!LowVideoMemoryWanted(setting, 512 * MiB, true)); // integrated: only when asked for
+    }
 }
 
 void TestStagingFit() {
