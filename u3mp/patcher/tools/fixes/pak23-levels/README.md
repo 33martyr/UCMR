@@ -123,3 +123,14 @@ programs of the 427 levels with retail twins and of every level we convert: a si
 its inline constants left out, the sampler gamma bits, the vertex program hash, the render state word) is kept when one
 retail feature set holds at least 80 % of its twins, and the key is a retail material with that feature set in every
 pak it is in. Rows whose key is the material's own (exact twins) are left out.
+
+## A grime map on a colour layer the template cannot carry (2026-12-08)
+
+Some PS3 programs multiply a grime / streak '-detail' map straight into one colour layer: one channel of the detail
+read is a factor of the colour-map read, with only the layer's tint and brightness in between (`fp::detail_on_colour`),
+so the layer is colour * tint * brightness * detail. Such layers carry a high brightness that only makes sense with the
+dark detail: Fort co-op's stone ground (`fort-stone2moss`) has brightness 5 on an erosion detail whose sRGB-decoded
+mean is 0.272. On a fallback template that binds the colour map but has no slot for the detail, the brightness stayed
+5 and the ground came out about 3.7 times too bright. The layer's `g_colorBrightness<n>` is now multiplied by the
+detail channel's mean as the PS3 sampler reads it (the same average brightness; the detail's pattern is lost, as for the
+specular mask scale above). Exact twins and templates that bind the detail are unchanged (`ps4stage.cpp`).

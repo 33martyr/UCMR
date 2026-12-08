@@ -9,6 +9,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <regex>
 #include <set>
 
@@ -1199,7 +1200,82 @@ std::vector<ColourSpecMask> colour_spec_mask(Ps3Programs &P, const std::string &
     return out;
 }
 
-double colour_mask_mean(const Pak &p, const std::string &full, char c1, char c2, bool gamma) {
+std::vector<DetailOnColour> detail_on_colour(Ps3Programs &P, const std::string &name) {
+    std::vector<DetailOnColour> out;
+    if (!P.table) build_table(P);
+    auto e = P.table->find(name);
+    if (e == P.table->end()) return out;
+    const auto &[L, nref] = e->second;
+    std::optional<std::map<int, size_t>> um;
+    try {
+        um = unit_map(nref, L);
+    } catch (const std::exception &) {
+    }
+    if (!um) return out;
+    std::vector<Op> O;
+    for (const std::string &l : L) O.push_back(parse_op(l));
+    auto ref_of = [&](const Op &o) -> const Ps3Programs::Ref_ * {
+        const auto u = tex_unit(o.l);
+        if (!u || *u >= 12) return nullptr;
+        const auto ui = um->find(*u);
+        return ui != um->end() && ui->second < nref.size() ? &nref[ui->second] : nullptr;
+    };
+    auto is_detail = [](const std::string &s) { return s.find("-detail") != std::string::npos && s.find("-detail-normal") == std::string::npos; };
+    try {
+        for (size_t k = 0; k < O.size(); k++) {
+            const Op &t = O[k];
+            // a one-channel read of a '-detail' map
+            if (!t.ok || !starts(t.op, "TEX") || t.d.find('.') == std::string::npos || dot1(t.d).size() != 1) continue;
+            const Ps3Programs::Ref_ *dr = ref_of(t);
+            if (!dr || !is_detail(dr->shrt)) continue;
+            const std::string reg = base(t.d), ch = dot1(t.d);
+            // its first use: a factor of a MUL / MAD (the channel broadcast), still the value the read wrote
+            for (size_t j = k + 1; j < O.size(); j++) {
+                const Op &u = O[j];
+                if (!u.ok) continue;
+                int at = -1;
+                for (int i = 0; i < int(std::min<size_t>(u.a.size(), 2)); i++)
+                    if (base(u.a[size_t(i)]) == reg && u.a[size_t(i)].find('.') != std::string::npos && dot1(u.a[size_t(i)]) == std::string(4, ch[0])) at = i;
+                if (at < 0) {
+                    if (std::any_of(u.a.begin(), u.a.end(), [&](const std::string &x) { return base(x) == reg; })) break;   // used otherwise
+                    continue;
+                }
+                if (!((u.op == "MUL" && u.a.size() == 2) || (u.op == "MAD" && u.a.size() == 3))) break;
+                const auto w = writer(O, reg, ch, int(j));
+                if (!w || *w != int(k)) break;
+                // the other factor, back through plain copies and scalings only (either factor of a MUL), to a
+                // three-channel colour-map read
+                std::function<const Ps3Programs::Ref_ *(const std::string &, int, int)> trace = [&](const std::string &x, int before, int depth) -> const Ps3Programs::Ref_ * {
+                    if (depth > 8 || x.empty() || starts(x, "-") || starts(x, "{") || !in_HR(base(x))) return nullptr;
+                    const auto wx = writer(O, base(x), scal(x), before);
+                    if (!wx || *wx < 0) return nullptr;
+                    const Op &s = O[size_t(*wx)];
+                    if (starts(s.op, "TEX")) return s.d.find('.') != std::string::npos && dot1(s.d) == "xyz" ? ref_of(s) : nullptr;
+                    if (s.op == "MOV" && s.a.size() == 1) return trace(s.a[0], *wx, depth + 1);
+                    if (s.op != "MUL" || s.a.size() != 2) return nullptr;
+                    const Ps3Programs::Ref_ *r = trace(s.a[0], *wx, depth + 1);
+                    return r ? r : trace(s.a[1], *wx, depth + 1);
+                };
+                const Ps3Programs::Ref_ *cr = trace(u.a[size_t(1 - at)], int(j), 0);
+                if (cr && !is_detail(cr->shrt) && std::regex_search(cr->shrt, std::regex("color"))) {
+                    DetailOnColour d;
+                    d.detail = dr->full;
+                    d.chan = ch[0];
+                    d.gamma = ((dr->fl[2] >> 20) >> xyzw(ch[0])) & 1;
+                    d.colour = cr->full;
+                    out.push_back(d);
+                }
+                break;
+            }
+        }
+    } catch (const std::exception &) {
+    }
+    return out;
+}
+
+namespace {
+// the mean over the top mip of channel i1 (times channel i2 when i2 >= 0) of a PS3 colour texture
+double texture_mean(const Pak &p, const std::string &full, int i1, int i2, bool gamma) {
     const std::string shrt = second_last(full);
     for (const PakTexture &t : p.textures()) {
         if (t.path.find("/" + shrt + "/") == std::string::npos) continue;
@@ -1208,13 +1284,12 @@ double colour_mask_mean(const Pak &p, const std::string &full, char c1, char c2,
         Bytes raw = p.vram_bytes(t.vramOffset, t.vramSize);
         raw.resize(std::min<size_t>(raw.size(), tc::ps3_linear_size(t.width, t.height, 1, f->bpb)));
         const tc::Img img = tc::decode(raw, t.width, t.height, f->kind);
-        const int i1 = xyzw(c1), i2 = xyzw(c2);
         std::vector<double> v(size_t(t.width) * t.height);
         for (size_t i = 0; i < v.size(); i++) {
-            double x = double(img.px[i * 4 + size_t(i1)]) / 255.0, y = double(img.px[i * 4 + size_t(i2)]) / 255.0;
+            double x = double(img.px[i * 4 + size_t(i1)]) / 255.0, y = i2 < 0 ? 1.0 : double(img.px[i * 4 + size_t(i2)]) / 255.0;
             if (gamma) {
                 x = srgb2lin(x);
-                y = srgb2lin(y);
+                if (i2 >= 0) y = srgb2lin(y);
             }
             v[i] = x * y;
         }
@@ -1222,6 +1297,13 @@ double colour_mask_mean(const Pak &p, const std::string &full, char c1, char c2,
     }
     return std::nan("");
 }
+}  // namespace
+
+double colour_mask_mean(const Pak &p, const std::string &full, char c1, char c2, bool gamma) {
+    return texture_mean(p, full, xyzw(c1), xyzw(c2), gamma);
+}
+
+double channel_mean(const Pak &p, const std::string &full, char c, bool gamma) { return texture_mean(p, full, xyzw(c), -1, gamma); }
 
 int texture_gamma(Ps3Programs &P, const std::string &shrt) {
     if (!P.table) build_table(P);

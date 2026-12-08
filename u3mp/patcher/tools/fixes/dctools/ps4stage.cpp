@@ -1644,6 +1644,38 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                         if (mp.name == "g_specularBrightness" || mp.name == "g_specularEnvironmentStrength" || mp.name == "g_specularSecondLobeBrightness")
                             set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) * *sc));
             }
+            if (!g_u2 && opt.fixes && !pe->exact && rec0.shader == "prime-shader.fx") {
+                // U3: a PS3 '-detail' map the program multiplies straight into a colour layer (colour * tint * brightness *
+                // detail) on a template that binds the colour map but has no slot for the detail: the layer's brightness
+                // is set for the darkening detail (Fort's stone ground: 5 on a dark erosion map), so without the detail
+                // it is scaled by the detail's mean as the PS3 sampler reads it (the same average brightness)
+                auto leaf = [](const std::string &full) {
+                    const size_t e = full.size() >= 4 && full.compare(full.size() - 4, 4, ".ndb") == 0 ? full.rfind('/') : full.size();
+                    const size_t a = e == std::string::npos || e == 0 ? std::string::npos : full.rfind('/', e - 1);
+                    return full.substr(a == std::string::npos ? 0 : a + 1, (e == std::string::npos ? full.size() : e) - (a == std::string::npos ? 0 : a + 1));
+                };
+                auto bound = [&](const std::string &lf) -> std::string {   // the parameter that binds texture 'lf'
+                    for (const auto &bd : mw.binds)
+                        if (bd.e && bd.e->path.find("/" + lf + "/") != std::string::npos) return bd.param;
+                    return std::string();
+                };
+                static const std::regex COLN(R"(^g_tNdFetchColor(\d)Map$)");
+                std::set<std::string> scaled;
+                for (const fp::DetailOnColour &dc : fp::detail_on_colour(progs, n)) {
+                    std::smatch cm;
+                    const std::string cp = bound(leaf(dc.colour));
+                    if (!bound(leaf(dc.detail)).empty() || !std::regex_match(cp, cm, COLN)) continue;
+                    const std::string bp = "g_colorBrightness" + cm[1].str();
+                    if (scaled.count(bp)) continue;
+                    const double v = fp::channel_mean(p, dc.detail, dc.chan, dc.gamma);
+                    if (!std::isfinite(v) || v <= 0) continue;
+                    for (MatParam &mp : mw.rec.params)
+                        if (mp.name == bp) {
+                            set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) * v));
+                            scaled.insert(bp);
+                        }
+                }
+            }
             if (auto so = soft_override.find(n); so != soft_override.end())
                 for (MatParam &mp : mw.rec.params)
                     if (mp.name == "g_blendSoftness_blendOffset_linearBlendOffset") set_first_float(mp.vals, so->second);

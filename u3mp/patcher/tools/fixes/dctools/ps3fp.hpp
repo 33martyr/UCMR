@@ -88,6 +88,18 @@ struct ColourSpecMask {
 std::vector<ColourSpecMask> colour_spec_mask(Ps3Programs &P, const std::string &name);
 // U3: the mean of c1 * c2 over the top mip of a PS3 colour texture (gamma: the sampler decodes sRGB), NaN without one
 double colour_mask_mean(const Pak &p, const std::string &full, char c1, char c2, bool gamma);
+// U3: the mean of channel c over the top mip of a PS3 texture (gamma: the sampler decodes sRGB), NaN without one
+double channel_mean(const Pak &p, const std::string &full, char c, bool gamma);
+// U3: a '-detail' (grime / streak) map that the PS3 program multiplies straight into one colour map's layer: one channel
+// of the detail read is a factor of the colour read (only copies and scalings in between: the layer's tint and
+// brightness), so on PS3 the layer is colour * tint * brightness * detail. Fort's stone ground: brightness 5 on a dark
+// erosion detail
+struct DetailOnColour {
+    std::string detail, colour;   // full texture paths
+    char chan = 0;                // the detail channel read
+    bool gamma = false;           // the sampler decodes that channel as sRGB
+};
+std::vector<DetailOnColour> detail_on_colour(Ps3Programs &P, const std::string &name);
 // U3: how the PS3 programs of a pak read a texture: 1 every read decodes sRGB (gamma bits of its references), 0 none
 // does, -1 both kinds or no read. Keyed by the texture's short path's last component ('x-color.tga')
 int texture_gamma(Ps3Programs &P, const std::string &shrt);
