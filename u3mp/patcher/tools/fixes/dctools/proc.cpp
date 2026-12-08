@@ -2,7 +2,10 @@
 #include "proc.hpp"
 
 #include <algorithm>
+#include <fstream>
 #include <thread>
+#include <tuple>
+#include <unordered_map>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -375,7 +378,46 @@ void write_text(const fs::path &p, const std::string &s) {   // written in text 
     }
     write_file_replace(p, b);
 }
-std::string sha_file(const fs::path &p) { return sha256_hex(read_file(p)); }
+namespace {
+// path ('/' between names) -> size, modification time, sha256; filled once before any step work, then only read
+std::unordered_map<std::string, std::tuple<uint64_t, int64_t, std::string>> g_sha_cache;
+std::string sha_key(const fs::path &p) {
+    std::error_code ec;
+    fs::path a = fs::absolute(p, ec);
+    std::string k = (ec ? p : a).lexically_normal().generic_string();
+    while (k.size() > 1 && k.back() == '/') k.pop_back();
+    return k;
+}
+}  // namespace
+void sha_cache_load(const fs::path &project) {
+    std::ifstream f(project / "_recipe" / "hashes.tsv", std::ios::binary);
+    if (!f) return;
+    const std::string base = sha_key(project) + "/";
+    for (std::string line; std::getline(f, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const size_t a = line.find('\t'), b = a == std::string::npos ? a : line.find('\t', a + 1),
+                     d = b == std::string::npos ? b : line.find('\t', b + 1);
+        if (d == std::string::npos || d - b - 1 != 64) continue;
+        try {
+            g_sha_cache[base + line.substr(d + 1)] = {std::stoull(line.substr(0, a)), std::stoll(line.substr(a + 1, b - a - 1)),
+                                                      line.substr(b + 1, 64)};
+        } catch (const std::exception &) {   // a line that does not parse is skipped (only a speed-up)
+        }
+    }
+}
+std::string sha_file(const fs::path &p) {
+    if (!g_sha_cache.empty()) {
+        std::error_code ec;
+        const uint64_t size = fs::file_size(p, ec);
+        const int64_t mt = ec ? 0 : int64_t(fs::last_write_time(p, ec).time_since_epoch().count());
+        if (!ec) {
+            const auto it = g_sha_cache.find(sha_key(p));
+            if (it != g_sha_cache.end() && std::get<0>(it->second) == size && std::get<1>(it->second) == mt)
+                return std::get<2>(it->second);
+        }
+    }
+    return sha256_hex(read_file(p));
+}
 
 // json.dump(v, f): one line, ', ' and ': ' separators
 void dump_compact(std::string &o, const json::Value &v) {

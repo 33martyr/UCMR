@@ -21,6 +21,10 @@ int run_to_lines(const std::vector<std::string> &cmd, const std::function<void(c
 std::string text_file(const fs::path &p);                         // read in text mode (CRLF -> LF)
 void write_text(const fs::path &p, const std::string &s);         // write in text mode (LF -> CRLF)
 std::string sha_file(const fs::path &p);
+// The import's file hashes of earlier runs (<project>/_recipe/hashes.tsv, written by the importer: "size<TAB>time<TAB>
+// sha256<TAB>path below the project"): from then on sha_file gives a file's recorded hash while its size and
+// modification time are still the ones recorded, without reading it. Read only; u3fix's main loads it for --project.
+void sha_cache_load(const fs::path &project);
 void dump_compact(std::string &o, const json::Value &v);          // json.dump(v): one line, ', ' / ': '
 std::string env_text(const json::Value &v);                       // an environment value from a JSON file
 

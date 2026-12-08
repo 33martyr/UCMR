@@ -712,16 +712,55 @@ int levels(const std::vector<std::string> &argv) {
     std::printf("prepared in %.0f s (scan %.0f, extract %.0f, survey %.0f)\n",
                 std::chrono::duration<double>(t_survey - t0).count(), std::chrono::duration<double>(t_scan - t0).count(),
                 std::chrono::duration<double>(t_extract - t_scan).count(), std::chrono::duration<double>(t_survey - t_extract).count());
+    // The longest builds first: the stage rows (about 6 s each, up to 25 s; every other kind well under 1 s), the larger PS3
+    // source first. Built in plan order, a batch's last long row kept the other workers waiting for the batch after next
+    // (r3, 248 rows on 8 workers: busy 50% of 195 s; this order: about 105 s). Every row is built on its own, so the
+    // order changes nothing in the files.
+    std::vector<uint64_t> src_bytes(todo.size());
+    {
+        auto bytes_of = [&](const Row &r) -> uint64_t {
+            auto ai = r.find("archive"), si = r.find("src");
+            if (ai == r.end() || si == r.end()) return 0;
+            auto it = idx.find({si->second, ai->second});
+            if (it == idx.end() && ai->second.rfind("dlc-map", 0) == 0) it = idx.find({si->second, "goty-dlc"});
+            return it == idx.end() ? 0 : std::stoull(it->second[4]);
+        };
+        std::vector<size_t> ord(todo.size());
+        for (size_t i = 0; i < todo.size(); i++) ord[i] = i, src_bytes[i] = bytes_of(todo[i]);
+        std::stable_sort(ord.begin(), ord.end(), [&](size_t x, size_t y) {
+            const bool sx = todo[x].at("method") == "stage", sy = todo[y].at("method") == "stage";
+            return sx != sy ? sx : src_bytes[x] > src_bytes[y];
+        });
+        std::vector<Row> sorted;
+        std::vector<uint64_t> sb;
+        for (size_t i : ord) sorted.push_back(std::move(todo[i])), sb.push_back(src_bytes[i]);
+        todo = std::move(sorted);
+        src_bytes = std::move(sb);
+    }
     std::vector<std::string> error(todo.size());
     int bad = 0;
     json::Value report;
     report.kind = json::Value::Array;
     const fs::path pak4 = ps4main() / "pak23" / "ps4";
+    // Batches of up to jobs + 4 rows whose PS3 sources together stay within a quarter of the read cache (two batches are
+    // in memory at a time, their sources pinned): the large sources, now first, go a few at a time
     const size_t batch = std::max<size_t>(8, size_t(std::max(1, jobs)) + 4);
-    const size_t nbatches = (todo.size() + batch - 1) / batch;
+    const uint64_t batch_bytes = cache_mb ? (uint64_t(cache_mb) << 20) / 4 : UINT64_MAX;
+    std::vector<size_t> bstart = {0}, bof(todo.size());   // the first row of each batch (and the end); each row's batch
+    {
+        uint64_t bytes = 0;
+        for (size_t i = 0; i < todo.size(); i++) {
+            const size_t rows_in = i - bstart.back();
+            if (rows_in && (rows_in >= batch || bytes + src_bytes[i] > batch_bytes)) bstart.push_back(i), bytes = 0;
+            bytes += src_bytes[i];
+            bof[i] = bstart.size() - 1;
+        }
+    }
+    const size_t nbatches = todo.empty() ? 0 : bstart.size();
+    bstart.push_back(todo.size());
     auto prefetch_rows = [&](size_t b) -> uint64_t {
         const uint64_t gen = read_cache_new_generation();
-        const size_t s = b * batch, e = std::min(todo.size(), s + batch);
+        const size_t s = bstart[b], e = bstart[b + 1];
         for (size_t i = s; i < e; i++) {
             const Row &r = todo[i];
             const std::string &m = r.at("method");
@@ -763,17 +802,17 @@ int levels(const std::vector<std::string> &argv) {
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
     };
     // One pool of workers for all batches: a worker takes the next row as soon as its batch's reads are in the cache,
-    // so the last long rows of a batch no longer hold the others up. Batch b is written (row order, as before) once
+    // so the last long rows of a batch no longer hold the others up. Batch b is written (row order) once
     // all its rows are built; then its cache generation goes and batch b + 2 is read. Batches b and b + 1 are in memory
     // at most, as before.
     std::vector<Bytes> out(todo.size());
     std::vector<std::string> hashes(todo.size());
     std::vector<size_t> left(nbatches);   // rows of a batch not built yet
     std::vector<uint64_t> gen(nbatches);  // a batch's read cache generation
-    for (size_t b = 0; b < nbatches; b++) left[b] = std::min(todo.size(), (b + 1) * batch) - b * batch;
+    for (size_t b = 0; b < nbatches; b++) left[b] = bstart[b + 1] - bstart[b];
     std::mutex m;
     std::condition_variable cv;
-    size_t ready = cache_mb ? std::min(todo.size(), batch) : todo.size();   // rows [0, ready) may be built
+    size_t ready = cache_mb ? bstart[std::min<size_t>(1, nbatches)] : todo.size();   // rows [0, ready) may be built
     size_t next = 0;
     std::thread pf;   // the reads of the batch after the one being built
     const auto read_batch = [&](size_t b) {
@@ -782,7 +821,7 @@ int levels(const std::vector<std::string> &argv) {
             const uint64_t g = prefetch_rows(b);
             std::lock_guard<std::mutex> l(m);
             gen[b] = g;
-            ready = std::min(todo.size(), (b + 1) * batch);
+            ready = bstart[b + 1];
             cv.notify_all();
         });
     };
@@ -807,11 +846,11 @@ int levels(const std::vector<std::string> &argv) {
                 const double t = secs_since(tr);
                 l.lock();
                 busy += t;
-                if (--left[i / batch] == 0) cv.notify_all();
+                if (--left[bof[i]] == 0) cv.notify_all();
             }
         });
     for (size_t b = 0; b < nbatches; b++) {
-        const size_t start = b * batch, end = std::min(todo.size(), start + batch);
+        const size_t start = bstart[b], end = bstart[b + 1];
         {
             std::unique_lock<std::mutex> l(m);
             cv.wait(l, [&] { return left[b] == 0; });

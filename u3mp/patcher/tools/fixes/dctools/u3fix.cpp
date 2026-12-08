@@ -24,6 +24,7 @@
 // it as ["u3fix.exe", "<step>", ...]. Every step is a dry run without --apply and exits 0 'already applied' when
 // there is nothing to do; a problem prints its reason and exits 1 with nothing written.
 #include "u3fix.hpp"
+#include "proc.hpp"   // sha_cache_load
 
 #include <cstdio>
 #ifdef _WIN32
@@ -53,6 +54,13 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
     std::string step = argc > 1 ? argv[1] : "";
 #endif
     try {
+        // the import's recorded file hashes: a file unchanged since the last run is not read again to compare it (the level
+        // and actor steps compared every installed pak this way, ~6 GB, on every run)
+        for (size_t i = 0; i + 1 < a.size(); i++)
+            if (a[i] == "--project") {
+                u3::sha_cache_load(u3::upath(a[i + 1]));
+                break;
+            }
         if (step == "remove-lab") return u3::remove_lab(a);
         if (step == "remove-rpcn-page") return u3::remove_rpcn_page(a);
         if (step == "world-levels") return u3::world_levels(a);
