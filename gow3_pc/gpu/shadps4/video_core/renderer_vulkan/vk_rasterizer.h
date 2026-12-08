@@ -251,7 +251,7 @@ private:
 
     void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed) const;
     void UpdateViewportScissorState() const;
-    void UpdateDepthStencilState() const;
+    void UpdateDepthStencilState(u32 wall_emblem = 0) const;
     /// gow3: the squaring pipeline of a scaled MIN/MAX blend when this draw can use it.
     vk::Pipeline SquarePass(const GraphicsPipeline& pipeline) const;
     void UpdatePrimitiveState(bool is_indexed) const;

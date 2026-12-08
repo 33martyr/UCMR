@@ -20,6 +20,7 @@
 #include "common/path_util.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
+#include "core/memory.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
@@ -787,6 +788,72 @@ u32 DisplaySpaceBlend(const AmdGpu::Regs& regs) {
     }
     return mode;
 }
+
+// gow3 8 Dec 2026 (Uncharted 3 net games): the wall emblems. On PS3 the wall's own shader laid
+// the leading team's emblem over the wall by the emblem's alpha. The PC levels keep the whole wall
+// and draw each emblem as a decal 3 cm in front of it (the level conversion: wall-emblem/
+// make_emblem.cpp), built on an opaque cloth material whose per-instance overlay holds the
+// emblem. Its flat white texture is marked (every BC1 block: end points 0xffff and 0x0841, index
+// 0), which finds those draws. A pass whose fragment shader also samples the emblem (an 8-bit
+// RGBA square of 4, 128 or 256 texels, the only one) is the colour pass: there the decal is
+// blended over what is drawn by the emblem's alpha (the colour targets' alpha kept) and tested
+// against the wall's depth without writing its own (vk_rasterizer.cpp). Every other pass leaves
+// the decal out (depth prepass, shadows): the wall alone shapes the depth and the lighting the
+// colour pass reads, so the emblem takes the wall's light. Returns 0 (not a decal), 1 (colour
+// pass, *overlay = the emblem's binding) or 2 (left out). GOW3_WALL_EMBLEM_BLEND=0 turns it off
+// (the decal then draws opaque with the wall's look baked in).
+u32 WallEmblemDraw(const Shader::Info* fs, u32* overlay) {
+    static const bool enabled = [] {
+        const char* value = std::getenv("GOW3_WALL_EMBLEM_BLEND");
+        return !(value && value[0] == '0');
+    }();
+    if (!enabled || fs == nullptr || !Gow3NetGame::Active()) {
+        return 0;
+    }
+    static constexpr u8 marker[8] = {0xff, 0xff, 0x41, 0x08, 0, 0, 0, 0};
+    bool marked = false;
+    u32 candidates = 0;
+    for (u32 i = 0; i < fs->images.size(); ++i) {
+        const auto& resource = fs->images[i];
+        const AmdGpu::Image image = resource.GetSharp(*fs);
+        if (!image || !image.Valid() || image.GetType() != AmdGpu::ImageType::Color2D) {
+            continue;
+        }
+        const u32 width = u32(image.width) + 1;
+        const u32 height = u32(image.height) + 1;
+        if (image.GetDataFmt() == AmdGpu::DataFormat::FormatBc1 && width == 64 && height == 64) {
+            u8 blocks[16];
+            marked |= Core::Memory::Instance()->TryReadBacking(image.Address(), blocks, 16) &&
+                      std::memcmp(blocks, marker, 8) == 0 &&
+                      std::memcmp(blocks + 8, marker, 8) == 0;
+        } else if (image.GetDataFmt() == AmdGpu::DataFormat::Format8_8_8_8 && width == height &&
+                   (width == 4 || width == 128 || width == 256) && !resource.is_written &&
+                   i < 31) {
+            *overlay = i;
+            ++candidates;
+        }
+    }
+    if (!marked) {
+        return 0;
+    }
+    if (candidates > 1) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) {
+            std::printf("Wall emblems: a decal pass (fs %016llx) samples %u emblem-like textures; "
+                        "left out\n",
+                        static_cast<unsigned long long>(fs->pgm_hash), candidates);
+            std::fflush(stdout);
+        }
+    }
+    return candidates == 1 ? 1 : 2;
+}
+
+// Colour targets the decal can blend into (not integer ones).
+bool WallEmblemBlendable(const Shader::PsColorBuffer& color_buffer) {
+    const auto num = color_buffer.num_format;
+    return num == AmdGpu::NumberFormat::Unorm || num == AmdGpu::NumberFormat::Snorm ||
+           num == AmdGpu::NumberFormat::Float || num == AmdGpu::NumberFormat::Srgb;
+}
 } // namespace
 
 // gow3 6 Dec 2026: seeding only saves compile time. No compiler uses its cache yet (they wait for
@@ -1381,6 +1448,21 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
     if (!RefreshGraphicsStages(sel)) {
         return false;
     }
+    // WallEmblemDraw: the colour pass's variant puts out the emblem's alpha.
+    u32 emblem_overlay = 0;
+    key.wall_emblem =
+        WallEmblemDraw(sel.infos[static_cast<u32>(Shader::SwStage::Fragment)], &emblem_overlay);
+    if (key.wall_emblem == 1) {
+        for (s32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS && !skip_cb_binding; ++cb) {
+            if (regs.color_buffers[cb] && regs.color_target_mask.GetMask(cb) &&
+                WallEmblemBlendable(key.color_buffers[cb])) {
+                key.color_buffers[cb].alpha_from_image = emblem_overlay + 1;
+            }
+        }
+        if (!RefreshGraphicsStages(sel)) {
+            return false;
+        }
+    }
     if (motion_possible) {
         const auto* vs = sel.infos[static_cast<u32>(Shader::SwStage::Vertex)];
         if (vs != nullptr && Shader::MotionVectors::stencil_gate) {
@@ -1457,6 +1539,27 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
         // Apply swizzle to target mask
         key.write_masks[cb] =
             vk::ColorComponentFlags{key.color_buffers[cb].swizzle.ApplyMask(target_mask)};
+
+        // WallEmblemDraw: the colour over what is drawn by the emblem's alpha, the target's
+        // alpha kept; targets it cannot blend into keep the wall's values.
+        if (key.wall_emblem == 1) {
+            if (key.color_buffers[cb].alpha_from_image != 0) {
+                using Factor = AmdGpu::BlendControl::BlendFactor;
+                using Func = AmdGpu::BlendControl::BlendFunc;
+                AmdGpu::BlendControl over{};
+                over.color_src_factor = Factor::SrcAlpha;
+                over.color_func = Func::Add;
+                over.color_dst_factor = Factor::OneMinusSrcAlpha;
+                over.alpha_src_factor = Factor::Zero;
+                over.alpha_func = Func::Add;
+                over.alpha_dst_factor = Factor::One;
+                over.separate_alpha_blend = 1;
+                over.enable = 1;
+                key.blend_controls[cb] = over;
+            } else {
+                key.write_masks[cb] = {};
+            }
+        }
 
         // Fill color samples
         const u8 prev_color_samples = std::exchange(color_samples, col_buf.NumSamples());

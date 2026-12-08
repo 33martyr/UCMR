@@ -4,9 +4,10 @@
 // PS3 draws the leading team's emblem on background patches: the triangles of the materials with 'emblem' in their
 // name whose emblem UVs cover the square 0..1 (bg::emblem_triangles). PS4's background has no per-instance overlay,
 // so for every '<map>-multi' level:
-//   * the stage converter leaves those triangles out of the level (stage::Options::emblem_walls; degenerate triangles);
-//   * the levels driver builds one actor pak per PS3 instance of each emblem prototype group, holding exactly those
-//     triangles, with the wall's look baked in (actors(); written to overlay-r3's actor33 with the level);
+//   * the stage converter keeps the whole wall / floor, with its own lightmap and materials;
+//   * the levels driver builds one actor pak per PS3 instance of each emblem prototype group: a decal holding those
+//     triangles cut to the emblem square, 3 cm in front of the surface (EMBLEM_LIFT), with the wall's look baked in
+//     under the emblem (actors(); written to overlay-r3's actor33 with the level);
 //   * the ingame12 converter places one NdSimpleObject spawner per actor at its centre (spawners());
 //   * the registry recipe (pak23-registry/recipes/overlay-r3.json) lists the actors in their level's block.
 // The helper's wall walk fills the actors' per-instance overlay with the player emblem (PS3 f_31444c).

@@ -203,6 +203,10 @@ struct PsColorBuffer {
     // the target is written through its UNORM format; 2: the same for a colour that is already
     // multiplied by its alpha. See DisplaySpaceBlend in vk_pipeline_cache.cpp.
     u32 display_encode : 2;
+    // gow3: non-zero: the alpha put out is that of the image with binding alpha_from_image - 1
+    // (Uncharted 3 wall emblems; WallEmblemDraw in vk_pipeline_cache.cpp). Unused bits before,
+    // so cached shader keys stay valid.
+    u32 alpha_from_image : 5;
     AmdGpu::CompMapping swizzle;
 
     bool operator==(const PsColorBuffer& other) const = default;

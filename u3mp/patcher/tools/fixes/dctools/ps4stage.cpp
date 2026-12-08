@@ -651,7 +651,7 @@ Bytes bc1_invert(const Bytes &blob) {
 //
 // Facility (facility-multi): its Prototype360 is a coarse low-poly shell of the building, meant to be seen from far away;
 // drawn up close it put a wall across the walk-through doorway. Every triangle of that prototype that spans more than 6 m
-// is written degenerate (its first corner three times, like the emblem walls), and so is the remaining box of
+// is written degenerate (its first corner three times: same layout, nothing drawn), and so is the remaining box of
 // Submesh1 (x -32.2..-28.4, y 0.2..4.9, z -14.2..-10.25). Positions are the prototype-local float32 ones the pak holds.
 void collapse_far_shell(const std::string &stage, size_t proto, uint32_t chunk, const Mat &pos, Bytes &idx) {
     if (stage != "facility-multi" || proto != 360) return;
@@ -2029,7 +2029,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
             // waterfall shoots): the first technique pass neither writes depth nor blends (state word bits 0x08000000 /
             // 0x02000000 clear: 0xf0800000) and the blocks carry no normals (position and uv only). Every other PS3 surface
             // has one of the two bits or normals. Such a group keeps its submesh, every triangle degenerate (its first
-            // corner three times, as the emblem walls do): same layout, nothing drawn
+            // corner three times): same layout, nothing drawn
             bool ribbon = false;
             if (!g_u2 && opt.fixes)
                 if (auto mi = m3.find(g.mat); mi != m3.end() && mi->second->state0 >= 0 && !(mi->second->state0 & 0x0A000000)) {
@@ -2047,16 +2047,11 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 for (const Block *b : bl) nv += b->nv;
                 Bytes idx;
                 size_t base = 0, ni = 0;
-                const bool emblem = opt.emblem_walls && bg::emblem_material(g.mat);   // wall emblems: the emblem triangles go to the actors
                 for (size_t bk = 0; bk < bl.size(); bk++) {
                     const Block *b = bl[bk];
-                    const std::vector<bool> drop = emblem ? bg::emblem_triangles(p, pr.blocks[rec.chunk[bk]]) : std::vector<bool>{};
-                    if (emblem && drop.size() != b->tris.size()) throw Stop("AssertionError: emblem triangles of " + g.mat);
                     for (size_t ti = 0; ti < b->tris.size(); ti++) {
                         const auto &tr = b->tris[ti];
-                        // an emblem triangle stays as a degenerate one (its first corner three times): same counts and
-                        // layout as without the emblem walls, nothing drawn
-                        const std::array<uint32_t, 3> t3 = (emblem && drop[ti]) || ribbon ? std::array<uint32_t, 3>{tr[0], tr[0], tr[0]} : tr;
+                        const std::array<uint32_t, 3> t3 = ribbon ? std::array<uint32_t, 3>{tr[0], tr[0], tr[0]} : tr;
                         for (uint32_t v : t3) {
                             const uint64_t x = uint64_t(v) + base;
                             if (x > 0xffff) throw Stop("OverflowError: index out of bounds for uint16");

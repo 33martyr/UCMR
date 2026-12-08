@@ -2467,12 +2467,39 @@ static bool JitterFullScreenPass(u64 hash) {
     return std::find(listed.begin(), listed.end(), u64(u32(hash))) != listed.end();
 }
 
+// gow3 wall emblems (WallEmblemDraw in vk_pipeline_cache.cpp): false for a decal pass that is left
+// out. The blended draws are counted and logged at most once a minute.
+static bool WallEmblemRecord(const u32 wall_emblem) {
+    if (wall_emblem == 2) {
+        return false;
+    }
+    if (wall_emblem == 1) {
+        static std::mutex log_mutex;
+        static u64 draws = 0;
+        static std::chrono::steady_clock::time_point last{};
+        std::scoped_lock lock{log_mutex};
+        ++draws;
+        if (const auto now = std::chrono::steady_clock::now();
+            last == std::chrono::steady_clock::time_point{} || now - last >= std::chrono::minutes(1)) {
+            std::printf("Wall emblems: blended over the wall (%llu draws)\n",
+                        static_cast<unsigned long long>(draws));
+            std::fflush(stdout);
+            draws = 0;
+            last = now;
+        }
+    }
+    return true;
+}
+
 void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw* used_prepared,
                             bool is_indexed, u32 index_offset) {
     const auto* fragment=pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
     if (SkippedShader(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash,
                       fragment ? fragment->pgm_hash : 0,
                       is_indexed ? Regs().index_base_address.Address<VAddr>() : 0)) {
+        return;
+    }
+    if (!WallEmblemRecord(pipeline->GetGraphicsKey().wall_emblem)) {
         return;
     }
     scheduler.Checkpoint("draw",pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash,
@@ -3008,6 +3035,9 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     if (DrawPipe::OnStageB()) {
         FrameCapture::Poll();
         scheduler.PopPendingOperations();
+    }
+    if (!WallEmblemRecord(pipeline->GetGraphicsKey().wall_emblem)) {
+        return;
     }
     const VAddr count_address = indirect.count;
     const u32 stride = indirect.stride;
@@ -7802,7 +7832,7 @@ void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool
         dynamic_ps_hash = ps ? u32(ps->pgm_hash) : 0;
     }
     UpdateViewportScissorState();
-    UpdateDepthStencilState();
+    UpdateDepthStencilState(pipeline ? pipeline->GetGraphicsKey().wall_emblem : 0);
     UpdatePrimitiveState(is_indexed);
     UpdateRasterizationState();
     UpdateColorBlendingState(pipeline);
@@ -8038,15 +8068,19 @@ static int DepthCompareProbe(u32 vs_hash, u32 ps_hash) {
     return mode;
 }
 
-void Rasterizer::UpdateDepthStencilState() const {
+void Rasterizer::UpdateDepthStencilState(const u32 wall_emblem) const {
     const auto& regs = Regs();
     auto& dynamic_state = scheduler.GetDynamicState();
 
     const auto depth_stencil = GetEffectiveDepthStencilState(regs);
     const bool depth_test_enabled = depth_stencil.depth_test_enable;
     dynamic_state.SetDepthTestEnabled(depth_test_enabled);
+    // gow3 wall emblems (WallEmblemDraw in vk_pipeline_cache.cpp): the decal blended in the colour
+    // pass writes no depth and passes where it is nearer than the wall (standard Z: smaller is
+    // nearer); the depth prepass, which it is left out of, holds the wall's depth.
     dynamic_state.SetDepthWriteEnabled(depth_stencil.depth_write_enable &&
-                                       !regs.depth_render_control.depth_clear_enable);
+                                       !regs.depth_render_control.depth_clear_enable &&
+                                       wall_emblem != 1);
     int probe = 0;
     if (depth_test_enabled) {
         auto compare = LiverpoolToVK::CompareOp(regs.depth_control.depth_func);
@@ -8055,6 +8089,9 @@ void Rasterizer::UpdateDepthStencilState() const {
             if (probe == 1 || probe == 4) compare = vk::CompareOp::eLessOrEqual;
             if (probe == 2) compare = vk::CompareOp::eAlways;
             if (probe == 3) compare = vk::CompareOp::eGreaterOrEqual;
+        }
+        if (wall_emblem == 1 && compare == vk::CompareOp::eEqual) {
+            compare = vk::CompareOp::eLessOrEqual;
         }
         dynamic_state.SetDepthCompareOp(compare);
     }

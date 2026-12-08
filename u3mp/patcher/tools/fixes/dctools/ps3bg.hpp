@@ -151,10 +151,8 @@ std::vector<FgProto> fg_prototypes(const Pak &p);   // FOREGROUND_SECTION_2 name
 
 // Wall emblems (U3 multiplayer levels): the triangles of a PS3 background block of an emblem material that carry the
 // emblem, i.e. whose emblem UVs (attribute 0x12, else 0x14) cover part of the square 0..1 (the triangle clipped to
-// the square keeps an area). The stage converter leaves these out of the level, the wall-emblem actor holds exactly
-// them, so wall + actor = the PS3 patch. Empty when the block has neither attribute.
+// the square keeps an area). The wall-emblem actor holds these, cut to the square, as a decal in front of the wall
+// (the level keeps them too). Empty when the block has neither attribute.
 std::vector<bool> emblem_triangles(const Pak &p, const Ref &blk);
-// a material that carries the wall emblem: its name has 'emblem' in it
-bool emblem_material(const std::string &mat);
 
 }  // namespace u3::bg

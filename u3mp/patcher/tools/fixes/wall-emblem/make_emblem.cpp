@@ -3,14 +3,20 @@
 // emblem-cap3 (and before them mkemblem_v2.py / mkemblem.py, prep_p3.py, apply_air_emblem.py, install_emblem_actors.py).
 //
 // A patch = one PS3 instance of an emblem material group, reduced to the triangles that carry the emblem
-// (bg::emblem_triangles; the stage converter keeps the others in the level), moved to world space by the instance
-// matrix (normals / tangents by the matrix scaled to determinant 1) and clipped along uv1 = 0 and 1 (pieces outside
-// get uv1 (0, 0), so nothing relies on the overlay sampler's wrap mode). Its actor pak is built on the retail
+// (bg::emblem_triangles), moved to world space by the instance matrix (normals / tangents by the matrix scaled to
+// determinant 1), clipped to the emblem square (uv1 0..1; the pieces outside are dropped, so nothing relies on the
+// overlay sampler's wrap mode) and lifted EMBLEM_LIFT along the surface normal. The level keeps its whole wall / floor
+// (the stage converter leaves nothing out): the actor is a decal just in front of the real surface, so everywhere
+// outside the emblem square the wall shows with its own lightmap, normal map and blend. Its actor pak is built on the retail
 // loading-menu-cloth effects (its first two materials, the cloth's per-instance overlay) and the 1-joint
 // NdSimpleObject skeleton of cargo-plane-int-moving-multi: a single prototype, positions centred, a shared map with a
 // flat normal and blue 166, white overlay and transparency, the cbuffer capacity 3, and the wall's look baked into two
 // textures (the wall material's two colour layers with tint and brightness, blended by the PS3 vertex blend value and
-// the blend map): Color1Map in the patch's uv0 box, Overlay4Map (the cloth's layer 4 base) in the emblem square.
+// the blend map): Color1Map in the patch's uv0 box, Overlay4Map (the cloth's layer 4 base) in the emblem square. The
+// cloth program itself is opaque (its cut-off reads the material's own transparency map, not the emblem). In a net
+// game the PC runtime finds the decal draws by their marked white texture (EMBLEM_MARKER_C1), leaves them out of every
+// pass but the colour pass and blends them over the wall by the emblem's alpha (gow3_pc WallEmblemDraw), so the wall
+// shows with its own look and lighting wherever the emblem is transparent. The bake is the look without that blend.
 #include "ndpak.hpp"
 #include "ps3bg.hpp"
 #include "ps3fp.hpp"
@@ -123,7 +129,7 @@ const Mat &attr(const BgBlock &b, int id, const char *name) {
     return it->second;
 }
 
-// split on uv1 = 0 / 1; pieces outside get their own vertices with uv1 (0, 0)
+// split on uv1 = 0 / 1 and keep the pieces inside the emblem square (nout = the pieces dropped)
 void clip(Verts &V, std::vector<Tri> &tris, size_t &nout) {
     auto lerp = [&](uint32_t a, uint32_t b, double t) {
         auto mix = [&](auto &vec) {
@@ -181,18 +187,68 @@ void clip(Verts &V, std::vector<Tri> &tris, size_t &nout) {
     tris.clear();
     nout = 0;
     for (const auto &[t, ins] : cur) {
-        if (ins) {
-            tris.push_back(t);
-            continue;
+        if (ins) tris.push_back(t);
+        else nout++;
+    }
+}
+
+// only the vertices the triangles use, in their first-use order
+void compact(Verts &v, std::vector<Tri> &tris) {
+    std::vector<int64_t> to(v.size(), -1);
+    Verts v2;
+    for (Tri &t : tris)
+        for (uint32_t &x : t) {
+            if (to[x] < 0) {
+                to[x] = int64_t(v2.size());
+                v2.push_from(v, x);
+            }
+            x = uint32_t(to[x]);
         }
-        Tri nt;
-        for (int j = 0; j < 3; j++) {
-            V.push_from(V, t[size_t(j)]);
-            V.uv1.back() = {0.0, 0.0};
-            nt[size_t(j)] = uint32_t(V.size() - 1);
-        }
-        tris.push_back(nt);
-        nout++;
+    v = std::move(v2);
+}
+
+// How far the emblem decal sits in front of the wall / floor it is painted on (metres, along the triangles' own
+// geometry, not the shading normals), worked out from the depth buffer so the decal never fights the surface:
+//   * the scene depth is 32-bit float (D32S8), standard Z: depth = 0 at the near plane, 1 at the far plane;
+//   * multiplayer camera: far plane 3000, near plane 0.1 (the runtime's own value when the projection gives none; a
+//     larger real near plane only makes the steps below smaller);
+//   * the farthest an emblem can be seen from: 141.2 m (Graveyard; Airstrip 108.4, Chateau 99.4, Oasis 91.0, Old
+//     Quarter 54.7: emblem centre to the farthest pickup / spawn / traversal point of the map), taken as 150 m;
+//   * near depth 1 a float step is 2^-24, and depth changes by near / z^2 per metre, so one depth step spans
+//     2^-24 * z^2 / near = 13.4 mm at 150 m. Seen at an angle the lift spans lift / cos(angle) along the view ray, so a
+//     grazing view only adds separation; head-on is the worst case.
+// 3 cm is 2.2 depth steps at 150 m (2.5 at 141 m) and still far below a pixel's size there: no flicker by itself.
+constexpr double EMBLEM_LIFT = 0.03;
+
+// The decal's flat white texture (overlay 1, transparency) has this BC1 second end point in every block, so the
+// runtime can tell the emblem decal draws from all others (gow3_pc WallEmblemDraw): white 0xffff, 0x0841, index 0.
+constexpr uint16_t EMBLEM_MARKER_C1 = 0x0841;
+
+// Moves every vertex EMBLEM_LIFT along the surface normal at it: the sum of its triangles' face normals weighted by
+// their area, each turned to the side the vertex normals face (the side the surface is seen from); a vertex whose
+// triangles have no area takes its own normal.
+void lift(Verts &v, const std::vector<Tri> &tris) {
+    using V3 = std::array<double, 3>;
+    auto sub = [](const V3 &a, const V3 &b) { return V3{a[0] - b[0], a[1] - b[1], a[2] - b[2]}; };
+    auto dot = [](const V3 &a, const V3 &b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    std::vector<V3> acc(v.size(), V3{0, 0, 0});
+    for (const Tri &t : tris) {
+        const V3 e1 = sub(v.pos[t[1]], v.pos[t[0]]), e2 = sub(v.pos[t[2]], v.pos[t[0]]);
+        V3 fn = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};   // |fn| = 2 x area
+        V3 sn = {0, 0, 0};
+        for (uint32_t k : t)
+            for (size_t c = 0; c < 3; c++) sn[c] += v.nrm[k][c];
+        if (dot(fn, sn) < 0)
+            for (double &x : fn) x = -x;
+        for (uint32_t k : t)
+            for (size_t c = 0; c < 3; c++) acc[k][c] += fn[c];
+    }
+    for (size_t i = 0; i < v.size(); i++) {
+        V3 n = acc[i];
+        double len = std::sqrt(dot(n, n));
+        if (len <= 0) n = v.nrm[i], len = std::sqrt(dot(n, n));
+        if (len <= 0) continue;
+        for (size_t c = 0; c < 3; c++) v.pos[i][c] += EMBLEM_LIFT * (n[c] / len);
     }
 }
 
@@ -239,7 +295,7 @@ std::vector<Patch> patches(const Pak &P3) {
                     const Mat &pos = attr(d, 1, "pos"), &nrm = attr(d, 2, "normal"), &tan = attr(d, 3, "tangent");
                     // the emblem UVs: the second set (0x12); a block without it carries them as 0x14 (Shambhala / Highrise plaster walls)
                     const Mat &uv0 = attr(d, 0x11, "uv0"), &uv1 = d.a.count(0x12) ? attr(d, 0x12, "uv1") : attr(d, 0x14, "uv1");
-                    const std::vector<bool> em = bg::emblem_triangles(P3, c.blocks.at(k));   // the emblem area only (the stage converter keeps the rest)
+                    const std::vector<bool> em = bg::emblem_triangles(P3, c.blocks.at(k));   // the emblem area only
                     for (uint32_t i = 0; i < d.nv; i++) {
                         const double ph[4] = {pos.at(i, 0), pos.at(i, 1), pos.at(i, 2), 1.0};
                         std::array<double, 3> w{};
@@ -272,20 +328,11 @@ std::vector<Patch> patches(const Pak &P3) {
                     base += d.nv;
                 }
                 if (pt.tris.empty()) continue;   // no triangle of this instance carries the emblem
-                {   // only the vertices of the emblem triangles, in their first-use order
-                    std::vector<int64_t> to(pt.v.size(), -1);
-                    Verts v2;
-                    for (Tri &t : pt.tris)
-                        for (uint32_t &x : t) {
-                            if (to[x] < 0) {
-                                to[x] = int64_t(v2.size());
-                                v2.push_from(pt.v, x);
-                            }
-                            x = uint32_t(to[x]);
-                        }
-                    pt.v = std::move(v2);
-                }
+                compact(pt.v, pt.tris);
                 clip(pt.v, pt.tris, pt.nout);
+                if (pt.tris.empty()) continue;
+                compact(pt.v, pt.tris);
+                lift(pt.v, pt.tris);
                 res.push_back(std::move(pt));
             }
         }
@@ -495,8 +542,11 @@ Built build_actor(const Inputs &in, const std::string &art, const Patch &pt) {
         tex.push_back(e);
         return e;
     };
-    auto flat = [&](const std::string &tag, const uint32_t rgb[3], uint32_t fmt = 0x47) {
-        const auto [lin, m] = bc1_flat(64, 64, rgb);
+    auto flat = [&](const std::string &tag, const uint32_t rgb[3], bool marker = false) {
+        auto [lin, m] = bc1_flat(64, 64, rgb);
+        if (marker)   // EMBLEM_MARKER_C1 as every block's second end point (index 0 everywhere: the colour is unchanged)
+            for (size_t i = 0; i + 8 <= lin.size(); i += 8) lin[i + 2] = uint8_t(EMBLEM_MARKER_C1), lin[i + 3] = uint8_t(EMBLEM_MARKER_C1 >> 8);
+        const uint32_t fmt = 0x47;
         const Bytes ti = tc::ps3_to_ps4_texels(lin, 64, 64, m, 8);
         const std::string sh = u3::fmt("art/generated/u3mp/emblem-%s.tga/%016X.ndb", tag.c_str(), sid(tag));
         return add(sh, sid(sh), fmt, 64, 64, m, ti);
@@ -535,7 +585,7 @@ Built build_actor(const Inputs &in, const std::string &art, const Patch &pt) {
     TexP ecol;   // the bake below (the wall colour map itself is not carried)
     const uint32_t c_shared[3] = {128, 128, 166}, c_white[3] = {255, 255, 255};
     TexP eshared = flat("shared-flat-b166", c_shared);
-    TexP ewhite = flat("white", c_white);
+    TexP ewhite = flat("white", c_white, true);   // the runtime finds the decal draws by it
     // layer 4 has no colour map: its base (Overlay4Map, on uv1) gets the wall's mean tone
     std::string kind;
     int bpb;
@@ -604,12 +654,7 @@ Built build_actor(const Inputs &in, const std::string &art, const Patch &pt) {
     const uint32_t bw = pow2_in(du * img.w, 16, BAKE_MAX), bh = pow2_in(dv * img.h, 16, BAKE_MAX);
     const tc::Img bakeA = bake(pt, pt.tris, [&](uint32_t i) { return std::array<double, 2>{(pt.v.uv0[i][0] - umin) / du, (pt.v.uv0[i][1] - vmin) / dv}; }, bw, bh,
                                l1, l2, bmap);
-    std::vector<Tri> inside;   // the pieces in the emblem square (the clip gives the others uv1 (0, 0))
-    for (const Tri &t : pt.tris) {
-        bool out = true;
-        for (uint32_t k : t) out = out && pt.v.uv1[k][0] == 0.0 && pt.v.uv1[k][1] == 0.0;
-        if (!out) inside.push_back(t);
-    }
+    const std::vector<Tri> &inside = pt.tris;   // the patch is the emblem square (clip)
     // the emblem square (uv1 0..1) at the density of the wall texels it covers: its uv0 extent
     double su0 = 1e30, su1 = -1e30, sv0 = 1e30, sv1 = -1e30;
     for (const Tri &t : inside)
@@ -819,9 +864,10 @@ Built build_actor(const Inputs &in, const std::string &art, const Patch &pt) {
     auto ji = p0.item("JOINT_HIERARCHY", copy_item_blob(SK, jh), jh.name);
     auto tv = std::make_shared<Blob>("t");
     {
-        // The game culled these actors with a sphere just around their triangles: the patch vanished as the camera turned,
-        // showing the hole the stage converter leaves in the wall. A sphere of at least 60 m keeps them drawn (tested in
-        // game on Museum); the actor is a single wall patch, so the larger sphere costs nothing measurable.
+        // The game culled these actors with a sphere just around their triangles: the emblem vanished as the camera
+        // turned (on Museum it left a hole in the wall, when the wall still had one under the emblem). A sphere of at
+        // least 60 m keeps them drawn (tested in game on Museum); the actor is one small square, so the larger sphere
+        // costs nothing measurable.
         constexpr float VIS_RADIUS_MIN = 60.0f;
         const float f[4] = {0, 0, 0, std::max(rad, VIS_RADIUS_MIN)};
         Bytes b(16);

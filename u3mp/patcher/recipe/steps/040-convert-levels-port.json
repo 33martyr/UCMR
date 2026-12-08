@@ -43,7 +43,7 @@
  "reference_check": false,
  "status": "partly-reproducible",
  "applied": "2026-10-26 08:13 .. 10-27 01:01 (cloud)",
- "notes": "Rows of plan.tsv: identical = byte-identical to the reference file; base = identical to the recorded pre-session state (backup-london etc.), the later fix steps make the final; equivalent = no recorded converter state reproduces it, built with the nearest version and installed only when the file is missing. Converter: the latest (f525859; the sky rows: the sky converter), all C++ in tools/fixes/dctools. See tools/fixes/pak23-levels/README.md and recipe/GAPS.md.",
+ "notes": "Rows of plan.tsv: identical = byte-identical to the reference file; base = identical to the recorded pre-session state (backup-london etc.), the later fix steps make the final; equivalent = no recorded converter state reproduces it, built with the nearest version and installed only when the file is missing. Converter: the latest (f525859; the sky rows: the sky converter), all C++ in tools/fixes/dctools. See tools/fixes/pak23-levels/README.md and recipe/GAPS.md. 1.34.9: the <map>-multi levels keep their whole walls and floors under the wall emblems (no hole); the emblem actors are decals cut to the emblem square, 3 cm in front of the surface (no flicker on the 32-bit depth buffer up to 150 m), with a marked white texture the PC runtime blends them by (60 rows rehashed on top of 1.34.8: 22 r3, 30 r2, 8 port).",
  "recipe_version_added": "1.0.0",
- "recipe_version_changed": "1.34.0"
+ "recipe_version_changed": "1.34.9"
 }

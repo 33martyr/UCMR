@@ -528,12 +528,11 @@ Bytes build(const Row &row, const std::map<std::pair<std::string, std::string>, 
     // data/program_twins.tsv: the PS3 materials without an exact twin whose PS3 programs a retail twin runs (the fallback
     // takes a template with that twin's feature set first)
     o.ptwins = program_twins(row.at("name"));
-    // a '<map>-multi' level leaves its emblem triangles to the wall-emblem actors (built here from the finished level
-    // when this row is the one the game loads)
-    o.emblem_walls = wallemblem::emblem_level(row.at("name"));
     const fs::path ps3 = ps3_source(row, idx);
     const Bytes p3 = read_file(ps3);
     Bytes lv = stage::stage_convert(ps3, o);
+    // a '<map>-multi' level's wall-emblem actors are built here from the finished level when this row is the one the
+    // game loads (the level itself keeps its whole walls: the actors are decals in front of them)
     if (auto s = g_emblem_stage.find(row.at("name")); s != g_emblem_stage.end() && s->second.at("overlay") == row.at("overlay")) {
         auto act = wallemblem::actors(Pak(p3, utf8(ps3)), row.at("name"), Pak(lv, row.at("name") + ".pak"), ps4main() / "actor33" / "ps4");
         std::lock_guard<std::mutex> l(g_actor_mu);

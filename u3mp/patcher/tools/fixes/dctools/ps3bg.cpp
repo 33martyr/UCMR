@@ -852,8 +852,6 @@ std::vector<FgProto> fg_prototypes(const Pak &p) {
 
 namespace u3::bg {
 
-bool emblem_material(const std::string &mat) { return mat.find("emblem") != std::string::npos; }
-
 std::vector<bool> emblem_triangles(const Pak &p, const Ref &blk) {
     const auto [pg, bo] = blk;
     const Ref cnt = need(p, pg, bo + 0x24);
