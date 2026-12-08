@@ -21,6 +21,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <boost/container/small_vector.hpp>
 #include <deque>
@@ -562,6 +563,13 @@ private:
     }();
     u64 total_used_memory = 0;
     u64 gc_evictions = 0, gc_downloads = 0; ///< gow3: pressure report
+    // gow3: texture ages in seconds (gc_age_rules.h), turned into ticks by the measured tick rate;
+    // addresses evicted recently (tick of the eviction), to count and protect reloaded textures.
+    u64 gc_reloads = 0, gc_kept = 0;
+    double gc_ticks_per_second = 60.0;
+    u64 gc_rate_ticks = 0;
+    std::chrono::steady_clock::time_point gc_rate_start{};
+    std::unordered_map<VAddr, u64> gc_evicted;
     std::chrono::steady_clock::time_point gc_report_time{};
     u64 trigger_gc_memory = 0;
     u64 pressure_gc_memory = 0;

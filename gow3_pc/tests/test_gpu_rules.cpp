@@ -8,6 +8,7 @@
 #include "video_core/renderer_vulkan/vk_memory_rules.h"
 #include "video_core/renderer_vulkan/vk_staging_rules.h"
 #include "video_core/texture_cache/depth_plane_rules.h"
+#include "video_core/texture_cache/gc_age_rules.h"
 
 namespace {
 
@@ -275,6 +276,34 @@ void TestArenaKeep() {
     assert(ArenaKeepBytes(UINT64_MAX, false, limit, 700 * MiB) == UINT64_MAX);
 }
 
+void TestGcAges() {
+    using VideoCore::GcAgeTicks;
+    using VideoCore::GcIsReload;
+    using VideoCore::ParseGcAges;
+    // defaults: 10 s above the collection level, 3 s under pressure, 1 s at the critical level
+    const auto none = ParseGcAges(nullptr);
+    assert(none.normal == 10.0 && none.pressured == 3.0 && none.critical == 1.0);
+    const auto all = ParseGcAges("20,4.5,0.5");
+    assert(all.normal == 20.0 && all.pressured == 4.5 && all.critical == 0.5);
+    // missing, unreadable and negative fields keep their default
+    const auto some = ParseGcAges("5");
+    assert(some.normal == 5.0 && some.pressured == 3.0 && some.critical == 1.0);
+    const auto bad = ParseGcAges("x,-2,2");
+    assert(bad.normal == 10.0 && bad.pressured == 3.0 && bad.critical == 2.0);
+    const auto empty = ParseGcAges(",,0.25");
+    assert(empty.normal == 10.0 && empty.pressured == 3.0 && empty.critical == 0.25);
+    // seconds -> ticks at the measured rate, at least 2 ticks
+    assert(GcAgeTicks(3.0, 60.0) == 180);
+    assert(GcAgeTicks(3.0, 200.0) == 600);
+    assert(GcAgeTicks(1.0, 0.0) == 2);
+    assert(GcAgeTicks(0.0, 60.0) == 2);
+    // a reload: registered again within 5 s of the eviction
+    assert(GcIsReload(1000, 1000, 60.0));
+    assert(GcIsReload(1000, 1300, 60.0));
+    assert(!GcIsReload(1000, 1301, 60.0));
+    assert(!GcIsReload(1000, 999, 60.0));
+}
+
 void TestArenaGiveBack() {
     using Vulkan::ArenaMemoryEntry;
     using Vulkan::ChooseArenaMemoryToFree;
@@ -332,6 +361,7 @@ int main() {
     TestArenaKeepSetting();
     TestArenaKeep();
     TestArenaGiveBack();
+    TestGcAges();
     std::puts("gpu-rules-test: all passed");
     return 0;
 }

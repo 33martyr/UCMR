@@ -24,6 +24,7 @@
 #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
 #include "video_core/texture_cache/aliasing.h"
 #include "video_core/texture_cache/depth_plane_rules.h"
+#include "video_core/texture_cache/gc_age_rules.h"
 #include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include "gow3_netgame.h"
@@ -1831,6 +1832,20 @@ void TextureCache::RegisterImage(ImageId image_id) {
     ++Gow3Stats::images_live;
     image.lru_id = lru_cache.Insert(image_id, gc_tick);
     image.lru_touched_tick = gc_tick;
+    // gow3: loaded again at an address the collector evicted from moments ago: count it, and keep
+    // it from the collector for a while (except at the critical level), so a texture the scene
+    // still uses is not evicted and uploaded over and over.
+    if (!gc_evicted.empty()) {
+        if (const auto it = gc_evicted.find(image.info.guest_address); it != gc_evicted.end()) {
+            if (VideoCore::GcIsReload(it->second, gc_tick, gc_ticks_per_second)) {
+                ++gc_reloads;
+                image.gc_keep_until_tick =
+                    gc_tick + VideoCore::GcAgeTicks(VideoCore::GcKeepReloadedSeconds,
+                                                    gc_ticks_per_second);
+            }
+            gc_evicted.erase(it);
+        }
+    }
 
     AliasState* state{};
     u32 aliases{};
@@ -2060,10 +2075,21 @@ void TextureCache::GarbageCollectImages() {
     u64 ticks_to_destroy = 0;
     size_t num_deletions = 0;
 
+    // gow3 8 Dec 2026: ages in seconds (gc_age_rules.h; GOW3_GC_AGE_S="normal,pressured,critical").
+    static const VideoCore::GcAges ages = [] {
+        const VideoCore::GcAges parsed = VideoCore::ParseGcAges(std::getenv("GOW3_GC_AGE_S"));
+        std::printf("Texture cache: textures unused for %.1f s (above the collection level), %.1f s "
+                    "(memory pressure), %.1f s (critical) may be evicted; one loaded again within "
+                    "%.0f s of its eviction is kept for %.0f s (GOW3_GC_AGE_S)\n",
+                    parsed.normal, parsed.pressured, parsed.critical,
+                    VideoCore::GcReloadWindowSeconds, VideoCore::GcKeepReloadedSeconds);
+        return parsed;
+    }();
     const auto configure = [&](bool allow_aggressive) {
         pressured = total_used_memory >= pressure_gc_memory;
         aggresive = allow_aggressive && total_used_memory >= critical_gc_memory;
-        ticks_to_destroy = aggresive ? 160 : pressured ? 80 : 16;
+        ticks_to_destroy = VideoCore::GcAgeTicks(
+            aggresive ? ages.critical : pressured ? ages.pressured : ages.normal, gc_ticks_per_second);
         ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
         num_deletions = aggresive ? 40 : pressured ? 20 : 10;
     };
@@ -2071,8 +2097,12 @@ void TextureCache::GarbageCollectImages() {
         if (num_deletions == 0) {
             return true;
         }
-        --num_deletions;
         auto& image = slot_images[image_id];
+        if (!aggresive && image.gc_keep_until_tick > gc_tick) {
+            ++gc_kept;
+            return false;
+        }
+        --num_deletions;
         ResolveReadbacks(image.info.guest_address, image.info.guest_size, true,
                          ReadbackSource::CacheCleanup);
         const bool download = image.SafeToDownload();
@@ -2092,6 +2122,15 @@ void TextureCache::GarbageCollectImages() {
             ++gc_downloads;
         }
         ++gc_evictions;
+        if (gc_evicted.size() >= 8192) {
+            std::erase_if(gc_evicted, [&](const auto& entry) {
+                return !VideoCore::GcIsReload(entry.second, gc_tick, gc_ticks_per_second);
+            });
+            if (gc_evicted.size() >= 8192) {
+                gc_evicted.clear();
+            }
+        }
+        gc_evicted[image.info.guest_address] = gc_tick;
         FreeImage(image_id);
         if (total_used_memory < critical_gc_memory) {
             if (aggresive) {
@@ -2121,13 +2160,16 @@ void TextureCache::GarbageCollectImages() {
         const auto now = std::chrono::steady_clock::now();
         if (now - gc_report_time >= std::chrono::seconds(5)) {
             std::printf("Texture cache: memory pressure, %llu of %llu MiB (critical %llu): "
-                        "%llu images evicted, %llu written back since the last report\n",
+                        "%llu images evicted, %llu written back since the last report; "
+                        "%llu loaded again within %.0f s, %llu skips of those kept; %.0f ticks/s\n",
                         (unsigned long long)(total_used_memory >> 20),
                         (unsigned long long)(pressure_gc_memory >> 20),
                         (unsigned long long)(critical_gc_memory >> 20),
-                        (unsigned long long)gc_evictions, (unsigned long long)gc_downloads);
+                        (unsigned long long)gc_evictions, (unsigned long long)gc_downloads,
+                        (unsigned long long)gc_reloads, VideoCore::GcReloadWindowSeconds,
+                        (unsigned long long)gc_kept, gc_ticks_per_second);
             gc_report_time = now;
-            gc_evictions = gc_downloads = 0;
+            gc_evictions = gc_downloads = gc_reloads = gc_kept = 0;
         }
     }
 }
@@ -2186,6 +2228,23 @@ void TextureCache::RunGarbageCollector() {
     SCOPE_EXIT {
         ++gc_tick;
     };
+    // gow3: the tick rate (submissions per second), measured over about a second, turns the
+    // collector's ages in seconds into ticks (gc_age_rules.h).
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (gc_rate_ticks++ == 0) {
+            gc_rate_start = now;
+        } else if (const double seconds =
+                       std::chrono::duration<double>(now - gc_rate_start).count();
+                   seconds >= 1.0) {
+            // a pause longer than a few seconds (loading, a minimised window) keeps the old rate
+            if (seconds < 5.0) {
+                gc_ticks_per_second = static_cast<double>(gc_rate_ticks - 1) / seconds;
+            }
+            gc_rate_ticks = 1;
+            gc_rate_start = now;
+        }
+    }
 
     GarbageCollectImages();
     GarbageCollectSamplers();

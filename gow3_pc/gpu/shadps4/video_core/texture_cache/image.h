@@ -160,6 +160,9 @@ public:
     BackingImage* backing{};
     /// gow3: gc tick of the last LRU touch; skips the LRU list (a cache miss) when current.
     mutable u64 lru_touched_tick = ~0ULL;
+    /// gow3: the collector skips this image until this gc tick (it was loaded again right after an
+    /// eviction), except at the critical level.
+    u64 gc_keep_until_tick = 0;
     u64 tick_accessed_last{};
     ImageId depth_id{};
     u64 depth_uid{};
