@@ -661,21 +661,35 @@ void VideoOutDriver::Flip(const Request& req) {
             // means the ring is stalled.
             {
                 static u64 last_allocs = 0, last_failed = 0, last_queries = 0, last_stalls = 0;
+                static u64 last_reused = 0, last_reused_bytes = 0, last_changed = 0;
                 const u64 allocs = Gow3Stats::ring_allocations.load(std::memory_order_relaxed);
                 const u64 failed = Gow3Stats::ring_failed.load(std::memory_order_relaxed);
                 const u64 queries = Gow3Stats::ring_queries.load(std::memory_order_relaxed);
                 const u64 stalls = Gow3Stats::ring_stall_publishes.load(std::memory_order_relaxed);
-                if (allocs != last_allocs) {
+                // gow3 8 Dec 2026 (#191): copies that bound an identical recent copy instead.
+                const u64 reused = Gow3Stats::ring_reused.load(std::memory_order_relaxed);
+                const u64 reused_bytes = Gow3Stats::ring_reused_bytes.load(std::memory_order_relaxed);
+                const u64 changed = Gow3Stats::ring_reuse_changed.load(std::memory_order_relaxed);
+                if (allocs != last_allocs || reused != last_reused) {
+                    const u64 copies = allocs - last_allocs + reused - last_reused;
                     std::printf("Constant ring: %.0f allocations/s, %.0f failed/s, %.0f GPU "
-                                "queries/s, %llu stalled regions published\n",
+                                "queries/s, %llu stalled regions published; %.0f reused/s (%.0f%% "
+                                "of copies, %.1f MB/s not copied), %.0f changed/s\n",
                                 (allocs - last_allocs) / window, (failed - last_failed) / window,
                                 (queries - last_queries) / window,
-                                static_cast<unsigned long long>(stalls - last_stalls));
+                                static_cast<unsigned long long>(stalls - last_stalls),
+                                (reused - last_reused) / window,
+                                copies ? 100.0 * (reused - last_reused) / copies : 0.0,
+                                (reused_bytes - last_reused_bytes) / window / 1e6,
+                                (changed - last_changed) / window);
                 }
                 last_allocs = allocs;
                 last_failed = failed;
                 last_queries = queries;
                 last_stalls = stalls;
+                last_reused = reused;
+                last_reused_bytes = reused_bytes;
+                last_changed = changed;
             }
             // gow3 20 Oct 2026: the presentation waits of the window (share of its wall time).
             static u32 window_long_waits;

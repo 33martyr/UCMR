@@ -25,6 +25,7 @@ int runtime_memory_write_backing(uintptr_t, const void*, uint64_t) { std::abort(
 // Backing-store copies, guest mappings, exec watches and pad remaps all need a live game.
 void runtime_memory_copy_backing(uintptr_t /*guest*/, void* /*host*/, uint64_t /*bytes*/) { std::abort(); }
 int runtime_memory_read_backing(uintptr_t /*guest*/, void* /*host*/, uint64_t /*bytes*/) { std::abort(); }
+const void* runtime_memory_backing_view(uintptr_t /*guest*/, uint64_t /*bytes*/) { std::abort(); }
 void* runtime_map_guest_memory(uint64_t /*guest*/) { std::abort(); }
 void runtime_exec_watch_retarget(uint64_t /*target*/) { std::abort(); }
 int runtime_gamesettings_active() { return 0; /* the in-game settings menu is never open */ }

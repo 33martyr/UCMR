@@ -1217,6 +1217,11 @@ void runtime_memory_copy_backing(uintptr_t address, void *dest, uint64_t size) {
     }
     read_unlock();
 }
+/* Where runtime_memory_copy_backing copies [address, address + size) from in one piece (its fast
+ * path), or NULL: the constant ring compares these bytes with an earlier copy (vk_ring_reuse.h). */
+const void *runtime_memory_backing_view(uintptr_t address, uint64_t size) {
+    return cached_backing(address,size);
+}
 /* Per-thread cache of recently found regions for the GPU's per-draw queries:
  * entries hold for as long as the table generation they were read at. */
 typedef struct { uint64_t generation; uintptr_t start, end; int kind; uint64_t phys; } CachedRegion;

@@ -1870,7 +1870,21 @@ void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDr
             ring_size_buckets = {};
         }
     }
+    // gow3 8 Dec 2026 (#191): a copy whose source holds the bytes of a recent copy of the same
+    // range binds that copy (vk_ring_reuse.h). Not with late constants (they rewrite ring copies
+    // in place) nor for the aim focus box (its copy is changed after copying).
+    const bool reuse = !LateConstantsEnabled() && stage.pgm_hash != 0x9f801363;
     const auto copy = [&](u32 index, const void* source, VAddr address, u64 size) {
+        const u64 key = RingReuse::Key(source ? reinterpret_cast<u64>(source) : address, source);
+        const u8* bytes = !reuse ? nullptr
+                          : source ? static_cast<const u8*>(source)
+                                   : memory->CopySource(address, size);
+        if (bytes) {
+            if (const auto offset = constant_ring->FindCopy(key, size, bytes)) {
+                out.push_back({index, static_cast<u32>(size), *offset, address});
+                return;
+            }
+        }
         if (ring_stats && !source) {
             ++ring_copy_count;
             ring_copy_bytes += size;
@@ -1890,7 +1904,9 @@ void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDr
             return;
         }
         u8* dst = constant_ring->Data(*offset);
-        if (source) {
+        if (bytes) {
+            std::memcpy(dst, bytes, size); // what CopySparseMemory copies, found once
+        } else if (source) {
             std::memcpy(dst, source, size);
         } else {
             memory->CopySparseMemory(address, dst, size);
@@ -1898,6 +1914,9 @@ void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDr
             if (stage.pgm_hash == 0x9f801363) {
                 FixAimFocusCentreRing(dst, address, size);
             }
+        }
+        if (reuse) {
+            constant_ring->NoteCopy(key, size);
         }
         constant_ring->Flush(*offset, size);
         if (LateConstantsEnabled()) {

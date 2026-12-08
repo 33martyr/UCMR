@@ -18,6 +18,10 @@ public:
     }
     u64 ClampRangeSize(VAddr virtual_addr, u64 size);
     void CopySparseMemory(VAddr source, u8* dest, u64 size);
+    /// gow3 8 Dec 2026: the bytes CopySparseMemory would copy from [source, source + size), when
+    /// it would copy them in one piece (a mapping in the calling thread's region cache); else
+    /// nullptr.
+    const u8* CopySource(VAddr source, u64 size);
     /// gow3 diagnostics (GOW3_UPLOAD_CHECK=1): compares sampled earlier copies with guest memory now.
     void CheckCopiedSources();
     bool TryWriteBacking(void* address, const void* data, u64 size);

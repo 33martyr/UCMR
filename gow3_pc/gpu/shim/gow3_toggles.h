@@ -68,6 +68,9 @@ enum : std::uint64_t {
     // On by default (bit set: off): history of a thin feature this jitter phase missed is kept
     // when nothing moves. Static-camera flicker of railings/window bars p99.9 -45% (2026-10-03).
     TaaKeepNearerHistory = 1ull << 55,
+    /// Constant ring copies equal to a recent copy of the same range bind that copy (#191,
+    /// vk_ring_reuse.h).
+    ConstantRingReuse = 1ull << 56,
     SceneMipBias = 1ull << 57, ///< negative LOD bias of G-buffer samplers at reduced scene sizes
     /// One upscaler frame start per frame (Uncharted draws twice into its display buffer).
     OneFrameStart = 1ull << 59,
@@ -157,6 +160,9 @@ inline std::atomic<std::uint64_t> gpu_signal_faults{0};
 /// by the stall fix. Printed with the frame stats every 5 s.
 inline std::atomic<std::uint64_t> ring_allocations{0}, ring_failed{0}, ring_queries{0},
     ring_stall_publishes{0};
+/// gow3 8 Dec 2026 (#191): totals of constant ring copies reused instead (vk_ring_reuse.h), their
+/// bytes, and compares that found the source changed since the earlier copy. Stage A stores them.
+inline std::atomic<std::uint64_t> ring_reused{0}, ring_reused_bytes{0}, ring_reuse_changed{0};
 inline void Bump(std::atomic<std::uint64_t>& counter) {
     counter.store(counter.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 }

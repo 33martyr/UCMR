@@ -45,6 +45,7 @@ int runtime_memory_is_mapped(uintptr_t address, uint64_t size);
 int runtime_memory_write_backing(uintptr_t address, const void* data, uint64_t size);
 int runtime_memory_read_backing(uintptr_t address, void* data, uint64_t size);
 void runtime_memory_copy_backing(uintptr_t address, void* dest, uint64_t size);
+const void* runtime_memory_backing_view(uintptr_t address, uint64_t size);
 uint64_t runtime_memory_clamp(uintptr_t address, uint64_t size);
 int runtime_memory_region(uintptr_t address, uintptr_t* start, uintptr_t* end, int* mapped);
 void runtime_memory_gpu_protect(uintptr_t address, uint64_t size, int read, int write);
@@ -117,13 +118,16 @@ u64 MemoryManager::ClampRangeSize(VAddr virtual_addr, u64 size) {
 }
 // gow3: through the backing view (runtime_memory_copy_backing): uploads run while the GPU thread
 // holds the buffer tracker's locks, and must not fault on pages read-protected for readbacks.
-static void CopySparseSerial(VAddr source, u8* dest, u64 size) {
-    // GOW3_UPLOAD_BACKING=0: through the guest view, as before 16 Oct (diagnosis).
+// GOW3_UPLOAD_BACKING=0: through the guest view, as before 16 Oct (diagnosis).
+static bool UploadBacking() {
     static const bool backing = [] {
         const char* env = std::getenv("GOW3_UPLOAD_BACKING");
         return !(env && env[0] == '0');
     }();
-    if (backing) {
+    return backing;
+}
+static void CopySparseSerial(VAddr source, u8* dest, u64 size) {
+    if (UploadBacking()) {
         runtime_memory_copy_backing(source, dest, size);
         return;
     }
@@ -235,6 +239,14 @@ void MemoryManager::CopySparseMemory(VAddr source, u8* dest, u64 size) {
         const u64 offset = i * Chunk;
         CopySparseSerial(source + offset, dest + offset, std::min(Chunk, size - offset));
     });
+}
+const u8* MemoryManager::CopySource(VAddr source, u64 size) {
+    // The copy above takes these bytes with one memcpy (runtime_memory_copy_backing's fast path);
+    // not while sampling copies for GOW3_UPLOAD_CHECK.
+    if (!UploadBacking() || UploadCheckEnabled()) {
+        return nullptr;
+    }
+    return static_cast<const u8*>(runtime_memory_backing_view(source, size));
 }
 bool MemoryManager::TryReadBacking(VAddr address, void* data, u64 size) {
     return runtime_memory_read_backing(address, data, size) != 0;

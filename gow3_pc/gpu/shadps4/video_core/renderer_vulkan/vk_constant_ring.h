@@ -10,24 +10,67 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
+#include <optional>
 
 #include "gow3_toggles.h"
 #include "common/assert.h"
 #include "common/types.h"
 #include "video_core/buffer_cache/buffer.h"
+#include "video_core/renderer_vulkan/vk_ring_reuse.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
 namespace Vulkan {
 
+/// gow3 8 Dec 2026 (#191): GOW3_RING_REUSE=0 copies every constant buffer again, as before (no
+/// reuse of identical recent copies, vk_ring_reuse.h). While running, toggle bit 56
+/// (Gow3Toggle::ConstantRingReuse) stops reusing.
+inline bool RingReuseWanted() {
+    static const bool wanted = [] {
+        const char* env = std::getenv("GOW3_RING_REUSE");
+        return !(env && env[0] == '0');
+    }();
+    return wanted;
+}
+
 class ConstantRing {
 public:
-    static constexpr u64 Capacity = 32ull << 20;
+    /// 32 MiB as before, and the bytes kept for reused copies (RingReuse::Window).
+    static constexpr u64 Capacity = (32ull << 20) + RingReuse::Window;
 
     ConstantRing(const Instance& instance, Scheduler& scheduler_)
         : scheduler{scheduler_},
-          buffer{instance, 0, Capacity, VideoCore::MemoryType::Stream, "gow3 constant ring"} {
+          buffer{instance, 0, Capacity, VideoCore::MemoryType::Stream, "gow3 constant ring"},
+          // Reuse compares with the ring's bytes: not when reading them is slow (write-combined
+          // video memory, GOW3_STREAM_MEMORY=device or host).
+          reserve{RingReuseWanted() && buffer.is_cached ? RingReuse::Window : 0} {
         ASSERT(!buffer.mapped_data.empty());
+        std::printf("Constant ring: reuse of identical copies %s\n",
+                    reserve                ? "on (GOW3_RING_REUSE=0 turns it off)"
+                    : !RingReuseWanted()   ? "off (GOW3_RING_REUSE=0)"
+                                           : "off (ring memory not cached)");
+        std::fflush(stdout);
+    }
+
+    /// Stage A: the ring offset of a recent copy of `size` bytes from `key` (RingReuse::Key) that
+    /// equal `bytes`, or nullopt (then Allocate, copy and NoteCopy).
+    std::optional<u64> FindCopy(u64 key, u64 size, const void* bytes) {
+        if (!reserve || Gow3Toggle::Disabled(Gow3Toggle::ConstantRingReuse)) {
+            return std::nullopt;
+        }
+        const auto offset = reuse.Find(key, size, bytes, position, buffer.mapped_data.data(),
+                                       Capacity);
+        Gow3Stats::ring_reused.store(reuse.reused, std::memory_order_relaxed);
+        Gow3Stats::ring_reused_bytes.store(reuse.reused_bytes, std::memory_order_relaxed);
+        Gow3Stats::ring_reuse_changed.store(reuse.changed, std::memory_order_relaxed);
+        return offset;
+    }
+    /// Stage A, after copying `size` bytes from `key` into the latest allocation.
+    void NoteCopy(u64 key, u64 size) {
+        if (reserve) {
+            reuse.Note(key, size, position - size);
+        }
     }
 
     [[nodiscard]] vk::Buffer Handle() const noexcept {
@@ -37,11 +80,8 @@ public:
     /// Stage A: `size` bytes at `alignment`; returns the ring offset, or nullopt when the ring is
     /// still in use by the GPU (the caller leaves the binding to stage B).
     std::optional<u64> Allocate(u64 size, u64 alignment) {
-        u64 at = (position + alignment - 1) & ~(alignment - 1);
-        if (at % Capacity + size > Capacity) {
-            at += Capacity - at % Capacity; // wrap to the ring start
-        }
-        const auto in_use = [&] { return at + size > Capacity && at + size - Capacity > retired; };
+        const u64 at = RingPlace(position, size, alignment, Capacity);
+        const auto in_use = [&] { return RingRegionInUse(at + size, Capacity, retired, reserve); };
         Gow3Stats::Bump(Gow3Stats::ring_allocations);
         if (in_use()) {
             Retire();
@@ -145,6 +185,8 @@ private:
     };
     Scheduler& scheduler;
     VideoCore::Buffer buffer;
+    const u64 reserve;    ///< RingReuse::Window with reuse, else 0
+    RingReuse reuse;      ///< stage A
     u64 position = 0;     ///< stage A
     u64 retired = 0;      ///< stage A: the GPU is done with everything before this
     std::chrono::steady_clock::time_point last_refresh{}; ///< stage A
