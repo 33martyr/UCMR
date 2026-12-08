@@ -3010,6 +3010,11 @@ Value page_u3mp(const State &state) {
     }
     const bool on = status == "imported" || status == "partial";
     if (on && !ready && !running) text += " Uncharted 3 starts without multiplayer until then.";
+    // steps held for a net18.bin version this release does not know (the import says why in plain words)
+    if (const std::string held = str_or(s.get("held_note"), ""); on && !running && !held.empty()) {
+        text += " " + held;
+        colour = GOLD;
+    }
     setup.push_back(bold_label(p + "status", text, colour));
     setup.push_back(label(p + "note", "Takes a few hours and keeps running when the launcher is closed. After a launcher "
                                       "update only what changed is redone.", DIM, CARD, 9));

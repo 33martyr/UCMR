@@ -3,6 +3,7 @@
 #include "importer.hpp"
 
 #include <map>
+#include <set>
 
 namespace u3imp {
 
@@ -50,12 +51,26 @@ struct Inputs {
     // every file a PS3 input read opened (the "keep only the PS3 files updates need" record)
 };
 
-std::vector<std::string> full_import_problems(Inputs &inp);
+// What stops a full import. With unknown_net18, a net18.bin version this release does not know (and no remap made on
+// this PC) is not one of them: its message goes there instead, and the recipe holds the steps that read it.
+std::vector<std::string> full_import_problems(Inputs &inp, std::string *unknown_net18 = nullptr);
 // a newer layout of the server's net18.bin, adapted on this PC (net18adapt.cpp): makes <new_usrdir>/net18-remap.json
 // from one of the known versions in `bases`; "" when made (or not needed), else why not
 std::string adapt_net18(const fs::path &new_usrdir, const std::vector<fs::path> &bases);
 // that file's text when it is there and made for the net18.bin with this sha256
 std::optional<std::string> local_net18_remap_text(const fs::path &usrdir, const std::string &sha);
+// The net18.bin versions imports on this PC finished with (accepted, or adapted here), kept as bases for adapt_net18:
+// the game overwrites its own copy in RPCS3 and each download replaces the last, so without them a layout change could
+// find no known version left on the PC. <data>/servers/known-net18/<sha256>/net18.bin (with net18-remap.json when it
+// was adapted here), the newest KNOWN_NET18_KEPT only (about 550 KB each).
+constexpr size_t KNOWN_NET18_KEPT = 4;
+fs::path known_net18_store(const fs::path &data);
+void remember_net18(const fs::path &store, const fs::path &usrdir);   // the net18.bin in usrdir (errors are logged)
+std::vector<fs::path> remembered_net18(const fs::path &store);       // their net18.bin files, newest first
+// The net18.bin files on this PC adapt_net18 may adapt a new layout from (it skips any that is not a known version):
+// this server's copy (own_usrdir), the remembered ones (newest first), the player's RPCS3 game data (rpcs3_usrdir, ""
+// none) and every other server's copy under <data>/servers.
+std::vector<fs::path> known_net18_bases(const fs::path &data, const fs::path &own_usrdir, const fs::path &rpcs3_usrdir);
 std::vector<fs::path> scan_dirs(const std::vector<fs::path> &roots, int max_depth = 4);
 // u3import --ps3-values ... (recipe step ps3-values, ps3values.cpp): the helper's PS3-only values file
 int ps3values_main(const std::vector<std::string> &v);
@@ -97,6 +112,18 @@ struct ServerPart {
     std::vector<std::string> steps, files;
 };
 ServerPart server_part(const fs::path &out, const std::vector<fs::path> &actor_parts);
+
+// The steps a run holds while the server's net18.bin is a version this release does not know (and could not be adapted
+// on this PC): they keep their files and step records as the last run left them, and run again once a known version is
+// there (their fingerprint then differs). See held_steps in recipe.cpp for the rule.
+struct Hold {
+    std::map<std::string, std::string> steps;   // step id -> why it is held
+    std::set<std::string> files;                // the files the held steps keep as they are (relative to the recipe folder)
+};
+// steps: the recipe's steps (ORDER.txt order); records: _recipe/state.json "steps"; reference_files: the files of
+// recipe/manifest.tsv as the recipe names them (work/<overlay>/<path>)
+Hold held_steps(const std::vector<Value> &steps, const Value &records, const std::vector<std::string> &reference_files);
+bool reads_net18(const Value &step);   // the step reads the server's net18.bin (DATA2_READS, "fingerprint_inputs")
 std::string server_data_digest(const fs::path &usrdir);   // the files of a server's game data a set depends on
 Value step_records(const fs::path &out, const std::vector<std::string> &ids);   // from <out>/_recipe/state.json
 void put_step_records(const fs::path &out, const Value &recs);                // null removes a record

@@ -424,4 +424,63 @@ std::string adapt_net18(const fs::path &new_usrdir, const std::vector<fs::path> 
     return why;
 }
 
+fs::path known_net18_store(const fs::path &data) { return data / "servers" / "known-net18"; }
+
+std::vector<fs::path> remembered_net18(const fs::path &store) {
+    std::vector<std::pair<fs::file_time_type, fs::path>> v;
+    std::error_code ec;
+    for (const auto &e : fs::directory_iterator(store, ec)) {
+        const fs::path n = e.path() / "net18.bin";
+        std::error_code e2;
+        if (!is_file(n)) continue;
+        const auto t = fs::last_write_time(n, e2);
+        if (!e2) v.push_back({t, n});
+    }
+    std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
+    std::vector<fs::path> out;
+    for (const auto &x : v) out.push_back(x.second);
+    return out;
+}
+
+std::vector<fs::path> known_net18_bases(const fs::path &data, const fs::path &own_usrdir, const fs::path &rpcs3_usrdir) {
+    std::vector<fs::path> v;
+    auto add = [&](const fs::path &p) {
+        if (is_file(p) && std::find(v.begin(), v.end(), p) == v.end()) v.push_back(p);
+    };
+    if (!own_usrdir.empty()) add(own_usrdir / "net18.bin");
+    for (const fs::path &p : remembered_net18(known_net18_store(data))) add(p);
+    if (!rpcs3_usrdir.empty()) add(rpcs3_usrdir / "net18.bin");
+    std::error_code ec;
+    for (const auto &e : fs::directory_iterator(data / "servers", ec)) add(e.path() / "data2" / "BCES01670DATA2" / "USRDIR" / "net18.bin");
+    return v;
+}
+
+void remember_net18(const fs::path &store, const fs::path &usrdir) {
+    try {
+        const fs::path src = usrdir / "net18.bin";
+        if (!is_file(src)) return;
+        const Bytes b = u3::read_file(src);
+        const std::string sha = sha256_hex(b);
+        const fs::path dir = store / sha, dst = dir / "net18.bin";
+        std::error_code ec;
+        if (is_file(dst)) {
+            fs::last_write_time(dst, fs::file_time_type::clock::now(), ec);   // the newest again
+        } else {
+            fs::create_directories(dir);
+            const fs::path tmp = dir / "net18.bin.tmp";
+            write_bytes(tmp, b);
+            if (const auto remap = local_net18_remap_text(usrdir, sha)) write_text(dir / "net18-remap.json", *remap);
+            fs::rename(tmp, dst);
+            log("game data: net18.bin " + sha.substr(0, 12) + " kept in " + S(store) + " (a known version to adapt a later layout from)");
+        }
+        const std::vector<fs::path> all = remembered_net18(store);
+        for (size_t k = KNOWN_NET18_KEPT; k < all.size(); k++) {
+            std::error_code e2;
+            fs::remove_all(all[k].parent_path(), e2);
+        }
+    } catch (const std::exception &e) {
+        log(std::string("game data: the net18.bin could not be kept as a known version: ") + e.what());
+    }
+}
+
 }  // namespace u3imp
