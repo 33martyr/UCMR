@@ -1,10 +1,11 @@
-// Nine Uncharted 3 game fixes of src/u3fix (throw_tilt, recoil_rate, tie_team, netevent_align, probe_guard,
-// spider_pairs, weapon_ik_guard, spawn_text, phase_rate) on a stand-in image: each fix's byte runs are put at the image
+// Ten Uncharted 3 game fixes of src/u3fix (throw_tilt, recoil_rate, tie_team, netevent_align, probe_guard, spider_pairs,
+// weapon_ik_guard, spawn_text, phase_rate, aim_assist) on a stand-in image: each fix's byte runs are put at the image
 // offsets they have in the game. Checks that every fix changes exactly its bytes, changes nothing when a run is missing,
 // doubled or its switch is 0, and, where the fix has stubs, runs them on small stand-in functions. Also the pure rules:
 // the recoil follow fraction and hold, the UTF-8 cut of the spawn prompt, the net spider pairs and the PhaseSnapshot
 // slots over whole simulated seconds.
 #include "u3fix/u3fix_hook.h"
+#include "../gpu/shim/gow3_aim_device.h"
 #include "../gpu/shim/gow3_netgame.h"
 
 #include <cassert>
@@ -69,6 +70,15 @@ const Bytes kSecond = {0x83, 0xbc, 0x81, 0x2c, 0x52, 0x00, 0x00, 0x00, 0x74, 0x3
 
 const Bytes kTie = {0x44, 0x89, 0xe8, 0x48, 0x69, 0xc0, 0x30, 0x01, 0x00, 0x00,
                     0x0f, 0xbf, 0x84, 0x03, 0x1a, 0x5c, 0x00, 0x00};
+
+// aim assist: the reticle poll (its call at +9 goes to the reader), the reader's start, the option test (+15)
+constexpr uint64_t kAimPoll = 0x92b92d, kAimReader = 0xe3a8e0, kAimOption = 0x92c398;
+constexpr uint64_t kAimTest = kAimOption + 15, kAimBack = kAimTest + 11, kAimSkip = 0x92c5a1;
+const Bytes kAimPollSite = {0x48, 0x8d, 0x3d, 0x9c, 0xb2, 0xf9, 0x00, 0x31, 0xf6, 0xe8, 0xa5, 0xef, 0x50, 0x00};
+const Bytes kAimReaderStart = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48,
+                               0x83, 0xec, 0x18, 0x48, 0x89, 0xfb, 0x4c, 0x8b, 0x63, 0x28, 0x4d, 0x85, 0xe4, 0x78};
+const Bytes kAimOptionSite = {0x49, 0x63, 0x4d, 0x30, 0x48, 0xc1, 0xe1, 0x06, 0x48, 0x8d, 0x15, 0xf9, 0xd3,
+                              0xec, 0x00, 0x80, 0x7c, 0x0a, 0x3d, 0x00, 0x0f, 0x85, 0xef, 0x01, 0x00, 0x00};
 
 const uint64_t kAlignAt[5] = {0x6be564, 0x6c01cf, 0x6c58aa, 0x6c5c7f, 0x6c5d5d};
 const Bytes kAlign[5] = {
@@ -188,6 +198,8 @@ std::vector<Run> runs_of(const std::string &fix) {
                 {kReturn2, {0xc4, 0xc1, 0x7a, 0x10, 0x56, 0x1c, 0xc5, 0xea, 0x59, 0x50, 0x14, 0xc5, 0xf2, 0x5c, 0xd2}, true},
                 {kClockLea, lea, false}};
     }
+    if (fix == "aim")
+        return {{kAimPoll, kAimPollSite, true}, {kAimReader, kAimReaderStart, true}, {kAimOption, kAimOptionSite, true}};
     assert(false);
     return {};
 }
@@ -208,6 +220,7 @@ const Fix kFixes[] = {
     {"ik", "UNCHARTED_U3_WEAPON_IK_GUARD", u3fix::install_weapon_ik_guard},
     {"spawn", "UNCHARTED_U3_SPAWN_TEXT", u3fix::install_spawn_text},
     {"phase", "UNCHARTED_U3_PHASE_RATE", u3fix::install_phase_rate},
+    {"aim", "UNCHARTED_U3_AIM_ASSIST", u3fix::install_aim_assist},
 };
 
 // a fresh image with the fix's runs (the run `skip` left out, the run `twice` also put a second time far away)
@@ -676,6 +689,120 @@ void recoil_runs() {
     std::puts("recoil stubs: ok");
 }
 
+// ---- aim assist ----
+struct ReticleResult {
+    int64_t count, frame;
+    bool done;   // false: no query finished
+};
+std::vector<ReticleResult> g_reticle_script;
+size_t g_reticle_next = 0;
+
+// the reader as the fix sees it: a kept answer (count >= 0) is given again; otherwise the next scripted result is kept
+// and given, count 0 and frame 0 when no query finished
+__attribute__((sysv_abi)) uint64_t fake_reticle_reader(unsigned char *query, uint64_t *frame) {
+    int64_t count, at;
+    std::memcpy(&count, query + u3fix::kReticleCount, 8);
+    if (count < 0) {
+        ReticleResult r{0, 0, false};
+        if (g_reticle_next < g_reticle_script.size()) r = g_reticle_script[g_reticle_next++];
+        count = r.done ? r.count : 0;
+        at = r.done ? r.frame : 0;
+        std::memcpy(query + u3fix::kReticleCount, &count, 8);
+        std::memcpy(query + u3fix::kReticleFrame, &at, 8);
+    }
+    std::memcpy(&at, query + u3fix::kReticleFrame, 8);
+    if (frame) *frame = static_cast<uint64_t>(at);
+    return static_cast<uint32_t>(count);
+}
+
+void aim_assist_runs() {
+    build(runs_of("aim"));
+    assert(u3fix::install_aim_assist(g_img, kSize));
+    for (uint64_t at : changed())
+        assert((at >= kAimPoll + 10 && at < kAimPoll + 14) || (at >= kAimTest && at < kAimTest + 11));
+    assert(g_img[kAimTest] == 0xe9 && g_img[kAimTest + 5] == 0x90 && g_img[kAimTest + 10] == 0x90);
+    volatile unsigned char net_game = 1;
+
+    // the option test: rcx = player * 64, rdx = the option table, rax kept. Aim assist runs -> ret (rax as it was);
+    // skipped -> not rax; ret. The stand-in sets rcx and rdx itself and enters at the (patched) test.
+    Asm a{kCode + 0x40};
+    a.put({0x48, 0x89, 0xd0, 0x48, 0x89, 0xf9, 0x48, 0x89, 0xf2, 0xe9});   // mov rax,rdx; mov rcx,rdi; mov rdx,rsi; jmp
+    a.rel32(kAimTest);
+    g_img[kAimBack] = 0xc3;
+    a = Asm{kAimSkip};
+    a.put({0x48, 0xf7, 0xd0, 0xc3});
+    unsigned char *options = g_img + kData;
+    std::memset(options, 0, 8 * 64);   // the options of players 0..7
+    using Test = uint64_t(__attribute__((sysv_abi)) *)(uint64_t, unsigned char *, uint64_t);
+    const uint64_t marker = 0x5eed5eedull;
+    const auto assists = [&](uint64_t player) {
+        const uint64_t r = fn<Test>(kCode + 0x40)(player * 64, options, marker);
+        assert(r == marker || r == ~marker);
+        return r == marker;
+    };
+    Gow3AimDevice::Set(0, true);
+    Gow3NetGame::Watch(nullptr);
+    assert(assists(0));   // the campaign: the game's own rule
+    Gow3NetGame::Watch(&net_game);
+    assert(!assists(0));   // mouse and keyboard: none
+    Gow3AimDevice::Set(0, false);
+    assert(assists(0));   // controller: the game's aim assist
+    options[0x3d] = 1;
+    assert(!assists(0));   // the game's "aim assist off" option still counts
+    options[0x3d] = 0;
+    Gow3AimDevice::Set(1, true);
+    assert(!assists(1) && assists(0));   // a split-screen guest with the mouse
+    for (unsigned p = 0; p < Gow3AimDevice::kPlayers; p++) Gow3AimDevice::Set(p, true);
+    assert(assists(5));   // a player past the device bytes: the game's own rule
+    net_game = 0;
+    assert(assists(0));   // net game over: the game's own rule
+    for (unsigned p = 0; p < Gow3AimDevice::kPlayers; p++) Gow3AimDevice::Set(p, false);
+
+    // the reticle poll: the reader goes to the fake; a stand-in enters at the poll's xor esi,esi with rdi = the query
+    a = Asm{kAimReader};
+    a.put({0xff, 0x25, 0, 0, 0, 0});
+    a.imm64(reinterpret_cast<uint64_t>(&fake_reticle_reader));
+    a = Asm{kCode + 0x100};
+    a.put({0x48, 0x83, 0xec, 0x08, 0xe9});   // sub rsp,8; jmp
+    a.rel32(kAimPoll + 7);
+    a = Asm{kAimPoll + 14};
+    a.put({0x48, 0x83, 0xc4, 0x08, 0xc3});   // add rsp,8; ret
+    using Poll = uint64_t(__attribute__((sysv_abi)) *)(unsigned char *);
+    alignas(16) unsigned char query[0x40] = {};   // count 0, frame 0: the "nothing" the game kept at its first poll
+    const auto poll = [&] { return fn<Poll>(kCode + 0x100)(query); };
+    const auto kept = [&](int64_t count, int64_t frame) {
+        int64_t c, f;
+        std::memcpy(&c, query + u3fix::kReticleCount, 8);
+        std::memcpy(&f, query + u3fix::kReticleFrame, 8);
+        return c == count && f == frame;
+    };
+    net_game = 1;
+    g_reticle_script = {{5, 100, true}, {0, 0, false}, {0, 0, false}, {0, 103, true}, {0, 0, false}, {7, 200, true}};
+    g_reticle_next = 0;
+    assert(poll() == 5 && kept(5, 100));   // asked again: the GPU's answer, not the kept "nothing"
+    assert(poll() == 5 && kept(5, 100));   // nothing finished: the last answer stays
+    assert(poll() == 5 && kept(5, 100));
+    assert(poll() == 0 && kept(0, 103));   // a real "nothing under the reticle"
+    assert(poll() == 0 && kept(0, 103));
+    assert(poll() == 7 && kept(7, 200));
+    for (unsigned i = 0; i < u3fix::kKeepPolls; i++) assert(poll() == 7 && kept(7, 200));
+    assert(poll() == 0 && kept(0, 0));   // too long without a finished query: the reader's "nothing"
+    assert(g_reticle_next == g_reticle_script.size());
+    // the campaign asks again too, with the same keep: a runtime accuracy fix for the whole game
+    net_game = 0;
+    Gow3NetGame::Watch(nullptr);
+    const int64_t five = 5, nine = 9;
+    std::memcpy(query + u3fix::kReticleCount, &five, 8);
+    std::memcpy(query + u3fix::kReticleFrame, &nine, 8);
+    g_reticle_script = {{1, 300, true}, {0, 0, false}, {0, 301, true}};
+    g_reticle_next = 0;
+    assert(poll() == 1 && kept(1, 300));   // not the kept 5
+    assert(poll() == 1 && kept(1, 300));   // nothing finished: the last answer stays
+    assert(poll() == 0 && kept(0, 301));
+    assert(g_reticle_next == g_reticle_script.size());
+    std::puts("aim assist: ok");
+}
+
 }  // namespace
 
 int main() {
@@ -700,6 +827,7 @@ int main() {
     phase_rate_runs();
     recoil_rules();
     recoil_runs();
+    aim_assist_runs();
     std::puts("u3 game fixes: ok");
     return 0;
 }

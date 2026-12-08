@@ -226,5 +226,6 @@ extern "C" int u3fix_install(unsigned char *image, uint64_t size) {
     applied += u3fix::install_weapon_ik_guard(image, size) ? 1 : 0;
     applied += u3fix::install_spawn_text(image, size) ? 1 : 0;
     applied += u3fix::install_phase_rate(image, size) ? 1 : 0;
+    applied += u3fix::install_aim_assist(image, size) ? 1 : 0;
     return applied;
 }

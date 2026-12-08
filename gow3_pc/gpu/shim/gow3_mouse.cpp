@@ -1,4 +1,5 @@
 #include "gow3_mouse.h"
+#include "gow3_aim_device.h"
 #include "gow3_settings.h"
 
 #include <atomic>
@@ -24,6 +25,24 @@ bool pad_in_use = false; ///< the controller was used last (window thread)
 std::atomic<bool> second_player_mouse{false};
 
 constexpr unsigned WheelUp = 1u << 5, WheelDown = 1u << 6;
+
+std::atomic<bool> mouse_aims{false}; ///< the mouse and keyboard were used last (window thread)
+
+// Aim assist follows the device (gow3_aim_device.h): player one while the mouse and keyboard
+// were used last, player two while a split-screen guest owns the mouse.
+void PublishAimDevice() {
+    const bool second = second_player_mouse.load(std::memory_order_relaxed);
+    Gow3AimDevice::Set(0, mouse_aims.load(std::memory_order_relaxed) && !second);
+    Gow3AimDevice::Set(1, second);
+}
+
+void SetMouseAims(bool on) {
+    if (mouse_aims.load(std::memory_order_relaxed) == on) {
+        return;
+    }
+    mouse_aims.store(on, std::memory_order_relaxed);
+    PublishAimDevice();
+}
 
 } // namespace
 
@@ -61,21 +80,40 @@ bool OnEvent(const SDL_Event& event) {
     // gow3 21 Nov 2026 (owner: with the controller, the mouse must be free for other windows and
     // screens): using the controller frees the mouse when player two does not own it.
     // Clicking in the game window or returning focus takes it for mouse look again.
+    // gow3 8 Dec 2026 (owner: aim assist with a controller, none with the mouse and keyboard):
+    // the last device used decides it (gow3_aim_device.h).
     switch (event.type) {
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         pad_in_use = true;
+        SetMouseAims(false);
         return false;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
         if (event.gaxis.value > 16384 || event.gaxis.value < -16384) {
             pad_in_use = true;
         }
+        if (event.gaxis.value > 8192 || event.gaxis.value < -8192) {
+            SetMouseAims(false);
+        }
         return false;
+    case SDL_EVENT_MOUSE_MOTION:
+    case SDL_EVENT_MOUSE_WHEEL:
+        if (captured) {
+            SetMouseAims(true);
+        }
+        break;
+    case SDL_EVENT_KEY_DOWN:
+        if (captured && !event.key.repeat) {
+            SetMouseAims(true);
+        }
+        break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
         pad_in_use = false;
         return false;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
         if (!captured) {
             pad_in_use = false;
+        } else {
+            SetMouseAims(true);
         }
         break;
     default:
@@ -120,6 +158,7 @@ extern "C" void gow3gpu_mouse_second_player(int active) {
     // Motion accumulated before the devices changed hands belongs to the old owner.
     acc_x = acc_y = look_x = look_y = 0;
     second_player_mouse.store(second, std::memory_order_relaxed);
+    PublishAimDevice();
 }
 
 extern "C" int gow3gpu_mouse_take_look(float* dx, float* dy) {

@@ -57,6 +57,24 @@ float recoil_hold_after_shot(float dt, float rate);
 float recoil_return_time(float &hold, float dt);
 // a tied team round reads team -1 with the sign kept instead of crashing (tie_team.cpp)
 bool install_tie_team(unsigned char *image, uint64_t size);
+// aim assist: the aim-assist update's poll of the reticle occlusion query asks again each time instead of keeping the
+// session's first answer (the whole game), and in net games aim assist is off while that local player aims with the
+// mouse and keyboard (aim_assist.cpp)
+bool install_aim_assist(unsigned char *image, uint64_t size);
+// the reticle query object: the kept sample count (below 0: none kept, the reader asks the GPU) and its frame
+constexpr unsigned kReticleCount = 0x28, kReticleFrame = 0x30;
+// polls in a row without a finished query that keep the last answer
+constexpr unsigned kKeepPolls = 30;
+using AimReticleReader = uint64_t(__attribute__((sysv_abi)) *)(unsigned char *query, uint64_t *frame);
+struct AimReticleKeep {
+    int64_t count = 0;
+    int64_t frame = 0;
+    unsigned empty = 0;   // polls in a row that put the last answer back
+    bool have = false;
+};
+// one poll: the kept answer is marked stale before read(query, frame), and a poll that finds no finished query (count 0,
+// frame 0) puts keep's answer back for up to kKeepPolls polls
+uint64_t aim_reticle_poll(unsigned char *query, uint64_t *frame, AimReticleReader read, AimReticleKeep &keep);
 // five net events written with aligned vector stores are allocated 16-byte aligned (netevent_align.cpp)
 bool install_netevent_align(unsigned char *image, uint64_t size);
 // the collision probe skips an object without a probe part (probe_guard.cpp)
