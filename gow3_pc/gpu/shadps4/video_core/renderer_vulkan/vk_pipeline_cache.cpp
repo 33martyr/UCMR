@@ -789,30 +789,37 @@ u32 DisplaySpaceBlend(const AmdGpu::Regs& regs) {
     return mode;
 }
 
-// gow3 8 Dec 2026 (Uncharted 3 net games): the wall emblems. On PS3 the wall's own shader laid
-// the leading team's emblem over the wall by the emblem's alpha. The PC levels keep the whole wall
-// and draw each emblem as a decal 3 cm in front of it (the level conversion: wall-emblem/
-// make_emblem.cpp), built on an opaque cloth material whose per-instance overlay holds the
-// emblem. Its flat white texture is marked (every BC1 block: end points 0xffff and 0x0841, index
-// 0), which finds those draws. A pass whose fragment shader also samples the emblem (an 8-bit
-// RGBA square of 4, 128 or 256 texels, the only one) is the colour pass: there the decal is
-// blended over what is drawn by the emblem's alpha (the colour targets' alpha kept) and tested
-// against the wall's depth without writing its own (vk_rasterizer.cpp). Every other pass leaves
-// the decal out (depth prepass, shadows): the wall alone shapes the depth and the lighting the
-// colour pass reads, so the emblem takes the wall's light. Returns 0 (not a decal), 1 (colour
-// pass, *overlay = the emblem's binding) or 2 (left out). GOW3_WALL_EMBLEM_BLEND=0 turns it off
-// (the decal then draws opaque with the wall's look baked in).
-u32 WallEmblemDraw(const Shader::Info* fs, u32* overlay) {
+// gow3 8 Dec 2026 (Uncharted 3 net games): the wall emblems. On PS3 the wall's own shader lays
+// the leading team's emblem (premultiplied by its alpha) over the wall's colour, before the
+// wall's grime map and its light: the emblem is painted into the wall and lit and shaded with it.
+// The PC levels keep the whole wall and draw each emblem as a decal 3 cm in front of it (the level
+// conversion: wall-emblem/make_emblem.cpp), built on an opaque cloth material whose per-instance
+// overlay holds the emblem and whose colour maps hold the wall's colour under it (BC3 bakes). Its
+// flat white texture is marked (every BC1 block: end points 0xffff and 0x0841, index 0), which
+// finds those draws. A pass whose fragment shader also samples the emblem (an 8-bit RGBA square
+// of 4, 128 or 256 texels, the only one) is the colour pass. There the decal multiplies what is
+// drawn (the finished wall) by the factor that turns the wall's colour into the PS3 emblem wall's
+// (WallEmblemPass in recompiler.cpp; the targets' alpha kept), so the emblem takes the wall's own
+// light, lightmap shadows and grime; the cloth's own light (probe ambient, flat normal) is not
+// used. Without a bake the decal is blended over the wall by the emblem's alpha instead. Either
+// way it is tested against the wall's depth without writing its own (vk_rasterizer.cpp). Every
+// other pass leaves the decal out (depth prepass, shadows): the wall alone shapes the depth and
+// the lighting. Returns 0 (not a decal), 1 (colour pass, blended), 2 (left out) or 3 (colour pass,
+// painted into the wall; *wall = the bake's binding + 1); *overlay = the emblem's binding.
+// GOW3_WALL_EMBLEM_BLEND=0 turns it off (the decal then draws opaque with the wall's look baked in).
+u32 WallEmblemDraw(const Shader::Info* fs, u32* overlay, u32* wall) {
     static const bool enabled = [] {
         const char* value = std::getenv("GOW3_WALL_EMBLEM_BLEND");
         return !(value && value[0] == '0');
     }();
+    *wall = 0;
     if (!enabled || fs == nullptr || !Gow3NetGame::Active()) {
         return 0;
     }
     static constexpr u8 marker[8] = {0xff, 0xff, 0x41, 0x08, 0, 0, 0, 0};
     bool marked = false;
     u32 candidates = 0;
+    AmdGpu::Image emblem{}, bake{};
     for (u32 i = 0; i < fs->images.size(); ++i) {
         const auto& resource = fs->images[i];
         const AmdGpu::Image image = resource.GetSharp(*fs);
@@ -830,22 +837,42 @@ u32 WallEmblemDraw(const Shader::Info* fs, u32* overlay) {
                    (width == 4 || width == 128 || width == 256) && !resource.is_written &&
                    i < 31) {
             *overlay = i;
+            emblem = image;
             ++candidates;
+        } else if (image.GetDataFmt() == AmdGpu::DataFormat::FormatBc3 && !resource.is_written &&
+                   i < 31 && *wall == 0) {
+            *wall = i + 1;
+            bake = image;
         }
     }
     if (!marked) {
+        *wall = 0;
         return 0;
     }
-    if (candidates > 1) {
+    if (candidates != 1) {
         static std::atomic<bool> told{false};
-        if (!told.exchange(true)) {
+        if (candidates > 1 && !told.exchange(true)) {
             std::printf("Wall emblems: a decal pass (fs %016llx) samples %u emblem-like textures; "
                         "left out\n",
                         static_cast<unsigned long long>(fs->pgm_hash), candidates);
             std::fflush(stdout);
         }
+        *wall = 0;
+        return 2;
     }
-    return candidates == 1 ? 1 : 2;
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true)) {
+        const std::string wall_text =
+            *wall != 0 ? fmt::format("{}x{} (number format {})", u32(bake.width) + 1,
+                                     u32(bake.height) + 1, u32(bake.GetNumberFmt()))
+                       : std::string{"none (blended by the emblem's alpha)"};
+        std::printf("Wall emblems: colour pass fs %016llx, emblem %ux%u (number format %u), "
+                    "wall colour %s\n",
+                    static_cast<unsigned long long>(fs->pgm_hash), u32(emblem.width) + 1,
+                    u32(emblem.height) + 1, u32(emblem.GetNumberFmt()), wall_text.c_str());
+        std::fflush(stdout);
+    }
+    return *wall != 0 ? 3 : 1;
 }
 
 // Colour targets the decal can blend into (not integer ones).
@@ -1448,15 +1475,18 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
     if (!RefreshGraphicsStages(sel)) {
         return false;
     }
-    // WallEmblemDraw: the colour pass's variant puts out the emblem's alpha.
+    // WallEmblemDraw: the colour pass's variant puts out the factor that paints the emblem into
+    // the wall (3) or the emblem's alpha (1).
     u32 emblem_overlay = 0;
-    key.wall_emblem =
-        WallEmblemDraw(sel.infos[static_cast<u32>(Shader::SwStage::Fragment)], &emblem_overlay);
-    if (key.wall_emblem == 1) {
+    u32 emblem_wall = 0;
+    key.wall_emblem = WallEmblemDraw(sel.infos[static_cast<u32>(Shader::SwStage::Fragment)],
+                                     &emblem_overlay, &emblem_wall);
+    if (key.wall_emblem == 1 || key.wall_emblem == 3) {
         for (s32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS && !skip_cb_binding; ++cb) {
             if (regs.color_buffers[cb] && regs.color_target_mask.GetMask(cb) &&
                 WallEmblemBlendable(key.color_buffers[cb])) {
                 key.color_buffers[cb].alpha_from_image = emblem_overlay + 1;
+                key.color_buffers[cb].wall_base_image = emblem_wall;
             }
         }
         if (!RefreshGraphicsStages(sel)) {
@@ -1540,16 +1570,20 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
         key.write_masks[cb] =
             vk::ColorComponentFlags{key.color_buffers[cb].swizzle.ApplyMask(target_mask)};
 
-        // WallEmblemDraw: the colour over what is drawn by the emblem's alpha, the target's
-        // alpha kept; targets it cannot blend into keep the wall's values.
-        if (key.wall_emblem == 1) {
+        // WallEmblemDraw: what is drawn (the wall) times the shader's factor (3), or the colour
+        // over it by the emblem's alpha (1); the target's alpha kept. Targets it cannot blend
+        // into keep the wall's values. The factor can exceed 1 (a bright emblem on a dark wall):
+        // the decal's colour pass draws into U3's RGBA16F scene colour (16_16_16_16 Float,
+        // export ABGR_FP16, alpha a per-vertex value, not an RGBM scale), so nothing clamps it.
+        if (key.wall_emblem == 1 || key.wall_emblem == 3) {
             if (key.color_buffers[cb].alpha_from_image != 0) {
                 using Factor = AmdGpu::BlendControl::BlendFactor;
                 using Func = AmdGpu::BlendControl::BlendFunc;
+                const bool paint = key.color_buffers[cb].wall_base_image != 0;
                 AmdGpu::BlendControl over{};
-                over.color_src_factor = Factor::SrcAlpha;
+                over.color_src_factor = paint ? Factor::DstColor : Factor::SrcAlpha;
                 over.color_func = Func::Add;
-                over.color_dst_factor = Factor::OneMinusSrcAlpha;
+                over.color_dst_factor = paint ? Factor::Zero : Factor::OneMinusSrcAlpha;
                 over.alpha_src_factor = Factor::Zero;
                 over.alpha_func = Func::Add;
                 over.alpha_dst_factor = Factor::One;

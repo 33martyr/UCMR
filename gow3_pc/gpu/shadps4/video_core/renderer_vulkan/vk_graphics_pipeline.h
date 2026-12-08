@@ -51,7 +51,7 @@ struct GraphicsPipelineKey {
         AmdGpu::DepthBuffer::StencilFormat stencil_format : 1;
         u32 depth_clamp_enable : 1;
         // gow3: Uncharted 3 wall emblem decal (WallEmblemDraw): 1 blended over the wall, 2 left
-        // out. Unused bits before, so cached keys stay valid.
+        // out, 3 painted into the wall. Unused bits before, so cached keys stay valid.
         u32 wall_emblem : 2;
     };
     struct {

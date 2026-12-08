@@ -2468,12 +2468,13 @@ static bool JitterFullScreenPass(u64 hash) {
 }
 
 // gow3 wall emblems (WallEmblemDraw in vk_pipeline_cache.cpp): false for a decal pass that is left
-// out. The blended draws are counted and logged at most once a minute.
+// out. The colour-pass draws are counted and logged at most once a minute (the first line comes
+// with the first draw; each later one gives the draws since the line before).
 static bool WallEmblemRecord(const u32 wall_emblem) {
     if (wall_emblem == 2) {
         return false;
     }
-    if (wall_emblem == 1) {
+    if (wall_emblem == 1 || wall_emblem == 3) {
         static std::mutex log_mutex;
         static u64 draws = 0;
         static std::chrono::steady_clock::time_point last{};
@@ -2481,7 +2482,9 @@ static bool WallEmblemRecord(const u32 wall_emblem) {
         ++draws;
         if (const auto now = std::chrono::steady_clock::now();
             last == std::chrono::steady_clock::time_point{} || now - last >= std::chrono::minutes(1)) {
-            std::printf("Wall emblems: blended over the wall (%llu draws)\n",
+            std::printf("Wall emblems: %s (%llu draws since the last line)\n",
+                        wall_emblem == 3 ? "painted into the wall's own colour and light"
+                                         : "blended over the wall by the emblem's alpha",
                         static_cast<unsigned long long>(draws));
             std::fflush(stdout);
             draws = 0;
@@ -8075,12 +8078,14 @@ void Rasterizer::UpdateDepthStencilState(const u32 wall_emblem) const {
     const auto depth_stencil = GetEffectiveDepthStencilState(regs);
     const bool depth_test_enabled = depth_stencil.depth_test_enable;
     dynamic_state.SetDepthTestEnabled(depth_test_enabled);
-    // gow3 wall emblems (WallEmblemDraw in vk_pipeline_cache.cpp): the decal blended in the colour
-    // pass writes no depth and passes where it is nearer than the wall (standard Z: smaller is
-    // nearer); the depth prepass, which it is left out of, holds the wall's depth.
+    // gow3 wall emblems (WallEmblemDraw in vk_pipeline_cache.cpp): the decal drawn in the colour
+    // pass (1 blended, 3 painted into the wall) writes no depth and passes where it is nearer than
+    // the wall (standard Z: smaller is nearer); the depth prepass, which it is left out of, holds
+    // the wall's depth.
+    const bool emblem_colour_pass = wall_emblem == 1 || wall_emblem == 3;
     dynamic_state.SetDepthWriteEnabled(depth_stencil.depth_write_enable &&
                                        !regs.depth_render_control.depth_clear_enable &&
-                                       wall_emblem != 1);
+                                       !emblem_colour_pass);
     int probe = 0;
     if (depth_test_enabled) {
         auto compare = LiverpoolToVK::CompareOp(regs.depth_control.depth_func);
@@ -8090,7 +8095,7 @@ void Rasterizer::UpdateDepthStencilState(const u32 wall_emblem) const {
             if (probe == 2) compare = vk::CompareOp::eAlways;
             if (probe == 3) compare = vk::CompareOp::eGreaterOrEqual;
         }
-        if (wall_emblem == 1 && compare == vk::CompareOp::eEqual) {
+        if (emblem_colour_pass && compare == vk::CompareOp::eEqual) {
             compare = vk::CompareOp::eLessOrEqual;
         }
         dynamic_state.SetDepthCompareOp(compare);

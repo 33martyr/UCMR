@@ -207,6 +207,10 @@ struct PsColorBuffer {
     // (Uncharted 3 wall emblems; WallEmblemDraw in vk_pipeline_cache.cpp). Unused bits before,
     // so cached shader keys stay valid.
     u32 alpha_from_image : 5;
+    // gow3: with alpha_from_image, non-zero: the binding + 1 of the image holding the wall's
+    // colour under the emblem; the target then puts out the factor that paints the emblem into
+    // the wall (WallEmblemPass in recompiler.cpp). Unused bits before, so cached keys stay valid.
+    u32 wall_base_image : 5;
     AmdGpu::CompMapping swizzle;
 
     bool operator==(const PsColorBuffer& other) const = default;
