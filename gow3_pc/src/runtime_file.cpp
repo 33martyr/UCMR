@@ -49,6 +49,21 @@ static int host_stat(const char *path,HostStat *s) {
     }
     return 0;
 }
+/* A read-only open that lets other programs rename or delete the file meanwhile (FILE_SHARE_DELETE, which the CRT's
+ * open never allows): an import update builds its next copy of the game data next to the one the game reads, sharing
+ * the unchanged files with it (hard links), and puts each changed file in place by renaming a new one over its name. */
+static int host_open_read(const char *path) {
+    const HANDLE h=CreateFileA(path,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,NULL,OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL,NULL);
+    if (h==INVALID_HANDLE_VALUE) {
+        const DWORD w=GetLastError();
+        errno=(w==ERROR_FILE_NOT_FOUND || w==ERROR_PATH_NOT_FOUND || w==ERROR_INVALID_NAME) ? ENOENT : w==ERROR_TOO_MANY_OPEN_FILES ? EMFILE : EACCES;
+        return -1;
+    }
+    const int fd=_open_osfhandle((intptr_t)h,_O_RDONLY|_O_BINARY);
+    if (fd<0) { CloseHandle(h); errno=EMFILE; return -1; }
+    return fd;
+}
 #define host_fstat(fd,s) _fstat64(fd,s)
 #define host_lseek _lseeki64
 #define O_DIRECTORY 0x40000000 /* gow3 marker, removed before _open */
@@ -446,7 +461,8 @@ static int64_t do_open(const char *guest,int flags,int mode) {
         if (e==ENOENT) { ++missing; printf("Runtime: open(%s) -> not found\n",guest); }
         return -e;
     } else {
-        host=open(path,host_flags(flags)&~O_DIRECTORY,_S_IREAD|_S_IWRITE);
+        const int hf=host_flags(flags)&~O_DIRECTORY;
+        host=(hf&(O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)) ? open(path,hf,_S_IREAD|_S_IWRITE) : host_open_read(path);
         if (host<0) {
             e=errno;
             if (e==ENOENT) { ++missing; printf("Runtime: open(%s) -> not found\n",guest); }

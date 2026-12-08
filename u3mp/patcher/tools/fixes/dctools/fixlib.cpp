@@ -8,7 +8,9 @@
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
+#include <chrono>
 #include <set>
+#include <thread>
 #ifdef _WIN32
 #include <windows.h>
 #include <tlhelp32.h>
@@ -367,10 +369,22 @@ std::string md5_hex(const Bytes &data) {
     return s;
 }
 
+// The copy is made under a new name and renamed over dst, never written into dst: a staged update's work folder shares
+// its files with the current import (hard links, u3import.cpp link_tree), and writing into one would change both.
 void copy2(const fs::path &src0, const fs::path &dst) {
     const fs::path src = resolve_read_path(src0);   // a PS4 source: the update's file when it has one
-    fs::copy_file(src, dst, fs::copy_options::overwrite_existing);
-    fs::last_write_time(dst, fs::last_write_time(src));
+    fs::path tmp = dst;
+    tmp += ".tmp";
+    fs::copy_file(src, tmp, fs::copy_options::overwrite_existing);
+    fs::last_write_time(tmp, fs::last_write_time(src));
+    // another process (a virus scanner, the search indexer) may hold the old file for a moment: retry for up to 2 s
+    for (int k = 0;; k++) {
+        std::error_code ec;
+        fs::rename(tmp, dst, ec);
+        if (!ec) return;
+        if (k == 100) fs::rename(tmp, dst);   // throws with the error
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
 }
 
 #ifdef _WIN32

@@ -532,22 +532,53 @@ void migrate_data2(const fs::path &data, const std::string &id) {
 
 double secs_since(std::chrono::steady_clock::time_point t0) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); }
 
-// A staged update starts from a copy of the current import (work files, backups and the step records in
-// _recipe/state.json), so the recipe reruns only the steps whose fingerprint changed and those whose files they change.
-// The copy goes to work.seed first and is renamed when complete; the step records come last: an interrupted copy is
-// started again, never used half.
+// The work folder of a staged update: every file of the current import under a second name (a hard link: no copy, no
+// space). Nothing writes into a file of the work folder: every writer (the copy-list steps, dctools write_file_replace
+// and copy2) makes a new file and renames it over the name, so the current import keeps its files while the update
+// replaces them in its own folder; the game opens its files so that this may happen while it runs. A file that cannot
+// be linked (a drive without hard links) is copied.
+void link_tree(const fs::path &src, const fs::path &dst, size_t &linked, size_t &copied) {
+    fs::create_directories(dst);
+    std::error_code ec;
+    fs::directory_iterator it(src, ec);
+    if (ec) throw u3::Stop("cannot list " + S(src) + ": " + ec.message());
+    for (const auto &e : it) {
+        const fs::path d = dst / e.path().filename();
+        std::error_code e2;
+        if (e.is_directory(e2)) {
+            link_tree(e.path(), d, linked, copied);
+            continue;
+        }
+        fs::create_hard_link(e.path(), d, e2);
+        if (!e2) {
+            linked++;
+            continue;
+        }
+#ifdef _WIN32
+        if (!CopyFileW(e.path().c_str(), d.c_str(), FALSE)) throw u3::Stop("cannot copy " + S(e.path()));
+#else
+        if (!copy_file_time(e.path(), d)) throw u3::Stop("cannot copy " + S(e.path()));
+#endif
+        copied++;
+    }
+}
+
+// A staged update starts from the current import (work files, backups and the step records in _recipe/state.json), so
+// the recipe reruns only the steps whose fingerprint changed and those whose files they change. The work folder is
+// linked (link_tree) to work.seed first and renamed when complete; the step records (copied) come last: an interrupted
+// start is made again, never used half.
 bool seed_next(const fs::path &cur, const fs::path &nxt) {
     if (present(nxt / "_recipe") || !is_dir(cur / "work") || !present(cur / "_recipe" / "state.json")) return false;
     const fs::path seed = nxt / "work.seed";
-    if (present(nxt / "work")) rmtree(nxt / "work");   // a copy interrupted after the rename, before the records
+    if (present(nxt / "work")) rmtree(nxt / "work");   // a start interrupted after the rename, before the records
     if (present(seed)) rmtree(seed);
     const auto t0 = std::chrono::steady_clock::now();
-    const uint64_t size = tree_size(cur / "work");
-    log(fmt("update: copying the current files to %s (%.1f GB) so only the changed steps run again ...", S(nxt).c_str(), size / 1e9));
-    copytree(cur / "work", seed);
+    log("update: linking the current files into " + S(nxt) + " so only the changed steps run again ...");
+    size_t linked = 0, copied = 0;
+    link_tree(cur / "work", seed, linked, copied);
     fs::rename(seed, nxt / "work");
     copytree(cur / "_recipe", nxt / "_recipe");
-    log(fmt("update: copied in %.0f s", secs_since(t0)));
+    log(fmt("update: %zu files linked, %zu copied (no hard links there), in %.0f s", linked, copied, secs_since(t0)));
     return true;
 }
 
