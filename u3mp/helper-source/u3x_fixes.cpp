@@ -49176,6 +49176,7 @@ XP_FN uint32_t u3x_xp_pv9(const uint8_t *b, uint32_t n) {
 // G11 receive_all / send_all: the connection whose packet the game reads / writes next is a PS3 player's (1) or not (0)
 XP_FN void u3x_xp_peer(int ps3) { xp::st.peer = ps3 ? 1u : 0u; }
 int u3x_sync_made(uintptr_t base, uint64_t *r, int ps3);   // v7.253 sync block (end of the file): R12 counts, R3 151
+int u3x_netgo_made(uintptr_t base, uint64_t *r, int ps3);   // v7.307 netgo block (end of the file): 132 / 111 read
 extern "C" int u3x_pinfo_tail(uintptr_t base, int write);   // v7.273 (G53): the 1.19 serializer adds the PS3 tail
 
 // v7.273: type 58 (the player info) carries two 8-byte fields, +0x58 (the match session: the PS3 checks it against its
@@ -49621,6 +49622,7 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
     }
     if (sub == 22 && st.peer && static_cast<uint32_t>(r[4]) == EV_HIT) hit.out_left = HIT_STATES;   // v7.291 diagnostic
     if ((sub == 22 || sub == 23) && u3x_sync_made(base, r, static_cast<int>(st.peer))) return 1;   // v7.253 sync: R12, R3
+    if (sub == 22 && u3x_netgo_made(base, r, static_cast<int>(st.peer))) return 1;   // v7.307: 132 / 111 from a peer
     if (!st.peer && (sub == 10 || sub == 11) && u3x_start_peer_v2()) {   // v7.253 start (A5 R6): a level-2 PC peer
         Bits *b = reinterpret_cast<Bits *>(r[5]);
         if (sub == 11) {
@@ -52269,8 +52271,10 @@ extern "C" U3X_FN void u3x_coop_tick(uintptr_t base, void *s, Log log) {
 //    (counted once, by node number), in the 30-s lines.
 //  * R17: player info (58) where PS3 sends it and PS4 lost it: map vote open and result (owner), the late joiner
 //    reaching Playing (the second late-join step).
-// boot.log: "U3MP sync:" lines (at most 200).
+// boot.log: "U3MP sync:" lines (at most 200; v7.307: at most 4000, so the 30-s lines go on after a stage restart).
 // ===== v7.253 sync pure begin =====
+extern "C" void u3x_netgo_out(const uint8_t *entry, const uint8_t *ev);   // v7.307 netgo block (end of the file)
+extern "C" void u3x_netgo_tick(void);
 namespace sync253 {
 constexpr uintptr_t G_PLAY = 0x2180, G_COUNT = 0xa8;   // snapshot generator: play time (f32 s), snapshots held
 constexpr uint32_t EV_KICK_REQUEST = 81, EV_WAS_KICKED = 82, EV_PICKUPS = 99, EV_PICKUPS_NEW = 151, EV_IDS = 153;
@@ -52330,7 +52334,7 @@ U3X_FN void note_pick(const uint8_t *generator, int32_t index, uint32_t blend) {
 // R3 / R12 before a data packet to connection entry `index` with the reliable queue `sub` +0x110 (nodes {+0 event,
 // +8 number, +0x20 next}): counts the reliable events not counted yet; for a peer that reads 151, a 99 object (with
 // the 99 function table) gets id 151 and the 151 function table (Write = write151) until restore()
-U3X_FN void before_packet(uint8_t *sub, uint32_t index, bool new_form) {
+U3X_FN void before_packet(uint8_t *sub, uint32_t index, bool new_form, const uint8_t *entry) {
     st.n_swapped = 0;
     if (index >= 32) return;
     uint32_t walked = 0, top = st.out_number[index];
@@ -52340,6 +52344,7 @@ U3X_FN void before_packet(uint8_t *sub, uint32_t index, bool new_form) {
         if (!ptr_ok(ev)) continue;
         const uint32_t number = rd<uint32_t>(node, 8);
         if (static_cast<int32_t>(number - st.out_number[index]) > 0) {
+            if (ev[8] == 111) u3x_netgo_out(entry, ev);   // v7.307: a state switch queued for this connection, logged once
             if (ev[8] < EV_IDS) st.out[ev[8]]++;
             st.out_sum++;
             if (static_cast<int32_t>(number - top) > 0) top = number;
@@ -52385,7 +52390,7 @@ namespace sync253 {
 constexpr uintptr_t MANAGER = 0x17cb060, NET_CLOCK = 0x17b4ca4, NET_ACTIVE = 0x17d5c61, SELECTED = 0x17c3871;
 constexpr uintptr_t FACTORY = 0x6c2b50, SEND_MASK = 0x7336e0;   // event factory (type); send to the records of a mask
 constexpr uintptr_t R_IN_USE = 0xe1, R_SCREEN = 0x1e8, R_MEMBER_ID = 0x5b0, R_KEY = 0x5b8, R_GONE = 0x5e4;
-constexpr uint32_t LINES = 200, REPORT_S = 30;
+constexpr uint32_t LINES = 4000, REPORT_S = 30;   // v7.307: was 200 (the lines stopped about 20 minutes into a match)
 U3X_RO const char t_kick[] = "U3MP sync: kick ", t_kick2[] = " (id ", t_kick3[] = "): 82 was-kicked to all + here, 81 request ";
 U3X_RO const char t_here[] = "run here (match host)", t_host[] = "to the host's record ", t_nohost[] = "dropped: no host record";
 U3X_RO const char t_hdr[] = "; header class/skip-loading/flag ", t_sl[] = "/", t_bad[] = "not made (factory)";
@@ -52510,7 +52515,7 @@ U3X_FN void u3x_sync_packet(uintptr_t base, uint32_t index, const uint8_t *entry
     if (!on) return restore();
     const bool new_form = u3x_xp_entry(index) ||
                           member_reads_151(v7252::member_on(v7252::session(base, v7252::MATCH), rd<int32_t>(entry, 0x34)));
-    before_packet(sub, index, new_form);
+    before_packet(sub, index, new_form, entry);
 }
 
 // the factory hook (kind 244 sub 22) and the 99 Read hook (sub 23), first: R3 a PC peer's 151 is read as a PS3's (the
@@ -52531,6 +52536,7 @@ U3X_FN void u3x_sync_tick(uintptr_t base, Log log) {
     st.base = base;
     if (log) st.log = log;
     if (!at<uint8_t>(base + NET_ACTIVE)) return;
+    u3x_netgo_tick();   // v7.307: the netgo lines held back in the last second, as one count line
     const uint64_t sec = u3x_network_usec() / 1000000u;
     if (!sec || sec < st.next_report) return;
     st.next_report = sec + REPORT_S;
@@ -54435,8 +54441,8 @@ JP_FN void u3x_jip2_room_lost(uintptr_t base, const uint8_t *ss, uint64_t room, 
 // logged with its PS3 name) and writes the PS4 net state only where PS4 handlers are known to behave: 0x14 while it
 // decides, picks and joins, 6 while a search is out, 0x12 in a room (owner and guest: PS4's 0x11 does not wait), 0x11
 // for the owner's start (PS4's 0x11 -> 0x2c, the Custom Game path of SPEC-custom-start).
-//  * Owner exception (issue #104, memory note mm-min-players-rule): the minimum stays the helper's (2; 3 for Three Team
-//    Duel, 1 for a co-op playlist of at most 3); waits, rows and give-up are PS3's.
+//  * Owner exception (memory note mm-min-players-rule): the minimum is the owner's per mode (v7.307: 6 team modes and
+//    Three Team Duel, 4 Free-for-All and Hunter, 2 other co-op); waits, rows and give-up are PS3's.
 //  * Release gate: member data +0x2b = "capability byte 2" (top nibble 0xa = mark, bit 0 = matchmaking v2; written in
 //    every 314 by u3x_xp_md_out while +0x19 is 0). A room owner with an old PC member (no bit, not a PS3) hands the
 //    room to today's stand-in at the countdown (u3x_onm_ready). ec[2] bit 0x400 = this driver off (today's driver).
@@ -54892,12 +54898,23 @@ MM_FN const uint32_t *ng_list(const uint8_t *pl, uint32_t *n) {
     if (*n > 64) *n = 64;
     return items;
 }
-// the helper's minimum (#104, kept by the owner): 3 for Three Team Duel, 1 for a co-op playlist of at most 3, else 2
-MM_FN uint32_t minimum(uintptr_t, void *s, const uint8_t *pl, uint32_t max) {
-    uint32_t n = 0;
+// v7.307: the owner's matchmaking minimums per mode (2026-12-08): 6 for team modes (Team Deathmatch, Plunder, Team
+// Objective, Classic, Elimination, Lab) and Three Team Duel, 4 for Free-for-All, 2 for co-op (Survival, Adventure,
+// Shade Survival), 4 for Hunter (the co-op playlist of 4). A playlist of several net games takes the largest of their
+// minimums, so whichever game the vote picks can start; never above the playlist maximum. Everyone who joined plays,
+// an uneven count included (no balance kick). Custom games never check a minimum.
+MM_FN uint32_t minimum(uintptr_t base, void *s, const uint8_t *pl, uint32_t max) {
+    uint32_t n = 0, v = 0;
     const uint32_t *items = ng_list(pl, &n);
-    const uint8_t *e = n ? ng_entry(s, ng_index(s, items[0])) : nullptr;
-    uint32_t v = e && rd<uint32_t>(e, 0xc) == 1 ? 3 : max <= 3 ? 1 : 2;
+    for (uint32_t k = 0; items && k < n; k++) {
+        const uint8_t *e = ng_entry(s, ng_index(s, items[2 * k]));
+        if (!e) continue;
+        const uint32_t type = rd<uint32_t>(e, 0xc);
+        const uint32_t m = u3x_type_is_coop(base, static_cast<int32_t>(type)) == 1 ? (max >= 4 ? 4 : 2)
+                           : type == 0xe ? 4 : 6;
+        if (m > v) v = m;
+    }
+    if (!v) v = 2;   // no net game known: the smallest minimum
     return v > max ? max : v;
 }
 // N of 5.3 over the playlist's net games
@@ -57999,3 +58016,272 @@ extern "C" U3X_FN void u3x_presence_force(uintptr_t base) {
     friends<uint32_t>(base, 0xc0) = 0;
 }
 // ===== v7.279 friends end =====
+
+// ===== v7.307 netgo: state switches of level objects between the machines (132 requests, 111 switches) =====
+// Behaviour (described from the game's handling, not copied): a level object's script on a guest asks the match host to
+// switch the object to a new state with event 132 {object id +0x14, wanted state +0x18, the state the asking machine's
+// copy is in +0x1c, an optional script value name +0x20 and value +0x24}. The host carries it out only when its own copy
+// of the object is in the same state as the asker's: it then sets the value (and sends it on as 131) and switches the
+// object on every machine with event 111 {object id +0x14, state +0x18}. Otherwise the request is dropped without an
+// answer, and the asking script asks again every frame. In co-op Syria (owner's log, 2026-12-08) a PS3 player's copy of
+// the second idol statue stayed in another state than the host's, ~620 requests were dropped and the statue could not be
+// lifted until the stage restarted.
+//  * Every 132 and 111 a peer sends is made through the factory while its packet is read: the helper gives the object
+//    a copy of its function table whose "process" slot runs here first and then the game's own handler unchanged, so the
+//    game decides everything as before. The host's state is read the way the game finds it: the object by id, then its
+//    script state block (inside the object for the scripted class, else through its pointer +0x178), state at +0x24.
+//  * Crossplay only (the asker is a PS3 player, the object and its state block exist, the states differ): the host
+//    sends that player one 111 with its own current state, so the PS3 copy takes the host's state and its next request
+//    matches. At most once per object and state per second. A PC asker, or matching states, get nothing new.
+//  * boot.log "U3MP netgo:" lines: "132 from <player> proc <id> want #<state> from #<theirs> host #<host's> -> applied /
+//    dropped (state) / dropped (no process) / resync sent", "111 in from <player> proc .. state .. -> object found /
+//    missing", "111 out to <player> proc .. state ..". At most 4 lines of each kind per second; the rest is one count
+//    line ("not shown in the last second") in the next second. At most 4000 lines in all.
+#define NG_FN [[gnu::section(".text.d"), gnu::noinline, clang::minsize]]   // region D
+#define NG_RO [[gnu::section(".rodata.d")]]
+namespace netgo307 {
+constexpr uint32_t EV_GO = 111, EV_ASK = 132, KINDS = 3, PER_SECOND = 4, MAX_LINES = 4000;
+constexpr uint32_t CLASS_SCRIPTED = 0xc013a7cdu;
+constexpr uintptr_t FN_FIND_PROCESS = 0x11a30a0, PROCESS_ROOT = 0x1b37610;       // (root, object id) -> object or null
+constexpr uintptr_t CLASS_LIST = 0x1b3efd8, CLASS_LIST_SELF = 0x16e2f38, DEFAULT_CLASS = 0x1afcb58;
+enum : uint32_t { K_ASK, K_IN, K_OUT };
+NG_RO const char t_head[] = "U3MP netgo: ", t_ask[] = "132 from ", t_in[] = "111 in from ", t_out[] = "111 out to ";
+NG_RO const char t_proc[] = " proc ", t_want[] = " want ", t_from[] = " from ", t_host[] = " host ", t_state[] = " state ";
+NG_RO const char t_applied[] = " -> applied", t_drop_state[] = " -> dropped (state)", t_drop_none[] = " -> dropped (no process)";
+NG_RO const char t_resync[] = " -> resync sent", t_held[] = " -> dropped (state), resync sent less than 1 s ago";
+NG_RO const char t_norec[] = " -> dropped (state), no net record for the sender", t_nomake[] = " -> dropped (state), resync not made";
+NG_RO const char t_found[] = " -> object found", t_missing[] = " -> object missing", t_unknown[] = "?";
+NG_RO const char t_quiet[] = "not shown in the last second: 132 ", t_quiet2[] = ", 111 in ", t_quiet3[] = ", 111 out ";
+struct Pend { uint8_t *ev; uint8_t name[16]; uint32_t ps3; };
+struct Sent { uint32_t proc, state; uint64_t sec; };
+struct State {
+    uintptr_t base;
+    uintptr_t vt_ask[8], vt_go[8], src_ask, src_go, own_ask, own_go;
+    Pend pend[16];
+    uint32_t pend_next;
+    Sent sent[8];
+    uint32_t sent_next;
+    uint64_t sec;
+    uint32_t shown[KINDS], held[KINDS], lines;
+};
+U3X_BSS State st;
+
+NG_FN uint64_t now_s() { return u3x_network_usec() / 1000000u; }
+NG_FN void say(const char *text) {
+    if (!sync253::st.log || !sync253::st.base || st.lines >= MAX_LINES) return;
+    st.lines++;
+    sync253::st.log(sync253::st.base, text);
+}
+// the held-back count line once a second has passed
+NG_FN void roll() {
+    const uint64_t s = now_s();
+    if (s == st.sec) return;
+    st.sec = s;
+    if (st.held[K_ASK] | st.held[K_IN] | st.held[K_OUT]) {
+        Line l;
+        l.s(t_head).s(t_quiet).d(st.held[K_ASK]).s(t_quiet2).d(st.held[K_IN]).s(t_quiet3).d(st.held[K_OUT]);
+        say(l.z());
+    }
+    for (uint32_t k = 0; k < KINDS; k++) st.shown[k] = st.held[k] = 0;
+}
+NG_FN bool allow(uint32_t kind) {
+    roll();
+    if (st.shown[kind] < PER_SECOND) {
+        st.shown[kind]++;
+        return true;
+    }
+    st.held[kind]++;
+    return false;
+}
+NG_FN void hash(Line &l, uint32_t v) {
+    if (l.n >= 180) return;
+    l.b[l.n++] = '#';
+    for (int i = 28; i >= 0; i -= 4) l.b[l.n++] = hexdig[(v >> i) & 15];
+}
+NG_FN void name_of(Line &l, const Pend *p) {
+    if (p && p->name[0]) v7252::name16(l, p->name);
+    else l.s(t_unknown);
+}
+// does the object's class list say it is (derived from) the class at index `index`
+NG_FN bool has_class(const uint8_t *obj, uint32_t index) {
+    const uint8_t *info = rd<const uint8_t *>(obj, 0x38);
+    if (!ptr_ok(info)) return false;
+    return (rd<uint64_t>(info, 0x20 + 8 * static_cast<uintptr_t>(index >> 6)) >> (index & 63)) & 1;
+}
+// the object's script state block as the game's 132 handling finds it, or null
+NG_FN const uint8_t *script_of(uintptr_t base, const uint8_t *obj) {
+    if (at<uint8_t>(base + CLASS_LIST)) {
+        const uintptr_t end = at<uintptr_t>(base + CLASS_LIST_SELF) + 0x7a8;
+        uintptr_t node = at<uintptr_t>(base + CLASS_LIST + 0x7a8);
+        for (int k = 0; k < 4096 && node && node != end; k++, node = rd<uintptr_t>(reinterpret_cast<const void *>(node), 0)) {
+            const uint8_t *n = reinterpret_cast<const uint8_t *>(node);
+            if (rd<uint32_t>(n, 0x10) != CLASS_SCRIPTED) continue;
+            if (has_class(obj, rd<uint32_t>(n, 0x14))) return obj + 0xb0;
+            break;
+        }
+    }
+    if (!has_class(obj, at<uint32_t>(base + DEFAULT_CLASS + 0x14))) return nullptr;
+    const uint8_t *block = rd<const uint8_t *>(obj, 0x178);
+    return ptr_ok(block) ? block : nullptr;
+}
+NG_FN uint8_t *find(uintptr_t base, uint32_t id) {
+    uint8_t *obj = game_call<uint8_t *>(base + FN_FIND_PROCESS, reinterpret_cast<void *>(base + PROCESS_ROOT), id);
+    return ptr_ok(obj) ? obj : nullptr;
+}
+// the pending note of an event (taken off the list), or null
+NG_FN bool take(const uint8_t *ev, Pend &out) {
+    for (Pend &p : st.pend)
+        if (p.ev == ev) {
+            for (int k = 0; k < 16; k++) out.name[k] = p.name[k];
+            out.ps3 = p.ps3;
+            out.ev = p.ev;
+            p.ev = nullptr;
+            return true;
+        }
+    return false;
+}
+// the remote net record whose player has this name: its index, -1 when none
+NG_FN int record_of(uintptr_t base, const uint8_t *name) {
+    namespace s = sync253;
+    for (int i = 0; i < 10; i++) {
+        const uint8_t *r = s::record(base, i);
+        if (r[s::R_IN_USE] && !r[s::R_GONE] && rd<int32_t>(r, s::R_SCREEN) == 0 && !v7252::is_local(base, r) &&
+            s::same_name(r + s::R_KEY, name))
+            return i;
+    }
+    return -1;
+}
+// one 111 {object, state} to the net record `index` only; false when the factory made none
+NG_FN bool send_state(uintptr_t base, uint32_t proc, uint32_t state, int index) {
+    const uint8_t *was_reading = v7252::st.reading;   // the factory call below is the helper's own, not a peer's
+    const uint32_t was_peer = xp::st.peer;
+    v7252::st.reading = nullptr;
+    xp::st.peer = 0;
+    uint8_t *ev = game_call<uint8_t *>(base + sync253::FACTORY, EV_GO);
+    v7252::st.reading = was_reading;
+    xp::st.peer = was_peer;
+    if (!ev) return false;
+    if (ev[8] != EV_GO) {
+        sync253::release(ev);
+        return false;
+    }
+    *reinterpret_cast<uint32_t *>(ev + 0x14) = proc;
+    *reinterpret_cast<uint32_t *>(ev + 0x18) = state;
+    sync253::send_mask(base, ev, 1u << index);
+    sync253::release(ev);
+    return true;
+}
+// sent this object this state less than a second ago (else noted as sent now)
+NG_FN bool recently(uint32_t proc, uint32_t state) {
+    const uint64_t s = now_s();
+    for (const Sent &e : st.sent)
+        if (e.proc == proc && e.state == state && e.sec + 1 > s) return true;
+    st.sent[st.sent_next++ % 8] = {proc, state, s};
+    return false;
+}
+
+// the "process" slot of a peer's 132
+NG_FN void ask(uint8_t *ev, uint64_t arg) {
+    const uintptr_t base = st.base;
+    Pend p;
+    p.ev = nullptr;
+    p.ps3 = 0;
+    p.name[0] = 0;
+    const bool noted = take(ev, p);
+    const uint32_t proc = rd<uint32_t>(ev, 0x14), want = rd<uint32_t>(ev, 0x18), theirs = rd<uint32_t>(ev, 0x1c);
+    const uint8_t *obj = find(base, proc);
+    const uint8_t *block = obj ? script_of(base, obj) : nullptr;
+    const uint32_t host = block ? rd<uint32_t>(block, 0x24) : 0;
+    game_call<void>(st.own_ask, ev, arg);   // the game's own handling, unchanged
+    const char *result = !block ? t_drop_none : host == theirs ? t_applied : t_drop_state;
+    if (block && host != theirs && noted && p.ps3) {
+        const int index = record_of(base, p.name);
+        result = index < 0 ? t_norec : recently(proc, host) ? t_held : send_state(base, proc, host, index) ? t_resync : t_nomake;
+    }
+    if (!allow(K_ASK)) return;
+    Line l;
+    l.s(t_head).s(t_ask);
+    name_of(l, noted ? &p : nullptr);
+    l.s(t_proc).x(proc, 8).s(t_want);
+    hash(l, want);
+    l.s(t_from);
+    hash(l, theirs);
+    l.s(t_host);
+    hash(l, host);
+    l.s(result);
+    say(l.z());
+}
+// the "process" slot of a peer's 111
+NG_FN void go(uint8_t *ev, uint64_t arg) {
+    const uintptr_t base = st.base;
+    Pend p;
+    p.ev = nullptr;
+    p.ps3 = 0;
+    p.name[0] = 0;
+    const bool noted = take(ev, p);
+    const uint32_t proc = rd<uint32_t>(ev, 0x14), state = rd<uint32_t>(ev, 0x18);
+    const bool found = find(base, proc) != nullptr;
+    game_call<void>(st.own_go, ev, arg);   // the game's own handling, unchanged
+    if (!allow(K_IN)) return;
+    Line l;
+    l.s(t_head).s(t_in);
+    name_of(l, noted ? &p : nullptr);
+    l.s(t_proc).x(proc, 8).s(t_state);
+    hash(l, state);
+    l.s(found ? t_found : t_missing);
+    say(l.z());
+}
+}  // namespace netgo307
+
+extern "C" {
+// the factory hook (sub 22) while a peer's packet is read: a 132 or 111 gets the function table copy (see above). 1 = made
+NG_FN int u3x_netgo_made(uintptr_t base, uint64_t *r, int ps3) {
+    using namespace netgo307;
+    const uint32_t type = static_cast<uint32_t>(r[4]);
+    const uint8_t *entry = v7252::st.reading;
+    if ((type != EV_ASK && type != EV_GO) || !entry) return 0;
+    const uintptr_t factory = xp::trampoline(base, 22);
+    if (!factory) return 0;
+    st.base = base;
+    if (ps3) xp::st.last_type = type;   // as the PS3 path of the factory hook notes it
+    uint8_t *made = game_call<uint8_t *>(factory, type);
+    r[8] = reinterpret_cast<uint64_t>(made);
+    if (!made || made[8] != type) return 1;
+    const bool is_ask = type == EV_ASK;
+    uintptr_t *copy = is_ask ? st.vt_ask : st.vt_go;
+    uintptr_t &src = is_ask ? st.src_ask : st.src_go;
+    uintptr_t &own = is_ask ? st.own_ask : st.own_go;
+    const uintptr_t vt = rd<uintptr_t>(made, 0);
+    if (!src) {
+        const uintptr_t *table = reinterpret_cast<const uintptr_t *>(vt);
+        for (int i = 0; i < 8; i++) copy[i] = table[i];
+        own = copy[4];
+        copy[4] = is_ask ? reinterpret_cast<uintptr_t>(&ask) : reinterpret_cast<uintptr_t>(&go);
+        src = vt;
+    }
+    if (vt != src) return 1;   // not the table seen first: left as it is
+    for (Pend &q : st.pend)
+        if (q.ev == made) q.ev = nullptr;   // an older event at the same address never reached its handler
+    Pend &p = st.pend[st.pend_next++ % 16];
+    p.ev = made;
+    p.ps3 = ps3 ? 1u : 0u;
+    const char *name = xp::entry_name(entry);
+    for (int k = 0; k < 16; k++) p.name[k] = static_cast<uint8_t>(name[k]);
+    *reinterpret_cast<uintptr_t *>(made) = reinterpret_cast<uintptr_t>(copy);
+    return 1;
+}
+// a 111 queued for a connection, counted once (sync253 before_packet)
+NG_FN void u3x_netgo_out(const uint8_t *entry, const uint8_t *ev) {
+    using namespace netgo307;
+    if (!entry || !allow(K_OUT)) return;
+    Line l;
+    l.s(t_head).s(t_out);
+    v7252::name16(l, reinterpret_cast<const uint8_t *>(xp::entry_name(entry)));
+    l.s(t_proc).x(rd<uint32_t>(ev, 0x14), 8).s(t_state);
+    hash(l, rd<uint32_t>(ev, 0x18));
+    say(l.z());
+}
+// every frame in a net game (u3x_sync_tick)
+NG_FN void u3x_netgo_tick(void) { netgo307::roll(); }
+}  // extern "C"
+// ===== v7.307 netgo end =====
