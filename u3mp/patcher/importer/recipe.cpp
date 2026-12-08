@@ -1429,6 +1429,7 @@ Value step_copy_list(const Value &s, const Inputs &inp, const fs::path &out, con
         std::string h, why;
         int lang = 0;   // 1 this language's own file, 2 the English stand-in
         bool wrote = false;
+        bool link = false;   // another language's copy, byte for byte the English file: a hard link to it (below)
     };
     std::vector<Task> tasks;
     for (const Row &r : rows)
@@ -1483,6 +1484,10 @@ Value step_copy_list(const Value &s, const Inputs &inp, const fs::path &out, con
         }
         t.what = Task::SET;
         t.h = h;
+        if (!t.lv.empty() && h == r.at("sha256")) {
+            t.link = true;   // made once every English file is written
+            return;
+        }
         if (!t.lv.empty() && present(t.dp) && sha256_cached(t.dp) == h) return;
         std::error_code ec;
         fs::create_directories(t.dp.parent_path(), ec);   // another thread may be making the same folder
@@ -1519,6 +1524,48 @@ Value step_copy_list(const Value &s, const Inputs &inp, const fs::path &out, con
         });
     for (auto &t : pool) t.join();
     if (failure) std::rethrow_exception(failure);
+    // Speech lines another language has byte for byte as the English file (its own copy of the same recording, or the
+    // English stand-in): one file on the drive with a name in each language folder (a hard link), so every language stays
+    // complete without storing the same bytes again. The writers of these folders put a new file in place by renaming
+    // it over the old name, so a later change to one language's file never reaches another's. Where the drive has no hard
+    // links (FAT, exFAT), or the English file is missing, a copy as before.
+    size_t linked = 0;
+    uint64_t linked_bytes = 0;
+    {
+        Worker w;
+        const size_t per_row = variants.size();
+        for (size_t i = 0; i < tasks.size(); i++) {
+            Task &t = tasks[i];
+            if (!t.link) continue;
+            const Task &en = tasks[i - i % per_row];   // the row's English file
+            const bool have_en = en.what == Task::SET && present(en.dp);
+            std::error_code ec;
+            if (have_en && present(t.dp) && fs::equivalent(t.dp, en.dp, ec)) continue;   // already the same file
+            const fs::path tmp = P(S(t.dp) + ".tmp");
+            fs::create_directories(t.dp.parent_path(), ec);
+            fs::remove(tmp, ec);
+            bool done = false;
+            if (have_en) {
+                ec.clear();
+                fs::create_hard_link(en.dp, tmp, ec);
+                if (!ec) {
+                    done = true;
+                    linked++;
+                    linked_bytes += fs::file_size(en.dp, ec);
+                }
+            }
+            if (!done) {
+                const Bytes data = t.lang == 1 ? read_source(w, *t.r, t.arc, t.ent) : read_source(w, *t.r, t.r->at("archive"), t.r->at("entry"));
+                write_bytes(tmp, data);
+            }
+            fs::rename(tmp, t.dp);
+            sha256_remember(t.dp, t.h);
+            t.wrote = true;
+        }
+    }
+    if (linked)
+        lg(fmt("        %zu speech files of other languages equal the English file: stored once (hard links, %.0f MB saved)", linked,
+               linked_bytes / 1e6));
     for (const Task &t : tasks) {
         if (t.lang == 1) lang_counts[t.lv].first++;
         else if (t.lang == 2) lang_counts[t.lv].second++;

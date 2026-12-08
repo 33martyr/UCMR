@@ -41,6 +41,7 @@
 #include <windows.h>
 #else
 #include <csignal>
+#include <sys/stat.h>
 #endif
 #include "port.h"   // launcher-qt/native/port.h: replace, program and library names
 
@@ -48,6 +49,7 @@
 #include <cstdio>
 #include <functional>
 #include <regex>
+#include <map>
 #include <thread>
 
 using namespace u3imp;
@@ -441,19 +443,60 @@ void rename_quietly(const fs::path &from, const fs::path &to) {
 }
 #endif
 
-void copytree(const fs::path &src, const fs::path &dst) {   // shutil.copytree: files with their times
+// The drive and file number of a file that has more than one name (hard links); false for a file with one name
+using FileId = std::pair<uint64_t, uint64_t>;
+#ifdef _WIN32
+bool linked_id(const fs::path &p, FileId &id) {
+    const HANDLE h = CreateFileW(p.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                 FILE_FLAG_BACKUP_SEMANTICS, nullptr);   // no read access: only its record
+    if (h == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION fi;
+    const bool linked = GetFileInformationByHandle(h, &fi) && fi.nNumberOfLinks > 1;
+    CloseHandle(h);
+    if (linked) id = {fi.dwVolumeSerialNumber, (uint64_t(fi.nFileIndexHigh) << 32) | fi.nFileIndexLow};
+    return linked;
+}
+#else
+bool linked_id(const fs::path &p, FileId &id) {
+    struct stat st;
+    if (stat(p.c_str(), &st) != 0 || st.st_nlink < 2) return false;
+    id = {uint64_t(st.st_dev), uint64_t(st.st_ino)};
+    return true;
+}
+#endif
+
+// shutil.copytree: files with their times. A file with several names in the tree (the speech lines that several languages
+// share, see step_copy_list) is copied once and gets the same names in the copy (hard links), so the copy is no bigger.
+void copytree_in(const fs::path &src, const fs::path &dst, std::map<FileId, fs::path> &copied) {
     fs::create_directories(dst);
     std::error_code ec;
     for (const auto &e : fs::directory_iterator(src, ec)) {
         const fs::path d = dst / e.path().filename();
         std::error_code e2;
-        if (e.is_directory(e2)) copytree(e.path(), d);
+        if (e.is_directory(e2)) {
+            copytree_in(e.path(), d, copied);
+            continue;
+        }
+        FileId id;
+        const bool linked = linked_id(e.path(), id);
+        if (linked) {
+            auto it = copied.find(id);
+            if (it != copied.end()) {
+                fs::create_hard_link(it->second, d, e2);
+                if (!e2) continue;   // else (a drive without hard links) a copy
+            }
+        }
 #ifdef _WIN32
-        else if (!CopyFileW(e.path().c_str(), d.c_str(), FALSE)) throw u3::Stop("cannot copy " + S(e.path()));
+        if (!CopyFileW(e.path().c_str(), d.c_str(), FALSE)) throw u3::Stop("cannot copy " + S(e.path()));
 #else
-        else if (!copy_file_time(e.path(), d)) throw u3::Stop("cannot copy " + S(e.path()));
+        if (!copy_file_time(e.path(), d)) throw u3::Stop("cannot copy " + S(e.path()));
 #endif
+        if (linked) copied.emplace(id, d);
     }
+}
+void copytree(const fs::path &src, const fs::path &dst) {
+    std::map<FileId, fs::path> copied;
+    copytree_in(src, dst, copied);
 }
 
 // Tests: a game-data folder on this PC (holding USRDIR) as the server's download. Like the download with --same-as: the
