@@ -1,14 +1,10 @@
-// Recipe step coop-voice-fort: the Fort co-op voice fix, the 84 vox entries the PS4 vox-mp.bin lacks converted from
-// PS3 1.19 (dlc-patch18.psarc dc1/vox-mp.bin) and appended, plus the speech streams they name that neither the
-// overlay nor the PS4 english_ps4.psarc has, copied from the PS3 goty-speech-english.psarc. Replaces apply_vo.py.
-// Since recipe 1.32.2 the same lines go into every other speech language of the PS4 copy (speech/<lang>/, from
-// goty-speech-<lang>.psarc; the English file where the PS3 copy lacks that language).
-//   u3fix coop-vo --project P --job J --ps4 D --ps3-disc D --ps3-update D [--apply]
+// The Fort co-op voice entries, part of recipe step coop-voice-all (coop-voice2/apply_coop_vox.cpp): the 84 vox
+// entries the PS4 vox-mp.bin lacks, converted from PS3 1.19 (dlc-patch18.psarc dc1/vox-mp.bin) and appended. Their speech
+// streams are copy-ps3-speech's (goty-speech-<lang>.psarc, every speech language of the PS4 copy); this only checks them.
 // Entry (PS3 0x28 BE -> PS4 0x30 LE, an object with the type word before it): id, two u16 + two u8, flags, tag, a u16
 // pair + two u8 (the last = the block count), the blocks {id, 0, u16 + two u8, line count, lines*} and the lines
 // {name*, 0, 0, 0, u32, u16 + two u8} (PS4 0x20 bytes). Anything else in an entry stops the step. The PS4 symbol table
 // grows (the data moves by 16 bytes per new symbol), the new symbols are sorted in, the relocation bitmap rebuilt.
-// The build goes to <job>/build/vox-mp.bin; --apply installs it (the overlay copy saved as vox-mp.bin.bak-coopvo).
 #include "proc.hpp"
 #include "psarc.hpp"
 #include "u3fix.hpp"
@@ -281,118 +277,31 @@ std::string base_noext(const std::string &n) {   // os.path.basename(n)[:-5]
 
 }  // namespace
 
-int coop_vo(const std::vector<std::string> &argv) {
-    const Args a(argv, {"--apply"}, {"--project", "--job", "--ps4", "--ps3-disc", "--ps3-update"});
-    const bool apply = a.has("--apply");
-    const std::string ret = a.need("--ps4") + "/u3data/build/main/dc1/ps4/";
-    const std::string ovl = a.need("--project") + "/work/overlay-r3/u3data/build/main/";
-    const Bytes c = read_file(upath(ret + "vox-mp.bin"));
-    Psarc p(upath(a.get("--ps3-update", "") + "/dlc-patch18.psarc"));
+Bytes fort_vox_mp(const std::string &ps4, const std::string &ps3_update, const std::string &speech_english) {
+    const Bytes c = read_file(upath(ps4 + "/u3data/build/main/dc1/ps4/vox-mp.bin"));
+    Psarc p(upath(ps3_update + "/dlc-patch18.psarc"));
     std::optional<Bytes> ps3;
     for (size_t i = 0; i < p.names.size(); i++) {
         const std::string &n = p.names[i];
         if (n.size() >= 14 && n.compare(n.size() - 14, 14, "dc1/vox-mp.bin") == 0) ps3 = p.read(i + 1);
     }
-    if (!ps3) {
-        std::fprintf(stderr, "PS3 vox-mp.bin not found\n");
-        return 1;
-    }
-    Built b;
-    std::vector<std::string> lines;
-    try {
-        b = build(c, *ps3);
-        lines = verify(b.res, c, b.entries, b.add.size() * 16);
-    } catch (const Stop &e) {
-        std::fprintf(stderr, "%s\n", e.what());
-        return 1;
-    }
-    const std::string ov = ovl + "sound1/streams/speech/english/";
-    std::vector<std::string> missing;
-    for (const std::string &l : lines)
-        if (!fs::exists(upath(ov + l + ".xvag"))) missing.push_back(l);
+    if (!ps3) throw Stop("PS3 vox-mp.bin not found");
+    const Built b = build(c, *ps3);
+    const std::vector<std::string> lines = verify(b.res, c, b.entries, b.add.size() * 16);
+    // every line the new entries name has its speech stream: in the overlay (copy-ps3-speech copies them, in every
+    // speech language) or in the PS4 copy's own english_ps4.psarc
     std::set<std::string> in_ps4;
     {
-        Psarc e4(upath(a.need("--ps4") + "/u3data/build/main/sound1/streams/speech/english_ps4.psarc"));
+        Psarc e4(upath(ps4 + "/u3data/build/main/sound1/streams/speech/english_ps4.psarc"));
         for (const std::string &n : e4.names) in_ps4.insert(base_noext(n));
     }
-    Psarc goty(upath(a.get("--ps3-disc", "") + "/goty-speech-english.psarc"));
-    std::map<std::string, size_t> gidx;
-    for (size_t i = 0; i < goty.names.size(); i++) gidx[base_noext(goty.names[i])] = i;
-    std::vector<std::string> copy, unavailable;
-    for (const std::string &l : missing)
-        if (!in_ps4.count(l)) copy.push_back(l);
-    for (const std::string &l : copy)
-        if (!gidx.count(l)) unavailable.push_back(l);
-    std::printf("added vox entries: %zu lines: %zu size %zu -> %zu\n", b.add.size(), lines.size(), c.size(), b.res.size());
-    std::string un;
-    for (const std::string &l : unavailable) un += (un.empty() ? "'" : ", '") + l + "'";
-    std::printf("xvags to copy from goty-speech-english: %zu not obtainable: [%s]\n", copy.size(), un.c_str());
-    if (!unavailable.empty()) {
-        std::fprintf(stderr, "stopping: a line has no source file\n");
-        return 1;
-    }
-    for (const std::string &l : copy) {
-        const Bytes x = goty.read(gidx[l] + 1);
-        if (x.size() < 4 || !std::equal(x.begin(), x.begin() + 4, "XVAG")) {
-            std::fprintf(stderr, "not XVAG: %s\n", l.c_str());
-            return 1;
-        }
-        if (apply) write_file_replace(upath(ov + l + ".xvag"), x);
-    }
-    // the same lines for every other speech language the PS4 copy offers (speech/<lang>_ps4.psarc): from the PS3
-    // goty-speech-<lang>.psarc, the English file where the PS3 copy lacks that language or line
-    const fs::path speech4 = upath(a.need("--ps4") + "/u3data/build/main/sound1/streams/speech");
-    std::vector<std::string> langs;
-    for (const auto &e : u3::ps4_dir(utf8(speech4))) {
-        const std::string f = utf8(e.path().filename());
-        if (f.size() > 10 && f.compare(f.size() - 10, 10, "_ps4.psarc") == 0 && f != "english_ps4.psarc")
-            langs.push_back(f.substr(0, f.size() - 10));
-    }
-    std::sort(langs.begin(), langs.end());
-    for (const std::string &lang : langs) {
-        const std::string ovl_lang = ovl + "sound1/streams/speech/" + lang + "/";
-        std::set<std::string> in_lang;
-        {
-            Psarc p4(speech4 / upath(lang + "_ps4.psarc"));
-            for (const std::string &n : p4.names) in_lang.insert(base_noext(n));
-        }
-        std::optional<Psarc> own;
-        std::map<std::string, size_t> oidx;
-        const fs::path own_path = upath(a.get("--ps3-disc", "") + "/goty-speech-" + lang + ".psarc");
-        if (fs::is_regular_file(own_path)) {
-            own.emplace(own_path);
-            for (size_t i = 0; i < own->names.size(); i++) oidx[base_noext(own->names[i])] = i;
-        }
-        int from_own = 0, from_english = 0;
-        for (const std::string &l : lines) {
-            if (fs::exists(upath(ovl_lang + l + ".xvag")) || in_lang.count(l)) continue;
-            const bool mine = own && oidx.count(l);
-            if (!mine && !gidx.count(l)) continue;   // no source at all (English stopped above if it needed one)
-            const Bytes x = mine ? own->read(oidx[l] + 1) : goty.read(gidx[l] + 1);
-            if (x.size() < 4 || !std::equal(x.begin(), x.begin() + 4, "XVAG")) {
-                std::fprintf(stderr, "not XVAG: %s/%s\n", lang.c_str(), l.c_str());
-                return 1;
-            }
-            (mine ? from_own : from_english)++;
-            if (apply) write_file_replace(upath(ovl_lang + l + ".xvag"), x);
-        }
-        std::printf("xvags for %s: %d from goty-speech-%s, %d English (the PS3 copy lacks them)\n", lang.c_str(), from_own,
-                    lang.c_str(), from_english);
-    }
-    const fs::path out = upath(a.need("--job")) / "build";
-    fs::create_directories(out);
-    const fs::path dst = out / "vox-mp.bin";
-    write_file_replace(dst, b.res);
-    std::printf("built %s\n", win_path(utf8(dst)).c_str());
-    const fs::path target = upath(ovl + "dc1/ps4/vox-mp.bin");
-    if (!apply) {
-        std::printf("DRY RUN: would install to %s\n", utf8(target).c_str());
-        return 0;
-    }
-    if (fs::exists(target)) copy2(target, upath(utf8(target) + ".bak-coopvo"));
-    copy2(dst, target);
-    std::printf("installed %s\n", utf8(target).c_str());
-    return 0;
+    std::string missing;
+    for (const std::string &l : lines)
+        if (!in_ps4.count(l) && !fs::exists(upath(speech_english + l + ".xvag"))) missing += (missing.empty() ? "" : ", ") + l;
+    if (!missing.empty()) throw Stop("Fort co-op lines without a speech stream (the copy-ps3-speech list lacks them): " + missing);
+    std::printf("vox-mp.bin: %zu Fort co-op entries from the PS3 1.19 vox-mp.bin (%zu lines, every one with its speech "
+                "stream), %zu -> %zu bytes\n", b.add.size(), lines.size(), c.size(), b.res.size());
+    return b.res;
 }
 
 }  // namespace u3

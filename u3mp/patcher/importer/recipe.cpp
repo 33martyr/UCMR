@@ -2338,7 +2338,8 @@ ServerPart server_part(const fs::path &out, const std::vector<fs::path> &actor_p
         order.push_back(id);
     }
     // a file a copy-list step made that no later step changed (its last recorded hash is the copy's) is the PS3 / PS4
-    // file as it is, whichever step also records it (coop-voice-fort records every speech stream it may add to)
+    // file as it is, whichever step also records it (imports made before recipe 1.34.10: coop-voice-fort recorded every
+    // speech stream)
     std::map<std::string, std::string> copied, last;
     auto hash_of = [](const Value &h) { return h.kind == Value::String ? h.s : std::string("-"); };
     for (const std::string &id : order)

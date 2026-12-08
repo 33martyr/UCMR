@@ -84,7 +84,6 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
         if (step == "audio-defs") return u3::audio_defs(a);
         if (step == "music-streams") return u3::music_streams(a);
         if (step == "actors-hk") return u3::actors_hk(a);
-        if (step == "coop-vo") return u3::coop_vo(a);
         if (step == "coop-voice2") return u3::coop_voice2(a);
         if (step == "elim-pic") return u3::elim_pic(a);
         if (step == "classic") return u3::classic(a);

@@ -75,7 +75,8 @@ int part_modules(const std::vector<std::string> &argv);        // tools/fixes/pa
 int audio_defs(const std::vector<std::string> &argv);          // tools/fixes/audio-defs/audio_defs.cpp
 int music_streams(const std::vector<std::string> &argv);       // tools/fixes/music-streams/copy_music.cpp
 int actors_hk(const std::vector<std::string> &argv);           // tools/fixes/actor33/actors_hk.cpp
-int coop_vo(const std::vector<std::string> &argv);             // tools/fixes/coop-vo/apply_vo.cpp
+// the PS4 vox-mp.bin with the Fort co-op entries of PS3 1.19 added and checked (tools/fixes/coop-vo/apply_vo.cpp)
+Bytes fort_vox_mp(const std::string &ps4, const std::string &ps3_update, const std::string &speech_english);
 int coop_voice2(const std::vector<std::string> &argv);         // tools/fixes/coop-voice2/apply_coop_vox.cpp
 int elim_pic(const std::vector<std::string> &argv);            // tools/fixes/dctools/net_edits.cpp
 int classic(const std::vector<std::string> &argv);             // tools/fixes/dctools/net_edits.cpp

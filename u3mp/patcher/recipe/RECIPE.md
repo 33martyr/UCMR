@@ -165,8 +165,8 @@ converted pak run once the conversion exists.
    particle converter); `convert-banks`, `convert-text1` (runnable since 1.1.0)
 3. `registry-pak23` (mkregistry)
 4. session fixes of the DC / bin data in application order: `lab-registration`*, `elim-pic`*,
-   `classic-netgames`*, `skins-net-names`*, `maps-batch-dc`*, `eula-menu-box`*, `coop-voice-fort`, `hair-key`*,
-   `eula-pages`, `coop-desc-fix`, `enemy-stall-option-defaults`, `coop-audit-option-defaults`, `coop-voice-all`,
+   `classic-netgames`*, `skins-net-names`*, `maps-batch-dc`*, `eula-menu-box`*, `hair-key`*,
+   `eula-pages`, `coop-desc-fix`, `enemy-stall-option-defaults`, `coop-audit-option-defaults`, `coop-voice-all` (since 1.34.10 with the Fort co-op vox-mp.bin entries of the removed `coop-voice-fort`),
    `airport-igc3` (* = dctools steps: restored 2026-11-05, verified sha256-identical from their backups with `tools/dcconv/verify_dctools_chain.py`; maps-batch is now `maps-batch-dc` + `maps-batch-files`, and `eula-menu-box` follows `rpcn-menu-page`). No step patches a converted level or actor pak any more (recipe 1.30.0)
 5. `registry-final` (pak23_ps4.txt of the four overlays, line provenance), `remove-lab` (recipe 1.15.0: no Lab maps on
    PC; deletes the Lab level / actor paks and Lab map pictures older imports have and strips the Lab blocks of

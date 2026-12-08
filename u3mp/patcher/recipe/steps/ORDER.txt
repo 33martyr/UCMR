@@ -21,7 +21,6 @@ classic-netgames
 skins-net-names
 maps-batch-dc
 eula-menu-box
-coop-voice-fort
 hair-key
 eula-pages
 coop-desc-fix

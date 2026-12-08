@@ -3,10 +3,11 @@
 // failed ("no vox entry"); every co-op line lives in vox-mp.bin. The entries the co-op adventure scripts name (every
 // aligned script word that is a vox entry id) that vox.bin lacks are copied from vox-mp.bin into the overlay's vox.bin,
 // which the lookup searches first, and the 'vox' size word of modules.bin follows. Replaces apply_coop_vox.py.
-//   u3fix coop-voice2 --project P --job J --ps4 D [--apply | --restore]
-// Builds <job>/build/vox.bin and build/modules.bin and checks them (old entries and pointer slots moved, every copied
-// entry parses back); --apply backs vox.bin and modules.bin up once to work/backup-coop-voice2 and installs them;
-// --restore puts the backups back.
+// vox-mp.bin itself is first completed with the Fort co-op entries of PS3 1.19 (fort_vox_mp, coop-vo/apply_vo.cpp).
+//   u3fix coop-voice2 --project P --job J --ps4 D --ps3-update D [--apply | --restore]
+// Builds <job>/build/vox-mp.bin, vox.bin and modules.bin and checks them (old entries and pointer slots moved, every
+// copied entry parses back); --apply backs the three up once to work/backup-coop-voice2 and installs them; --restore
+// puts the backups back.
 #include "proc.hpp"
 #include "u3fix.hpp"
 
@@ -239,14 +240,15 @@ std::map<uint32_t, uint64_t> verify(const Bytes &res, const Bytes &old, const st
 }  // namespace
 
 int coop_voice2(const std::vector<std::string> &argv) {
-    const Args a(argv, {"--apply", "--restore"}, {"--project", "--job", "--ps4"});
+    const Args a(argv, {"--apply", "--restore"}, {"--project", "--job", "--ps4", "--ps3-update"});
     const std::string P = a.need("--project") + "/";
     const std::string RET = a.need("--ps4") + "/u3data/build/main/dc1/ps4/", OVL = P + "work/overlay-r3/u3data/build/main/dc1/ps4/", BAK = P + "work/backup-coop-voice2/";
     auto served = [&](const std::string &n) { return fs::exists(upath(OVL + n)) ? OVL + n : RET + n; };
     const std::string dst = OVL + "vox.bin";
     if (a.has("--restore")) {
-        for (const char *name : {"vox.bin", "modules.bin"}) {
+        for (const char *name : {"vox-mp.bin", "vox.bin", "modules.bin"}) {
             const std::string b = BAK + name;
+            if (std::string(name) == "vox-mp.bin" && !fs::exists(upath(b))) continue;   // the overlay had none: the PS4 one serves
             if (!fs::exists(upath(b))) {
                 std::fprintf(stderr, "no backup at %s\n", b.c_str());
                 return 1;
@@ -257,7 +259,13 @@ int coop_voice2(const std::vector<std::string> &argv) {
         return 0;
     }
     const Bytes c = read_file(upath(dst));
-    const Bytes vm = read_file(upath(served("vox-mp.bin")));
+    Bytes vm;
+    try {
+        vm = fort_vox_mp(a.need("--ps4"), a.need("--ps3-update"), P + "work/overlay-r3/u3data/build/main/sound1/streams/speech/english/");
+    } catch (const Stop &e) {
+        std::fprintf(stderr, "%s\n", e.what());
+        return 1;
+    }
     const VoxDc A = read_dc(vm), C = read_dc(c);
     std::set<uint32_t> have;
     for (const auto &s : C.syms) have.insert(s.s);
@@ -326,6 +334,7 @@ int coop_voice2(const std::vector<std::string> &argv) {
     }
     const fs::path out = upath(a.need("--job")) / "build";
     fs::create_directories(out);
+    write_file_replace(out / "vox-mp.bin", vm);
     write_file_replace(out / "vox.bin", res);
     std::printf("vox.bin: %zu entries -> %zu (+%zu from vox-mp.bin), %zu -> %zu bytes, written build/vox.bin\n", C.syms.size(), C.syms.size() + add.size(), add.size(),
                 c.size(), res.size());
@@ -387,8 +396,8 @@ int coop_voice2(const std::vector<std::string> &argv) {
         return 0;
     }
     fs::create_directories(upath(BAK));
-    for (const auto &[name, data] : std::vector<std::pair<std::string, const Bytes *>>{{"vox.bin", &res}, {"modules.bin", &mod}}) {
-        if (!fs::exists(upath(BAK + name))) {
+    for (const auto &[name, data] : std::vector<std::pair<std::string, const Bytes *>>{{"vox-mp.bin", &vm}, {"vox.bin", &res}, {"modules.bin", &mod}}) {
+        if (!fs::exists(upath(BAK + name)) && fs::exists(upath(OVL + name))) {
             copy2(upath(OVL + name), upath(BAK + name));
             std::printf("backup %s\n", (BAK + name).c_str());
         }
