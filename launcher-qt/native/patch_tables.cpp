@@ -936,6 +936,20 @@ Patches image_patches(const std::string &exe) {
     return patches;
 }
 
+// Uncharted 3 multiplayer, 8 Dec 2026: a scoped weapon (Tau Sniper, the sniper rifles) stays aimed while a grenade is
+// thrown, as on PS3 1.19. The player's "keeps aiming" check (image 0xbdcd90) ends aiming when the weapon has a scope and
+// the quick grenade throw (the player's object at +0x5f8) is running. PS3 skips that rule in net games (multiplayer and
+// co-op); the PS4 game lost the exception. The 17 bytes of the virtual "is the throw running" call and its test now call
+// that function directly (image 0xa10380, the only one the slot holds), compare the result with the net-game byte
+// (image 0x17d5c61) and leave aiming only when the throw runs outside a net game. Single player is unchanged.
+// UNCHARTED_SCOPE_GRENADE_AIM=0 turns it off.
+Patch scope_grenade_aim() {
+    return patch("Uncharted 3 multiplayer: a scoped weapon stays aimed during a grenade throw (as PS3)",
+                 {one("498bbff8050000 488b07 ff5048 84c0 7407 31db e926010000", 7, B("488b07 ff5048 84c0 7407 31db e926010000"),
+                      // call 0xa10380; cmp [net-game byte], al; jb 0xbdd381 (leave aiming: ebx = 0)
+                      B("e82f31e3ff 38050a8abf00 0f8224010000"))});
+}
+
 // The patches for the Uncharted 3 multiplayer image (the import's linked image, copied over the game's image at every
 // start). The patches above are not applied to it: the multiplayer build carries its own fixes. Only the multiplayer
 // menu patches are: the Custom Game SETTINGS / ADVANCED SETTINGS drop-down rows (kind 13 in the import's menu.bin).
@@ -946,6 +960,7 @@ Patches mp_image_patches(const std::string &exe) {
     if (env("UNCHARTED_DROPDOWN_HIDDEN_ROWS", "1") != "0") patches.push_back(dropdown_hidden_rows());
     if (env("UNCHARTED_DROPDOWN_VALUE_COLUMN", "1") != "0") patches.push_back(dropdown_value_column());
     if (env("UNCHARTED_TAB_GRADIENT", "1") != "0") patches.push_back(tab_gradient_box());
+    if (env("UNCHARTED_SCOPE_GRENADE_AIM", "1") != "0") patches.push_back(scope_grenade_aim());
     return patches;
 }
 
