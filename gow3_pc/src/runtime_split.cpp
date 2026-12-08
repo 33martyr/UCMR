@@ -1,16 +1,47 @@
 // runtime_split.cpp: the second local player's pad devices (runtime_split.h, GitHub #31).
 #include "runtime_split.h"
 
+#include <atomic>
 #include <cstdio>
 
 namespace {
 
 SDL_Gamepad *g_second = nullptr;
+std::atomic<SDL_JoystickID> g_second_id{0};   // read by the tap watch on the window thread
 Uint64 g_last_read_ms = 0;
 bool g_read_once = false;
 constexpr Uint64 kActiveMs = 500;
+int g_told_source = -1;
+
+void close_second() {
+    SDL_CloseGamepad(g_second);
+    g_second = nullptr;
+    g_second_id.store(0, std::memory_order_relaxed);
+}
 
 }  // namespace
+
+extern "C" int runtime_split_tap_player(SDL_JoystickID which, SDL_JoystickID first, SDL_JoystickID second) {
+    if (second && which == second) return 1;
+    if (!first || which == first) return 0;
+    return -1;
+}
+
+extern "C" SDL_JoystickID runtime_split_gamepad2_id(void) { return g_second_id.load(std::memory_order_relaxed); }
+
+extern "C" int runtime_split_p2_asked(int source) {
+    if (source == g_told_source) return 0;
+    g_told_source = source;
+    if (source == SPLIT_P2_GAMEPAD)
+        std::printf("Runtime: splitscreen: player 2 has a pad: the second controller\n");
+    else if (source == SPLIT_P2_KEYS)
+        std::printf("Runtime: splitscreen: player 2 has a pad: the keyboard and mouse (player 1 keeps the controller)\n");
+    else
+        std::printf("Runtime: splitscreen: no pad for player 2 (connect a second controller, or play player 1 on a "
+                    "controller and player 2 on the keyboard and mouse)\n");
+    std::fflush(stdout);
+    return 1;
+}
 
 extern "C" int runtime_split_p2_source(int second_gamepad, int keyboard_on, int first_gamepad, int pad_index) {
     if (pad_index) return SPLIT_P2_NONE;   // one window per controller: no second player in this window
@@ -24,15 +55,9 @@ extern "C" int runtime_split_keys_taken(int p2_active, int p2_source) {
 }
 
 extern "C" SDL_Gamepad *runtime_split_gamepad2(SDL_Gamepad *first, int pad_index) {
-    if (g_second && !SDL_GamepadConnected(g_second)) {
-        SDL_CloseGamepad(g_second);
-        g_second = nullptr;
-    }
+    if (g_second && !SDL_GamepadConnected(g_second)) close_second();
     // player 1 took this controller (its own one went away): look for another
-    if (g_second && first && SDL_GetGamepadID(g_second) == SDL_GetGamepadID(first)) {
-        SDL_CloseGamepad(g_second);
-        g_second = nullptr;
-    }
+    if (g_second && first && SDL_GetGamepadID(g_second) == SDL_GetGamepadID(first)) close_second();
     if (g_second || pad_index || !SDL_WasInit(SDL_INIT_GAMEPAD)) return g_second;
     int count = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&count);
@@ -41,6 +66,7 @@ extern "C" SDL_Gamepad *runtime_split_gamepad2(SDL_Gamepad *first, int pad_index
         if (ids[i] == taken) continue;
         g_second = SDL_OpenGamepad(ids[i]);
         if (g_second) {
+            g_second_id.store(ids[i], std::memory_order_relaxed);
             std::printf("Runtime: second player's controller: %s\n", SDL_GetGamepadName(g_second));
             std::fflush(stdout);
         }

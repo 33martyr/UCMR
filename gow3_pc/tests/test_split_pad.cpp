@@ -123,10 +123,29 @@ void port_one() {
     g_first_new = true;
 }
 
+void taps_and_notes() {
+    // a quick press goes to the player whose controller it came from: player 2's controller first, player 1's (or
+    // any controller while player 1 has none), never a third controller
+    assert(runtime_split_tap_player(7, 3, 7) == 1);
+    assert(runtime_split_tap_player(3, 3, 7) == 0);
+    assert(runtime_split_tap_player(9, 3, 7) == -1);
+    assert(runtime_split_tap_player(9, 3, 0) == -1);
+    assert(runtime_split_tap_player(9, 0, 0) == 0);
+    assert(runtime_split_gamepad2_id() == 0);   // nothing opened here
+    // the Splitscreen row's question: one boot.log line per new answer
+    assert(runtime_split_p2_asked(SPLIT_P2_NONE) == 1);
+    assert(runtime_split_p2_asked(SPLIT_P2_NONE) == 0);
+    assert(runtime_split_p2_asked(SPLIT_P2_GAMEPAD) == 1);
+    assert(runtime_split_p2_asked(SPLIT_P2_GAMEPAD) == 0);
+    assert(runtime_split_p2_asked(SPLIT_P2_KEYS) == 1);
+    assert(runtime_split_p2_asked(SPLIT_P2_NONE) == 1);
+}
+
 }  // namespace
 
 int main() {
     devices();
+    taps_and_notes();
     keys_change_hands();
     port_one();
     std::puts("Second player pad tests passed");

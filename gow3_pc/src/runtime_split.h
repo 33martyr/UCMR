@@ -26,6 +26,14 @@ enum { SPLIT_P2_NONE, SPLIT_P2_GAMEPAD, SPLIT_P2_KEYS };
 int runtime_split_p2_source(int second_gamepad, int keyboard_on, int first_gamepad, int pad_index);
 /* 1 when the keyboard and mouse leave player 1: player 2 is being read and they are player 2's. */
 int runtime_split_keys_taken(int p2_active, int p2_source);
+/* Whose quick tap a controller button-down event is (the tap latch, runtime_pad.c): 1 player 2's controller (second),
+ * 0 player 1's (first, or any while player 1 has none), -1 neither. */
+int runtime_split_tap_player(SDL_JoystickID which, SDL_JoystickID first, SDL_JoystickID second);
+/* The helper's Splitscreen row asked whether player 2 has a pad (source: SPLIT_P2_*): one boot.log line whenever the
+ * answer changes, so a test log shows which device player 2 got or why none. 1 when a line was written. */
+int runtime_split_p2_asked(int source);
+/* Player 2's open controller's id, 0 none (any thread). */
+SDL_JoystickID runtime_split_gamepad2_id(void);
 
 /* State, called under the pad lock (runtime_pad.c). */
 /* Player 2's controller: an open connected controller other than player 1's, NULL when none (or pad_index set). */

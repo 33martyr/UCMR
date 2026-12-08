@@ -153,11 +153,16 @@ static int pad_index(void) {
  * that went down since the last read now counts as pressed in that read (SDL event watch on the
  * window thread; read and cleared in sample_host). GOW3_PAD_LATCH=0: off. */
 static unsigned long long pad_taps; /* bit = SDL_GamepadButton, set on BUTTON_DOWN */
+/* Splitscreen (runtime_split.h): the second player's controller has its own taps, so a quick press on it is not lost
+ * either (and never lands on player 1). */
+static unsigned long long pad_taps2;
 static bool SDLCALL pad_tap_watch(void *userdata, SDL_Event *event) {
     (void)userdata;
-    if (event->type==SDL_EVENT_GAMEPAD_BUTTON_DOWN && event->gbutton.button<64 &&
-        (!gamepad || event->gbutton.which==SDL_GetGamepadID(gamepad)))
-        __atomic_or_fetch(&pad_taps,1ull<<event->gbutton.button,__ATOMIC_RELAXED);
+    if (event->type==SDL_EVENT_GAMEPAD_BUTTON_DOWN && event->gbutton.button<64) {
+        const int player=runtime_split_tap_player(event->gbutton.which,gamepad ? SDL_GetGamepadID(gamepad) : 0,
+                                                  runtime_split_gamepad2_id());
+        if (player>=0) __atomic_or_fetch(player ? &pad_taps2 : &pad_taps,1ull<<event->gbutton.button,__ATOMIC_RELAXED);
+    }
     return true;
 }
 static int pad_latch_enabled(void) {
@@ -655,7 +660,7 @@ static void sample_host(PadData *d, SDL_Gamepad *g, int keys, int player2) {
     sync_controls();
     if (!player2) { runtime_gamesettings_tick(); publish_pad_prompts(g); }
     int keyboard_used=0, gamepad_used=0;
-    const unsigned long long taps=player2 ? 0ull : __atomic_exchange_n(&pad_taps,0ull,__ATOMIC_RELAXED);
+    const unsigned long long taps=__atomic_exchange_n(player2 ? &pad_taps2 : &pad_taps,0ull,__ATOMIC_RELAXED);
     /* The controller counts whichever window is in front (window.cpp: background events). */
     if (g) {
         /* Buttons and triggers through the map: L2/R2 take the strongest of their sources (a
@@ -883,7 +888,9 @@ static int player2_source(SDL_Gamepad *g1, SDL_Gamepad **g2) {
 }
 static void sample(PadData *d) {
     SDL_Gamepad *g=current_gamepad(), *g2=NULL;
-    const int keys_taken=runtime_split_p2_active() && runtime_split_keys_taken(1,player2_source(g,&g2));
+    const int p2_active=runtime_split_p2_active();
+    const int keys_taken=p2_active && runtime_split_keys_taken(1,player2_source(g,&g2));
+    if (!p2_active) __atomic_store_n(&pad_taps2,0ull,__ATOMIC_RELAXED); /* no old tap for a player 2 who joins */
     sample_host(d,g,!keys_taken,0);
     if (gow3gpu_overlay_captures_input()) { hold_after_capture=1; click.side=-1; return; }
     record_sample(d); /* the click sources as they are: a replay plays them again */
@@ -989,7 +996,11 @@ static ABI int32_t pad_info(int32_t handle, ControllerInfo *info) {
     pthread_mutex_lock(&lock);
     SDL_Gamepad *g2=NULL;
     /* the second player's pad is connected while it has a device (the helper's Splitscreen row asks) */
-    if (handle==RUNTIME_PAD2_HANDLE) info->connected=player2_source(current_gamepad(),&g2)!=SPLIT_P2_NONE;
+    if (handle==RUNTIME_PAD2_HANDLE) {
+        const int source=player2_source(current_gamepad(),&g2);
+        info->connected=source!=SPLIT_P2_NONE;
+        runtime_split_p2_asked(source);
+    }
     else current_gamepad();
     info->connected_count=connected_count ? connected_count : 1;
     pthread_mutex_unlock(&lock);

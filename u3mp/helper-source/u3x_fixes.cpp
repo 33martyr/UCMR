@@ -4911,8 +4911,53 @@ namespace r2_G48::g48a {
 extern const uintptr_t LOCAL_PLAYERS;
 }
 extern "C" void u3x_lan_netinit(uintptr_t base, void *s);
+extern "C" U3H_IMPORT int u3h_mp_natives_ok(uintptr_t base);
+extern "C" U3H_IMPORT void u3h_boot_line(uintptr_t base, const char *line);
 
 namespace split_entry {
+// The second local player's profile (profile object 1). PS3 1.19 signs a second local player in without an account of
+// its own as a guest of player 1: profile 1 gets publish off (a guest's progress is never saved) and is reset, takes a
+// copy of player 1's multiplayer record, counts as loaded, has the "first online connect done" flag of the record set,
+// gets its loadout checked against its unlocks and its unlocks worked out, and the member data is built again (the
+// guest's id and levels go into it). Signing out resets profile 1 and builds the member data again. PS4 has no guest
+// sign-in, so profile 1 stayed reset and unloaded: the guest played with defaults that no check had seen.
+constexpr uintptr_t GUEST_PROFILES = 0x17dd610, GUEST_PROFILE_SIZE = 0x7b00, GUEST_RECORD = 0x248;
+constexpr uintptr_t GUEST_LOAD_STATE = 0x7ae8, GUEST_SLAVE = 0x7afc, GUEST_CONNECTED = 0x1608;
+constexpr uint32_t GUEST_RECORD_SIZE = 0x2828, GUEST_LOADED = 3;
+constexpr uintptr_t GUEST_FN_RESET = 0x780cc0;      // (profile, apply): the three records to defaults, states 0
+constexpr uintptr_t GUEST_FN_SLAVE = 0x77ee70;      // (profile, slave byte as it is, publish off)
+constexpr uintptr_t GUEST_FN_VALIDATE = 0x77fb80;   // (profile): loadout items not unlocked -> defaults
+constexpr uintptr_t GUEST_FN_UNLOCKS = 0x7bd0b0;    // (unlock manager, user)
+constexpr uintptr_t GUEST_UNLOCK_MANAGER = 0x17f3068;
+constexpr uintptr_t GUEST_MEMBER_DATA = 0x74c980;   // builds this machine's member data and gives it to both sessions
+U3X_RO const char guest_line_in[] = "Uncharted 3: splitscreen: player 2 in as ";
+U3X_RO const char guest_line_profile[] = ", profile 1 = player 1's record (not saved), loaded ";
+U3X_RO const char guest_line_out[] = "Uncharted 3: splitscreen: player 2 out, profile 1 reset";
+
+U3X_FN void u3x_guest_profile(uintptr_t base, bool in) {
+    uint8_t *p0 = at<uint8_t *>(base + GUEST_PROFILES);
+    if (!p0 || !u3h_mp_natives_ok(base)) return;
+    uint8_t *p1 = p0 + GUEST_PROFILE_SIZE;
+    if (in) game_call<void>(base + GUEST_FN_SLAVE, p1, static_cast<int32_t>(p1[GUEST_SLAVE]), static_cast<int32_t>(1));
+    game_call<void>(base + GUEST_FN_RESET, p1, static_cast<int32_t>(0));
+    if (in) {
+        for (uint32_t i = 0; i < GUEST_RECORD_SIZE; ++i) {
+            p1[GUEST_RECORD + i] = p0[GUEST_RECORD + i];
+            __asm__ volatile("");   // a plain loop (no library call)
+        }
+        at<uint32_t>(reinterpret_cast<uintptr_t>(p1) + GUEST_LOAD_STATE) = GUEST_LOADED;
+        at<uint32_t>(reinterpret_cast<uintptr_t>(p1) + GUEST_RECORD + GUEST_CONNECTED) = 1;
+        game_call<void>(base + GUEST_FN_VALIDATE, p1);
+        game_call<void>(base + GUEST_FN_UNLOCKS, base + GUEST_UNLOCK_MANAGER, static_cast<int32_t>(p1[GUEST_SLAVE]));
+    }
+    game_call<void>(base + GUEST_MEMBER_DATA);
+    Line l;
+    if (in) l.s(guest_line_in).s(reinterpret_cast<const char *>(base + r2_S09::s09a::SECOND_USER)).s(guest_line_profile)
+               .d(at<uint32_t>(reinterpret_cast<uintptr_t>(p1) + GUEST_LOAD_STATE) == GUEST_LOADED);
+    else l.s(guest_line_out);
+    u3h_boot_line(base, l.z());
+}
+
 U3X_FN bool u3x_second_pad(uintptr_t base) {
     using namespace r2_S09::s09a;
     uint8_t info[28]{};
@@ -4942,6 +4987,8 @@ U3X_FN void u3x_split_user(uintptr_t base, void *s, bool from_profile) {
     user[SECOND_SIGNED_IN] = join;
     state = join ? PRESENT : 0;
     u3h_so_note(join ? note_in : note_out, join ? reinterpret_cast<const char *>(user) : nullptr, -1, nullptr);
+    // the profile join of the co-op profile path is done after the NetInit's profile start, which resets profile 1
+    if (!from_profile) u3x_guest_profile(base, join);
 }
 
 U3X_FN void u3x_choose_lan(uintptr_t base, const int32_t *ev, void *s) {
@@ -31578,6 +31625,8 @@ U3X_FN void netinit_step(uintptr_t base, void *s) {
     u3h_k43_step(base, 43);
 
     u3h_mp_profile_start(base, s);
+    // a second local player present (the co-op profile path signs them in at NetInit): their profile, as PS3 makes it
+    if (u3x_split_screen(base)) ::split_entry::u3x_guest_profile(base, true);
     if (u3h_onp_fail_take()) {
         // the online profile could not be downloaded: leave multiplayer again and say so
         ext_eb()[150] = 8;

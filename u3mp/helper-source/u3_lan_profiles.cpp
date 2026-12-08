@@ -11108,6 +11108,7 @@ U3H void u3h_probe_pad2_inc(void *s){probe_of((ProfileState*)s)->pad2++;}
 U3H uint32_t *u3h_pt_state(void){return pt_state;}
 U3H uint32_t *u3h_cg_t0_ptr(void){return &cg_t0;}
 U3H void u3h_cg_log(const char *a,int32_t v){cg_log(a,v);}
+U3H void u3h_boot_line(uintptr_t base,const char *line){ol01_print(base,line);}   /* a boot.log line (game printf) */
 U3H int u3h_onb_startmatch(uintptr_t base,void *s){return onb_startmatch(base,(ProfileState*)s);}
 U3H int u3h_m03_startmatch(uintptr_t base,void *s){return m03_startmatch(base,(ProfileState*)s);}
 U3H void u3h_cg_commit_selection(uintptr_t base,void *s){cg_commit_selection(base,(ProfileState*)s);}
