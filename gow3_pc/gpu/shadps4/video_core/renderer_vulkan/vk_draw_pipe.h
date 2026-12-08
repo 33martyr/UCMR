@@ -156,6 +156,10 @@ public:
     [[nodiscard]] bool Idle() const noexcept {
         return consumed.load(std::memory_order_acquire) == head;
     }
+    /// Stage A: bytes of packets stage B has still to run (0: it has caught up).
+    [[nodiscard]] u64 Backlog() const noexcept {
+        return head - consumed.load(std::memory_order_relaxed);
+    }
 
     /// Statistics (stage A): packets, drains that had to wait, cycles waited, cycles stage B
     /// spent running packets.

@@ -1835,7 +1835,8 @@ bool Rasterizer::PendingWriteOverlaps(VAddr address, u64 size) {
 static void FixAimFocusCentreRing(u8* dst, VAddr address, u64 size); // aim focus (#276), below
 
 void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDraw* prepared,
-                           boost::container::static_vector<RingBinding, Shader::NUM_BUFFERS>& out) {
+                           boost::container::static_vector<RingBinding, Shader::NUM_BUFFERS>& out,
+                           bool copies) {
     const PreparedStage* prepared_stage = nullptr;
     if (prepared && !Gow3Toggle::Disabled(Gow3Toggle::PreparedResources)) {
         for (u32 i = 0; i < prepared->num_stages; ++i) {
@@ -1933,8 +1934,11 @@ void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDr
     };
     for (u32 index = 0; index < stage.buffers.size(); ++index) {
         const auto& desc = stage.buffers[index];
+        if (!copies && !desc.is_written) {
+            continue; // left to the recording thread (PostDraw); GPU writes are still noted below
+        }
         if (desc.IsSpecial()) {
-            if (desc.buffer_type == Shader::BufferType::Flatbuf &&
+            if (copies && desc.buffer_type == Shader::BufferType::Flatbuf &&
                 !stage.flattened_ud_buf.empty()) {
                 copy(index, stage.flattened_ud_buf.data(), 0,
                      stage.flattened_ud_buf.size() * sizeof(u32));
@@ -1987,6 +1991,34 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
     u32 num_stages = 0;
     u32 size = sizeof(DrawPacket) + AlignPacket(num_blocks * sizeof(u16)) +
                num_blocks * AmdGpu::RegDirty::BlockWords * sizeof(u32);
+    // gow3 8 Dec 2026: the copies go to the thread that has time for them. Copying here saves the
+    // recording thread its buffer lookups, which pays while that thread is the slower one. In
+    // Uncharted 3 multiplayer on a 6-core laptop it was the other way round: this thread at 95%
+    // of a core, 35% of that in these copies, the recording thread waiting 81% of its time. So
+    // while the recording thread has (nearly) caught up, a draw's copies are left to it: it binds
+    // the buffers as it does every buffer without a ring copy. GOW3_RING_BALANCE_BYTES: the
+    // backlog below which that happens (0: never); toggle bit 63 turns it off in a running game.
+    static const u64 balance_bytes = [] {
+        const char* env = std::getenv("GOW3_RING_BALANCE_BYTES");
+        return env ? std::strtoull(env, nullptr, 10) : 4096ull;
+    }();
+    const bool copy_here = !balance_bytes || Gow3Toggle::Disabled(Gow3Toggle::RingCopyBalance) ||
+                           draw_pipe->Backlog() >= balance_bytes;
+    static u64 copied_here = 0, left_to_recorder = 0;
+    ++(copy_here ? copied_here : left_to_recorder);
+    if ((draw_pipe->packets & 1023) == 0) {
+        static auto last = std::chrono::steady_clock::now();
+        if (const auto now = std::chrono::steady_clock::now();
+            now - last >= std::chrono::seconds{5}) {
+            last = now;
+            std::printf("Constant copies (5 s): %llu draws copied on the command thread, %llu "
+                        "left to the recording thread\n",
+                        static_cast<unsigned long long>(copied_here),
+                        static_cast<unsigned long long>(left_to_recorder));
+            std::fflush(stdout);
+            copied_here = left_to_recorder = 0;
+        }
+    }
     for (const auto* stage : stages) {
         if (stage) {
             auto& ring = rings[num_stages];
@@ -1994,7 +2026,7 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
             if (constant_ring && !Gow3Toggle::Disabled(Gow3Toggle::ConstantRing)) {
                 noting_packet = true;
                 noting_copy = SrtPendingDrain() != 0 && IsTableCopyShader(stage->pgm_hash);
-                CollectRingBindings(*stage, used_prepared, ring);
+                CollectRingBindings(*stage, used_prepared, ring, copy_here);
                 noting_packet = noting_copy = false;
             }
             ++num_stages;

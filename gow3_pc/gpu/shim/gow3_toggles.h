@@ -82,6 +82,9 @@ enum : std::uint64_t {
     /// On by default (bit set: off): a GPU wait met by a fence the draw recording thread has
     /// deferred already passes without draining that thread (liverpool.cpp LandDeferredFenceFor).
     DeferredFenceLookup = 1ull << 62,
+    /// On by default (bit set: off): a draw's constant copies are left to the draw recording thread
+    /// while that thread has caught up (vk_rasterizer.cpp PostDraw).
+    RingCopyBalance = 1ull << 63,
     // Bits 20-29 are used as raw debug toggles by the camera/object motion and the upscaler.
 };
 inline bool Disabled(std::uint64_t bit) {

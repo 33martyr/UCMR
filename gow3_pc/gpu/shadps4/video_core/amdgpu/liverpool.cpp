@@ -1195,23 +1195,36 @@ bool Liverpool::LandDeferredFenceFor(const PM4CmdWaitRegMem& wait, const Regs& s
     // a 6-core laptop: 24-34% of this thread's time went to these drains, each one making the two
     // threads take turns. Only when no write to the label is still queued for that thread (then
     // the table holds the newest value in stream order); every other case drains as before.
-    static std::atomic<u32> direct{0}, drained{0};
+    // The log line splits the waits that still drain by cause: the awaited value (or another one)
+    // still queued for the draw recording thread, a deferred fence with another value, no
+    // deferred fence for the label.
+    static u32 direct = 0, queued_met = 0, queued_other = 0, deferred_other = 0, not_deferred = 0;
     static auto last_count = std::chrono::steady_clock::now();
     if (const auto now = std::chrono::steady_clock::now();
         now - last_count >= std::chrono::seconds{5}) {
         last_count = now;
-        if (const u32 d = direct.exchange(0), w = drained.exchange(0); d || w) {
-            std::printf("GPU fence waits (5 s): %u passed directly, %u after a drain\n", d, w);
+        if (direct || queued_met || queued_other || deferred_other || not_deferred) {
+            std::printf("GPU fence waits (5 s): %u passed directly; drained: %u awaited value "
+                        "queued, %u other value queued, %u deferred with another value, %u not "
+                        "deferred\n",
+                        direct, queued_met, queued_other, deferred_other, not_deferred);
             std::fflush(stdout);
         }
+        direct = queued_met = queued_other = deferred_other = not_deferred = 0;
     }
-    if (u32 queued = 0; pass && !Gow3Toggle::Disabled(Gow3Toggle::DeferredFenceLookup) &&
-                        !PendingFenceValue(address, queued) &&
-                        cache.DeferredFenceTick(address, tick, &value) && wait.TestValue(value)) {
-        ++direct;
-        return true;
+    if (pass && !Gow3Toggle::Disabled(Gow3Toggle::DeferredFenceLookup)) {
+        if (u32 queued = 0; PendingFenceValue(address, queued)) {
+            ++(wait.TestValue(queued) ? queued_met : queued_other);
+        } else if (cache.DeferredFenceTick(address, tick, &value)) {
+            if (wait.TestValue(value)) {
+                ++direct;
+                return true;
+            }
+            ++deferred_other;
+        } else {
+            ++not_deferred;
+        }
     }
-    ++drained;
     // The remaining cases wait for the draw recording thread: a write to the label may still be
     // queued for it (an unmet wait drains it anyway).
     rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCommands);
