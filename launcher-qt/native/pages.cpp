@@ -3134,13 +3134,10 @@ Value page_u2mp(const State &state) {
     }
     if (!imported && !running) text += " Uncharted 2 starts without multiplayer until then.";
     // Imported without the online game data (NPUA80698DATA2: net-patch9 and the maps' spawn packages): the import says so
-    // in "game_data" (imports before that: the net-patch9 row is not "ok")
+    // in "game_data" (core.cpp mp_state passes it on; for imports before it, made from the net-patch9 row)
     if (imported && !running) {
         const Value *gd = s.get("game_data");
-        const Value *items = s.get("items");
-        const Value *n9 = items && items->is_object() ? items->get("dc1/net-patch9.bin") : nullptr;
-        const bool missing = gd && gd->is_object() ? str_or(gd->get("status"), "") == "missing"
-                                                  : !n9 || !n9->is_object() || str_or(n9->get("status"), "") != "ok";
+        const bool missing = gd && gd->is_object() && str_or(gd->get("status"), "") == "missing";
         if (missing) {
             const std::string why = gd && gd->is_object() ? str_or(gd->get("download"), "") : "";
             text += " Warning: Uncharted 2's online game data (NPUA80698DATA2) is missing, so there are no skins, boosters "

@@ -3128,6 +3128,17 @@ Value mp_state(const std::string &tab) {
         const Value s = u2_state();
         Value trimmed = Value::object();
         for (const char *k : MP_KEYS) if (const Value *v = s.get(k)) trimmed.set(k, *v);
+        // the online game data warning (pages.cpp page_u2mp): the import's "game_data", or for imports before it, made
+        // from its net-patch9 row (the whole item list stays out of the page's state)
+        if (const Value *gd = s.get("game_data"); gd && gd->is_object()) {
+            trimmed.set("game_data", *gd);
+        } else if (const Value *items = s.get("items"); items && items->is_object()) {
+            const Value *n9 = items->get("dc1/net-patch9.bin");
+            const bool ok = n9 && n9->is_object() && text(*n9, "status") == "ok";
+            Value g2 = Value::object();
+            g2.set("status", Value::text(ok ? "ok" : "missing"));
+            trimmed.set("game_data", g2);
+        }
         Value u2 = Value::object();
         u2.set("state", trimmed);
         u2.set("running", Value::boolean(u2_running()));
