@@ -26855,6 +26855,7 @@ extern "C" int u3x_rp_isa(uintptr_t base, uint8_t *obj, uint32_t hash);  // clas
 // ---- this part's exports
 extern "C" void u3x_solo_patch_tick(uintptr_t base, const uint8_t *s, Log log);
 extern "C" void u3x_mk02_tick(uintptr_t base, Log log);
+extern "C" void u3x_solo_key_tick(uintptr_t base, Log log);   // v7.308 solo key block (end of the file)
 extern "C" uint64_t u3x_mk03_process(uintptr_t base, uint32_t name);
 extern "C" uint32_t u3x_mk03_edge(uintptr_t base, uint64_t p, uint32_t *owner, uint32_t *edge, uint32_t *handle,
                                   uint32_t *up);
@@ -26974,6 +26975,7 @@ extern "C" U3X_FN void u3x_solo_patch_tick(uintptr_t base, const uint8_t *s, Log
     if (m & SW_SOLO_COOP) {
         w[0] += 1;
         u3x_mk02_tick(base, log);
+        u3x_solo_key_tick(base, log);   // v7.308: a let-go church key keeps counting as held (block at the end of the file)
         if (at<uint8_t>(base + DEBUG_OPTIONS) == 0) {
             at<uint8_t>(base + DEBUG_OPTIONS) = 1;
             w[6] += 1;
@@ -57837,8 +57839,10 @@ FAM_FN int64_t u3x_fam_net_command(int32_t argc, uint64_t *argv, void *) {
     return 0;
 }
 // kind 44 (C natives_link, before the game copies its native list 0x1b3b4b0): `net-command` joins the list once
+extern "C" void u3x_solo_key_link(uintptr_t base);   // v7.308 solo key block (end of the file)
 FAM_FN void u3x_fam_natives_link(uintptr_t base) {
     using namespace fam;
+    u3x_solo_key_link(base);   // v7.308: net-get-player-edge-object through the solo-key wrapper
     uint64_t *head = &at<uint64_t>(base + 0x1b3b4b0);
     for (uint64_t r = *head; r; r = reinterpret_cast<const NativeRec *>(r)->next)
         if (r == reinterpret_cast<uint64_t>(&net_rec)) return;
@@ -58285,3 +58289,166 @@ NG_FN void u3x_netgo_out(const uint8_t *entry, const uint8_t *ev) {
 NG_FN void u3x_netgo_tick(void) { netgo307::roll(); }
 }  // extern "C"
 // ===== v7.307 netgo end =====
+
+// ===== v7.308 solo key: a let-go church key keeps counting as held in a one-player Co-op Adventure =====
+// Behaviour (described from the level script and the game's handling, not copied):
+//  * Monastery church keys (state script ss-mon-church-key-1, objects church-temp-key-n-1 / church-temp-key-s-1): a
+//    player hanging from a key pulls it down and the key tells the puzzle controller (ss-mon-church-key-controller,
+//    boolean per key) that it is down; the controller opens the way once both keys are down at the same time. When the
+//    player lets go, the key gets the "released" event and starts a 0.8 s timer. When the timer runs out it asks the
+//    native net-get-player-edge-object for coop-0, coop-1 and coop-2 (the native answers the name of the object whose
+//    edge that hero holds, edge facing up) and goes back up ("off-key", boolean false) unless one answer is the key.
+//    The PS3 1.19 and PS4 scripts are the same; so are the two natives (PS3 0x37a01c, PS4 0x79f320): hero -> player
+//    process -> the edge reference of its climbing controller -> facing-up test -> owner name. Neither looks at whether
+//    the player still hangs.
+//  * PS3 1.19 + the RPCS3 "Solo Co-Op Patch" (owner's report): the lone player lets go of a key and it stays down, so
+//    one player pulls both keys one after the other. None of the patch's 11 writes touches the key, the script or the
+//    native (start / end checks, the booster list, the custom-game list, a debug-print byte and an assert return), so
+//    the key can only stay down when the native still finds the key in the player's last edge reference 0.8 s after
+//    the let-go (the PS3 hang-exit code 0x442a10 / 0x448b88 sends "released" and leaves that reference as it is).
+//  * PC: the edge reference is empty right after the let-go (helper mk03 log 2026-12-03: frame 26084, edge 0, the
+//    frame after the hang state), the native answers nothing and the key goes back up: one player cannot solve it.
+// v7.308, only in a net game with exactly one player in it whose character is a co-op hero (coop-drake / coop-chloe /
+// coop-sullivan); with 2 or 3 players, in other modes and outside a net game nothing changes and nothing is kept:
+//  * every frame (solo co-op switch, from u3x_solo_patch_tick): while the player's edge reference holds an edge, the
+//    answer the native would give for it (owner name if facing up, else 0) is kept; with an empty reference (let go,
+//    standing, falling) the last one stays. So the kept answer is the last edge taken, as the PS3 reference keeps it.
+//  * the native's record (0x1b7efc0, script name net-get-player-edge-object, linked at the script manager init) points
+//    at u3x_solo_key_native: the game's native runs as before; only when it answers nothing, the asked hero is the lone
+//    player's character and an answer is kept, the kept answer is returned. The only script that calls this native is
+//    the church key, so nothing else sees a difference.
+//  * boot.log "U3MP v7.308 solo key:" lines (at most 200): "native linked" / "native NOT linked (record sid ..)" once at
+//    the first solo co-op frame, "edge of <hero> now <owner>" when the kept answer changes, "let-go check of <hero>:
+//    kept <owner>" when the native's empty answer was replaced (a dropped key stayed down).
+#define SK_FN [[gnu::section(".text.d"), gnu::noinline, clang::minsize]]   // region D
+#define SK_RO [[gnu::section(".rodata.d")]]
+namespace solokey308 {
+constexpr uintptr_t NATIVE_RECORD = 0x1b7efc0, NATIVE_FN = 0x79f320;   // net-get-player-edge-object: record, game code
+constexpr uint32_t NATIVE_SID = 0xf1250d0eu, MAX_LINES = 200;
+constexpr uintptr_t REC_FN = 0, REC_SID = 0x20;                            // record: +0 function, +0x20 script name id
+constexpr uintptr_t NGM = 0x17cb060, PLAYERS = 0x390, PLAYER_SIZE = 0x9c0, P_IN_USE = 0xe1, P_GONE = 0x5e4;
+constexpr uintptr_t LOCAL_PLAYER = 0x17cb3d0;                              // pointer: the local player's net record
+constexpr uintptr_t MP_ACTIVE = 0x17d5c61;                                 // u8, non-zero while a net game runs
+constexpr uintptr_t P_NAME = 0x98, P_CLIMB = 0x538, CLIMB_EDGE = 0x128;    // process: name id, climbing controller
+SK_RO constexpr uint32_t SLOT_SID[3] = {0x4dd89204u, 0x49198fb3u, 0x445aa96au};   // coop-0, coop-1, coop-2
+SK_RO constexpr uint32_t HERO_SID[3] = {0x9ba01002u, 0x9ffcfd6cu, 0x75d3456fu};   // coop-drake, coop-chloe, coop-sullivan
+struct State {
+    uintptr_t base;
+    uint32_t hero, kept;        // the lone player's character, the kept answer
+    uint32_t kept_uses, told_uses, last_use_hero, lines;
+    uint8_t linked, told_link;
+};
+U3X_BSS State st;
+SK_RO const char t_head[] = "U3MP v7.308 solo key: ", t_linked[] = "native net-get-player-edge-object linked";
+SK_RO const char t_unlinked[] = "native NOT linked (record sid ", t_close[] = ")";
+SK_RO const char t_edge[] = "edge of ", t_now[] = " now ", t_check[] = "let-go check of ", t_kept[] = ": kept ";
+
+[[gnu::always_inline]] inline bool ptr_ok(uint64_t v) { return v > 0x100000u && v < 0x7fffffffffffull && !(v & 7); }
+// a handle (slot pointer + id) resolved to its object, or 0
+SK_FN uint64_t object_of(uint64_t slot, uint32_t id) {
+    if (!ptr_ok(slot) || id == 0) return 0;
+    const uint64_t obj = rd<uint64_t>(reinterpret_cast<const void *>(slot), 0);
+    if (!ptr_ok(obj) || rd<uint32_t>(reinterpret_cast<const void *>(obj), 0x7c) != id) return 0;
+    return obj;
+}
+// the lone player's process in a one-player net game whose character is a co-op hero, else 0
+SK_FN uint64_t lone_hero(uintptr_t base, uint32_t *name) {
+    *name = 0;
+    if (!at<uint8_t>(base + MP_ACTIVE)) return 0;
+    uint32_t players = 0;
+    for (uintptr_t i = 0; i < 10; i++) {
+        const uintptr_t r = base + NGM + PLAYERS + i * PLAYER_SIZE;
+        if (at<uint8_t>(r + P_IN_USE) && !at<uint8_t>(r + P_GONE)) players++;
+    }
+    if (players != 1) return 0;
+    const uint64_t rec = at<uint64_t>(base + LOCAL_PLAYER);
+    if (!ptr_ok(rec)) return 0;
+    const void *r = reinterpret_cast<const void *>(rec);
+    const uint64_t p = object_of(rd<uint64_t>(r, 0x10), rd<uint32_t>(r, 0x18));
+    if (!p) return 0;
+    const uint32_t n = rd<uint32_t>(reinterpret_cast<const void *>(p), P_NAME);
+    for (uint32_t h : HERO_SID)
+        if (n == h) {
+            *name = n;
+            return p;
+        }
+    return 0;
+}
+SK_FN void say(uintptr_t base, Log log, Line &l) {
+    if (st.lines >= MAX_LINES) return;
+    st.lines++;
+    log(base, l.z());
+}
+}  // namespace solokey308
+
+extern "C" {
+extern "C" uint32_t u3x_mk03_edge(uintptr_t base, uint64_t p, uint32_t *owner, uint32_t *edge, uint32_t *handle,
+                                  uint32_t *up);
+// the script native net-get-player-edge-object, as linked by u3x_solo_key_link
+SK_FN int64_t u3x_solo_key_native(int32_t argc, uint64_t *argv, void *ctx) {
+    using namespace solokey308;
+    const uintptr_t base = st.base;
+    const int64_t r = game_call<int64_t>(base + NATIVE_FN, argc, argv, ctx);
+    if (r != 0 || argc < 1 || !argv || !st.kept || !st.hero) return r;
+    uint32_t name;
+    if (!lone_hero(base, &name) || name != st.hero) return r;
+    uint32_t asked = static_cast<uint32_t>(argv[0]);
+    for (int k = 0; k < 3; k++)
+        if (asked == SLOT_SID[k]) asked = HERO_SID[k];
+    if (asked != name) return r;
+    st.kept_uses++;
+    st.last_use_hero = name;
+    return static_cast<int64_t>(st.kept);
+}
+// kind 44 (script manager init, before the game copies the native list): the record points at the wrapper
+SK_FN void u3x_solo_key_link(uintptr_t base) {
+    using namespace solokey308;
+    st.base = base;
+    uint64_t &fn = at<uint64_t>(base + NATIVE_RECORD + REC_FN);
+    const uint64_t mine = reinterpret_cast<uint64_t>(&u3x_solo_key_native);
+    if (at<uint32_t>(base + NATIVE_RECORD + REC_SID) != NATIVE_SID) return;
+    if (fn == base + NATIVE_FN) fn = mine;
+    st.linked = fn == mine ? 1 : 0;
+}
+// every frame with the solo co-op switch on (u3x_solo_patch_tick)
+SK_FN void u3x_solo_key_tick(uintptr_t base, Log log) {
+    using namespace solokey308;
+    uint32_t name;
+    const uint64_t p = lone_hero(base, &name);
+    if (!p) {
+        st.hero = 0;
+        st.kept = 0;
+        return;
+    }
+    if (!st.told_link) {
+        st.told_link = 1;
+        Line l;
+        l.s(t_head);
+        if (st.linked) l.s(t_linked);
+        else l.s(t_unlinked).x(at<uint32_t>(base + NATIVE_RECORD + REC_SID), 8).s(t_close);
+        say(base, log, l);
+    }
+    if (name != st.hero) {
+        st.hero = name;
+        st.kept = 0;
+    }
+    const uint64_t climb = rd<uint64_t>(reinterpret_cast<const void *>(p), P_CLIMB);
+    if (ptr_ok(climb) && rd<uint64_t>(reinterpret_cast<const void *>(climb), CLIMB_EDGE) != 0) {
+        uint32_t o, e, h, u;
+        const uint32_t now = u3x_mk03_edge(base, p, &o, &e, &h, &u);   // the native's answer for this edge
+        if (now != st.kept) {
+            st.kept = now;
+            Line l;
+            l.s(t_head).s(t_edge).x(name, 8).s(t_now).x(now, 8);
+            say(base, log, l);
+        }
+    }
+    if (st.kept_uses != st.told_uses) {
+        st.told_uses = st.kept_uses;
+        Line l;
+        l.s(t_head).s(t_check).x(st.last_use_hero, 8).s(t_kept).x(st.kept, 8);
+        say(base, log, l);
+    }
+}
+}  // extern "C"
+// ===== v7.308 solo key end =====
