@@ -79,6 +79,9 @@ enum : std::uint64_t {
     /// On by default (bit set: off): an end-of-pipe fence after ray-cast readbacks does not stop
     /// the draw recording thread for the copies before it (liverpool.cpp RunEventWriteEop).
     EopNoWait = 1ull << 61,
+    /// On by default (bit set: off): a GPU wait met by a fence the draw recording thread has
+    /// deferred already passes without draining that thread (liverpool.cpp LandDeferredFenceFor).
+    DeferredFenceLookup = 1ull << 62,
     // Bits 20-29 are used as raw debug toggles by the camera/object motion and the upscaler.
 };
 inline bool Disabled(std::uint64_t bit) {

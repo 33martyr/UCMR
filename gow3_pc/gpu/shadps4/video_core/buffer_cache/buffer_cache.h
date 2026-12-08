@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <mutex>
 #include <shared_mutex>
 
 #include <format>
@@ -23,6 +24,7 @@
 #include <boost/container/small_vector.hpp>
 
 #include "common/interval_set.h"
+#include "common/srw_shared_mutex.h"
 #include "common/types.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/fault_manager.h"
@@ -461,7 +463,9 @@ private:
     static constexpr u64 GpuWindowBits = u64(1) << 24;
     std::unique_ptr<std::atomic<u64>[]> gpu_window_bits{new std::atomic<u64>[GpuWindowBits / 64]{}};
     /// gow3: held exclusively while gpu_modified_ranges changes, shared by IsRangeGpuWrittenShared.
-    mutable std::shared_mutex gpu_ranges_mutex;
+    /// 8 Dec 2026: the SRW lock (two atomic operations uncontended); std::shared_mutex here took
+    /// ~3% of the draw recording thread in busy Uncharted 3 scenes.
+    mutable Common::SrwSharedMutex gpu_ranges_mutex;
     void GpuRangesAdd(VAddr address, u64 size) {
         if (size) {
             const u64 first = address >> 16;
@@ -769,6 +773,7 @@ public:
     void LandReadbacks(u64 tick);
     /// A fence label still waiting for a readback: later fences to it wait behind it.
     [[nodiscard]] bool IsLabelDeferred(VAddr label) const {
+        std::scoped_lock lock{deferred_mutex};
         return deferred_labels.contains(label);
     }
     [[nodiscard]] bool HasDeferredSignals() const {
@@ -781,6 +786,10 @@ public:
     void PollReadbacksNow();
 
 private:
+    /// Guards deferred_labels and deferred_values: the GPU command thread looks a fence up
+    /// (DeferredFenceTick) while the draw recording thread defers or lands another one. Held for
+    /// the table access only, never while a fence is written.
+    mutable std::mutex deferred_mutex;
     std::unordered_multiset<VAddr> deferred_labels;
     struct DeferredValue {
         u64 value;
@@ -789,7 +798,7 @@ private:
     };
     std::unordered_map<VAddr, DeferredValue> deferred_values; ///< newest value per label
     /// Atomic: with multithreaded rendering the draw recording thread defers fences while the GPU
-    /// command thread checks for them (it drains that thread before touching the rest).
+    /// command thread checks for them (the two tables above have deferred_mutex).
     std::atomic<u32> deferred_signals{0};
     /// gow3: readback pieces that landed (address -> size, when): a piece read back again at the
     /// same address and size within RecurringWindow is a recurring GPU result (Uncharted's
