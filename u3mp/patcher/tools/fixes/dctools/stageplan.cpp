@@ -1221,6 +1221,18 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
         e.ps3params = p3_of(n);
         return e;
     };
+    // U3: a retail water.fx material on a mesh water surface (kind 4 / 5) that keeps the water depth in the alpha of the
+    // scene's refraction copy (ND_DEPTH_IN_ALPHA) needs render settings that ask for that copy (need-refraction-buffer):
+    // retail has such waters only in Syria, Sanctuary and the Yemen temple, and asks for the copy there. No co-op render
+    // settings ask for it, PS3's included: Syria co-op's cistern, an exact twin of the campaign's, read a never-written
+    // copy and drew a flickering purple / green sheet. For a PS3 mesh water neither a name twin nor a template may be
+    // one; the water template choice below then picks a water that does not need the copy. (Grid oceans, kind 7 / 8,
+    // keep theirs: retail draws Graveyard's without the copy.)
+    auto depth_in_alpha = [&](const std::string &n, const std::vector<std::string> &f) {
+        const auto wk = wkind.find(n);
+        return !g_u2 && wk != wkind.end() && water_kind_class(int64_t(wk->second)) == 1 &&
+               std::find(f.begin(), f.end(), "ND_DEPTH_IN_ALPHA") != f.end();
+    };
     // exact first (greedy: prefer paks that cover many materials)
     std::map<std::string, std::vector<SEnt>> cand;
     std::map<std::string, int> cover;
@@ -1228,7 +1240,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
         std::vector<SEnt> cs, all;
         if (auto ki = S->key_at.find(ps4key(n)); ki != S->key_at.end())
             for (const SEnt &c : S->keys[ki->second].ents)
-                if (!exclude.count(c.pak)) {
+                if (!exclude.count(c.pak) && !(water.count(n) && depth_in_alpha(n, c.m->f))) {
                     all.push_back(c);
                     if (c.m->prime) cs.push_back(c);
                 }
@@ -1277,7 +1289,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 std::vector<std::pair<std::string, const SEnt *>> cands;   // template key -> its smallest retail pak
                 for (const SKey &k : S->keys)
                     for (const SEnt &c : k.ents) {
-                        if (exclude.count(c.pak) || !c.m->water || !wtpl->get(bg::utf8_of(k.k))) continue;
+                        if (exclude.count(c.pak) || !c.m->water || depth_in_alpha(n, c.m->f) || !wtpl->get(bg::utf8_of(k.k))) continue;
                         auto ci = std::find_if(cands.begin(), cands.end(), [&](const auto &x) { return x.first == k.k; });
                         if (ci == cands.end()) cands.push_back({k.k, &c});
                         else if (c.size < ci->second->size) ci->second = &c;
@@ -1360,7 +1372,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
             if (!wbest)
                 for (const SKey &k : S->keys)
                 for (const SEnt &c : k.ents) {
-                    if (exclude.count(c.pak) || !c.m->water) continue;
+                    if (exclude.count(c.pak) || !c.m->water || depth_in_alpha(n, c.m->f)) continue;
                     int common = 0;
                     for (size_t i = 0; i < std::min(nc.size(), k.kc.size()) && nc[i] == k.kc[i]; i++) common++;
                     const size_t kp = k.k.rfind(':');
