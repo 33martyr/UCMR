@@ -257,12 +257,13 @@ elseif (APPLE)
     # macOS (x86-64; Apple silicon runs it with Rosetta 2): the Windows spellings as on Linux; the host heap stays below
     # 1 TiB through the runtime's own malloc zone (host_macos.cpp), so the program stays position-independent; the
     # libraries the package brings are found beside the program (@executable_path). An executable's symbols
-    # (uncharted_u3_voice) are visible to dlsym without a flag.
+    # (uncharted_u3_voice) are visible to dlsym; -export_dynamic keeps them when the link optimizes the whole program
+    # (link-time optimization may otherwise remove a global function nothing in the program calls).
     target_compile_options(gow3-probe PRIVATE
         $<$<COMPILE_LANGUAGE:CXX>:-include ${CMAKE_CURRENT_SOURCE_DIR}/../src/linux_compat.h>)
     set_target_properties(gow3-probe PROPERTIES BUILD_RPATH "@executable_path;${GOW3_DEPS_LIB_DIR}" INSTALL_RPATH "@executable_path")
     # page zero ends at 16 KiB instead of 4 GiB, so a guest image can sit below 2 GiB (probe.c allocate_low_image)
-    target_link_options(gow3-probe PRIVATE -Wl,-pagezero_size,0x4000)
+    target_link_options(gow3-probe PRIVATE -Wl,-pagezero_size,0x4000 -Wl,-export_dynamic)
     target_link_libraries(gow3-probe PRIVATE gow3gpu atrac9 ${OPUS_STATIC} m -pthread)
 else()
     # Linux: the Windows spellings shared C++ sources use (src/linux_compat.h); a fixed-address executable, so the
