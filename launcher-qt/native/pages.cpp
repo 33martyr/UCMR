@@ -325,6 +325,7 @@ Options fps_options() {
 }
 const Options FRAMES_QUEUED = {{"1", "1"}, {"2", "2"}, {"0", "Unlimited"}};
 const Options JOB_SLEEP = {{"auto", "Auto"}, {"on", "Sleep"}, {"off", "Spin"}};
+const Options LOW_VRAM = {{"auto", "Auto"}, {"on", "On"}, {"off", "Off"}};
 
 bool has_option(const Options &options, const std::string &v) {
     for (auto &o : options) if (o.first == v) return true;
@@ -384,9 +385,16 @@ Value page_performance(const State &state) {
                                    JOB_SLEEP, "auto")));
     page.items.push_back(section(p + "cpu", "Processor", std::move(cpu)));
 
-    // the section keeps its id ("vram"): pages that move its rows look it up by that. Lower video memory use had a
-    // row here until 8 Dec 2026; the game now decides it from the graphics card (vk_low_vram.h)
+    // the section keeps its id ("vram"): pages that move its rows look it up by that. Lower video memory use: read by
+    // the game (vk_low_vram.h); Auto, the default, is what the game does with no setting
     Value vram = array();
+    vram.items.push_back(row(p + "row:low_vram", "Lower video memory use",
+                             "Keeps smaller memory reserves on the graphics card. Resolution, textures and effects stay "
+                             "the same. On a 4 GB card, Uncharted 3 multiplayer then stayed at 60 FPS instead of "
+                             "dropping to 20-30. Auto turns it on for dedicated graphics cards with 4.5 GB or less; "
+                             "integrated graphics keep the full reserves unless this is set to On.",
+                             choice(p + "low_vram", Value::text(config_choice(state, "low_vram", "auto", LOW_VRAM)),
+                                    LOW_VRAM, "auto")));
     // above 60 FPS, a note in gold (Python's update_fps_note: int(limit) > 60)
     const std::string limit = text_of(ini_value(state, "fps_limit"));
     char *end = nullptr;
@@ -407,6 +415,7 @@ bool act_performance(const std::string &id, const std::string &kind, const Value
         if (key == "fps_limit" && has_option(fps_options(), v)) changes.ini.set(key, Value::text(v));
         else if (key == "frames_queued" && has_option(FRAMES_QUEUED, v)) changes.ini.set(key, Value::text(v));
         else if (key == "job_sleep" && has_option(JOB_SLEEP, v)) changes.config.set(key, Value::text(v));
+        else if (key == "low_vram" && has_option(LOW_VRAM, v)) changes.config.set(key, Value::text(v));
         else return false;
         return true;
     }
@@ -3244,6 +3253,7 @@ Value page_graphics(const State &state) {
                                              take_row(cpu, "native:performance:row:job_sleep")}));
     }
     page.items.push_back(std::move(rate));
+    page.items.push_back(std::move(vram));   // Lower video memory use (the fps note is moved to Frame rate above)
 
     Value counter = take_section(display, "native:display:counter");
     std::vector<Value> style;

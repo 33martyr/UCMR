@@ -288,6 +288,7 @@ Value launcher_defaults() {
     d.set("u3_exposure", Value::text("0"));
     d.set("speakers", Value::text("auto"));
     d.set("job_sleep", Value::text("auto"));
+    d.set("low_vram", Value::text("auto"));
     d.set("game_speed", Value::text("1"));
     for (const char *cheat : {"invincible", "ammo", "noreload", "grenades", "onehit", "debug"})
         d.set(std::string("cheat_") + cheat, Value::boolean(false));
@@ -484,10 +485,10 @@ Value read_config(const fs::path &config_file, const fs::path &prefix_file, cons
     if (version_of(config) < 8) games.get("u3")->set("multithreaded", Value::boolean(true));
     // migration to 9: the same for Drake's Fortune, now that its weapons no longer flicker with it (GitHub #23); once
     if (version_of(config) < 9) games.get("u1")->set("multithreaded", Value::boolean(true));
-    // migration to 10: "Lower video memory use" is no setting any more. The game turns it on by itself for graphics
-    // cards with 4.5 GB or less (they went over their memory with the full reserves and lost half their frame
-    // rate); the stored choice, "off" for nearly everyone, would keep it off
-    config.remove("low_vram");
+    // migration to 10: "Lower video memory use" starts again from Auto (on for dedicated graphics cards with 4.5 GB or
+    // less: they went over their memory with the full reserves and lost half their frame rate); the choice stored
+    // before, "off" for nearly everyone, would keep it off. Once: a choice made since stays
+    if (version_of(config) < 10) config.remove("low_vram");
     for (auto &d : game_setting_defaults()) config.remove(d.first);
     config.set("version", Value::integer(10));
     // on Wine, store the game folder's Linux path as well, since a different prefix can map that folder to a

@@ -126,18 +126,35 @@ int main(int argc, char **argv) {
               (settings_file[n - name.size() - 1] == '/' || settings_file[n - name.size() - 1] == '\\'),
           "un_play_env voice settings file", settings_file);
 
-    // Lower video memory use is no setting any more (the game decides it from the graphics card): no page shows a row
-    // for it, and PLAY passes no GOW3_LOW_VRAM, whatever an old settings file still holds
-    const std::string old_state = "{\"config\": {\"low_vram\": \"off\", \"game\": \"u3\", "
-                                  "\"games\": {\"u3\": {\"resolution\": \"1920x1080\"}}}, \"ini\": {}}";
-    for (const char *tab : {"performance", "graphics", "experimental"}) {
-        const std::string body = text([&](char *o, int c) { return page(tab, old_state.c_str(), o, c); }, status);
-        check(status == 0 && body.size() > 2 && body.find("low_vram") == std::string::npos,
-              (std::string("un_page ") + tab + ": no video memory row").c_str());
+    // Lower video memory use: a row on the Video tab only (not Experimental), Auto unless chosen; PLAY passes the choice
+    // as GOW3_LOW_VRAM ("auto" with none stored)
+    const std::string vram_state = "{\"config\": {\"game\": \"u3\", \"games\": {\"u3\": {\"resolution\": \"1920x1080\"}}}, "
+                                   "\"ini\": {}}";
+    const std::string video = text([&](char *o, int c) { return page("graphics", vram_state.c_str(), o, c); }, status);
+    check(status == 0 && video.find("native:performance:row:low_vram") != std::string::npos &&
+              video.find("Lower video memory use") != std::string::npos,
+          "un_page graphics: Lower video memory use row");
+    const std::string exp = text([&](char *o, int c) { return page("experimental", vram_state.c_str(), o, c); }, status);
+    check(status == 0 && exp.size() > 2 && exp.find("low_vram") == std::string::npos, "un_page experimental: no video memory row");
+    {
+        const std::string r = text([&](char *o, int c) {
+            return page_act("performance", "native:performance:low_vram", "choice", "\"off\"", vram_state.c_str(), o, c);
+        }, status);
+        json::Value v;
+        const bool saved = status == 0 && json::parse(r, v) && v.get("config") && v.get("config")->get("low_vram") &&
+                           v.get("config")->get("low_vram")->s == "off";
+        check(saved, "un_page_act low_vram", saved ? "" : r);
     }
-    bool passes_vram = false;
-    for (const json::Value &p : pairs.items)
-        if (!p.items.empty() && p.items[0].s == "GOW3_LOW_VRAM") passes_vram = true;
-    check(!pairs.items.empty() && !passes_vram, "un_play_env: no GOW3_LOW_VRAM");
+    auto vram_env = [&](const std::string &cfg) {
+        const std::string e = text([&](char *o, int c) { return play_env(cfg.c_str(), root.c_str(), o, c); }, status);
+        json::Value ps;
+        if (status == 0 && json::parse(e, ps))
+            for (const json::Value &p : ps.items)
+                if (p.items.size() == 2 && p.items[0].s == "GOW3_LOW_VRAM") return p.items[1].s;
+        return std::string("(none)");
+    };
+    check(vram_env(config) == "auto", "un_play_env: GOW3_LOW_VRAM auto by default", vram_env(config));
+    check(vram_env("{\"low_vram\": \"on\", " + config.substr(1)) == "1", "un_play_env: GOW3_LOW_VRAM on");
+    check(vram_env("{\"low_vram\": \"off\", " + config.substr(1)) == "0", "un_play_env: GOW3_LOW_VRAM off");
     return failed;
 }
