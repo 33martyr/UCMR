@@ -20,6 +20,7 @@
 #include "common/polyfill_thread.h"
 #include "video_core/renderdoc.h"
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <cstring>
 #include <map>
@@ -549,11 +550,40 @@ u32 Gow3DisplayRefreshHz() {
 }
 
 #ifdef GOW3_PGO_GENERATE
+// Instrumented build (GOW3_PGO=generate): the game often ends through _exit (watchdog, guest
+// exit), which skips the profile write at exit, so the profile is written every 30 s.
+#ifdef __clang__
+extern "C" int __llvm_profile_write_file(void);
+extern "C" void __llvm_profile_set_filename(const char*);
+// clang: each write holds every count since the start, so one file per run is rewritten. It is written under a
+// second name and renamed, so a run that ends during a write leaves the earlier, whole file.
+static void StartProfileWriter() {
+    const char* env = std::getenv("GOW3_PGO_DIR");
+    const std::filesystem::path dir = env && env[0] ? env : GOW3_PGO_DIR;
+    std::error_code error;
+    std::filesystem::create_directories(dir, error);
+    const auto started = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::system_clock::now().time_since_epoch())
+                             .count();
+    const std::filesystem::path done = dir / fmt::format("run-{}.profraw", started);
+    std::thread([done, part = std::filesystem::path{done}.concat(".part")] {
+        Common::SetCurrentThreadName("gow3:pgo");
+        static const std::string name = part.string(); // the profile runtime keeps the pointer
+        __llvm_profile_set_filename(name.c_str());
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(30));
+            std::error_code failed;
+            if (__llvm_profile_write_file() == 0) {
+                std::filesystem::rename(part, done, failed);
+            }
+            std::printf("PGO: profile %s %s\n", done.string().c_str(), failed ? "not written" : "written");
+        }
+    }).detach();
+}
+#else
 extern "C" void __gcov_dump(void);
 extern "C" void __gcov_reset(void);
-// Instrumented build (GOW3_PGO=generate): the game often ends through _exit (watchdog, guest
-// exit), which skips the profile write at exit. Write every 30 s and reset: the files sum the
-// intervals.
+// GCC: write and reset, the files sum the intervals.
 static void StartProfileWriter() {
     std::thread([] {
         Common::SetCurrentThreadName("gow3:pgo");
@@ -565,6 +595,7 @@ static void StartProfileWriter() {
         }
     }).detach();
 }
+#endif
 #endif
 
 extern "C" void gow3_install_terminate_trace();   // gow3_terminate.cpp

@@ -23,7 +23,8 @@ endif()
 # runs on the Steam Deck.
 option(GOW3_LTO "Link-time optimization of gow3gpu" ON)
 set(GOW3_PGO "off" CACHE STRING "Profile-guided optimization: off, generate, use")
-set(GOW3_PGO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../pgo" CACHE PATH "Profile directory")
+get_filename_component(GOW3_PGO_DEFAULT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../pgo" ABSOLUTE)
+set(GOW3_PGO_DIR "${GOW3_PGO_DEFAULT_DIR}" CACHE PATH "Profile directory")
 if (GOW3_LTO)
     include(CheckIPOSupported)
     check_ipo_supported(RESULT gow3_ipo_ok OUTPUT gow3_ipo_error)
@@ -37,9 +38,25 @@ if (GOW3_PGO STREQUAL "generate")
     # Atomic counters: the GPU, recording, preparation and copy threads run the same code.
     add_compile_options(-fprofile-generate=${GOW3_PGO_DIR} -fprofile-update=atomic)
     add_link_options(-fprofile-generate=${GOW3_PGO_DIR})
-    add_compile_definitions(GOW3_PGO_GENERATE)
+    # The folder the running game writes its profile into (shim/gow3gpu.cpp; GOW3_PGO_DIR in the environment replaces it).
+    add_compile_definitions(GOW3_PGO_GENERATE "GOW3_PGO_DIR=\"${GOW3_PGO_DIR}\"")
+elseif (GOW3_PGO STREQUAL "use" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # clang: the merged profile, default.profdata (build.sh makes it from the runs' files with llvm-profdata). A
+    # function without counts is optimized as without a profile; one changed since the profile was recorded drops its
+    # counts (clang reports that as a warning per function, silenced here).
+    if (EXISTS "${GOW3_PGO_DIR}/default.profdata")
+        add_compile_options(-fprofile-use=${GOW3_PGO_DIR}/default.profdata -Wno-profile-instr-unprofiled
+                            -Wno-profile-instr-out-of-date -Wno-backend-plugin)
+        # The profile's content is part of every compile command: a new profile rebuilds what an unchanged command
+        # line would leave as it is.
+        file(SHA256 "${GOW3_PGO_DIR}/default.profdata" GOW3_PGO_PROFILE_HASH)
+        string(SUBSTRING "${GOW3_PGO_PROFILE_HASH}" 0 16 GOW3_PGO_PROFILE_HASH)
+        add_compile_definitions(GOW3_PGO_PROFILE=0x${GOW3_PGO_PROFILE_HASH})
+    else()
+        message(WARNING "GOW3_PGO=use: no ${GOW3_PGO_DIR}/default.profdata, built without a profile")
+    endif()
 elseif (GOW3_PGO STREQUAL "use")
-    # Partial training keeps unprofiled code optimized normally; counters from concurrent
+    # GCC. Partial training keeps unprofiled code optimized normally; counters from concurrent
     # threads can be slightly inconsistent (correction). Functions changed since the profile
     # (or built differently for it, gow3gpu_init) are compiled without it.
     add_compile_options(-fprofile-use=${GOW3_PGO_DIR} -fprofile-partial-training
