@@ -61,7 +61,7 @@ void describe(char *chain, size_t size, const uint64_t *f) {
     }
 }
 
-// the counter, the target, the mode (0: equal, 1: at most) and the wait function's frame pointer
+// the counter, its value, the target, the mode (0: equal, 1: at most) and the wait function's frame pointer
 // A counter below 0 has had more jobs finish than were started on it (Syria co-op, 20 Nov 2026: -1 and -36, with the
 // jobs' queues empty and every worker idle). A wait for exactly 0 can never end then. Once it has stayed below 0 for
 // 100 ms and no job counted on it is unfinished (job_trace.cpp), all its jobs are done: it is set to 0 and its waiting
@@ -69,10 +69,14 @@ void describe(char *chain, size_t size, const uint64_t *f) {
 // left alone: releasing the waiters then would let them go on before that job's work is done. (Before 22 Nov 2026 it
 // was set to 0 at once, also while jobs on it were still to come, and parked jobs waiting on it were not released.)
 // A parked job's wait on such a counter is settled by the checker below (stuck_counter.cpp).
-bool settle_negative(const unsigned char *counter, int64_t target, int mode, int64_t waited_ms, const uint64_t *frame) {
-    if (target != 0 || mode != 0 || waited_ms < 100 || !readable(counter + 0x20, 8)) return false;
-    const int64_t seen = __atomic_load_n(reinterpret_cast<const int64_t *>(counter + 0x20), __ATOMIC_ACQUIRE);
-    if (seen >= 0 || pending_jobs(counter) != 0) return false;
+//
+// The value is read directly: the engine's loop read the same word just before calling the sleep. (Up to 0.86.008 it
+// went through readable(), a VirtualQuery system call, and since a wait never counted as new - see below - that ran
+// on every 1 ms poll of the main thread's job waits: about half of that thread's time, racing the renderer's page
+// protection calls; h-173's 5060 Ti PC at 50-90 FPS with the job workers idle, 9 Dec 2026.)
+bool settle_negative(const unsigned char *counter, int64_t seen, int64_t target, int mode, int64_t waited_ms,
+                     const uint64_t *frame) {
+    if (target != 0 || mode != 0 || waited_ms < 100 || seen >= 0 || pending_jobs(counter) != 0) return false;
     char chain[256];
     describe(chain, sizeof chain, frame);
     return settle_counter_now(const_cast<unsigned char *>(counter), seen, chain);
@@ -83,23 +87,26 @@ __attribute__((sysv_abi)) void counter_wait_sleep(const unsigned char *counter, 
     settle_stuck_counters();   // the ones the checker below asked for: this thread holds no job system lock
     using clock = std::chrono::steady_clock;
     thread_local const unsigned char *waiting_on = nullptr;
+    thread_local int64_t last_value = 0;
     thread_local clock::time_point since;
     thread_local bool reported = false;
     thread_local clock::time_point last;
     const auto now = clock::now();
-    // a new wait: another counter, or the same (pooled) counter after a gap
-    if (counter != waiting_on || now - last > std::chrono::milliseconds(100)) {
+    const int64_t value = __atomic_load_n(reinterpret_cast<const int64_t *>(counter + 0x20), __ATOMIC_ACQUIRE);
+    // A new wait: another counter, the same (pooled) counter after a gap, or a counter whose value moved. The main
+    // thread waits on the same counter every frame, often less than 100 ms apart: before 9 Dec 2026 only the first
+    // two counted, so one wait seemed to last the whole session (a false "over 5 s" report in every log).
+    if (counter != waiting_on || value != last_value || now - last > std::chrono::milliseconds(100)) {
         waiting_on = counter;
         since = now;
         reported = false;
     }
+    last_value = value;
     last = now;
     const int64_t waited_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - since).count();
-    if (settle_negative(counter, target, mode, waited_ms, frame)) return;   // the loop sees 0 and ends
+    if (settle_negative(counter, value, target, mode, waited_ms, frame)) return;   // the loop sees 0 and ends
     if (!reported && now - since >= std::chrono::seconds(5)) {
         reported = true;
-        int64_t value = 0;
-        if (readable(counter + 0x20, 8)) std::memcpy(&value, counter + 0x20, 8);
         unsigned long thread = 0;
 #ifdef _WIN32
         thread = GetCurrentThreadId();
