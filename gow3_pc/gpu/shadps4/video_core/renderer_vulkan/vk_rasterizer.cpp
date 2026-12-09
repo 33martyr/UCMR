@@ -3261,6 +3261,72 @@ static u64 g_dispatch_phase_ns[4] = {};
 // Compute BindResources split: poll readbacks, push-ud/prepare (time between), buffers, textures, DMA sync, all.
 static u64 g_bind_phase_ns[6] = {};
 
+// gow3 9 Dec 2026 (GOW3_FRAME_STATS): which compute shaders the pipelined dispatches are, every
+// 5 s, top 10 by count. A busy Uncharted 3 multiplayer frame has about as many dispatches as draws
+// (~1,450 beside ~1,500 on an i5-11400H profile), and they take over half of both render threads;
+// GOW3_DISPATCH_STATS only counts with the draw pipe off. Per shader: dispatches, of those with one
+// thread group, the average group count, how many followed a dispatch of the same shader and how
+// many of those had the same user data words, and what the shader binds.
+static void NotePipelinedDispatch(const Shader::Info& info, const AmdGpu::ComputeProgram& regs) {
+    static const bool stats = std::getenv("GOW3_FRAME_STATS") != nullptr;
+    if (!stats) {
+        return;
+    }
+    struct Entry {
+        u64 count = 0, groups = 0, one_group = 0, repeats = 0, same_user_data = 0;
+        u32 buffers = 0, written = 0, images = 0, textures = 0;
+    };
+    static std::unordered_map<u64, Entry> entries;
+    static u64 prev_hash = 0, total = 0;
+    static AmdGpu::UserData prev_user_data{};
+    static auto last = std::chrono::steady_clock::now();
+    const u64 groups = u64(regs.dim_x) * regs.dim_y * regs.dim_z;
+    auto& e = entries[info.pgm_hash];
+    if (!e.count) {
+        e.buffers = static_cast<u32>(info.buffers.size());
+        e.written = static_cast<u32>(std::ranges::count_if(info.buffers, &Shader::BufferResource::is_written));
+        e.images = static_cast<u32>(info.images.size());
+        e.textures = static_cast<u32>(info.samplers.size());
+    }
+    ++e.count;
+    e.groups += groups;
+    e.one_group += groups == 1;
+    if (info.pgm_hash == prev_hash) {
+        ++e.repeats;
+        e.same_user_data += regs.user_data == prev_user_data;
+    }
+    prev_hash = info.pgm_hash;
+    prev_user_data = regs.user_data;
+    if ((++total & 255) != 0) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last < std::chrono::seconds{5}) {
+        return;
+    }
+    const double seconds = std::chrono::duration<double>(now - last).count();
+    last = now;
+    std::vector<std::pair<u64, u64>> order;
+    u64 all = 0;
+    for (const auto& [hash, x] : entries) {
+        order.emplace_back(x.count, hash);
+        all += x.count;
+    }
+    std::ranges::sort(order, std::greater{});
+    std::string text;
+    for (size_t i = 0; i < std::min<size_t>(order.size(), 10); ++i) {
+        const auto& x = entries[order[i].second];
+        text += fmt::format(" {:08x}: {} ({} 1-group, {:.0f} groups avg; {} after the same shader, {} same "
+                            "user data; {} buffers, {} written, {} images, {} samplers);",
+                            order[i].second, x.count, x.one_group, double(x.groups) / x.count, x.repeats,
+                            x.same_user_data, x.buffers, x.written, x.images, x.textures);
+    }
+    std::printf("Dispatch shaders (%.1f s): %llu dispatches of %zu shaders;%s\n", seconds,
+                static_cast<unsigned long long>(all), entries.size(), text.c_str());
+    std::fflush(stdout);
+    entries.clear();
+}
+
 void Rasterizer::DispatchDirect() {
     RENDERER_TRACE;
     Gow3Stats::dispatches.fetch_add(1, std::memory_order_relaxed);
@@ -3274,6 +3340,7 @@ void Rasterizer::DispatchDirect() {
         return;
     }
     if (pipelined) {
+        NotePipelinedDispatch(pipeline->GetStage(Shader::SwStage::Compute), CsRegs());
         PostDraw(pipeline, nullptr, false, 0, &CsRegs());
         return;
     }
