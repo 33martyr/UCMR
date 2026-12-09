@@ -857,6 +857,27 @@ std::string starter_setting(const char *what, const std::string &arg = "") {
     return un_starter(what, arg.c_str(), buf, sizeof buf) == 0 ? buf : "";
 }
 
+// How long a sleeping job worker waits before it looks at its queue again (all three games; only with job_sleep()).
+// The wait at job_sleep()'s "check before the wait" site has a time limit of 10 ms, and only its submit site
+// wakes a sleeping worker. On the PS4 the workers never sleep, so the game needs no other wake-up; work that becomes
+// ready without passing that site (a job that continues once the counter it waited for reaches zero) is seen only when
+// a worker's wait runs out. It can then sit for anything up to 10 ms, a different amount each time: frames that start
+// late, uneven frame times and drops while the processor and the graphics card are both far from busy. The limit
+// becomes 1 ms: a worker with nothing to do wakes about 1000 times a second (a few microseconds each) and ready work
+// waits 1 ms at most. Not measured in a game yet; UNCHARTED_JOB_SLEEP_MS=10 gives the old behaviour to compare. The limit
+// sits in `mov edx, <limit>` right before the call of the timed wait, in microseconds (10000) in the 1.02 images and in
+// milliseconds (10) in the other retail build. UNCHARTED_JOB_SLEEP_MS=<1-10> sets it; 10 is the game's own value and
+// leaves the image unchanged.
+Patches job_sleep_wait() {
+    std::string text = strip(env("UNCHARTED_JOB_SLEEP_MS", "1"));
+    long long ms = 0;
+    if (!to_int(text, ms) || ms < 1 || ms > 10) throw Failure{"invalid UNCHARTED_JOB_SLEEP_MS (1 to 10): " + text};
+    if (ms == 10) return {};
+    return {patch("job workers: a sleeping worker looks at its queue again after " + std::to_string(ms) + " ms (was 10 ms)",
+                  {one("80785900 ???? 4889c7 4883ef80 4883c060 ba10270000 4889c6", 18, i32(10000), i32(ms * 1000)),
+                   one("80785900 ???? 4889c7 4883ef80 4883c060 ba0a000000 4889c6", 18, i32(10), i32(ms))})};
+}
+
 // Every code patch for this executable under the current settings, listed in the order they get applied.
 Patches image_patches(const std::string &exe) {
     const bool u1 = exe == "eboot.bin", u2 = exe == "big2-ps4_Shipping.elf", u3 = exe == "big3-ps4_Shipping.elf";
@@ -932,6 +953,7 @@ Patches image_patches(const std::string &exe) {
             patches.push_back(patch("job workers: idle spins before they sleep",
                                     {one("4d8d7001 807f5900 ???? 4981f8e8030000 7c??", 13, B("e8030000"), bytes)}));
         }
+        add(job_sleep_wait());
     }
     return patches;
 }
@@ -951,7 +973,8 @@ Patch scope_grenade_aim() {
 }
 
 // The patches for the Uncharted 3 multiplayer image (the import's linked image, copied over the game's image at every
-// start). The patches above are not applied to it: the multiplayer build carries its own fixes. Only the multiplayer
+// start). The patches above are not applied to it: the multiplayer build carries its own fixes (the sleeping job
+// workers of job_sleep() among them; job_sleep_wait() is added here). Otherwise only the multiplayer
 // menu patches are: the Custom Game SETTINGS / ADVANCED SETTINGS drop-down rows (kind 13 in the import's menu.bin).
 // Until 2026-11-29 they sat in the list above, which the multiplayer start skips, and never reached the game.
 Patches mp_image_patches(const std::string &exe) {
@@ -961,6 +984,8 @@ Patches mp_image_patches(const std::string &exe) {
     if (env("UNCHARTED_DROPDOWN_VALUE_COLUMN", "1") != "0") patches.push_back(dropdown_value_column());
     if (env("UNCHARTED_TAB_GRADIENT", "1") != "0") patches.push_back(tab_gradient_box());
     if (env("UNCHARTED_SCOPE_GRENADE_AIM", "1") != "0") patches.push_back(scope_grenade_aim());
+    // The multiplayer image has the sleeping job workers built in; the 1 ms limit of their wait goes on top.
+    for (Patch &p : job_sleep_wait()) patches.push_back(std::move(p));
     return patches;
 }
 
@@ -1043,7 +1068,13 @@ UN_API int un_apply_image_patches(const un_path_char *image, const char *executa
 
 // The same for the Uncharted 3 multiplayer image (mp_image_patches): 0 when applied or none apply to this executable.
 UN_API int un_apply_mp_image_patches(const un_path_char *image, const char *executable, char *out, int cap) {
-    const Patches patches = mp_image_patches(executable ? executable : "");
+    Patches patches;
+    try {
+        patches = mp_image_patches(executable ? executable : "");
+    } catch (const Failure &f) {
+        int status = give(f.message, out, cap);
+        return status < 0 ? status : 1;
+    }
     if (patches.empty()) return give("", out, cap);
     const std::string list = json::dump(spec(patches));
     return un_apply_patches(image, list.c_str(), out, cap);
