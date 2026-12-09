@@ -795,7 +795,7 @@ void BufferCache::ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks)
     if (assume_locks) {
         release();
     } else {
-        liverpool->SendCommand<true>(release);
+        liverpool->SendCommand<true>(release, AmdGpu::Liverpool::CommandKind::Release);
     }
 }
 
@@ -4720,6 +4720,20 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_a
     }
     if (buffer_copies.empty()) {
         return false;
+    }
+    // gow3 9 Dec 2026: the whole image is written (TileImage: its guest size from its start), but
+    // the caller made only the bound range resident. An image larger than that range would be
+    // written partly into sparse memory with nothing behind it, which a driver may answer with a
+    // lost device. The written range is made resident first; its bind goes with the next
+    // submission, like the caller's (ObtainBuffer).
+    u64 written = image.info.guest_size;
+    for (const auto& copy : buffer_copies) {
+        const auto& mip_info = image.info.mips_layout[copy.imageSubresource.mipLevel];
+        written = std::max<u64>(written, mip_info.offset + mip_info.size);
+    }
+    written = std::min<u64>(written, arena->size_bytes - arena_offset);
+    if (written > size) {
+        EnsureResident(arena, device_addr >> block_shift, (device_addr + written - 1) >> block_shift);
     }
     auto& tile_manager = texture_cache.GetTileManager();
     tile_manager.TileImage(image, buffer_copies, arena, arena_offset);

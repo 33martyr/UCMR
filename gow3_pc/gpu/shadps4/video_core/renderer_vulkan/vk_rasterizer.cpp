@@ -2333,13 +2333,34 @@ void Rasterizer::PrintPipeStats() {
     if (ab_test) {
         static u64 last_frames = Gow3Stats::gpu_frames.load(std::memory_order_relaxed);
         const u64 frames = Gow3Stats::gpu_frames.load(std::memory_order_relaxed);
-        const bool was_on = Gow3Ab::recorder_notes_fast.load(std::memory_order_relaxed);
+        // One speed-up is off in every second window, each in its turn; all are on in the
+        // windows between. One the environment turned off stays off and has no turn.
+        struct Item {
+            const char* name;
+            std::atomic<bool>& flag;
+            bool allowed;
+        };
+        static Item ab_items[] = {
+            {"recorder notes fast", Gow3Ab::recorder_notes_fast, Gow3Ab::recorder_notes_fast.load()},
+            {"sampler memo", Gow3Ab::sampler_memo, Gow3Ab::sampler_memo.load()},
+            {"stream reads untracked", Gow3Ab::stream_reads_untracked,
+             Gow3Ab::stream_reads_untracked.load()},
+        };
+        static u32 ab_window = 0; ///< the window that just ended: even = all on
+        const Item* off_item = nullptr;
+        for (const Item& item : ab_items) {
+            if (item.allowed && !item.flag.load(std::memory_order_relaxed)) {
+                off_item = &item;
+            }
+        }
+        const std::string ab_state =
+            off_item ? fmt::format("{} OFF", off_item->name) : std::string{"all ON"};
         const double items = double(draw_pipe->packets - last_packets);
         const double window_us = seconds * 1e6;
-        std::printf("  A/B test: recorder notes fast %s in this window: %.1f FPS, stage B %.2f us "
+        std::printf("  A/B test: %s in this window: %.1f FPS, stage B %.2f us "
                     "and stage A %.2f us per pipelined item (A without its waits); %llu short "
                     "cuts checked, %llu wrong\n",
-                    was_on ? "ON" : "OFF", (frames - last_frames) / seconds,
+                    ab_state.c_str(), (frames - last_frames) / seconds,
                     items ? window_us * (busy - last_busy) / cycles / items : 0.0,
                     items ? window_us *
                                 (1.0 - (draw_pipe->drain_cycles - last_drain_cycles) / cycles) / items
@@ -2357,8 +2378,28 @@ void Rasterizer::PrintPipeStats() {
                     take(Gow3Ab::add_cache_hits), take(Gow3Ab::span_hits),
                     take(Gow3Ab::span_misses), take(Gow3Ab::page_hits), take(Gow3Ab::page_misses),
                     take(Gow3Ab::meta_outside), take(Gow3Ab::meta_lookups));
+        std::printf("    sampler lookups: %llu from the memo, %llu full; buffer bindings: %llu "
+                    "stream reads left out of the tracker, %llu tracked\n",
+                    take(Gow3Ab::sampler_memo_hits), take(Gow3Ab::sampler_memo_misses),
+                    take(Gow3Ab::stream_reads_skipped), take(Gow3Ab::tracked_binds));
         last_frames = frames;
-        Gow3Ab::recorder_notes_fast.store(!was_on, std::memory_order_relaxed);
+        // The next window: all on after an OFF window, else the next allowed item off.
+        for (Item& item : ab_items) {
+            if (item.allowed) {
+                item.flag.store(true, std::memory_order_relaxed);
+            }
+        }
+        ++ab_window;
+        if (ab_window & 1) {
+            const size_t count = std::size(ab_items);
+            for (size_t step = 0; step < count; ++step) {
+                Item& item = ab_items[(ab_window / 2 + step) % count];
+                if (item.allowed) {
+                    item.flag.store(false, std::memory_order_relaxed);
+                    break;
+                }
+            }
+        }
     }
     std::printf("  drains by reason/s:");
     for (u32 r = 0; r < DrawPipe::NumReasons; ++r) {
@@ -2385,6 +2426,30 @@ void Rasterizer::PrintPipeStats() {
         }
     }
     std::printf("\n");
+    {
+        // Queued commands (requests of other threads to this one) by kind: how many ran, how
+        // many found the recording thread busy and how long they then waited for it; and the
+        // queue submissions to the driver per frame.
+        static constexpr const char* kinds[] = {"other",   "fault",   "flip",
+                                                "release", "resolve", "readback"};
+        static u64 stat_frames = Gow3Stats::gpu_frames.load(std::memory_order_relaxed);
+        const u64 frames_now = Gow3Stats::gpu_frames.load(std::memory_order_relaxed);
+        std::printf("  queued commands (ran/waited, wait ms):");
+        for (size_t kind = 0; kind < std::size(kinds); ++kind) {
+            const u64 ran = Gow3Stats::commands_run[kind].exchange(0, std::memory_order_relaxed);
+            const u64 waits = Gow3Stats::command_waits[kind].exchange(0, std::memory_order_relaxed);
+            const u64 ns = Gow3Stats::command_wait_ns[kind].exchange(0, std::memory_order_relaxed);
+            if (ran) {
+                std::printf(" %s %llu/%llu %.1f;", kinds[kind], static_cast<unsigned long long>(ran),
+                            static_cast<unsigned long long>(waits), ns / 1e6);
+            }
+        }
+        const u64 submits = Gow3Stats::queue_submits.exchange(0, std::memory_order_relaxed);
+        std::printf(" queue submits %.1f per frame\n",
+                    frames_now > stat_frames ? double(submits) / double(frames_now - stat_frames)
+                                             : 0.0);
+        stat_frames = frames_now;
+    }
     drain_sites.clear();
     draw_pipe->drains_by_reason = {};
     window = now;
@@ -3981,9 +4046,17 @@ void Rasterizer::SyncDmaMemory(std::span<const Shader::Info* const> stages) {
     (void)init;
     static const char* trigger = std::getenv("GOW3_DMA_TRIGGER");
     static auto last_poll = std::chrono::steady_clock::now();
-    const auto now = std::chrono::steady_clock::now();
-    if (trigger && trigger[0] && now - last_poll > std::chrono::milliseconds(500)) {
+    // gow3 9 Dec 2026: the clock is read only for what uses it (the trigger file, the statistics);
+    // it was read twice for every draw that reads guest memory directly.
+    const auto poll_due = [] {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_poll <= std::chrono::milliseconds(500)) {
+            return false;
+        }
         last_poll = now;
+        return true;
+    };
+    if (trigger && trigger[0] && poll_due()) {
         if (std::filesystem::exists(trigger)) {
             std::string text;
             if (FILE* f = std::fopen(trigger, "r")) {
@@ -4000,7 +4073,8 @@ void Rasterizer::SyncDmaMemory(std::span<const Shader::Info* const> stages) {
     }
     static const bool stats = std::getenv("GOW3_FRAME_STATS") != nullptr;
     const u64 bytes_before = Gow3Stats::buffer_upload_bytes.load(std::memory_order_relaxed);
-    const auto start = std::chrono::steady_clock::now();
+    const auto start =
+        stats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     u32 windows = 0;
     if (mode == Mode::Full || stages.empty()) {
         buffer_cache.SynchronizeDmaBuffers();
@@ -6286,10 +6360,31 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                     // Raw storage-buffer writes can also make an aliased cached image stale.
                     texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
                 }
+                // gow3 9 Dec 2026: a read of the stream buffer needs no entry in the barrier tracker
+                // and no look-up there. That buffer holds copies the host wrote into a region no
+                // draw has seen before (BufferCache::ObtainBuffer; the ring keeps the region until
+                // the GPU is past its readers), and nothing copies into it on the GPU. The GPU
+                // writes there only into a compute shader's scratch region, which the tracker
+                // never sees and which no copy shares. So no tracked GPU write can come before
+                // such a read, and no barrier ever follows from one.
+                // GOW3_STREAM_READS_UNTRACKED=0: tracked as before.
+                const bool stream_read =
+                    !desc.is_written && buffer == &buffer_cache.GetStreamBuffer() &&
+                    Gow3Ab::stream_reads_untracked.load(std::memory_order_relaxed);
                 {
-                    const bool hazard = runtime.IsBufferAccessed(buffer, bound_buffers.back().offset,
-                                                                 bound_buffers.back().size,
-                                                                 desc.is_written);
+                    bool hazard = false;
+                    if (stream_read) {
+                        Gow3Ab::Count(Gow3Ab::stream_reads_skipped);
+                        if (Gow3Ab::CheckNow()) {
+                            // GOW3_AB_TEST=1: every 8th one is looked up anyway; a hazard is wrong.
+                            Gow3Ab::Checked(!runtime.IsBufferAccessed(
+                                buffer, bound_buffers.back().offset, bound_buffers.back().size, false));
+                        }
+                    } else {
+                        Gow3Ab::Count(Gow3Ab::tracked_binds);
+                        hazard = runtime.IsBufferAccessed(buffer, bound_buffers.back().offset,
+                                                          bound_buffers.back().size, desc.is_written);
+                    }
                     needs_barrier |= hazard;
                     if (reads_new_cloth && !desc.is_written) {
                         NoteClothRead(stage.pgm_hash, buffer_index, vsharp.base_address, size,
@@ -6335,6 +6430,9 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                             counts.clear();
                         }
                     }
+                }
+                if (stream_read) {
+                    bound_buffers.pop_back(); // ResetBindings has nothing to note for it
                 }
             }
         }
@@ -7811,11 +7909,12 @@ void Rasterizer::LandWatchedReadback(VAddr addr, bool assume_locks) {
         for (int round = 0; round < 4; ++round) {
             u64 tick = 0;
             bool submitted = false;
-            liverpool->SendCommand<true>([this, page, &tick, &submitted] {
+            const auto poll = [this, page, &tick, &submitted] {
                 buffer_cache.PollReadbacksNow();
                 tick = buffer_cache.WatchingTick(page);
                 submitted = tick != 0 && tick < scheduler.CurrentTick();
-            });
+            };
+            liverpool->SendCommand<true>(poll, AmdGpu::Liverpool::CommandKind::Readback);
             if (tick == 0) {
                 if (page_manager.IsReadWatched(page)) {
                     break; // a watch no readback owns: the old path reports it
@@ -7837,7 +7936,8 @@ void Rasterizer::LandWatchedReadback(VAddr addr, bool assume_locks) {
         ++fallback;
         report();
     }
-    liverpool->SendCommand<true>([this, page] { buffer_cache.LandReadbacksWatching(page); });
+    liverpool->SendCommand<true>([this, page] { buffer_cache.LandReadbacksWatching(page); },
+                                 AmdGpu::Liverpool::CommandKind::Readback);
 }
 
 // gow3 18 Oct 2026: a shader capture for the GPU command thread (which waits for it) handles its

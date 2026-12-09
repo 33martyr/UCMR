@@ -102,6 +102,18 @@ inline std::atomic<bool> recorder_notes_fast{[] {
     const char* env = std::getenv("GOW3_RECORDER_NOTES_FAST");
     return !(env && env[0] == '0');
 }()};
+/// Repeated sampler lookups answered from a per-thread table (texture_cache/sampler_memo.h).
+/// GOW3_SAMPLER_MEMO=0: off.
+inline std::atomic<bool> sampler_memo{[] {
+    const char* env = std::getenv("GOW3_SAMPLER_MEMO");
+    return !(env && env[0] == '0');
+}()};
+/// Reads of the stream buffer stay out of the barrier tracker (vk_rasterizer.cpp BindBuffers).
+/// GOW3_STREAM_READS_UNTRACKED=0: off.
+inline std::atomic<bool> stream_reads_untracked{[] {
+    const char* env = std::getenv("GOW3_STREAM_READS_UNTRACKED");
+    return !(env && env[0] == '0');
+}()};
 /// GOW3_AB_TEST=1 also checks every 8th use of those short cuts against the full lookup.
 inline const bool testing = [] {
     const char* env = std::getenv("GOW3_AB_TEST");
@@ -120,7 +132,8 @@ inline void Checked(bool ok) {
 /// Per statistics window (counted with GOW3_AB_TEST=1 only): how often each short cut was
 /// taken and how often the full path ran instead.
 inline std::atomic<std::uint64_t> add_cache_hits{0}, span_hits{0}, span_misses{0}, page_hits{0},
-    page_misses{0}, meta_outside{0}, meta_lookups{0};
+    page_misses{0}, meta_outside{0}, meta_lookups{0}, sampler_memo_hits{0}, sampler_memo_misses{0},
+    stream_reads_skipped{0}, tracked_binds{0};
 inline void Count(std::atomic<std::uint64_t>& counter) {
     if (testing) {
         counter.fetch_add(1, std::memory_order_relaxed);
@@ -129,6 +142,11 @@ inline void Count(std::atomic<std::uint64_t>& counter) {
 } // namespace Gow3Ab
 
 namespace Gow3Stats {
+/// Queued GPU-thread commands that had to wait for the draw recording thread, by kind
+/// (AmdGpu::Liverpool::CommandKind), and the time waited; queue submissions to the driver.
+/// Counted with GOW3_FRAME_STATS, printed and cleared with "Draw pipe" every 5 s.
+inline std::atomic<std::uint64_t> command_waits[6]{}, command_wait_ns[6]{}, commands_run[6]{};
+inline std::atomic<std::uint64_t> queue_submits{0};
 /// Guest writes caught by page protection, and pages currently left unprotected as hot.
 inline std::atomic<std::uint64_t> tracker_faults{0};
 inline std::atomic<std::int64_t> hot_pages{0};

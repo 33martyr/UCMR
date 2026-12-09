@@ -290,6 +290,10 @@ public:
     [[nodiscard]] vk::Sampler GetSampler(const AmdGpu::Sampler& sampler,
                                          AmdGpu::BorderColorBuffer border_color_base,
                                          bool is_depth, float extra_lod_bias = 0.0f);
+    /// The full lookup behind GetSampler: hash, sampler lock, map, age touch.
+    [[nodiscard]] vk::Sampler LookUpSampler(const AmdGpu::Sampler& sampler,
+                                            AmdGpu::BorderColorBuffer border_color_base,
+                                            bool is_depth, float extra_lod_bias);
 
     /// Retrieves the image with the specified id.
     Image* TryGetImage(ImageId id, u64 uid) {

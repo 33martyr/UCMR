@@ -1005,6 +1005,7 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     // gow3 diagnostics: a submit the driver held for more than 8 ms (hitch reports: 70 ms in the
     // NVIDIA driver, kernel calls), with the images registered since the previous slow one.
     const auto submit_start = std::chrono::steady_clock::now();
+    Gow3Stats::queue_submits.fetch_add(1, std::memory_order_relaxed);
     auto submit_result = instance.GetGraphicsQueue().submit(submit_info, info.fence);
     if (const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
                                                                    submit_start)

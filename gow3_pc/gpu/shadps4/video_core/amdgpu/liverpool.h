@@ -150,12 +150,17 @@ public:
         rasterizer = rasterizer_;
     }
 
+    /// What a queued command is, for the statistics of commands that waited for the draw
+    /// recording thread (GOW3_FRAME_STATS).
+    enum class CommandKind : u8 { Other, Fault, Flip, Release, Resolve, Readback, Count };
+
     template <bool wait_done = false>
-    void SendCommand(auto&& func) {
+    void SendCommand(auto&& func, CommandKind kind = CommandKind::Other) {
         if constexpr (wait_done) {
             std::binary_semaphore sem{0};
             {
                 std::scoped_lock lk{submit_mutex};
+                command_kinds.push(kind);
                 command_queue.emplace([&sem, &func] {
                     func();
                     sem.release();
@@ -166,6 +171,7 @@ public:
             sem.acquire();
         } else {
             std::scoped_lock lk{submit_mutex};
+            command_kinds.push(kind);
             command_queue.emplace(std::move(func));
             ++num_commands;
             submit_cv.notify_one();
@@ -189,7 +195,7 @@ public:
     /// A guest thread's fault request: SendCommand<true> unless GOW3_WAIT_SERVICES_FAULTS=1.
     void SendFaultCommand(auto&& func) {
         if (!WaitServicesFaults()) {
-            SendCommand<true>(func);
+            SendCommand<true>(func, CommandKind::Fault);
             return;
         }
         std::binary_semaphore sem{0};
@@ -351,6 +357,7 @@ private:
     std::mutex submit_mutex;
     std::condition_variable_any submit_cv;
     std::queue<Common::UniqueFunction<void>> command_queue{};
+    std::queue<CommandKind> command_kinds{}; ///< one per command_queue entry, under submit_mutex
     /// gow3 21 Oct 2026 (GOW3_WAIT_SERVICES_FAULTS=1): fault requests (SendFaultCommand), under
     /// submit_mutex; counted in num_commands as well.
     std::queue<Common::UniqueFunction<void>> fault_queue{};

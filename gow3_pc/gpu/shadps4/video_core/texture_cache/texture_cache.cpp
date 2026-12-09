@@ -26,6 +26,7 @@
 #include "video_core/texture_cache/depth_plane_rules.h"
 #include "video_core/texture_cache/gc_age_rules.h"
 #include "video_core/texture_cache/host_compatibility.h"
+#include "video_core/texture_cache/sampler_memo.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include "gow3_netgame.h"
 #include "gow3_prompts.h"
@@ -206,7 +207,7 @@ bool TextureCache::ResolveReadbacks(VAddr address, u64 size, bool assume_locks,
         if (diag) readback_sources.Record(source, waited, wait_ns, size);
     };
     if (assume_locks) resolve();
-    else liverpool->SendCommand<true>(resolve);
+    else liverpool->SendCommand<true>(resolve, AmdGpu::Liverpool::CommandKind::Resolve);
     return true;
 }
 
@@ -1805,6 +1806,41 @@ void TextureCache::RefreshImage(Image& image) {
 vk::Sampler TextureCache::GetSampler(const AmdGpu::Sampler& sampler,
                                      AmdGpu::BorderColorBuffer border_color_base,
                                      const bool is_depth, float extra_lod_bias) {
+    // gow3 9 Dec 2026: an answer this thread got in the current collector tick is given again
+    // without the hash and the lock (sampler_memo.h). GOW3_SAMPLER_MEMO=0: off.
+    if (!Gow3Ab::sampler_memo.load(std::memory_order_relaxed)) {
+        return LookUpSampler(sampler, border_color_base, is_depth, extra_lod_bias);
+    }
+    static_assert(sizeof(AmdGpu::Sampler) == 2 * sizeof(u64));
+    using Memo = SamplerMemo<vk::Sampler>;
+    static thread_local Memo memo;
+    Memo::Key key;
+    std::memcpy(&key.raw0, &sampler, sizeof(u64));
+    std::memcpy(&key.raw1, reinterpret_cast<const u8*>(&sampler) + sizeof(u64), sizeof(u64));
+    key.bias_bits = std::bit_cast<u32>(extra_lod_bias);
+    key.compare_override = is_depth ? sampler_compare_override.load(std::memory_order_relaxed) : 0;
+    key.is_depth = is_depth;
+    key.owner = this;
+    key.tick = __atomic_load_n(&gc_tick, __ATOMIC_RELAXED);
+    if (const vk::Sampler* known = memo.Find(key)) {
+        Gow3Ab::Count(Gow3Ab::sampler_memo_hits);
+        if (!Gow3Ab::CheckNow()) {
+            return *known;
+        }
+        // GOW3_AB_TEST=1: every 8th answer is compared with the full lookup's.
+        const vk::Sampler full = LookUpSampler(sampler, border_color_base, is_depth, extra_lod_bias);
+        Gow3Ab::Checked(full == *known);
+        return full;
+    }
+    Gow3Ab::Count(Gow3Ab::sampler_memo_misses);
+    const vk::Sampler handle = LookUpSampler(sampler, border_color_base, is_depth, extra_lod_bias);
+    memo.Store(key, handle);
+    return handle;
+}
+
+vk::Sampler TextureCache::LookUpSampler(const AmdGpu::Sampler& sampler,
+                                        AmdGpu::BorderColorBuffer border_color_base,
+                                        const bool is_depth, float extra_lod_bias) {
     // Compare and plain uses of one S# need separate samplers; so do extra LOD biases.
     const u64 hash = HashCombine(
         HashCombine(HashCombine(XXH3_64bits(&sampler, sizeof(sampler)), is_depth),

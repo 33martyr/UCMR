@@ -243,6 +243,7 @@ void Liverpool::ProcessCommands() {
     // Process incoming commands with high priority
     while (num_commands) {
         Common::UniqueFunction<void> callback{};
+        CommandKind kind = CommandKind::Fault;
         {
             std::scoped_lock lk{submit_mutex};
             // gow3 21 Oct 2026 (GOW3_WAIT_SERVICES_FAULTS=1): fault requests have a queue of
@@ -254,9 +255,17 @@ void Liverpool::ProcessCommands() {
             } else {
                 callback = std::move(command_queue.front());
                 command_queue.pop();
+                kind = command_kinds.front();
+                command_kinds.pop();
             }
             --num_commands;
         }
+        // GOW3_FRAME_STATS: which kinds of command find the recording thread busy, and how long
+        // the drain below then takes ("queued commands" under "Draw pipe").
+        static const bool stats = std::getenv("GOW3_FRAME_STATS") != nullptr;
+        const bool busy = stats && rasterizer && !rasterizer->DrawPipeIdle();
+        const auto wait_start =
+            busy ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         // gow3: commands touch the caches and land readbacks, which the draw recording thread
         // owns while it runs: drained before each one (18 Oct 2026). Once before the loop let a
         // command queued after that check, or one behind a flip that woke the recording thread
@@ -264,6 +273,18 @@ void Liverpool::ProcessCommands() {
         // it is idle.
         if (rasterizer) {
             rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCommands);
+        }
+        if (stats) {
+            const auto index = static_cast<size_t>(kind);
+            Gow3Stats::commands_run[index].fetch_add(1, std::memory_order_relaxed);
+            if (busy) {
+                Gow3Stats::command_waits[index].fetch_add(1, std::memory_order_relaxed);
+                Gow3Stats::command_wait_ns[index].fetch_add(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - wait_start)
+                        .count(),
+                    std::memory_order_relaxed);
+            }
         }
         ++command_depth;
         callback();
