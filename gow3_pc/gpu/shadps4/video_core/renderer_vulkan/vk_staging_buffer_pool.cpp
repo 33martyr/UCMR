@@ -46,6 +46,38 @@ bool IsHostType(u32 type) {
     return type == u32(MemoryType::HostUncached) || type == u32(MemoryType::HostCached);
 }
 
+// gow3 9 Dec 2026 (Mac, Apple M5 Pro, U3 London: device lost, "Invalid Resource", about 3000
+// frames after a streaming burst, consistent with the first trim of an idle staging buffer;
+// that build logged no trims, so this is inferred, not seen): every
+// staging buffer has a device address (VideoCore::Buffer's AllFlags) and its own memory, and
+// MoltenVK marks every buffer with a device address as used by each command buffer it encodes for
+// a shader that reads through addresses. A trim waits only for the buffer's own last use, so
+// command buffers sent since still name it when its memory goes. Where the instance says so
+// (Instance::FreeWaitsForSubmittedWork), the buffer is freed with every queue idle, as merged
+// buffer arenas are (BufferCache::FreeArenaMemory); elsewhere at once, as before. Its own work is
+// done (the trims check the tick), so no DeferOperation is needed first.
+template <typename T>
+void FreeTrimmed(const Instance& instance, Scheduler& scheduler, std::unique_ptr<T> buffer) {
+    if (buffer && instance.FreeWaitsForSubmittedWork()) {
+        scheduler.DeferUntilIdle([doomed = std::move(buffer)] {});
+    }
+}
+
+/// gow3 9 Dec 2026: trimmed staging memory is logged (the first 40 trims), so a log shows when
+/// buffers went (a Mac device loss above fell where the first one was due).
+void LogTrim(const char* what, u32 type, u64 count, u64 bytes, u64 frame, bool deferred) {
+    static std::atomic<int> logged{0};
+    if (count == 0 || logged.fetch_add(1, std::memory_order_relaxed) >= 40) {
+        return;
+    }
+    static constexpr const char* names[] = {"DeviceLocal", "HostUncached", "HostCached"};
+    std::printf("Staging: %llu idle %s (%s, %llu MiB) given back at frame %llu%s\n",
+                static_cast<unsigned long long>(count), what, type < 3 ? names[type] : "other",
+                static_cast<unsigned long long>(bytes >> 20), static_cast<unsigned long long>(frame),
+                deferred ? ", freed once every queue is idle" : "");
+    std::fflush(stdout);
+}
+
 /// gow3 21 Oct 2026 (GPU worker): time of a staging allocation (Gow3Stats::t_staging, the Stall
 /// lines' "staging"); allocations over 2 ms are logged (the first 64).
 struct NewAllocationTimer {
@@ -227,13 +259,13 @@ void StagingBufferPool::TickFrame() {
     for (u32 i = 0; i < NUM_TYPES; ++i) {
         const bool low = i == u32(MemoryType::DeviceLocal) && g_low_video_memory;
         TrimRing(rings[i], low ? 2 : keep_blocks,
-                 low ? LARGE_IDLE_FRAMES_LOW_VRAM : RING_IDLE_FRAMES);
+                 low ? LARGE_IDLE_FRAMES_LOW_VRAM : RING_IDLE_FRAMES, i);
     }
     for (u32 i = 0; i < NUM_TYPES; ++i) {
         TrimLarge(large_caches[i],
                   i == u32(MemoryType::DeviceLocal) && g_low_video_memory ? LARGE_IDLE_FRAMES_LOW_VRAM
                                                                           : LARGE_IDLE_FRAMES,
-                  IsHostType(i) ? host_keep_bytes : 0);
+                  IsHostType(i) ? host_keep_bytes : 0, i);
     }
     PublishStats();
     // gow3 statistics: the pool's size over time (a growing pool means growing per-use scans
@@ -259,14 +291,18 @@ void StagingBufferPool::TickFrame() {
     }
 }
 
-void StagingBufferPool::TrimRing(Ring& ring, u64 keep, u64 idle_frames) {
+void StagingBufferPool::TrimRing(Ring& ring, u64 keep, u64 idle_frames, u32 type) {
     auto& blocks = ring.blocks;
+    u64 trimmed = 0, trimmed_bytes = 0;
     for (size_t i = blocks.size(); i-- > 0;) {
-        const Block& block = blocks[i];
+        Block& block = blocks[i];
         if (blocks.size() <= keep || frame - block.last_used_frame < idle_frames ||
             !scheduler.IsFree(block.buffer->LastTick())) {
             continue;
         }
+        ++trimmed;
+        trimmed_bytes += block.buffer->SizeBytes();
+        FreeTrimmed(instance, scheduler, std::move(block.buffer));
         blocks.erase(blocks.begin() + i);
         if (i < ring.current) {
             --ring.current;
@@ -277,10 +313,12 @@ void StagingBufferPool::TrimRing(Ring& ring, u64 keep, u64 idle_frames) {
     if (ring.current >= blocks.size()) {
         ring.current = 0;
     }
+    LogTrim("ring block(s)", type, trimmed, trimmed_bytes, frame,
+            instance.FreeWaitsForSubmittedWork());
 }
 
 void StagingBufferPool::TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_frames,
-                                  u64 keep_bytes) {
+                                  u64 keep_bytes, u32 type) {
     trim_entries.clear();
     bool any = false;
     for (const LargeBuffer& entry : cache) {
@@ -302,15 +340,22 @@ void StagingBufferPool::TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_fram
     }
     ChooseStagingToFree(trim_entries, frame, idle_frames, keep_bytes);
     size_t kept = 0;
+    u64 trimmed = 0, trimmed_bytes = 0;
     for (size_t i = 0; i < cache.size(); ++i) {
-        if (!trim_entries[i].free) {
-            if (kept != i) {
-                cache[kept] = std::move(cache[i]);
-            }
-            ++kept;
+        if (trim_entries[i].free) {
+            ++trimmed;
+            trimmed_bytes += trim_entries[i].size;
+            FreeTrimmed(instance, scheduler, std::move(cache[i].buffer));
+            continue;
         }
+        if (kept != i) {
+            cache[kept] = std::move(cache[i]);
+        }
+        ++kept;
     }
     cache.resize(kept);
+    LogTrim("large buffer(s)", type, trimmed, trimmed_bytes, frame,
+            instance.FreeWaitsForSubmittedWork());
 }
 
 void StagingBufferPool::PublishStats() const {

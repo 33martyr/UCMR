@@ -75,9 +75,9 @@ private:
                                      VideoCore::MemoryType type);
     StagingBufferRef RequestLarge(u64 size, VideoCore::MemoryType type, bool deferred);
 
-    void TrimRing(Ring& ring, u64 keep, u64 idle_frames);
+    void TrimRing(Ring& ring, u64 keep, u64 idle_frames, u32 type);
     /// Frees idle large buffers; with `keep_bytes` (host types) only while the type holds more.
-    void TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_frames, u64 keep_bytes);
+    void TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_frames, u64 keep_bytes, u32 type);
 
     void PublishStats() const;
 
