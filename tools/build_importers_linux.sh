@@ -80,7 +80,7 @@ build u3fix "-std=c++20 -O2 $EXACT -I$dc -Ilauncher-qt/native" \
     "$fx/coop-voice2/apply_coop_vox.cpp" "$dc/net_edits.cpp" "$fx/eula-batch/make_eula.cpp" "$fx/wall-emblem/make_emblem.cpp" \
     "$dc/lab_reg.cpp" "$fx/world-levels/world_levels.cpp" "$dc/normal_blend.cpp" || fail=1
 build u3import "-std=c++20 -O2 $EXACT -I$im -I$dc -Ilauncher-qt/native" \
-    "$im/u3import.cpp" "$im/recipe.cpp" "$im/net18adapt.cpp" "$im/mpimage.cpp" "$im/ps3keep.cpp" "$im/ps3values.cpp" "$im/common.cpp" "$im/servers.cpp" \
+    "$im/u3import.cpp" "$im/recipe.cpp" "$im/mpimage.cpp" "$im/ps3keep.cpp" "$im/ps3values.cpp" "$im/common.cpp" "$im/servers.cpp" \
     "$dc/psarc.cpp" "$dc/dc.cpp" "$dc/fixlib.cpp" launcher-qt/native/prepare.cpp launcher-qt/native/link.cpp launcher-qt/native/system.cpp || fail=1
 (( fail == 0 )) || exit 1
 
@@ -95,13 +95,6 @@ mkdir -p "$out/u2mp/bin" "$out/u3mp/bin"
 link "$out/u2mp/bin/u2import" "$out/u2import/objects.txt" || fail=1
 link "$out/u3mp/bin/u3fix" "$out/u3fix/objects.txt" "$out/u3fix/code_ids.o" -Wl,-u,${sym}u3fix_code_ids || fail=1
 link "$out/u3mp/bin/u3import" "$out/u3import/objects.txt" -ldl || fail=1
-# the import's test of a server net18.bin version the release does not know (tools/importer_smoke.sh runs it): u3import's
-# objects without its main, and the test (in tests/, away from a recipe folder: it makes its own)
-mkdir -p "$out/tests"
-grep -v 'u3import.cpp$' "$out/u3import/objects.txt" > "$out/tests/objects.txt"
-compile "$out/tests/test_net18_hold.o" "$im/tests/test_net18_hold.cpp" -std=c++20 -O2 $EXACT -I"$im" -I"$dc" -Ilauncher-qt/native &&
-    echo "$out/tests/test_net18_hold.o $im/tests/test_net18_hold.cpp" >> "$out/tests/objects.txt" &&
-    link "$out/tests/test_net18_hold" "$out/tests/objects.txt" -ldl || fail=1
 (( fail == 0 )) || exit 1
 grep -aq 'U3FIX-CODE-IDS 1' "$out/u3mp/bin/u3fix" || { echo "::error::u3fix carries no code ids"; exit 1; }
 ls -l "$out/u2mp/bin/u2import" "$out/u3mp/bin/u3fix" "$out/u3mp/bin/u3import"

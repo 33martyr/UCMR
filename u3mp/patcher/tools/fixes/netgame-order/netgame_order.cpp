@@ -29,6 +29,11 @@
 //     only when byte 0x17c3a40[+0x2c] is set, and nothing sets 0xff.
 // Same order on every PC (recipe 1.15.0): the map list is rebuilt as exactly net18's maps in net18 order (PC entries
 // copied whole, missing ones converted; maps only the PC has are dropped).
+// Lab maps are the server's (9 Dec 2026): the entry of a map whose main level on the server starts with 'lab-' is always
+// converted from net18, never copied from the PC table, so every server's Lab maps (ids, names, level lists) are its own
+// whatever file the recipe was made from; the two Stadium maps take the PC level lists (STADIUM_LEVELS). The recipe's
+// net.bin has zeros where only a server's file has the value (dc-recipes), and those are all in Lab entries and Lab
+// netgames, which this step makes from net18.
 // Characters (recipe 1.32.1): every multiplayer character's side (hero / villain / co-op) is net18's for the character of
 // the same name id (the PC table had Charlie Cutter as a villain). When only sides differ they change in place.
 // Append-only (DcEdit): the original bytes stay, new arrays go after them; only the table headers change.
@@ -119,6 +124,21 @@ std::map<uint32_t, std::string> map_mains(const Dc &c) {
     return r;
 }
 
+std::string main_level(const Dc &c, uint64_t at) { return c.isptr(at) ? c.str_or_empty(c.ptr(at)) : std::string(); }
+
+// A Lab map is the server's content (the server adds, renames and removes them), so its map-list entry is made from the
+// server's file every time, never taken from the PC table: the PC entry of the same id can be another server's, or the
+// recipe's, whose Lab words are zero (dc-recipes). True when the PC entry at e4 already is the server's entry at e3
+// (same name id and main level).
+bool same_lab_map(const Dc &c, uint64_t e4, const Dc &b, uint64_t e3) {
+    return c.u32(e4 + 4) == b.u32(e3 + 4) && main_level(c, e4 + MAP_MAIN4) == main_level(b, e3 + MAP_MAIN3);
+}
+// The level lists of the two Stadium Lab maps on PC: PS3 lists campaign levels for the pieces PS3 reused there, the PC
+// has them as the map's own levels (lab34-stage, lab34-spawners), then the sound / chat levels.
+const std::map<uint32_t, std::vector<std::string>> STADIUM_LEVELS = {
+    {0x17d1af73, {"lab-multi-34-pak", "lab34-stage", "lab34-spawners", "sky-village-multi", "multi-all", "chat-obj-pak", "yemen-sound"}},
+    {0xc77d7f07, {"lab-multi-34-pak", "lab34-stage", "lab34-spawners", "sky-village-multi", "multi-all", "cha-sound-forest", "yemen-sound"}}};
+
 struct LabInfo {
     std::set<uint32_t> maps;
     std::map<uint32_t, uint32_t> netgames;   // PS3 index -> name
@@ -161,7 +181,7 @@ private:
 LabInfo lab_netgames(const Dc &b, const Dc &c) {
     LabInfo L;
     for (const auto &[m, s] : map_mains(b)) if (is_lab(s)) L.maps.insert(m);
-    for (const auto &[m, s] : map_mains(c)) if (is_lab(s)) L.maps.insert(m);
+    for (const auto &[m, s] : map_mains(c)) if (m && is_lab(s)) L.maps.insert(m);   // id 0: a zero word of the recipe, no map
     Table t = table(b);
     for (uint32_t i = 0; i < t.n; i++)
         if (L.maps.count(b.u32(t.arr + i * NG3 + 4))) L.netgames[i] = b.u32(t.arr + i * NG3);
@@ -297,8 +317,15 @@ std::vector<std::string> check(const Dc &c, const Dc &b) {
     for (uint32_t i = 0; i < tm3.n; i++)
         if (!maps.count(b.u32(tm3.arr + i * MAP3))) err.push_back("PS3 map " + hex8(b.u32(tm3.arr + i * MAP3)) + " is not in the map list");
     std::vector<uint32_t> want;
-    for (const auto &m : map_order(b)) want.push_back(m.first);
+    const auto order3 = map_order(b);
+    for (const auto &m : order3) want.push_back(m.first);
     if (map_list != want) err.push_back("map list is not exactly the net18 maps in net18 order");
+    else
+        for (size_t i = 0; i < order3.size(); i++) {
+            const uint64_t e3 = tm3.arr + order3[i].second * MAP3;
+            if (is_lab(main_level(b, e3 + MAP_MAIN3)) && !same_lab_map(c, tm.arr + i * MAP4, b, e3))
+                err.push_back("Lab map " + hex8(want[i]) + " is not the server's entry");
+        }
     for (uint32_t i = 0; i < tm.n; i++) {
         uint32_t v = c.u32(tm.arr + i * MAP4 + MAP_NOT_LISTED);
         if (v > 1 || (L.maps.count(c.u32(tm.arr + i * MAP4)) && v != 1))
@@ -474,28 +501,6 @@ std::set<std::string> pc_levels(const fs::path &registry) {
     return r;
 }
 
-// the description of a net18.bin version in tools/dcconv/net18-versions.json ("accepted": {sha256: text}); the log only
-std::string accepted_net18(const std::string &sha) {
-    const char *dc = std::getenv("DCCONV");   // tools/dcconv, set by the recipe driver
-    if (!dc || !*dc) return "version list not found";
-    fs::path p = upath(dc) / "net18-versions.json";
-    std::error_code ec;
-    if (!fs::is_regular_file(p, ec)) return "version list not found";
-    Bytes b = read_file(p);
-    std::string t(b.begin(), b.end());
-    size_t acc = t.find("\"accepted\"");
-    if (acc == std::string::npos) return "version list not found";
-    size_t at = t.find("\"" + sha + "\"", acc);
-    if (at == std::string::npos) return "not in tools/dcconv/net18-versions.json";
-    size_t q = t.find('"', t.find(':', at + sha.size() + 2));
-    std::string v;
-    for (size_t x = q + 1; x < t.size() && t[x] != '"'; x++) {
-        if (t[x] == '\\' && x + 1 < t.size()) x++;
-        v += t[x];
-    }
-    return v;
-}
-
 // ---------------------------------------------------------------- the rebuild
 Bytes build(const fs::path &net, const Dc &b, const fs::path &registry, J &log) {
     Dc a(net);
@@ -564,20 +569,22 @@ Bytes build(const fs::path &net, const Dc &b, const fs::path &registry, J &log) 
             if (seen.insert(m).second && !map_ids.count(m)) dropped_maps.push(J::latin1(hex8(m) + " " + mains4[m]));
     }
     bool hide = false;
+    const uint64_t am3 = table(b, MAPS).arr;
     for (const auto &[m, slot3] : order) {
-        (void)slot3;
         if (!pc_at.count(m)) continue;
         uint32_t v = a.u32(tm.arr + pc_at[m] * MAP4 + MAP_NOT_LISTED);
         if (v != not_listed_want(mains4[m], v)) hide = true;
+        // a Lab map whose PC entry is not the server's: the list is made again
+        if (is_lab(main_level(b, am3 + slot3 * MAP3 + MAP_MAIN3)) && !same_lab_map(a, tm.arr + pc_at[m] * MAP4, b, am3 + slot3 * MAP3)) hide = true;
     }
     if (order_changed || hide) {
         std::set<std::string> levels = pc_levels(registry);
-        uint64_t am3 = table(b, MAPS).arr;
         uint64_t na = e.alloc(MAP4 * order.size(), 16);
         for (size_t slot = 0; slot < order.size(); slot++) {
             uint32_t mid = order[slot].first, i3 = order[slot].second;
             uint64_t m = na + MAP4 * slot;
-            if (pc_at.count(mid)) {   // the PC entry, copied whole (PS4 sub-structures and earlier fixes kept)
+            const bool lab3 = is_lab(main_level(b, am3 + i3 * MAP3 + MAP_MAIN3));   // a Lab map: always the server's entry
+            if (pc_at.count(mid) && !lab3) {   // the PC entry, copied whole (PS4 sub-structures and earlier fixes kept)
                 uint32_t i = pc_at[mid];
                 e.copy_words(tm.arr + i * MAP4, m, MAP4);
                 uint32_t was = a.u32(tm.arr + i * MAP4 + MAP_NOT_LISTED);
@@ -604,6 +611,7 @@ Bytes build(const fs::path &net, const Dc &b, const fs::path &registry, J &log) 
                 std::string s = b.str_or_empty(b.ptr(b.ptr(l3 + 4) + 8 * k));
                 if (!DROP_LEVELS.count(s)) sub.push_back(s);
             }
+            if (auto st = STADIUM_LEVELS.find(mid); st != STADIUM_LEVELS.end()) sub = st->second;
             uint64_t items = e.alloc(16 * sub.size(), 8);
             for (size_t k = 0; k < sub.size(); k++) {
                 e.putptr(items + 16 * k, string(sub[k]));
@@ -622,6 +630,12 @@ Bytes build(const fs::path &net, const Dc &b, const fs::path &registry, J &log) 
             std::string main = b.isptr(src + 0x18) ? b.str_or_empty(b.ptr(src + 0x18)) : std::string();
             uint32_t not_listed = (!main.empty() && levels.count(main) && !is_lab(main)) ? 0 : 1;
             put(m + MAP_NOT_LISTED, not_listed);
+            if (pc_at.count(mid)) {   // a Lab map the PC table had: its entry made again, hidden as before
+                uint32_t was = a.u32(tm.arr + pc_at[mid] * MAP4 + MAP_NOT_LISTED);
+                if (was != 1)
+                    lab_hidden.push(J::obj().add("id", J::latin1(hex8(mid))).add("main", J::latin1(main)).add("slot", J::num(slot)).add("was", J::num(was)));
+                continue;
+            }
             maps_added.push(J::obj().add("id", J::latin1(hex8(mid))).add("ps3_slot", J::num(i3)).add("main", J::latin1(main))
                                 .add("sublevels", J::num(sub.size())).add("not_listed", J::num(not_listed))
                                 .add("lab", J::boolean(is_lab(main))));
@@ -878,7 +892,7 @@ int netgame_order(const std::vector<std::string> &argv) {
     if (!fs::is_regular_file(net18, ec)) throw Stop("PS3 net18.bin not found: " + net18s);
     Bytes n18 = read_file(net18);
     std::string h = sha256_hex(n18);
-    std::printf("net18.bin %s sha256 %s (%s)\n", net18s.c_str(), h.c_str(), accepted_net18(h).c_str());
+    std::printf("net18.bin %s sha256 %s\n", net18s.c_str(), h.c_str());
     Dc b(std::move(n18), utf8(net18));
     std::vector<std::string> errs = check(Dc(net), b);
     if (A.has("--verify")) {

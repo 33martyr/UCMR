@@ -16,7 +16,6 @@
 // (legacy_fingerprint, also the Python recipe's) are carried over when it covered all the code the step runs.
 #include "recipe.hpp"
 
-#include "inflate.h"   // launcher-qt/native/inflate.h
 #include "log_history.h"   // launcher-qt/native/log_history.h
 #include "ps3titles.h"   // launcher-qt/native/ps3titles.h: the PS3 releases' installs in dev_hdd0/game
 #include "known_builds.h"   // launcher-qt/native/known_builds.h: the game builds by their executables' byte counts
@@ -30,19 +29,24 @@
 #endif
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <fstream>
 #include <mutex>
 #include <set>
+#include <string>
 #include <atomic>
 #include <exception>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace u3imp {
 
@@ -587,35 +591,7 @@ std::string Inputs::describe() const {
 }
 
 // ------------------------------------------------------------------------------------------------ input checks
-namespace {
-std::set<std::string> accepted_net18_sha256() {
-    // the net18.bin versions the DC recipes accept (tools/dcconv/net18-versions.json, "accepted": {sha256: text}),
-    // else the one they were made from. The keys are the versions; a list of them is read too.
-    std::set<std::string> out;
-    if (auto v = try_json(tools_dir() / "dcconv" / "net18-versions.json"))
-        if (const Value *a = v->get("accepted")) {
-            for (const auto &f : a->fields) out.insert(f.first);
-            for (const Value &x : a->items) out.insert(x.s);
-            if (!out.empty()) return out;
-        }
-    try {
-        const std::string gz = read_text(tools_dir() / "dcconv" / "dc-recipes.json.gz");
-        Value recipes;
-        if (!json::parse(inflate::gunzip(gz), recipes)) return out;
-        for (const auto &[k, rec] : recipes.fields)
-            if (const Value *s = rec.get("sources"))
-                if (const Value *h = s->get("ps3/data2:dc1/ps4/net.bin"); h && h->truthy()) {
-                    out.insert(h->s);
-                    return out;
-                }
-    } catch (const std::exception &) {
-    } catch (const inflate::InflateError &) {
-    }
-    return out;
-}
-}  // namespace
-
-std::vector<std::string> full_import_problems(Inputs &inp, std::string *unknown_net18) {
+std::vector<std::string> full_import_problems(Inputs &inp) {
     // (the DLC map packs are not needed: without them, or with only some of them, the import leaves their maps out)
     std::vector<std::string> out;
     auto it = inp.ps3.find("data2");
@@ -636,21 +612,8 @@ std::vector<std::string> full_import_problems(Inputs &inp, std::string *unknown_
                       "): it is written by Uncharted 3 when it goes online in RPCS3 (net tables and map updates). Enter the community server DNS in "
                       "\"Set up multiplayer\" and import again, so the import downloads it; or go online in Uncharted 3 multiplayer once in RPCS3 "
                       "with update 1.19, then import again.");
-        return out;
     }
-    const std::set<std::string> want = accepted_net18_sha256();
-    note_read(d2 / "net18.bin");
-    const std::string have = sha256_file(d2 / "net18.bin");
-    // a newer layout adapted on this PC (net18adapt.cpp) counts as known
-    if (!want.empty() && !want.count(have) && !local_net18_remap_text(d2, have)) {
-        const std::string p = "the game data folder " + S(d2) + " holds a net18.bin version this recipe does not know (sha256 " + have +
-                              "): the menus and modes cannot be converted from it. Enter the community server DNS in \"Set up multiplayer\" and "
-                              "import again: the import then downloads the server's current game data. If that one is new too, report this hash so "
-                              "the version can be added; until then Uncharted 3 starts without multiplayer.";
-        if (unknown_net18) *unknown_net18 = p;   // the recipe holds the steps that read it (held_steps) instead of stopping
-        else out.push_back(p);
-    }
-    return out;
+    return out;   // every version of the server's net18.bin is taken: no step depends on its layout
 }
 
 // ------------------------------------------------------------------------------------------------ steps
@@ -975,11 +938,13 @@ struct FpEnv {
 // whatever its "needs" say (ps3-values reads net18.bin without needing it); a step that needs ps3_data2 and is not
 // listed keeps the digest of the whole folder (FP_VERSION 2). convert-levels-r3 indexes DATA2's level archives, but no
 // plan.tsv row takes a level from them: no DATA2 file changes what it writes.
-const std::vector<std::string> NET18_READS = {"net18.bin", "net18-remap.json"};
+const std::vector<std::string> NET18_READS = {"net18.bin"};
 const std::map<std::string, std::vector<std::string>> DATA2_READS = {
     {"convert-levels-r3", {}},
     {"convert-actors-r3", {"build/main/actor-parts-7.psarc"}},   // the 'am' rows' first source (actor33/build_actors.cpp)
     {"convert-dc1", NET18_READS},
+    // dc-recipes reads nothing from net18.bin, but the steps after it edit its net.bin in place for one server file: a
+    // new server file makes dc-recipes write the recipe's net.bin again, and those steps start from it
     {"dc-recipes", NET18_READS},
     {"lab-registration", NET18_READS},
     {"elim-pic", NET18_READS},
@@ -1714,15 +1679,12 @@ int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::st
     if (!u2f.empty()) inp.set_ps3_u2(u2f);
     else if (!a.allow_missing_u2) inp.problems.push_back("--ps3-u2 is required: point it at your PS3 Uncharted 2 game data");
     for (const auto &l : split(inp.describe(), '\n')) print(l);
-    // a net18.bin version this release does not know: the steps that depend on it are held (held_steps), the rest runs
-    std::string unknown_net18;
     if (a.only.empty() && !a.allow_partial_inputs) {
         // A full import needs every PS3 source: without them the map conversions are skipped and the DC recipes fail,
         // and the half-made overlays do not start. Checked here, before anything is written.
-        const std::vector<std::string> extra = full_import_problems(inp, &unknown_net18);
+        const std::vector<std::string> extra = full_import_problems(inp);
         for (const auto &p : extra) print("  PROBLEM: " + p);
         inp.problems.insert(inp.problems.end(), extra.begin(), extra.end());
-        if (!unknown_net18.empty()) print("  HOLD: " + unknown_net18);
     }
     if (!inp.problems.empty()) {
         print("");
@@ -1823,18 +1785,6 @@ int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::st
     fenv.shadowed = sha256_hex(read_text(sf) + "|" + (present(recipe_dir() / "manifest.tsv") ? sha256_file(recipe_dir() / "manifest.tsv") : std::string()));
     fenv.langs = sl;
     const Value records = *state.d.get("steps");   // as the last run left them
-    Hold hold;
-    if (!unknown_net18.empty()) {
-        std::vector<std::string> ref;
-        for (const auto &m : manifest) ref.push_back(m.first);
-        hold = held_steps(steps, records, ref);
-        std::string l;
-        for (const Value &s : steps)
-            if (hold.steps.count(val_s(s, "id"))) l += (l.empty() ? "" : ", ") + val_s(s, "id");
-        lg(fmt("the server's net18.bin is a version this release does not know: %zu step(s) that depend on it are held and keep the "
-               "files of the last run (%s); every other step runs",
-               hold.steps.size(), l.c_str()));
-    }
     // every recorded file: the steps that wrote it (recipe order) and the hash the last of them recorded
     std::map<std::string, std::vector<size_t>> writers;
     std::map<std::string, Value> final_hash;
@@ -1864,16 +1814,8 @@ int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::st
                     for (const auto &[rel, hv] : o->fields) current_files.insert(lower(rel));
         for (const auto &[rel, ws] : writers) first_writer.emplace(lower(rel), ws.front());
         std::vector<std::string> gone;
-        for (const auto &[id, rec] : records.fields) {
-            if (current.count(id)) continue;
-            // one that changed a file a held step keeps: that file cannot be made again now, so the removed step is
-            // dealt with in a later run (its record stays)
-            bool keeps = false;
-            if (const Value *o = rec.get("outputs"))
-                for (const auto &[rel, hv] : o->fields) keeps = keeps || hold.files.count(rel);
-            if (keeps) lg("the removed step " + id + " changed files a held step keeps: it is removed in a later run");
-            else gone.push_back(id);
-        }
+        for (const auto &[id, rec] : records.fields)
+            if (!current.count(id)) gone.push_back(id);
         size_t n_files = 0, n_jobs = 0;
         for (const std::string &id : gone) {
             const Value &rec = *records.get(id);
@@ -1926,7 +1868,7 @@ int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::st
     std::vector<Plan> plan(steps.size());
     for (size_t i = 0; i < steps.size(); i++) {
         const Value &s = steps[i];
-        if (val_s(s, "kind") == "unavailable" || !missing_inputs(s).empty() || hold.steps.count(val_s(s, "id"))) continue;
+        if (val_s(s, "kind") == "unavailable" || !missing_inputs(s).empty()) continue;
         Plan &pl = plan[i];
         pl.fp = step_fp(s, &inp, fenv);
         const Value *rec = records.get(val_s(s, "id"));
@@ -2027,7 +1969,7 @@ int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::st
         if (plan[w].reason.empty() && !forced.count(w)) forced[w] = why;
     std::set<std::string> dirty;   // --dry-run: the recorded files of the steps that would run
     bool started = a.from.empty();
-    int c_ok = 0, c_skipped = 0, c_already = 0, c_failed = 0, c_unavail = 0, c_held = 0;
+    int c_ok = 0, c_skipped = 0, c_already = 0, c_failed = 0, c_unavail = 0;
     bool jobs_added = false;   // records made before they listed their job folders: added
     double copy_secs = 0;      // the copy-ps3-* steps: PS3 files copied as they are (speech and sound streams, textures)
     const auto t_all = std::chrono::steady_clock::now();
@@ -2052,15 +1994,6 @@ int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::st
         if (kind == "unavailable") {
             lg(head + ": NOT REPRODUCIBLE HERE - " + val_s(s, "reason"));
             c_unavail++;
-            continue;
-        }
-        if (const auto hd = hold.steps.find(sid); hd != hold.steps.end()) {
-            // its files and record stay as they are; "not built yet": it has no files to keep (a first import)
-            const Value *rec = state.done(sid);
-            const bool has = rec && val_s(*rec, "status") == "ok";
-            lg(head + ": held, " + (has ? "kept from its last run (" + val_s(*rec, "when") + ")" : std::string("not built yet")) +
-               ": the server's net18.bin is a version this release does not know; " + hd->second);
-            c_held++;
             continue;
         }
         const Plan &pl = plan[i];
@@ -2187,8 +2120,7 @@ int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::st
     }
     if (jobs_added) state.save();
     lg(fmt("done in %.0f s: ok %d, skipped %d, already %d, failed %d, unavailable %d", std::chrono::duration<double>(std::chrono::steady_clock::now() - t_all).count(),
-           c_ok, c_skipped, c_already, c_failed, c_unavail) +
-       (c_held ? fmt(", held %d (the server's net18.bin is a version this release does not know)", c_held) : std::string()));
+           c_ok, c_skipped, c_already, c_failed, c_unavail));
     if (!a.dry_run) lg(fmt("timing: ps3-streams-copy %.1f s", copy_secs));
     return c_failed ? 1 : 0;
 }
@@ -2399,94 +2331,6 @@ ServerPart server_part(const fs::path &out, const std::vector<fs::path> &actor_p
     return sp;
 }
 
-bool reads_net18(const Value &s) {
-    const auto r = DATA2_READS.find(val_s(s, "id"));
-    if (r != DATA2_READS.end() && std::find(r->second.begin(), r->second.end(), "net18.bin") != r->second.end()) return true;
-    const auto fi = val_list(s, "fingerprint_inputs");
-    return std::find(fi.begin(), fi.end(), "data2/net18.bin") != fi.end();
-}
-
-// The rule follows the runner (rebuild_overlays), which ties steps together only through the files they write: a step
-// that runs again makes the first writer of each file it recorded run again too (a fresh copy to edit), and every later
-// writer of a file it changed runs again because the file is not as its last run left it. A held step cannot run, so no
-// other writer of any file it keeps may run either, or that file would end up without the held step's edit or with an
-// edit made on top of the wrong copy. Held, until nothing is added:
-//   - every step that reads the server's net18.bin (reads_net18);
-//   - every step that recorded a file a held step keeps, or whose "writes" patterns match one.
-// A held step keeps the files its last run recorded; one that has no record yet (a first import) keeps the files of
-// recipe/manifest.tsv its "writes" patterns match, so the steps that would edit them wait for it as well. A file a
-// copy-list step made that no later step changed (its last recorded hash is the copy's, e.g. the speech streams
-// coop-voice-fort records when it changes nothing) is the PS3 / PS4 file as it is and ties no steps together
-// (server_part's rule). A step that only reads a held file (ps3-values reads net.bin) is not tied to it: the runner
-// never reruns a step for what it reads, and a held file stays exactly as the last run left it.
-Hold held_steps(const std::vector<Value> &steps, const Value &records, const std::vector<std::string> &reference_files) {
-    Hold h;
-    auto outputs = [&](const std::string &id) -> const Value * {
-        const Value *rec = records.get(id);
-        if (!rec || val_s(*rec, "status") != "ok") return nullptr;
-        const Value *o = rec->get("outputs");
-        return o && o->is_object() ? o : nullptr;
-    };
-    // fnmatch, after a quick look at the pattern's fixed beginning (most files fail there)
-    auto matches = [](const std::string &f, const std::string &p) {
-        const size_t k = std::min(p.find_first_of("*?["), p.size());
-        if (f.size() < k) return false;
-        for (size_t i = 0; i < k; i++) {
-            const char a = f[i] == '\\' ? '/' : char(std::tolower((unsigned char)f[i])), b = p[i] == '\\' ? '/' : char(std::tolower((unsigned char)p[i]));
-            if (a != b) return false;
-        }
-        return fnmatch(f, p);
-    };
-    std::map<std::string, std::string> copied, last;
-    auto hash_of = [](const Value &v) { return v.kind == Value::String ? v.s : std::string("-"); };
-    for (const Value &s : steps)
-        if (const Value *o = outputs(val_s(s, "id")))
-            for (const auto &[f, hv] : o->fields) {
-                last[f] = hash_of(hv);
-                if (val_s(s, "kind") == "copy-list") copied[f] = hash_of(hv);
-            }
-    auto plain_copy = [&](const std::string &f) {
-        const auto c = copied.find(f);
-        return c != copied.end() && last[f] == c->second;
-    };
-    std::map<std::string, std::string> kept;   // file -> the held step that keeps it
-    auto hold = [&](const Value &s, const std::string &why) {
-        const std::string id = val_s(s, "id");
-        h.steps[id] = why;
-        if (const Value *o = outputs(id)) {
-            for (const auto &[f, hv] : o->fields)
-                if (!plain_copy(f)) kept.emplace(f, id);
-        } else
-            for (const std::string &p : val_list(s, "writes"))
-                for (const std::string &f : reference_files)
-                    if (matches(f, p)) kept.emplace(f, id);
-    };
-    for (const Value &s : steps)
-        if (reads_net18(s)) hold(s, "it reads the server's net18.bin");
-    for (bool grew = true; grew;) {
-        grew = false;
-        for (const Value &s : steps) {
-            const std::string id = val_s(s, "id");
-            if (h.steps.count(id)) continue;
-            std::string file;
-            if (const Value *o = outputs(id))
-                for (const auto &[f, hv] : o->fields)
-                    if (kept.count(f)) {
-                        file = f;
-                        break;
-                    }
-            for (const std::string &p : val_list(s, "writes"))
-                for (auto it = kept.begin(); file.empty() && it != kept.end(); ++it)
-                    if (matches(it->first, p)) file = it->first;
-            if (file.empty()) continue;
-            hold(s, "it writes " + file + ", which the held step " + kept[file] + " keeps");
-            grew = true;
-        }
-    }
-    for (const auto &[f, id] : kept) h.files.insert(f);
-    return h;
-}
-
 // the step records of these steps as _recipe/state.json holds them (missing ones: null)
 Value step_records(const fs::path &out, const std::vector<std::string> &ids) {
     const State st(out);
@@ -2506,9 +2350,9 @@ void put_step_records(const fs::path &out, const Value &recs) {
 }  // namespace u3imp
 
 namespace u3imp {
-// The server's game data that can change what the import makes: net18.bin and its remap, the EULA pages and the
-// archives under build/ (not the player's own files a DATA2 folder also holds: profiles, cinema, users)
+// The server's game data that can change what the import makes: net18.bin, the EULA pages and the archives under
+// build/ (not the player's own files a DATA2 folder also holds: profiles, cinema, users)
 std::string server_data_digest(const fs::path &usrdir) {
-    return data2_part(usrdir, {"net18.bin", "net18-remap.json", "http-cache/*", "build/*"});
+    return data2_part(usrdir, {"net18.bin", "http-cache/*", "build/*"});
 }
 }  // namespace u3imp

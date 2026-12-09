@@ -3,13 +3,16 @@
 // modules, overlay-r2 / overlay-port net / medals / modules / render-settings, and the 80 conversions convert-dc1 does
 // not reproduce, with their .dci) rebuilt byte for byte from the player's PS4 and PS3 files. Replaces
 // apply_recipes.py and dcrecipe.py apply.
-//   u3fix dc-recipes --project P --dcconv D --ps4 D --ps3-disc D --ps3-update D --ps3-data2 D [--apply] [--only TEXT]
+//   u3fix dc-recipes --project P --dcconv D --ps4 D --ps3-disc D --ps3-update D [--apply] [--only TEXT]
 // D (tools/dcconv): dc-recipes.json.gz, one provenance recipe per file: copy ops (source, byte transform r raw / w
 // 32-bit swap / h 16-bit halves swap / o script opcodes renumbered, offset, length), zero runs, a few literal bytes and
 // the pointer slots (the relocation bitmap is recomputed from them); the sources are checked by sha256 and every
-// rebuilt file must have the recorded sha256. net18-versions.json: other accepted versions of the server's net18.bin
-// (their newer values land in the same copied slots, so only the size is checked), and for versions with another layout
-// the offset runs that rebuild the reference layout from them ("remap"). schema-oldconv.json: the opcode map.
+// rebuilt file must have the recorded sha256. schema-oldconv.json: the opcode map.
+// No recipe reads the server's game data (net18.bin), since 9 Dec 2026: what the recipes took from it comes from the
+// PS3 1.19 update's own net.bin, which every player has, so every server's file gives the same files here. The server's
+// maps, modes and playlists reach net.bin in the steps that read net18.bin by its symbols (netgame-order-119 and the
+// others), whatever its layout; the few words only a server's file has (ids and names of its Lab maps and modes) are
+// zero in the recipe's net.bin and are filled in there.
 // Dry run by default; files already at the recorded hash are left alone.
 #include "inflate.h"
 #include "json.h"
@@ -153,22 +156,15 @@ int coop_look_colours(Bytes &looks, const Bytes &store_bytes) {
     return int(add.size());
 }
 
-// rebuild a recipe's file; accepted: other accepted versions (sha256) per source name
-Bytes apply(const json::Value &rec, std::map<std::string, std::optional<Bytes>> &sources, const std::map<std::string, std::set<std::string>> &accepted,
-            const std::map<int, int> &opmap) {
-    bool other = false;
+// rebuild a recipe's file
+Bytes apply(const json::Value &rec, std::map<std::string, std::optional<Bytes>> &sources, const std::map<int, int> &opmap) {
     const json::Value *srcs = rec.get("sources");
     if (!srcs) throw Stop("dc recipe without sources");
     for (const auto &[n, h] : srcs->fields) {
         auto it = sources.find(n);
         if (it == sources.end()) throw Fail("missing source " + n);
         if (!it->second) throw Fail("TypeError: a bytes-like object is required, not 'NoneType'");
-        const std::string s = sha256_hex(*it->second);
-        if (s != h.s) {
-            auto v = accepted.find(n);
-            if (v == accepted.end() || !v->second.count(s)) throw Fail("source " + n + " differs from the one the recipe was made from");
-            other = true;
-        }
+        if (sha256_hex(*it->second) != h.s) throw Fail("source " + n + " differs from the one the recipe was made from");
     }
     std::map<std::pair<std::string, char>, Bytes> cache;
     Bytes out;
@@ -206,7 +202,7 @@ Bytes apply(const json::Value &rec, std::map<std::string, std::optional<Bytes>> 
         for (int k = 0; k < 4; k++) out.push_back(uint8_t(uint32_t(nb) >> (8 * k)));
         out.insert(out.end(), bm.begin(), bm.end());
     }
-    if (int64_t(out.size()) != rec.get("size")->i || (!other && sha256_hex(out) != rec.get("sha256")->s)) throw Fail("rebuilt file differs from the recipe target");
+    if (int64_t(out.size()) != rec.get("size")->i || sha256_hex(out) != rec.get("sha256")->s) throw Fail("rebuilt file differs from the recipe target");
     return out;
 }
 
@@ -228,68 +224,7 @@ int dc_recipes(const std::vector<std::string> &argv) {
         if (const json::Value *o = s.get("opmap"))
             for (const auto &[k, v] : o->fields) opmap[std::stoi(k)] = int(v.i);
     }
-    // other accepted versions of the server's net18.bin (hashes only), and for newer versions whose layout differs
-    // (the server added or removed entries) the offset runs that put their bytes back in the reference layout: the
-    // recipes then read the reference layout with the server's newer values (net18-versions.json "remap": per sha256
-    // the reference size, runs [reference offset, offset in that version, length] and header words [offset, value])
-    const std::string data2_net = "ps3/data2:dc1/ps4/net.bin";
-    std::map<std::string, std::set<std::string>> accepted;
-    struct Remap {
-        uint64_t size = 0;
-        std::vector<std::array<uint64_t, 3>> runs;
-        std::vector<std::pair<uint64_t, uint32_t>> words;
-    };
-    std::map<std::string, Remap> remaps;
-    if (fs::exists(dd / "net18-versions.json")) {
-        json::Value v;
-        if (!json::parse(text_file(dd / "net18-versions.json"), v)) throw Stop("net18-versions.json is not JSON");
-        if (const json::Value *acc = v.get("accepted")) {
-            auto &s = accepted[data2_net];
-            for (const auto &[h, x] : acc->fields) s.insert(h);
-            for (const json::Value &h : acc->items) s.insert(h.s);
-        }
-        if (const json::Value *rm = v.get("remap"))
-            for (const auto &[h, r] : rm->fields) {
-                Remap m;
-                m.size = uint64_t(r.get("size")->i);
-                for (const json::Value &x : r.get("runs")->items)
-                    m.runs.push_back({uint64_t(x.items.at(0).i), uint64_t(x.items.at(1).i), uint64_t(x.items.at(2).i)});
-                for (const json::Value &x : r.get("words")->items) m.words.push_back({uint64_t(x.items.at(0).i), uint32_t(x.items.at(1).i)});
-                remaps[h] = std::move(m);
-            }
-    }
-    // a newer layout the import adapted on this PC (u3import, net18adapt.cpp): net18-remap.json next to that net18.bin,
-    // in the same form, for exactly that file (its sha256)
-    if (const std::string d2 = a.get("--ps3-data2", ""); !d2.empty() && fs::exists(upath(d2) / "net18-remap.json")) {
-        json::Value r;
-        if (json::parse(text_file(upath(d2) / "net18-remap.json"), r) && r.get("sha256") && r.get("size") && r.get("runs") &&
-            r.get("words")) {
-            Remap m;
-            m.size = uint64_t(r.get("size")->i);
-            for (const json::Value &x : r.get("runs")->items)
-                m.runs.push_back({uint64_t(x.items.at(0).i), uint64_t(x.items.at(1).i), uint64_t(x.items.at(2).i)});
-            for (const json::Value &x : r.get("words")->items) m.words.push_back({uint64_t(x.items.at(0).i), uint32_t(x.items.at(1).i)});
-            remaps.emplace(r.get("sha256")->s, std::move(m));   // a release's own entry for the same file wins
-        }
-    }
-    // a newer layout of the server's net18.bin rebuilt in the reference layout (unmapped bytes stay zero: entries the
-    // server removed)
-    auto to_reference_layout = [&](const Bytes &d) -> std::optional<Bytes> {
-        auto f = remaps.find(sha256_hex(d));
-        if (f == remaps.end()) return std::nullopt;
-        const Remap &m = f->second;
-        Bytes out(m.size, 0);
-        for (const auto &r : m.runs) {
-            if (r[0] + r[2] > out.size() || r[1] + r[2] > d.size()) throw Stop("net18-versions.json: a remap run is out of range");
-            std::copy(d.begin() + std::ptrdiff_t(r[1]), d.begin() + std::ptrdiff_t(r[1] + r[2]), out.begin() + std::ptrdiff_t(r[0]));
-        }
-        for (const auto &[o, w] : m.words) {
-            if (o + 4 > out.size()) throw Stop("net18-versions.json: a remap word is out of range");
-            for (int k = 0; k < 4; k++) out[o + k] = uint8_t(w >> (24 - 8 * k));
-        }
-        return out;
-    };
-    Ps3Index idx(a.get("--ps3-disc", ""), a.get("--ps3-update", ""), a.get("--ps3-data2", ""));
+    Ps3Index idx(a.get("--ps3-disc", ""), a.get("--ps3-update", ""), "");   // --ps3-data2 (older step files) is not read
     std::map<std::string, std::optional<Bytes>> cache;
     auto src = [&](const std::string &name) -> std::optional<Bytes> {
         auto it = cache.find(name);
@@ -302,12 +237,6 @@ int dc_recipes(const std::vector<std::string> &argv) {
             d = read_file(upath(main4 + rel));
         } else
             d = idx.read(rel, kind.substr(kind.find('/') + 1));
-        if (d && name == data2_net)
-            if (std::optional<Bytes> r = to_reference_layout(*d)) {
-                std::printf("the server's net18.bin %s has a newer layout: rebuilt in the reference layout\n", sha256_hex(*d).substr(0, 16).c_str());
-                accepted[data2_net].insert(sha256_hex(*r));
-                d = std::move(r);
-            }
         cache[name] = d;
         return d;
     };
@@ -340,12 +269,10 @@ int dc_recipes(const std::vector<std::string> &argv) {
             continue;
         }
         Bytes out;
-        bool reference = false;
         try {
             std::map<std::string, std::optional<Bytes>> s;
             for (const auto &[n, h] : rec.get("sources")->fields) s[n] = src(n);
-            out = apply(rec, s, accepted, opmap);
-            reference = sha256_hex(out) == want;
+            out = apply(rec, s, opmap);
             if (key == MENU_KEY) std::printf("menu.bin: %d Custom Game option rows open a drop-down box\n", option_boxes(out));
             if (key == LOOKS_KEY) {
                 const std::optional<Bytes> store = src("ps4:dc1/ps4/bp-store.bin");
@@ -373,15 +300,7 @@ int dc_recipes(const std::vector<std::string> &argv) {
             count("already");
             continue;
         }
-        if (!reference) {   // built from another accepted net18.bin: the reference structure with the server's newer values
-            if (fs::exists(dst) && read_file(dst) == out) {
-                count("already");
-                continue;
-            }
-            count("rebuilt (newer server net18)");
-            std::printf("rebuilt from the newer server net18.bin: %s\n", key.c_str());
-        } else
-            count("rebuilt");
+        count("rebuilt");
         if (a.has("--apply")) {
             fs::create_directories(dst.parent_path());
             write_file_replace(dst, out);

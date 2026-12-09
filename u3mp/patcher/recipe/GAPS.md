@@ -234,10 +234,12 @@ on the result change nothing. What stays open:
   (the step has `reference_check: false`). After the step `dc-recipes` therefore never finds those two files at the
   reference state, so a later recipe update rebuilds them from the recipes and reruns the net.bin / modules.bin chain
   (lab-registration .. coop-voice-all, then this step). Correct, a few seconds of DC work plus the steps those touch
-  (lab_reg rewrites pak23_ps4.txt, so registry-final reruns too). It already happens for players whose net18.bin is
-  not the reference version. Making the new files the reference would need a manifest per net18 version.
-* The result depends on net18.bin: the server updates it in place (net18-versions.json). With a new version the step
-  rebuilds from its own output (append-only, about +60 KB per rebuild; verified with the 10-27 copy).
+  (lab_reg rewrites pak23_ps4.txt, so registry-final reruns too). Making the new files the reference would need a
+  manifest per version of the server's net18.bin.
+* The result depends on net18.bin, which the server updates in place. The recipe accepts every version of it:
+  `dc-recipes` no longer reads the server's file, and the server's maps, modes and playlists come in through the steps
+  that read net18.bin by symbol (this step and the other net18.bin steps). A new server file makes `dc-recipes` write
+  the recipe's net.bin again, and those steps start from it.
 * Indices 256..270 (13 Shade Survival, Co-op Adventure Fort, Lab-37 TDM) exist only once the helper reads the Custom
   Game record index as u16 (helper m004 and the PS4 natives that read the u8 lists; not a recipe matter).
 * LAN: a PS3 on LAN probably keeps patch-18's dc1/net.bin order (differs from net18 from index 94 on); not handled.

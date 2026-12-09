@@ -10,7 +10,7 @@
 //   * pak23_ps4.txt: the level blocks of the Lab levels from the PS3 dlc-patch18 pak23.txt (symbols the modules do not
 //     know dropped, the texture streams added);
 //   * work/backup-lab/lab_reg.log.json.
-// 'already applied' when the 16th PS3 map is in net.bin.
+// 'already applied' when net-always-loaded.bin has the Lab loadout, or the 16th PS3 map is in net.bin.
 //   u3fix lab-registration --project P --ps3-data2 D --ps3-update U
 #include "dc.hpp"
 #include "psarc.hpp"
@@ -136,6 +136,12 @@ int lab_registration(const std::vector<std::string> &argv) {
     for (const char *f : {"dc1/ps4/net.bin", "dc1/ps4/net-always-loaded.bin", "dc1/ps4/modules.bin", "pak23_ps4.txt"}) {
         const std::string t = BK + fs::path(f).filename().string();
         if (!fs::exists(upath(t))) copy2(upath(MAIN + f), upath(t));
+    }
+    // Decided by the PC files first, whatever the server's net18.bin holds: the Lab loadout symbol this step adds is in
+    // net-always-loaded.bin (dc-recipes installs it there, so in an import the step always finds its work done)
+    if (Dc(upath(D + "net-always-loaded.bin")).bysid.count(0x3719ce57)) {
+        std::printf("already applied: Lab maps are in net.bin\n");
+        return 0;
     }
     const Dc b(upath(a.need("--ps3-data2") + "/net18.bin"));
     {

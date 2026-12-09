@@ -245,65 +245,14 @@ std::string fetch_data2(const std::string &dns, const std::string &ps3_elf, cons
 // import and update, as the game reads it each time it goes online, into that server's folder: every PC then converts the
 // same version and gets the same net game order (an RPCS3 folder or an earlier download may hold an older one: issue
 // 92). It goes to a new folder that replaces the old copy only when it is usable. Without a DNS, or when the download
-// fails, the copy in that folder or the player's RPCS3 folder is used; a missing, incomplete or unknown one is
-// reported by the recipe's input check, which tells the player what to do. Returns "" (the import goes on), or why
-// there is no usable folder although a download was tried.
+// fails, the copy in that folder or the player's RPCS3 folder is used (every version of net18.bin is taken); a missing
+// or incomplete one is reported by the recipe's input check, which tells the player what to do. Returns "" (the import
+// goes on), or why there is no usable folder although a download was tried.
 //
 // Each server has its own folder, <data>/servers/<id>/data2 (servers.hpp), so another DNS never replaces the game data
 // of the previous one. --no-check: the folder was checked against its server since the launcher started (no request).
 // --server-data-from <folder> (tests): that folder stands in for the server's download (servers.cpp, copy_data2).
 std::string copy_data2(const fs::path &from, const fs::path &target, const fs::path &same_as, bool *same);
-void copytree(const fs::path &src, const fs::path &dst);
-fs::path data2_in_use(const std::vector<std::string> &folders);
-
-// the only problems are a net18.bin version this release does not know (full_import_problems' words)
-bool only_unknown_net18(const std::vector<std::string> &problems) {
-    if (problems.empty()) return false;
-    for (const auto &p : problems)
-        if (p.find("does not know") == std::string::npos) return false;
-    return true;
-}
-
-// the known net18.bin versions on this PC a new layout can be adapted from (net18adapt.cpp known_net18_bases), with the
-// player's RPCS3 game data when the recipe can use it
-std::vector<fs::path> adapt_bases(const fs::path &data, const fs::path &own_usrdir, const std::vector<std::string> &ps3_u3) {
-    return known_net18_bases(data, own_usrdir, usable_data2(ps3_u3));
-}
-
-// The player's game data in `from` (a USRDIR, e.g. RPCS3's) with a net18.bin version this release does not know, adapted
-// in a copy that becomes this server's folder `own` (the player's folder is never written). Only net18.bin is copied to
-// try; when it adapts, the files the recipe reads from the game data follow (build/, http-cache/: what
-// server_data_digest covers). True when `own` now holds a folder the recipe can use.
-bool adapt_copy(const fs::path &from, const fs::path &own, const std::vector<fs::path> &bases) {
-    const fs::path fresh = P(S(own) + "-new"), nu = fresh / DATA2_ID / "USRDIR";
-    std::error_code ec;
-    fs::remove_all(fresh, ec);
-    try {
-        fs::create_directories(nu);
-        fs::copy_file(from / "net18.bin", nu / "net18.bin");
-        const std::string why = adapt_net18(nu, bases);
-        if (!why.empty()) {
-            log("game data: the net18.bin in " + S(from) + " could not be adapted on this PC (" + why + ")");
-            fs::remove_all(fresh, ec);
-            return false;
-        }
-        for (const char *d : {"build", "http-cache"})
-            if (is_dir(from / d)) copytree(from / d, nu / d);
-        if (!data2_problems({S(fresh)}).empty()) {
-            fs::remove_all(fresh, ec);
-            return false;
-        }
-        fs::remove_all(own / DATA2_ID, ec);
-        fs::create_directories(own);
-        fs::rename(fresh / DATA2_ID, own / DATA2_ID);
-        fs::remove_all(fresh, ec);
-        return true;
-    } catch (const std::exception &e) {
-        log(std::string("game data: the adapted copy could not be made: ") + e.what());
-        fs::remove_all(fresh, ec);
-        return false;
-    }
-}
 
 std::string ensure_data2(Args &a, const fs::path &data, const std::string &ps3_elf) {
     const std::string dns = strip(a.dns);
@@ -324,103 +273,56 @@ std::string ensure_data2(Args &a, const fs::path &data, const std::string &ps3_e
         // the copy the import would read without a download: kept as it is when the server's net18.bin is the same
         // (its files and their times stay, so nothing is converted again for nothing)
         const bool own_ok = present(usrdir / "net18.bin") && data2_problems({S(own)}).empty();
-        fs::path have = own_ok ? usrdir : usable_data2(a.ps3_u3);
-        // no known game data on this PC, but this server's copy of a version this release does not know (kept below): not
-        // downloaded again while the server still has the same net18.bin
-        if (have.empty() && present(usrdir / "net18.bin") && only_unknown_net18(data2_problems({S(own)}))) have = usrdir;
+        const fs::path have = own_ok ? usrdir : usable_data2(a.ps3_u3);
         bool same = false;
         const std::string why = !a.server_data.empty() ? copy_data2(P(a.server_data), fresh / DATA2_ID, have, &same)
                                                        : fetch_data2(dns, ps3_elf, fresh / DATA2_ID, have, &same);
-        const bool same_unknown = same && why.empty() && !own_ok && have == usrdir;
-        if (same_unknown) {
-            fs::remove_all(fresh, ec);
-            log("game data: the server's net18.bin is still the one in " + S(usrdir) + ", a version this release does not know");
-            // the copy on this PC is used below (adapted there when a known version is on this PC now)
-        } else if (same && why.empty()) {
+        if (same && why.empty()) {
             fs::remove_all(fresh, ec);
             if (own_ok) a.ps3_u3.insert(a.ps3_u3.begin(), S(own));
             ev(obj({{"phase", str("data2")}, {"status", str("ok")}, {"note", str("Game data is current.")}}));
             log("game data: " + S(have) + " is the server's current game data (same net18.bin): nothing downloaded");
             return "";
         }
-        if (!same_unknown) {
-            std::vector<std::string> left =
-                present(got) ? data2_problems({S(fresh)}) : std::vector<std::string>{"no net18.bin was downloaded"};
-            // a net18.bin layout this release does not know yet: adapted on this PC from a known version that is here
-            // (adapt_bases), when every byte the recipes read can be placed
-            if (present(got) && only_unknown_net18(left)) {
-                const std::string not_adapted = adapt_net18(got.parent_path(), adapt_bases(data, usrdir, a.ps3_u3));
-                if (not_adapted.empty()) left = data2_problems({S(fresh)});
-                else log("game data: the new net18.bin could not be adapted on this PC (" + not_adapted + ")");
+        const std::vector<std::string> left =
+            present(got) ? data2_problems({S(fresh)}) : std::vector<std::string>{"no net18.bin was downloaded"};
+        if (present(got) && left.empty()) {
+            ec.clear();
+            fs::remove_all(own / DATA2_ID, ec);
+            fs::create_directories(own, ec);
+            ec.clear();
+            fs::rename(fresh / DATA2_ID, own / DATA2_ID, ec);
+            if (!ec && present(usrdir / "net18.bin")) {
+                std::error_code e2;
+                fs::remove_all(fresh, e2);
+                a.ps3_u3.insert(a.ps3_u3.begin(), S(own));
+                ev(obj({{"phase", str("data2")}, {"status", str("ok")}, {"note", str("Game data downloaded.")}}));
+                log("game data: downloaded to " + S(usrdir) + (why.empty() ? "" : " (but: " + why + ")"));
+                return "";
             }
-            // still a version this release does not know, and no known game data on this PC to use instead: the download
-            // is kept as this server's copy all the same. The import then holds only the steps that depend on net18.bin
-            // (recipe.cpp held_steps) and makes everything else from it.
-            const bool keep_unknown = present(got) && only_unknown_net18(left) && !own_ok && usable_data2(a.ps3_u3).empty();
-            if (present(got) && (left.empty() || keep_unknown)) {
-                ec.clear();
-                fs::remove_all(own / DATA2_ID, ec);
-                fs::create_directories(own, ec);
-                ec.clear();
-                fs::rename(fresh / DATA2_ID, own / DATA2_ID, ec);
-                if (!ec && present(usrdir / "net18.bin")) {
-                    std::error_code e2;
-                    fs::remove_all(fresh, e2);
-                    a.ps3_u3.insert(a.ps3_u3.begin(), S(own));
-                    ev(obj({{"phase", str("data2")},
-                            {"status", str("ok")},
-                            {"note", str(keep_unknown ? "Game data downloaded (a net18.bin version this release does not know)." : "Game data downloaded.")}}));
-                    log("game data: downloaded to " + S(usrdir) + (why.empty() ? "" : " (but: " + why + ")") +
-                        (keep_unknown ? "; a net18.bin version this release does not know: the steps that depend on it are held" : ""));
-                    return "";
-                }
-                failed = "the download could not replace " + S(own / DATA2_ID) + (ec ? " (" + ec.message() + ")" : "");
-            } else {
-                std::vector<std::string> parts;
-                if (!why.empty()) parts.push_back(why);
-                parts.insert(parts.end(), left.begin(), left.end());
-                failed = join(parts, " / ");
-            }
-            fs::remove_all(fresh, ec);
-            ev(obj({{"phase", str("data2")}, {"status", str("failed")}, {"note", str(cut(failed, 300))}}));
-            log("game data: the download gave no usable folder (" + cut(failed, 700) + "); using what is on this PC");
+            failed = "the download could not replace " + S(own / DATA2_ID) + (ec ? " (" + ec.message() + ")" : "");
+        } else {
+            std::vector<std::string> parts;
+            if (!why.empty()) parts.push_back(why);
+            parts.insert(parts.end(), left.begin(), left.end());
+            failed = join(parts, " / ");
         }
+        fs::remove_all(fresh, ec);
+        ev(obj({{"phase", str("data2")}, {"status", str("failed")}, {"note", str(cut(failed, 300))}}));
+        log("game data: the download gave no usable folder (" + cut(failed, 700) + "); using what is on this PC");
     }
     if (present(usrdir / "net18.bin")) {
-        std::vector<std::string> stale = data2_problems({S(own)});
-        // a version this release does not know: adapted in place (this server's own copy) when a known version is on
-        // this PC
-        if (only_unknown_net18(stale)) {
-            const std::string not_adapted = adapt_net18(usrdir, adapt_bases(data, usrdir, a.ps3_u3));
-            if (not_adapted.empty()) stale = data2_problems({S(own)});
-            else log("game data: the net18.bin in " + S(usrdir) + " could not be adapted on this PC (" + not_adapted + ")");
-        }
+        const std::vector<std::string> stale = data2_problems({S(own)});
         if (stale.empty()) {
             a.ps3_u3.insert(a.ps3_u3.begin(), S(own));   // downloaded earlier (or left by an earlier launcher version)
             log("game data: using the copy already on this PC (" + S(usrdir) + ")");
             return "";
         }
-        // an earlier download the recipe cannot use (for example a net18.bin version it does not know)
+        // an earlier download the recipe cannot use (an incomplete one)
         log("game data: the copy on this PC is not used yet: " + join(stale, " / "));
     }
-    std::vector<std::string> problems = data2_problems(a.ps3_u3);
+    const std::vector<std::string> problems = data2_problems(a.ps3_u3);
     if (problems.empty()) return "";
-    if (only_unknown_net18(problems)) {
-        // the player's RPCS3 game data holds a version this release does not know: adapted in a copy in this server's
-        // folder (never in the player's own folder) when a known version is on this PC
-        const fs::path rp = data2_in_use(a.ps3_u3);
-        if (!rp.empty() && rp != usrdir && adapt_copy(rp, own, adapt_bases(data, usrdir, a.ps3_u3))) {
-            a.ps3_u3.insert(a.ps3_u3.begin(), S(own));
-            log("game data: using " + S(usrdir) + ", the RPCS3 game data adapted on this PC");
-            return "";
-        }
-        // still unknown: this server's own copy (the newer one when there is a DNS) before the RPCS3 one; the import holds
-        // the steps that depend on net18.bin
-        if (present(usrdir / "net18.bin") && only_unknown_net18(data2_problems({S(own)}))) a.ps3_u3.insert(a.ps3_u3.begin(), S(own));
-        problems = data2_problems(a.ps3_u3);
-        log("game data: " + join(problems, " / ") + "; the steps that depend on net18.bin are held, everything else is imported");
-        return "";
-    }
     log("game data: " + join(problems, " / "));
     if (dns.empty()) return "";
     return "the game data download through the community server DNS did not give a usable folder (" + cut(failed, 700) +
@@ -732,7 +634,6 @@ struct RecipeResult {
     std::vector<std::pair<std::string, StepInfo>> steps;
     std::vector<std::string> overlays, problems;
     std::string recipe_version;
-    std::string hold;   // why steps were held (the recipe's "HOLD:" line: a net18.bin version this release does not know)
     StepInfo *get(const std::string &id) {
         for (auto &[k, s] : steps)
             if (k == id) return &s;
@@ -790,13 +691,12 @@ RecipeResult run_recipe(const Args &a, const fs::path &data, const fs::path &ps4
     RecipeResult r;
     // the recipe's step lines: "[ n/N] id - title ..." (starts) or "[ n/N] id - title: <result>" (did not run)
     static const std::regex step_re(R"(^\[\s*(\d+)/(\d+)\] (\S+) - (.*)$)");
-    static const std::regex result_re(R"(^(.*): ((?:skipped \(selection\)|SKIP, |NOT REPRODUCIBLE HERE|already |held, ).*)$)");
+    static const std::regex result_re(R"(^(.*): ((?:skipped \(selection\)|SKIP, |NOT REPRODUCIBLE HERE|already ).*)$)");
     std::string current;
     const auto t0 = std::chrono::steady_clock::now();
     auto on_line = [&](const std::string &line) {
         log(line);
         if (starts(line, "  PROBLEM: ")) r.problems.push_back(line.substr(11));
-        if (starts(line, "  HOLD: ")) r.hold = line.substr(8);
         std::smatch m;
         if (std::regex_match(line, m, step_re)) {
             const long long n = std::stoll(m[1]), total = std::stoll(m[2]);
@@ -811,10 +711,7 @@ RecipeResult run_recipe(const Args &a, const fs::path &data, const fs::path &ps4
             } else {
                 current.clear();
                 const std::string title = rm[1], result = rm[2];
-                const std::string status = starts(result, "already") ? "already"
-                                           : starts(result, "skipped") ? "skipped"
-                                           : starts(result, "held")    ? "held"
-                                                                       : "unavailable";
+                const std::string status = starts(result, "already") ? "already" : starts(result, "skipped") ? "skipped" : "unavailable";
                 r.put(sid, StepInfo{n, title, status, cut(result, 300)});
                 ev(obj({{"phase", str("recipe")},
                         {"step", num(n)},
@@ -1009,11 +906,7 @@ int server_main(Args a) {
     };
     const std::string id = servers::id_of(a.dns), recipe_id = st("recipe_id");
     auto done = [&](const std::string &status, const std::string &note) {
-        if (status == "ok") {
-            state.set("server", str(id));
-            // the known net18.bin the set was made from: a base a later layout change is adapted from
-            if (const fs::path u = data2_in_use(a.ps3_u3); !u.empty() && data2_problems(a.ps3_u3).empty()) remember_net18(known_net18_store(data), u);
-        }
+        if (status == "ok") state.set("server", str(id));
         state.set("server_note", str(note));
         write_text(state_file, dump_indent1(state));
         ev(obj({{"phase", str("server")}, {"status", str(status)}, {"id", str(id)}, {"note", str(note)}}));
@@ -1161,9 +1054,6 @@ int import_main(Args a) {
     // a run whose recipe result is now the import (not an update left waiting or not applied): the set of the server
     // whose game data it read is kept (servers.hpp)
     bool keep_set = false;
-    // steps held for a net18.bin version this release does not know: the files of the server part are partly the last
-    // import's, so no set is kept for this game data (the set in place stays), and its net18.bin is not remembered
-    bool held_any = false;
     std::string set_recipe;
     const std::string server_id = servers::id_of(a.dns);
     auto finish = [&](const std::string &status, std::initializer_list<std::pair<std::string, Value>> kw = {}) {
@@ -1178,12 +1068,10 @@ int import_main(Args a) {
             }
         }
         for (const auto &[k, v] : kw) state.set(k, v);
-        if (keep_set && !held_any && (status == "imported" || status == "partial") && a.only.empty() && !a.image_only) {
+        if (keep_set && (status == "imported" || status == "partial") && a.only.empty() && !a.image_only) {
             try {
                 const fs::path used = data2_in_use(a.ps3_u3);
                 if (!used.empty()) {
-                    // a known version (or one adapted on this PC): the base a later layout change is adapted from
-                    if (data2_problems(a.ps3_u3).empty()) remember_net18(known_net18_store(data), used);
                     capture_now(data, server_id, set_recipe, used);
                     state.set("server", str(server_id));
                 }
@@ -1270,8 +1158,6 @@ int import_main(Args a) {
         if (prid == recipe_id && try_swap(data)) {
             for (const auto &[k, v] : pending->fields) state.set(k, v);
             keep_set = true;
-            const Value *ph = pending->get("held");
-            held_any = ph && !ph->items.empty();
             const Value *st = pending->get("status");
             return finish(st && st->kind == Value::String ? st->s : "imported");
         }
@@ -1343,38 +1229,10 @@ int import_main(Args a) {
     };
     const Value *of = old.get("failed");
     const size_t old_failed = of ? of->items.size() : 0;
-    // Steps held because the server's net18.bin is a version this release does not know (recipe.cpp held_steps): they
-    // kept the files of the last run, and run again once a known version is there. "Not built yet": a held step that had
-    // no files to keep (a first import); without convert-dc1 / dc-recipes the multiplayer files would not start.
-    std::vector<std::string> held, not_built, crit_held;
-    for (const auto &[sid, s] : r.steps)
-        if (s.status == "held") {
-            held.push_back(sid);
-            if (starts(s.note.value_or(""), "held, not built yet")) not_built.push_back(sid);
-        }
-    for (const auto &c : CRITICAL_STEPS)
-        if (std::find(not_built.begin(), not_built.end(), c) != not_built.end()) crit_held.push_back(c);
-    held_any = !held.empty();
-    std::string held_note;
-    if (!held.empty()) {
-        const size_t k = r.hold.find("sha256 ");
-        const std::string sha = k == std::string::npos ? "" : r.hold.substr(k + 7, 64);
-        held_note = not_built.empty()
-                        ? fmt("The server's game data has a net18.bin version this release does not know%s: the multiplayer menus and modes "
-                              "that depend on it (%zu step(s)) were kept from the last import, everything else was updated. They are made "
-                              "again once the version is known (a launcher update, or report the hash).",
-                              sha.empty() ? "" : (" (sha256 " + sha + ")").c_str(), held.size())
-                        : fmt("The server's game data has a net18.bin version this release does not know%s: %zu step(s) that depend on it "
-                              "could not be built (%s); everything else was imported. They are made once the version is known (a launcher "
-                              "update, or report the hash).",
-                              sha.empty() ? "" : (" (sha256 " + sha + ")").c_str(), not_built.size(), join(not_built, ", ").c_str());
-        log("held: " + join(held, ", ") + (not_built.empty() ? "" : " (not built yet: " + join(not_built, ", ") + ")"));
-        log("held: " + held_note);
-    }
-    auto import_status = [&]() { return failed.empty() && not_built.empty() ? "imported" : "partial"; };
+    auto import_status = [&]() { return failed.empty() ? "imported" : "partial"; };
     if (staged) {
         state.remove("staging");
-        bool crit = !crit_held.empty();
+        bool crit = false;
         for (const auto &c : CRITICAL_STEPS) crit = crit || std::find(failed.begin(), failed.end(), c) != failed.end();
         if (r.exit == 2 || r.overlays.empty() || failed.size() > old_failed || crit) {
             state.set("update_failed_for", str(recipe_id));   // the launcher does not retry it at every start
@@ -1384,11 +1242,6 @@ int import_main(Args a) {
                 log("update: not started: " + why + "; the current files are kept");
                 discard_next(data);
                 return finish(old_status, {{"error", str("Update not applied: " + why)}, {"failed_at", str("inputs")}});
-            }
-            if (!crit_held.empty()) {
-                log("update: " + join(crit_held, ", ") + " could not be built (held: " + r.hold + "); the current files are kept");
-                discard_next(data);
-                return finish(old_status, {{"error", str("Update not applied: " + r.hold)}, {"failed_at", str("inputs")}});
             }
             log(fmt("update: the new build has more failed steps (%zu) than the current import (%zu); the current files are kept", failed.size(), old_failed));
             discard_next(data);
@@ -1407,8 +1260,6 @@ int import_main(Args a) {
                           {"unavailable", strings(unavailable)},
                           {"ps3_elf", str(ps3_elf)},
                           {"recipe_id", str(recipe_id)},
-                          {"held", strings(held)},
-                          {"held_note", str(held_note)},
                           {"status", str(import_status())}});
         if (!try_swap(data)) {
             state.set("next", done);
@@ -1423,8 +1274,6 @@ int import_main(Args a) {
     state.set("overlays", strings(r.overlays));
     state.set("failed", strings(failed));
     state.set("unavailable", strings(unavailable));
-    state.set("held", strings(held));
-    state.set("held_note", str(held_note));
     state.set("ps3_elf", str(ps3_elf));
     if (a.only.empty()) state.set("recipe_id", str(recipe_id));
     if (r.exit == 2 || r.steps.empty()) {
@@ -1455,13 +1304,9 @@ int import_main(Args a) {
                                                 " failed: the multiplayer files would not start. Open the import log, check the PS3 folders (Uncharted 3 Game of "
                                                 "the Year BCES01670, BCES01692, BCUS99086 or BCAS25014 with update 1.19) and press RE-IMPORT / UPDATE")},
                                  {"failed_at", str(critical[0])}});
-    // a first import with a net18.bin version this release does not know: everything else is imported (it is kept, and
-    // a later import with a known version runs only the held steps), but the multiplayer files would not start
-    if (!crit_held.empty()) return finish("failed", {{"error", str(r.hold)}, {"failed_at", str("inputs")}});
     keep_set = true;
     if (!failed.empty())
         return finish("partial", {{"error", str(fmt("%zu step(s) failed, first: ", failed.size()) + first_failed())}, {"failed_at", str(first_failed())}});
-    if (!not_built.empty()) return finish("partial", {{"error", str(held_note)}, {"failed_at", str(not_built[0])}});
     return finish("imported");
 }
 
@@ -1529,14 +1374,6 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
         }
         if (!v.empty() && v[0] == "--verify-output" && v.size() >= 2)
             return verify_output(P(v[1]), v.size() >= 4 && v[2] == "--report" ? P(v[3]) : fs::path());
-        // maintainers: u3import --net18-adapt <folder with the new net18.bin> <known net18.bin>... (writes net18-remap.json)
-        if (!v.empty() && v[0] == "--net18-adapt" && v.size() >= 3) {
-            std::vector<fs::path> bases;
-            for (size_t i = 2; i < v.size(); i++) bases.push_back(P(v[i]));
-            const std::string why = adapt_net18(P(v[1]), bases);
-            log(why.empty() ? "net18-adapt: done" : "net18-adapt: " + why);
-            return why.empty() ? 0 : 1;
-        }
         // the recipe step ps3-values: u3import --ps3-values --out <file> [--disc / --update / --data2 <USRDIR>] [--elf <EBOOT.elf>]
         if (!v.empty() && v[0] == "--ps3-values") return ps3values_main(v);
         // maintainers: u3import --server-part <data folder> [<actor-parts-7.psarc> ...]: the import's server part

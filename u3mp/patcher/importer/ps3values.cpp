@@ -24,7 +24,7 @@
 // out; the step then exits 3, so the recipe runs it again at the next import.
 #include "importer.hpp"
 #include "psarc.hpp"   // dctools: Psarc, Ps3Index, Dc
-#include "recipe.hpp"  // tools_dir, local_net18_remap_text
+#include "recipe.hpp"  // ps3values_main
 #include "u3fix.hpp"   // dctools: first_with (the DLC folders)
 
 #include <array>
@@ -221,8 +221,7 @@ void from_eboot(const std::string &elf, std::vector<Record> &out) {
 //   pointer at +8}; records of 0xd0 bytes, +0 name id, +0xc game type.
 // Pairing: the PS3 record at the same index when its name id and game type agree (netgame-order builds the PC table in
 // net18's order); else the k-th PS3 record with that name id and game type for the k-th PC record with them (the two
-// name ids that occur twice); none = 0xffff. The net18.bin is used when the import accepts it: its SHA-256 is listed in
-// tools/dcconv/net18-versions.json (accepted or remap) or a remap was made for it on this PC (net18-remap.json).
+// name ids that occur twice); none = 0xffff. Every version of net18.bin is used: the table is found by its symbol.
 // Record: count = the PC net games, then per PC index {u16 PS3 index, u16 0, u32 float A bits}.
 const uint32_t NET_GAMES_SID = 0x3b9a067du;
 const uint32_t PS3_RECORD = 0xe4, PC_RECORD = 0xd0, PS3_FLOAT_A = 0x20, GAME_TYPE = 0xc;
@@ -242,16 +241,6 @@ std::vector<NetGame> net_games(const u3::Dc &dc, uint32_t size) {
         out.push_back({dc.u32(r), dc.u32(r + GAME_TYPE), size == PS3_RECORD ? dc.u32(r + PS3_FLOAT_A) : 0});
     }
     return out;
-}
-
-bool net18_accepted(const fs::path &usrdir, const std::string &sha) {
-    if (auto j = try_json(tools_dir() / "dcconv" / "net18-versions.json")) {
-        for (const char *k : {"accepted", "remap"})
-            if (const Value *a = j->get(k))
-                for (const auto &f : a->fields)
-                    if (f.first == sha) return true;
-    }
-    return local_net18_remap_text(usrdir, sha).has_value();
 }
 
 // the pairing (exposed for the test tool: net18 and PC tables as read above)
@@ -281,12 +270,7 @@ std::optional<Record> net_game_table(const std::string &data2, const std::string
     const fs::path n18 = P(data2) / "net18.bin";
     std::error_code ec;
     if (!fs::is_regular_file(n18, ec) || !fs::is_regular_file(P(pc_net), ec)) return std::nullopt;
-    const Bytes b = read_bytes(n18);
-    if (!net18_accepted(P(data2), hex_of(b))) {
-        log("ps3-values: net18.bin is not a version the import accepts (no kind 9)");
-        return std::nullopt;
-    }
-    const u3::Dc ps3dc(b, "net18.bin"), pcdc(read_bytes(P(pc_net)), "net.bin");
+    const u3::Dc ps3dc(read_bytes(n18), "net18.bin"), pcdc(read_bytes(P(pc_net)), "net.bin");
     if (!ps3dc.be || pcdc.be) return std::nullopt;
     const std::vector<NetGame> ps3 = net_games(ps3dc, PS3_RECORD), pc = net_games(pcdc, PC_RECORD);
     if (ps3.empty() || pc.empty()) return std::nullopt;
@@ -318,9 +302,7 @@ std::optional<Record> level_packs(const std::string &data2) {
     const fs::path n18 = P(data2) / "net18.bin";
     std::error_code ec;
     if (!fs::is_regular_file(n18, ec)) return std::nullopt;
-    const Bytes b = read_bytes(n18);
-    if (!net18_accepted(P(data2), hex_of(b))) return std::nullopt;
-    const u3::Dc dc(b, "net18.bin");
+    const u3::Dc dc(read_bytes(n18), "net18.bin");
     if (!dc.be) return std::nullopt;
     const auto ng = dc.bysid.find(NET_GAMES_SID), lv = dc.bysid.find(LEVELS_SID);
     if (ng == dc.bysid.end() || lv == dc.bysid.end()) return std::nullopt;
