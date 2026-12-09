@@ -1195,18 +1195,28 @@ bool Liverpool::LandDeferredFenceFor(const PM4CmdWaitRegMem& wait, const Regs& s
     // a 6-core laptop: 24-34% of this thread's time went to these drains, each one making the two
     // threads take turns. Only when no write to the label is still queued for that thread (then
     // the table holds the newest value in stream order); every other case drains as before.
-    // The log line splits the waits that still drain by cause: the awaited value (or another one)
-    // still queued for the draw recording thread, a deferred fence with another value, no
-    // deferred fence for the label.
+    // gow3 9 Dec 2026: the awaited value itself still queued for the draw recording thread (a
+    // fence write it has not run yet) passes the wait without a drain, as a queued fence already
+    // does on the graphics queue when no fence is deferred (pending_fence_met in ProcessGraphics):
+    // that thread runs the write before anything queued after this wait. The drain only served to
+    // read the deferred table, which cannot hold a newer value for the label than the queued
+    // write. The compute queue passes it too (as with GOW3_FEWER_DRAINS): waiting there for the
+    // value to reach memory could wait for the GPU, as that write may itself be deferred until a
+    // readback lands. Uncharted 3 multiplayer, two PCs: 95% of the waits that still drained after
+    // the lookup above were this case (7,000-11,000 per 5 s). Toggle bit 39 (PendingFenceWaits)
+    // turns it off with the other queued-fence passes.
+    // The log line splits the waits by outcome: passed with a deferred value, passed with the
+    // awaited value queued, and the ones that still drain (another value queued, deferred
+    // with another value, no deferred fence for the label).
     static u32 direct = 0, queued_met = 0, queued_other = 0, deferred_other = 0, not_deferred = 0;
     static auto last_count = std::chrono::steady_clock::now();
     if (const auto now = std::chrono::steady_clock::now();
         now - last_count >= std::chrono::seconds{5}) {
         last_count = now;
         if (direct || queued_met || queued_other || deferred_other || not_deferred) {
-            std::printf("GPU fence waits (5 s): %u passed directly; drained: %u awaited value "
-                        "queued, %u other value queued, %u deferred with another value, %u not "
-                        "deferred\n",
+            std::printf("GPU fence waits (5 s): %u passed directly, %u passed with the awaited "
+                        "value queued; drained: %u other value queued, %u deferred with another "
+                        "value, %u not deferred\n",
                         direct, queued_met, queued_other, deferred_other, not_deferred);
             std::fflush(stdout);
         }
@@ -1214,7 +1224,11 @@ bool Liverpool::LandDeferredFenceFor(const PM4CmdWaitRegMem& wait, const Regs& s
     }
     if (pass && !Gow3Toggle::Disabled(Gow3Toggle::DeferredFenceLookup)) {
         if (u32 queued = 0; PendingFenceValue(address, queued)) {
-            ++(wait.TestValue(queued) ? queued_met : queued_other);
+            if (wait.TestValue(queued) && !Gow3Toggle::Disabled(Gow3Toggle::PendingFenceWaits)) {
+                ++queued_met;
+                return true;
+            }
+            ++queued_other;
         } else if (cache.DeferredFenceTick(address, tick, &value)) {
             if (wait.TestValue(value)) {
                 ++direct;
