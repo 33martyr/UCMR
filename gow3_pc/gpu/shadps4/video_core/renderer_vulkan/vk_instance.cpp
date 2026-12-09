@@ -32,8 +32,16 @@ void FlushImageReaper(); // texture_cache/image.cpp
 namespace Vulkan {
 
 namespace {
-// Diagnostics (GOW3_GPU_CHECKPOINTS): every GPU virtual address range the driver binds or
-// unbinds, so a device fault address names its object even after the object was destroyed.
+// Diagnostics (with device fault reports, or GOW3_GPU_CHECKPOINTS): every GPU virtual address
+// range the driver binds or unbinds, so a device fault address names its object even after the
+// object was destroyed.
+bool AddressBindingsWanted() {
+    static const bool on = [] {
+        const char* env = std::getenv("GOW3_ADDRESS_BINDINGS");
+        return !(env && env[0] == '0');
+    }();
+    return on;
+}
 struct AddressBinding {
     u64 base, size, handle;
     vk::ObjectType type;
@@ -59,8 +67,9 @@ VKAPI_ATTR VkBool32 VKAPI_CALL AddressBindingCallback(
         const auto object_type = data->objectCount ? vk::ObjectType(data->pObjects[0].objectType)
                                                    : vk::ObjectType::eUnknown;
         std::scoped_lock lock{address_bindings_mutex};
-        if (address_bindings.size() >= 1u << 20) {
-            address_bindings.erase(address_bindings.begin(), address_bindings.begin() + (1u << 19));
+        // the newest 128-256K notes (at most ~10 MB): kept on in every game now, not only in tests
+        if (address_bindings.size() >= 1u << 18) {
+            address_bindings.erase(address_bindings.begin(), address_bindings.begin() + (1u << 17));
         }
         address_bindings.push_back({binding->baseAddress, binding->size, handle, object_type,
                                     binding->bindingType == VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT,
@@ -203,7 +212,8 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
       physical_devices{EnumeratePhysicalDevices(instance)} {
     if (enable_validation) {
         debug_callback = CreateDebugCallback(*instance);
-    } else if (const char* diag = std::getenv("GOW3_GPU_CHECKPOINTS"); diag && diag[0] != '0') {
+    } else if (const char* diag = std::getenv("GOW3_GPU_CHECKPOINTS");
+               (diag && diag[0] != '0') || AddressBindingsWanted()) {
         const vk::DebugUtilsMessengerCreateInfoEXT binding_ci = {
             .messageSeverity = vk::DebugUtilsMessageSeverityFlagBitsEXT::eInfo |
                                vk::DebugUtilsMessageSeverityFlagBitsEXT::eVerbose |
@@ -518,6 +528,14 @@ bool Instance::CreateDevice() {
     if ((fault_env && fault_env[0]=='1') || (fault_safe && (diag_on || !(fault_env && fault_env[0]=='0')))) {
         device_fault=add_extension(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
         std::printf("GPU device fault reports: %s\n",device_fault ? "on" : "not supported");
+        // gow3 9 Dec 2026 (RTX 3050 Laptop, U3 multiplayer: device lost after 17 minutes, a read
+        // at an address the report could not name, "no recorded binding (0 events)"): with fault
+        // reports on, the driver's binding notes are kept too (a few per image or buffer made), so
+        // the next report names the object at the address, freed ones included
+        // (GOW3_ADDRESS_BINDINGS=0: off).
+        if (device_fault && !address_binding_report && AddressBindingsWanted()) {
+            address_binding_report=add_extension(VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME);
+        }
     } else if (!fault_safe) {
         std::printf("GPU device fault reports: off on NVIDIA cards older than Turing (GOW3_DEVICE_FAULT=1: on)\n");
     }
