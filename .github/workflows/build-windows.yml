@@ -165,6 +165,17 @@ jobs:
           git clone -q --filter=blob:none "https://x-access-token:${EXTRA_TOKEN}@github.com/${EXTRA_REPO}.git" "$files" > /dev/null 2>&1 ||
             { echo "::error::the private package files could not be fetched"; exit 1; }
           bash tools/pick_private_files.sh "$files"
+          # the online libraries built here from their source, as the Linux, macOS and arm64 jobs do, so the package
+          # never carries a prebuilt copy older than the source (no compiler output in the log: it would quote the
+          # private source)
+          msys=$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')
+          CLANG64="$msys/clang64" bash "$files/online-source/build.sh" > /dev/null 2>&1 ||
+            { echo "::error::the online libraries did not build"; exit 1; }
+          cp "$files/online-source/build/u3_online.dll" "$files/online-source/build/u2_online.dll" \
+            "$files/launcher-files/u3mp/patcher/online/"
+          clang++ -std=c++17 -O2 -Ilauncher-qt/native launcher-qt/native/core_smoke.cpp -o "$files/core_smoke.exe"
+          "$files/core_smoke.exe" --online "$(cygpath -w "$files/launcher-files/u3mp/patcher/online/u3_online.dll")" ||
+            { echo "::error title=package::the online library does not answer"; exit 1; }
           ccache clang++ -std=c++20 -O2 -municode -static "$files/apply.cpp" -lbcrypt -o "$files/apply.exe" > /dev/null 2>&1 ||
             { echo "::error::the private package files' apply program did not build"; exit 1; }
           "$files/apply.exe" "$(cygpath -w "$GITHUB_WORKSPACE")"
