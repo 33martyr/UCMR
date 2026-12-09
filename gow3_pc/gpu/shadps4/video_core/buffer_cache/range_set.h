@@ -3,114 +3,171 @@
 
 #pragma once
 
+#include <algorithm>
+#include <iterator>
+#include <map>
 #include <utility>
-#include <boost/icl/discrete_interval.hpp>
-#include <boost/icl/interval_map.hpp>
-#include <boost/icl/split_interval_map.hpp>
-#include <boost/icl/split_interval_set.hpp>
-#include <boost/pool/pool.hpp>
-#include <boost/pool/pool_alloc.hpp>
-#include <boost/pool/poolfwd.hpp>
 #include "common/types.h"
 
 namespace VideoCore {
 
-template <class T>
-using RangeSetsAllocator =
-    boost::fast_pool_allocator<T, boost::default_user_allocator_new_delete,
-                               boost::details::pool::default_mutex, 1024, 2048>;
-
+/// A set of address ranges, kept as disjoint intervals [start, end) in a map from start to end.
+/// Ranges that touch or overlap are joined into one interval.
+///
+/// gow3 9 Dec 2026: this was a boost::icl::interval_set. ICL looks intervals up in a std::set
+/// with a key that overlaps several elements; libc++ 22 stops at the first equal element it
+/// meets in a set with unique keys, which is not the first one, so Subtract left bytes in the
+/// set and ForEachInRange skipped intervals. Every lookup here uses one address as the key.
 struct RangeSet {
-    using IntervalSet =
-        boost::icl::interval_set<VAddr, std::less,
-                                 ICL_INTERVAL_INSTANCE(ICL_INTERVAL_DEFAULT, VAddr, std::less),
-                                 RangeSetsAllocator>;
-    using IntervalType = typename IntervalSet::interval_type;
-
-    explicit RangeSet() = default;
-    ~RangeSet() = default;
-
+    /// Nodes are edited in place where they can be: only an interval that touches no other one
+    /// (Add) or a hole inside one (Subtract) takes a new node.
     void Add(VAddr base_address, size_t size) {
-        const VAddr end_address = base_address + size;
-        IntervalType interval{base_address, end_address};
-        m_ranges_set.add(interval);
+        if (size == 0) {
+            return;
+        }
+        const VAddr start = base_address;
+        VAddr end = base_address + size;
+        auto it = m_ranges.upper_bound(start);
+        if (it != m_ranges.begin()) {
+            const auto prev = std::prev(it);
+            if (prev->second >= start) {
+                // joins the interval before it, which grows
+                if (prev->second >= end) {
+                    return;
+                }
+                while (it != m_ranges.end() && it->first <= end) {
+                    end = std::max(end, it->second);
+                    it = m_ranges.erase(it);
+                }
+                prev->second = end;
+                return;
+            }
+        }
+        if (it != m_ranges.end() && it->first <= end) {
+            // joins the interval after it, whose node takes the new start
+            auto node = m_ranges.extract(it++);
+            end = std::max(end, node.mapped());
+            while (it != m_ranges.end() && it->first <= end) {
+                end = std::max(end, it->second);
+                it = m_ranges.erase(it);
+            }
+            node.key() = start;
+            node.mapped() = end;
+            m_ranges.insert(it, std::move(node));
+            return;
+        }
+        m_ranges.emplace_hint(it, start, end);
     }
 
     void Subtract(VAddr base_address, size_t size) {
-        const VAddr end_address = base_address + size;
-        IntervalType interval{base_address, end_address};
-        m_ranges_set.subtract(interval);
+        if (size == 0) {
+            return;
+        }
+        const VAddr start = base_address;
+        const VAddr end = base_address + size;
+        auto it = m_ranges.upper_bound(start);
+        if (it != m_ranges.begin()) {
+            const auto prev = std::prev(it);
+            if (prev->second > start) {
+                const VAddr prev_end = prev->second;
+                if (prev_end > end) {
+                    // a hole inside one interval
+                    if (prev->first == start) {
+                        auto node = m_ranges.extract(prev);
+                        node.key() = end;
+                        m_ranges.insert(it, std::move(node));
+                    } else {
+                        prev->second = start;
+                        m_ranges.emplace_hint(it, end, prev_end);
+                    }
+                    return;
+                }
+                if (prev->first == start) {
+                    m_ranges.erase(prev);
+                } else {
+                    prev->second = start;
+                }
+            }
+        }
+        while (it != m_ranges.end() && it->first < end) {
+            if (it->second > end) {
+                // the last interval loses its start: its node takes the new one
+                auto node = m_ranges.extract(it++);
+                node.key() = end;
+                m_ranges.insert(it, std::move(node));
+                return;
+            }
+            it = m_ranges.erase(it);
+        }
     }
 
     void Clear() {
-        m_ranges_set.clear();
+        m_ranges.clear();
     }
 
+    /// True when every byte of the range is in the set (an empty range always is).
     bool Contains(VAddr base_address, size_t size) const {
-        const VAddr end_address = base_address + size;
-        IntervalType interval{base_address, end_address};
-        return boost::icl::contains(m_ranges_set, interval);
+        if (size == 0) {
+            return true;
+        }
+        const auto [lo, hi] = Containing(base_address);
+        return hi != 0 && base_address + size <= hi;
     }
 
     /// gow3: the bounds of the interval that holds `address` ({0, 0}: none does).
     std::pair<VAddr, VAddr> Containing(VAddr address) const {
-        const auto it = m_ranges_set.lower_bound(IntervalType{address, address + 1});
-        if (it == m_ranges_set.end() || it->lower() > address || it->upper() <= address) {
+        auto it = m_ranges.upper_bound(address);
+        if (it == m_ranges.begin()) {
             return {0, 0};
         }
-        return {it->lower(), it->upper()};
+        --it;
+        if (it->second <= address) {
+            return {0, 0};
+        }
+        return {it->first, it->second};
     }
 
     /// gow3: number of disjoint ranges (statistics).
     size_t Count() const {
-        return m_ranges_set.iterative_size();
+        return m_ranges.size();
     }
 
+    /// True when any byte of the range is in the set.
     bool Intersects(VAddr base_address, size_t size) const {
-        const VAddr end_address = base_address + size;
-        IntervalType interval{base_address, end_address};
-        return boost::icl::intersects(m_ranges_set, interval);
+        if (size == 0) {
+            return false;
+        }
+        auto it = m_ranges.upper_bound(base_address);
+        if (it != m_ranges.begin() && std::prev(it)->second > base_address) {
+            return true;
+        }
+        return it != m_ranges.end() && it->first < base_address + size;
     }
 
     template <typename Func>
     void ForEach(Func&& func) const {
-        if (m_ranges_set.empty()) {
-            return;
-        }
-
-        for (const auto& set : m_ranges_set) {
-            const VAddr inter_addr_end = set.upper();
-            const VAddr inter_addr = set.lower();
-            func(inter_addr, inter_addr_end);
+        for (const auto& [start, end] : m_ranges) {
+            func(start, end);
         }
     }
 
+    /// Calls func(start, end) for each interval part inside the range, in address order.
     template <typename Func>
     void ForEachInRange(VAddr base_addr, size_t size, Func&& func) const {
-        if (m_ranges_set.empty()) {
+        if (size == 0) {
             return;
         }
-        const VAddr start_address = base_addr;
-        const VAddr end_address = start_address + size;
-        const IntervalType search_interval{start_address, end_address};
-        auto it = m_ranges_set.lower_bound(search_interval);
-        if (it == m_ranges_set.end()) {
-            return;
+        const VAddr end_address = base_addr + size;
+        auto it = m_ranges.upper_bound(base_addr);
+        if (it != m_ranges.begin() && std::prev(it)->second > base_addr) {
+            --it;
         }
-        auto end_it = m_ranges_set.upper_bound(search_interval);
-        for (; it != end_it; it++) {
-            VAddr inter_addr_end = it->upper();
-            VAddr inter_addr = it->lower();
-            if (inter_addr_end > end_address) {
-                inter_addr_end = end_address;
-            }
-            if (inter_addr < start_address) {
-                inter_addr = start_address;
-            }
-            func(inter_addr, inter_addr_end);
+        for (; it != m_ranges.end() && it->first < end_address; ++it) {
+            func(std::max(it->first, base_addr), std::min(it->second, end_address));
         }
     }
 
+    /// Calls func(start, size) for each gap of the range that is not in the set.
     template <typename Func>
     void ForEachNotInRange(VAddr base_addr, size_t size, Func&& func) const {
         const VAddr end_addr = base_addr + size;
@@ -125,216 +182,8 @@ struct RangeSet {
         }
     }
 
-    IntervalSet m_ranges_set;
-};
-
-template <typename T>
-class RangeMap {
-public:
-    using IntervalMap =
-        boost::icl::interval_map<VAddr, T, boost::icl::total_absorber, std::less,
-                                 boost::icl::inplace_identity, boost::icl::inter_section,
-                                 ICL_INTERVAL_INSTANCE(ICL_INTERVAL_DEFAULT, VAddr, std::less),
-                                 RangeSetsAllocator>;
-    using IntervalType = typename IntervalMap::interval_type;
-
-public:
-    RangeMap() = default;
-    ~RangeMap() = default;
-
-    RangeMap(RangeMap const&) = delete;
-    RangeMap& operator=(RangeMap const&) = delete;
-
-    RangeMap(RangeMap&& other);
-    RangeMap& operator=(RangeMap&& other);
-
-    void Add(VAddr base_address, size_t size, const T& value) {
-        const VAddr end_address = base_address + size;
-        IntervalType interval{base_address, end_address};
-        m_ranges_map.add({interval, value});
-    }
-
-    void Subtract(VAddr base_address, size_t size) {
-        const VAddr end_address = base_address + size;
-        IntervalType interval{base_address, end_address};
-        m_ranges_map -= interval;
-    }
-
-    void Clear() {
-        m_ranges_map.clear();
-    }
-
-    bool Contains(VAddr base_address, size_t size) const {
-        const VAddr end_address = base_address + size;
-        IntervalType interval{base_address, end_address};
-        return boost::icl::contains(m_ranges_map, interval);
-    }
-
-    bool Intersects(VAddr base_address, size_t size) const {
-        const VAddr end_address = base_address + size;
-        IntervalType interval{base_address, end_address};
-        return boost::icl::intersects(m_ranges_map, interval);
-    }
-
-    template <typename Func>
-    void ForEach(Func&& func) const {
-        if (m_ranges_map.empty()) {
-            return;
-        }
-
-        for (const auto& [interval, value] : m_ranges_map) {
-            const VAddr inter_addr_end = interval.upper();
-            const VAddr inter_addr = interval.lower();
-            func(inter_addr, inter_addr_end, value);
-        }
-    }
-
-    template <typename Func>
-    void ForEachInRange(VAddr base_addr, size_t size, Func&& func) const {
-        if (m_ranges_map.empty()) {
-            return;
-        }
-        const VAddr start_address = base_addr;
-        const VAddr end_address = start_address + size;
-        const IntervalType search_interval{start_address, end_address};
-        auto it = m_ranges_map.lower_bound(search_interval);
-        if (it == m_ranges_map.end()) {
-            return;
-        }
-        auto end_it = m_ranges_map.upper_bound(search_interval);
-        for (; it != end_it; it++) {
-            VAddr inter_addr_end = it->first.upper();
-            VAddr inter_addr = it->first.lower();
-            if (inter_addr_end > end_address) {
-                inter_addr_end = end_address;
-            }
-            if (inter_addr < start_address) {
-                inter_addr = start_address;
-            }
-            func(inter_addr, inter_addr_end, it->second);
-        }
-    }
-
-    template <typename Func>
-    void ForEachNotInRange(VAddr base_addr, size_t size, Func&& func) const {
-        const VAddr end_addr = base_addr + size;
-        ForEachInRange(base_addr, size, [&](VAddr range_addr, VAddr range_end, const T&) {
-            if (size_t gap_size = range_addr - base_addr; gap_size != 0) {
-                func(base_addr, gap_size);
-            }
-            base_addr = range_end;
-        });
-        if (base_addr != end_addr) {
-            func(base_addr, end_addr - base_addr);
-        }
-    }
-
 private:
-    IntervalMap m_ranges_map;
-};
-
-template <typename T>
-class SplitRangeMap {
-public:
-    using IntervalMap = boost::icl::split_interval_map<
-        VAddr, T, boost::icl::total_absorber, std::less, boost::icl::inplace_identity,
-        boost::icl::inter_section, ICL_INTERVAL_INSTANCE(ICL_INTERVAL_DEFAULT, VAddr, std::less),
-        RangeSetsAllocator>;
-    using IntervalType = typename IntervalMap::interval_type;
-
-public:
-    SplitRangeMap() = default;
-    ~SplitRangeMap() = default;
-
-    SplitRangeMap(SplitRangeMap const&) = delete;
-    SplitRangeMap& operator=(SplitRangeMap const&) = delete;
-
-    SplitRangeMap(SplitRangeMap&& other);
-    SplitRangeMap& operator=(SplitRangeMap&& other);
-
-    void Add(VAddr base_address, size_t size, const T& value) {
-        const VAddr end_address = base_address + size;
-        IntervalType interval{base_address, end_address};
-        m_ranges_map.add({interval, value});
-    }
-
-    void Subtract(VAddr base_address, size_t size) {
-        const VAddr end_address = base_address + size;
-        IntervalType interval{base_address, end_address};
-        m_ranges_map -= interval;
-    }
-
-    void Clear() {
-        m_ranges_map.clear();
-    }
-
-    bool Contains(VAddr base_address, size_t size) const {
-        const VAddr end_address = base_address + size;
-        IntervalType interval{base_address, end_address};
-        return boost::icl::contains(m_ranges_map, interval);
-    }
-
-    bool Intersects(VAddr base_address, size_t size) const {
-        const VAddr end_address = base_address + size;
-        IntervalType interval{base_address, end_address};
-        return boost::icl::intersects(m_ranges_map, interval);
-    }
-
-    template <typename Func>
-    void ForEach(Func&& func) const {
-        if (m_ranges_map.empty()) {
-            return;
-        }
-
-        for (const auto& [interval, value] : m_ranges_map) {
-            const VAddr inter_addr_end = interval.upper();
-            const VAddr inter_addr = interval.lower();
-            func(inter_addr, inter_addr_end, value);
-        }
-    }
-
-    template <typename Func>
-    void ForEachInRange(VAddr base_addr, size_t size, Func&& func) const {
-        if (m_ranges_map.empty()) {
-            return;
-        }
-        const VAddr start_address = base_addr;
-        const VAddr end_address = start_address + size;
-        const IntervalType search_interval{start_address, end_address};
-        auto it = m_ranges_map.lower_bound(search_interval);
-        if (it == m_ranges_map.end()) {
-            return;
-        }
-        auto end_it = m_ranges_map.upper_bound(search_interval);
-        for (; it != end_it; it++) {
-            VAddr inter_addr_end = it->first.upper();
-            VAddr inter_addr = it->first.lower();
-            if (inter_addr_end > end_address) {
-                inter_addr_end = end_address;
-            }
-            if (inter_addr < start_address) {
-                inter_addr = start_address;
-            }
-            func(inter_addr, inter_addr_end, it->second);
-        }
-    }
-
-    template <typename Func>
-    void ForEachNotInRange(VAddr base_addr, size_t size, Func&& func) const {
-        const VAddr end_addr = base_addr + size;
-        ForEachInRange(base_addr, size, [&](VAddr range_addr, VAddr range_end, const T&) {
-            if (size_t gap_size = range_addr - base_addr; gap_size != 0) {
-                func(base_addr, gap_size);
-            }
-            base_addr = range_end;
-        });
-        if (base_addr != end_addr) {
-            func(base_addr, end_addr - base_addr);
-        }
-    }
-
-private:
-    IntervalMap m_ranges_map;
+    std::map<VAddr, VAddr> m_ranges; ///< start -> end, disjoint and not touching
 };
 
 } // namespace VideoCore

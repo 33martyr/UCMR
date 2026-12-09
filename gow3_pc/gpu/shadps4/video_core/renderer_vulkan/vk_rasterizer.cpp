@@ -8015,18 +8015,18 @@ bool Rasterizer::IsMapped(VAddr addr, u64 size) {
         }
     }
     Common::RecursiveSharedLock lock{mapped_ranges_mutex};
-    const auto it = mapped_ranges.find(addr);
-    if (it == mapped_ranges.end() || addr + size > it->upper()) {
+    const auto [start, end] = mapped_ranges.Containing(addr);
+    if (end == 0 || addr + size > end) {
         return false;
     }
-    cached[next_slot++ & 3] = {generation, it->lower(), it->upper()};
+    cached[next_slot++ & 3] = {generation, start, end};
     return true;
 }
 
 void Rasterizer::MapMemory(VAddr addr, u64 size) {
     {
         std::scoped_lock lock{mapped_ranges_mutex};
-        mapped_ranges += decltype(mapped_ranges)::interval_type::right_open(addr, addr + size);
+        mapped_ranges.Add(addr, size);
     }
 }
 
@@ -8077,7 +8077,7 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
     }
     {
         std::scoped_lock lock{mapped_ranges_mutex};
-        mapped_ranges -= decltype(mapped_ranges)::interval_type::right_open(addr, addr + size);
+        mapped_ranges.Subtract(addr, size);
         mapped_generation.fetch_add(1, std::memory_order_release);
     }
 }
