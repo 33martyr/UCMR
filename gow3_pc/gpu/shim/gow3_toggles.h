@@ -92,6 +92,42 @@ inline bool Disabled(std::uint64_t bit) {
 }
 } // namespace Gow3Toggle
 
+/// gow3 9 Dec 2026: speed-ups that can be compared within one run. GOW3_AB_TEST=1 turns them off
+/// and on again with every 5 s statistics window (GOW3_FRAME_STATS; the "A/B test" line under
+/// "Draw pipe" says which state the window had).
+namespace Gow3Ab {
+/// The draw recording thread's cheaper notes of GPU writes (BufferCache::GpuRangesAdd) and its
+/// bounds test for metadata addresses (TextureCache::IsMeta). GOW3_RECORDER_NOTES_FAST=0: off.
+inline std::atomic<bool> recorder_notes_fast{[] {
+    const char* env = std::getenv("GOW3_RECORDER_NOTES_FAST");
+    return !(env && env[0] == '0');
+}()};
+/// GOW3_AB_TEST=1 also checks every 8th use of those short cuts against the full lookup.
+inline const bool testing = [] {
+    const char* env = std::getenv("GOW3_AB_TEST");
+    return env && env[0] == '1';
+}();
+inline std::atomic<std::uint64_t> checks{0}, wrong{0};
+/// True for the uses to check; `Checked(ok)` then counts the result.
+inline bool CheckNow() {
+    return testing && (checks.fetch_add(1, std::memory_order_relaxed) & 7) == 0;
+}
+inline void Checked(bool ok) {
+    if (!ok) {
+        wrong.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+/// Per statistics window (counted with GOW3_AB_TEST=1 only): how often each short cut was
+/// taken and how often the full path ran instead.
+inline std::atomic<std::uint64_t> add_cache_hits{0}, span_hits{0}, span_misses{0}, page_hits{0},
+    page_misses{0}, meta_outside{0}, meta_lookups{0};
+inline void Count(std::atomic<std::uint64_t>& counter) {
+    if (testing) {
+        counter.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+} // namespace Gow3Ab
+
 namespace Gow3Stats {
 /// Guest writes caught by page protection, and pages currently left unprotected as hot.
 inline std::atomic<std::uint64_t> tracker_faults{0};

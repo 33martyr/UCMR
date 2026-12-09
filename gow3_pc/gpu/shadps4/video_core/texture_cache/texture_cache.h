@@ -344,6 +344,15 @@ public:
 
     /// Returns meta type if the specified address is a metadata surface.
     std::optional<MetaType> IsMeta(VAddr address) const {
+        if (OutsideMetas(address)) {
+            Gow3Ab::Count(Gow3Ab::meta_outside);
+            if (Gow3Ab::CheckNow()) {
+                std::shared_lock lock{metas_mutex};
+                Gow3Ab::Checked(!surface_metas.contains(address));
+            }
+            return std::nullopt;
+        }
+        Gow3Ab::Count(Gow3Ab::meta_lookups);
         std::shared_lock lock{metas_mutex};
         auto it = surface_metas.find(address);
         if (it != surface_metas.end()) {
@@ -364,6 +373,15 @@ public:
 
     /// Clears all slices of the specified metadata surface.
     bool ClearMeta(VAddr address) {
+        if (OutsideMetas(address)) {
+            Gow3Ab::Count(Gow3Ab::meta_outside);
+            if (Gow3Ab::CheckNow()) {
+                std::shared_lock lock{metas_mutex};
+                Gow3Ab::Checked(!surface_metas.contains(address));
+            }
+            return false;
+        }
+        Gow3Ab::Count(Gow3Ab::meta_lookups);
         std::unique_lock lock{metas_mutex};
         auto it = surface_metas.find(address);
         if (it != surface_metas.end()) {
@@ -670,6 +688,24 @@ private:
         s32 clear_mask = -1;
     };
     tsl::robin_map<VAddr, MetaDataInfo> surface_metas;
+    /// gow3 9 Dec 2026: the lowest and highest address surface_metas ever held (they only widen).
+    /// An address outside them is no metadata surface, without the lock and the lookup: every
+    /// compute dispatch asks for each of its buffers (IsComputeMetaClear), ~1,450 dispatches a
+    /// frame in Uncharted 3 multiplayer. GOW3_RECORDER_NOTES_FAST=0: off.
+    std::atomic<VAddr> metas_lo{~VAddr{0}}, metas_hi{0};
+    /// Before an address is put into surface_metas (metas_mutex held).
+    void NoteMetaAddress(VAddr address) {
+        if (address < metas_lo.load()) {
+            metas_lo.store(address);
+        }
+        if (address > metas_hi.load()) {
+            metas_hi.store(address);
+        }
+    }
+    [[nodiscard]] bool OutsideMetas(VAddr address) const {
+        return Gow3Ab::recorder_notes_fast.load(std::memory_order_relaxed) &&
+               (address < metas_lo.load() || address > metas_hi.load());
+    }
     /// gow3 5 Nov 2026: guards surface_metas. FreeImage erases entries on guest threads (unmaps,
     /// under the cache mutex) while the GPU command thread looks them up per draw and dispatch
     /// without that mutex; a robin map moves entries on erase, so a lookup could read a moved slot.

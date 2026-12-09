@@ -1,0 +1,167 @@
+// Unit test of the short cuts for the buffer cache's notes of GPU writes
+// (gpu/shadps4/video_core/buffer_cache/gpu_write_notes.h), driven the way BufferCache::GpuRangesAdd
+// and GpuRangesSubtract drive them, against a model that takes no short cut: a range KeptSpans
+// reports as held must be whole in the set, and a page PageNotes reports as noted must have that
+// tick in the map.
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "video_core/buffer_cache/gpu_write_notes.h"
+
+namespace {
+
+int failures = 0;
+
+void Check(bool ok, const char* what, int line) {
+    if (!ok) {
+        std::printf("FAIL line %d: %s\n", line, what);
+        ++failures;
+    }
+}
+#define CHECK(expr) Check((expr), #expr, __LINE__)
+
+/// The set of GPU-written ranges, a flag per byte.
+struct ModelSet {
+    std::vector<bool> bytes;
+
+    explicit ModelSet(u64 size) : bytes(size) {}
+    void Add(u64 address, u64 size) {
+        for (u64 i = address; i < address + size; ++i) {
+            bytes[i] = true;
+        }
+    }
+    void Subtract(u64 address, u64 size) {
+        for (u64 i = address; i < address + size; ++i) {
+            bytes[i] = false;
+        }
+    }
+    [[nodiscard]] bool Contains(u64 address, u64 size) const {
+        for (u64 i = address; i < address + size; ++i) {
+            if (!bytes[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+    /// What RangeSet::Containing returns: the bounds of the interval holding `address`.
+    [[nodiscard]] std::pair<u64, u64> Containing(u64 address) const {
+        if (!bytes[address]) {
+            return {0, 0};
+        }
+        u64 lo = address, hi = address + 1;
+        while (lo > 0 && bytes[lo - 1]) {
+            --lo;
+        }
+        while (hi < bytes.size() && bytes[hi]) {
+            ++hi;
+        }
+        return {lo, hi};
+    }
+};
+
+void TestKeptSpans(u32 seed, u64 space, u64 max_size, u32 subtract_one_in) {
+    std::mt19937_64 rng{seed};
+    ModelSet set{space};
+    VideoCore::KeptSpans spans;
+    u64 held = 0;
+    for (u32 step = 0; step < 200000; ++step) {
+        const u64 size = 1 + rng() % max_size;
+        const u64 address = rng() % (space - size);
+        if (rng() % subtract_one_in == 0) {
+            // GpuRangesSubtract
+            set.Subtract(address, size);
+            spans.Drop(address, address + size);
+            continue;
+        }
+        // GpuRangesAdd
+        if (spans.Holds(address, size)) {
+            ++held;
+            CHECK(set.Contains(address, size));
+            continue;
+        }
+        set.Add(address, size);
+        const auto [lo, hi] = set.Containing(address);
+        CHECK(lo <= address && address + size <= hi);
+        spans.Keep(lo, hi);
+    }
+    CHECK(subtract_one_in < 50 || held > 1000); // the short cut is taken at all
+}
+
+void TestKeptSpansEdges() {
+    VideoCore::KeptSpans spans;
+    CHECK(!spans.Holds(0, 1));  // empty entries hold nothing
+    CHECK(!spans.Holds(64, 16));
+    spans.Keep(100, 200);
+    CHECK(spans.Holds(100, 100));
+    CHECK(spans.Holds(150, 50));
+    CHECK(!spans.Holds(99, 2));   // starts before
+    CHECK(!spans.Holds(150, 51)); // ends after
+    spans.Drop(200, 300);         // touches the end only: nothing leaves the interval
+    CHECK(spans.Holds(100, 100));
+    spans.Drop(0, 100); // ends where it begins
+    CHECK(spans.Holds(100, 100));
+    spans.Drop(199, 200); // its last byte
+    CHECK(!spans.Holds(100, 1));
+    // More intervals than entries: the oldest go, none is ever wrong.
+    for (u64 i = 0; i < 32; ++i) {
+        spans.Keep(i * 1000, i * 1000 + 500);
+    }
+    CHECK(spans.Holds(31 * 1000, 500));
+    CHECK(!spans.Holds(0, 500));
+}
+
+void TestPageNotes(u32 seed, u64 pages) {
+    std::mt19937_64 rng{seed};
+    std::unordered_map<u64, u64> map; // gpu_write_page_tick, with the short cut
+    std::unordered_map<u64, u64> full; // the same without it
+    VideoCore::PageNotes notes;
+    u64 tick = 1, skipped = 0;
+    bool fast = true;
+    for (u32 step = 0; step < 400000; ++step) {
+        if (rng() % 97 == 0) {
+            tick += rng() % 3; // ticks never go back; some steps keep the tick
+        }
+        if (rng() % 5000 == 0) {
+            fast = !fast; // GOW3_AB_TEST switches the short cut off and on in a running game
+        }
+        if (rng() % 20000 == 0) {
+            // BufferCache::SweepTracking: entries leave the map, the notes are cleared.
+            std::erase_if(map, [&](const auto& entry) { return entry.first % 3 == 0; });
+            std::erase_if(full, [&](const auto& entry) { return entry.first % 3 == 0; });
+            notes.Clear();
+        }
+        // Pages that share a slot of the table are mixed in.
+        const u64 page = rng() % pages + (rng() % 4) * 4096;
+        full[page] = tick;
+        if (fast && notes.Noted(page, tick)) {
+            ++skipped;
+            const auto it = map.find(page);
+            CHECK(it != map.end() && it->second == tick);
+            continue;
+        }
+        map[page] = tick;
+    }
+    CHECK(skipped > 1000);
+    CHECK(map == full);
+}
+
+} // namespace
+
+int main() {
+    TestKeptSpansEdges();
+    TestKeptSpans(1, 4096, 64, 50);    // dense: intervals join into a few large ones
+    TestKeptSpans(2, 1 << 16, 256, 8); // many subtracts
+    TestKeptSpans(3, 1 << 14, 2048, 3);
+    TestPageNotes(4, 64);
+    TestPageNotes(5, 6000);
+    if (failures) {
+        std::printf("%d checks failed\n", failures);
+        return 1;
+    }
+    std::printf("gpu write notes: all checks passed\n");
+    return 0;
+}

@@ -10,6 +10,7 @@
 #include <string>
 
 #include "gow3_copy.h"
+#include "gow3_toggles.h"
 
 #include <array>
 #include <atomic>
@@ -28,6 +29,7 @@
 #include "common/types.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/fault_manager.h"
+#include "video_core/buffer_cache/gpu_write_notes.h"
 #include "video_core/buffer_cache/range_set.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 
@@ -497,15 +499,42 @@ private:
                     entry.tick = tick;
                     NoteGpuWriteWindows(address, size);
                 }
+                Gow3Ab::Count(Gow3Ab::add_cache_hits);
                 return;
             }
             entry = {address, size, tick};
         }
-        gpu_modified_ranges.Add(address, size);
+        // gow3 9 Dec 2026: for the adds that miss that cache (Uncharted 3 multiplayer: the set
+        // and the page notes below still took 7.5% of the draw recording thread on a 6-core
+        // laptop). A range inside an interval a recent add ended up in is in the set already
+        // (gpu_write_notes.h; the set only loses bytes in GpuRangesSubtract, which drops the
+        // kept intervals it overlaps). GOW3_RECORDER_NOTES_FAST=0: off.
+        const bool fast = size && Gow3Ab::recorder_notes_fast.load(std::memory_order_relaxed);
+        if (!fast || !gpu_spans.Holds(address, size)) {
+            gpu_modified_ranges.Add(address, size);
+            Gow3Ab::Count(Gow3Ab::span_misses);
+            if (fast) {
+                const auto [lo, hi] = gpu_modified_ranges.Containing(address);
+                if (lo <= address && address + size <= hi) {
+                    gpu_spans.Keep(lo, hi);
+                }
+            }
+        } else {
+            Gow3Ab::Count(Gow3Ab::span_hits);
+            if (Gow3Ab::CheckNow()) {
+                Gow3Ab::Checked(gpu_modified_ranges.Contains(address, size));
+            }
+        }
         if (size) {
             NoteGpuWriteWindows(address, size);
         }
     }
+    /// gow3 9 Dec 2026: intervals of gpu_modified_ranges recent adds ended up in, and the pages
+    /// NoteGpuWriteWindows noted last in gpu_write_page_tick (it alone writes that map, with
+    /// scheduler ticks, which never go back; SweepTracking, which removes entries, clears the
+    /// notes); both guarded by gpu_ranges_mutex.
+    KeptSpans gpu_spans;
+    PageNotes gpu_page_notes;
     /// gow3: recent GpuRangesAdd ranges (all inside gpu_modified_ranges) and the tick their
     /// windows were noted at; guarded by gpu_ranges_mutex.
     struct GpuAddCacheEntry {
@@ -559,6 +588,7 @@ private:
                 entry = {};
             }
         }
+        gpu_spans.Drop(address, end);
     }
 
     std::unique_ptr<FaultManager> fault_manager;

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <utility>
 #include <boost/icl/discrete_interval.hpp>
 #include <boost/icl/interval_map.hpp>
 #include <boost/icl/split_interval_map.hpp>
@@ -49,6 +50,15 @@ struct RangeSet {
         const VAddr end_address = base_address + size;
         IntervalType interval{base_address, end_address};
         return boost::icl::contains(m_ranges_set, interval);
+    }
+
+    /// gow3: the bounds of the interval that holds `address` ({0, 0}: none does).
+    std::pair<VAddr, VAddr> Containing(VAddr address) const {
+        const auto it = m_ranges_set.lower_bound(IntervalType{address, address + 1});
+        if (it == m_ranges_set.end() || it->lower() > address || it->upper() <= address) {
+            return {0, 0};
+        }
+        return {it->lower(), it->upper()};
     }
 
     /// gow3: number of disjoint ranges (statistics).

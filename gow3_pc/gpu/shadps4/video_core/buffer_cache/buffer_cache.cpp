@@ -2557,6 +2557,7 @@ void BufferCache::SweepTracking() {
             return semaphore->IsFree(entry.second) &&
                    !gpu_modified_ranges.Intersects(entry.first << 12, 4096);
         });
+        gpu_page_notes.Clear(); // entries left the map (gpu_write_notes.h)
     }
     g_swept_pages += static_cast<u32>(std::erase_if(page_writes, [&](const auto& entry) {
         return std::ranges::all_of(entry.second, [&](const PageWrite& w) {
@@ -2893,7 +2894,20 @@ void BufferCache::NoteGpuWriteWindows(VAddr address, u64 size) {
         }
         return;
     }
+    // gow3 9 Dec 2026: Uncharted 3's small compute jobs write the same few pages one after the
+    // other; a page noted with this tick already has it in the map (the map lookup was 2.4% of
+    // the draw recording thread). GOW3_RECORDER_NOTES_FAST=0: off.
+    const bool fast = Gow3Ab::recorder_notes_fast.load(std::memory_order_relaxed);
     for (u64 page = address >> 12; page <= (address + size - 1) >> 12; ++page) {
+        if (fast && gpu_page_notes.Noted(page, tick)) {
+            Gow3Ab::Count(Gow3Ab::page_hits);
+            if (Gow3Ab::CheckNow()) {
+                const auto it = gpu_write_page_tick.find(page);
+                Gow3Ab::Checked(it != gpu_write_page_tick.end() && it->second == tick);
+            }
+            continue;
+        }
+        Gow3Ab::Count(Gow3Ab::page_misses);
         gpu_write_page_tick[page] = tick;
     }
 }
