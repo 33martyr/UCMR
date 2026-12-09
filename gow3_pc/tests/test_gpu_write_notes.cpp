@@ -2,7 +2,7 @@
 // (gpu/shadps4/video_core/buffer_cache/gpu_write_notes.h), driven the way BufferCache::GpuRangesAdd
 // and GpuRangesSubtract drive them, against a model that takes no short cut: a range KeptSpans
 // reports as held must be whole in the set, and a page PageNotes reports as noted must have that
-// tick in the map.
+// tick in the map. PageTicks (the page tick table) is checked against std::unordered_map.
 #include <cstdio>
 #include <cstdlib>
 #include <random>
@@ -149,6 +149,38 @@ void TestPageNotes(u32 seed, u64 pages) {
     CHECK(map == full);
 }
 
+/// PageTicks against std::unordered_map: sets, lookups and sweeps of random pages.
+void TestPageTicks(u32 seed, u64 pages) {
+    std::mt19937 rng(seed);
+    VideoCore::PageTicks table;
+    std::unordered_map<u64, u64> map;
+    u64 tick = 1;
+    for (int step = 0; step < 300000; ++step) {
+        const u64 page = (0x1100000000ull >> 12) + rng() % pages;
+        if (rng() % 8 == 0) {
+            ++tick;
+        }
+        table.Set(page, tick);
+        map[page] = tick;
+        const u64 probe = (0x1100000000ull >> 12) + rng() % (pages * 2);
+        const auto found = table.Find(probe);
+        const auto it = map.find(probe);
+        CHECK(found.has_value() == (it != map.end()));
+        CHECK(!found || *found == it->second);
+        if (step % 20000 == 19999) {
+            const u64 below = tick - 50;
+            const size_t erased = table.EraseIf([&](u64 p, u64 t) { return t < below && p % 3 != 0; });
+            const size_t erased_map = std::erase_if(map, [&](const auto& e) { return e.second < below && e.first % 3 != 0; });
+            CHECK(erased == erased_map);
+        }
+        CHECK(table.Size() == map.size());
+    }
+    for (const auto& [page, page_tick] : map) {
+        const auto found = table.Find(page);
+        CHECK(found && *found == page_tick);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -158,6 +190,8 @@ int main() {
     TestKeptSpans(3, 1 << 14, 2048, 3);
     TestPageNotes(4, 64);
     TestPageNotes(5, 6000);
+    TestPageTicks(6, 300);
+    TestPageTicks(7, 200000);
     if (failures) {
         std::printf("%d checks failed\n", failures);
         return 1;
