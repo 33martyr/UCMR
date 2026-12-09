@@ -17,7 +17,15 @@ function(ucmr_winres target description)
     endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         ${UCMR_WINRES_DIR}/../VERSION ${UCMR_WINRES_DIR}/ucmr.rc.in)
-    string(REPLACE "." "," UCMR_VERSION_COMMA "${UCMR_VERSION},0")
+    # The resource compiler reads a number with a leading zero as octal (0.86.008: "008" is an error, "010" would be 8):
+    # each part goes in as a plain decimal number.
+    string(REPLACE "." ";" parts "${UCMR_VERSION}")
+    set(UCMR_VERSION_COMMA "")
+    foreach (part IN LISTS parts)
+        string(REGEX REPLACE "^0+([0-9])" "\\1" part "${part}")
+        string(APPEND UCMR_VERSION_COMMA "${part},")
+    endforeach()
+    string(APPEND UCMR_VERSION_COMMA "0")
 
     get_target_property(type ${target} TYPE)
     get_target_property(name ${target} OUTPUT_NAME)
