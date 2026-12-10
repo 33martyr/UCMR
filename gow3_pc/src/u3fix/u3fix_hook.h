@@ -61,6 +61,10 @@ bool install_tie_team(unsigned char *image, uint64_t size);
 // session's first answer (the whole game), and in net games aim assist is off while that local player aims with the
 // mouse and keyboard (aim_assist.cpp)
 bool install_aim_assist(unsigned char *image, uint64_t size);
+// the level sync takes the server level registry's changes into the running game's level table (level_defs.cpp)
+bool install_level_defs(unsigned char *image, uint64_t size);
+// the bytes install_level_defs checks, each address with its bytes (for the stand-in image test)
+void level_defs_sites(void (*each)(uint64_t at, const unsigned char *bytes, size_t length));
 // the reticle query object: the kept sample count (below 0: none kept, the reader asks the GPU) and its frame
 constexpr unsigned kReticleCount = 0x28, kReticleFrame = 0x30;
 // polls in a row without a finished query that keep the last answer

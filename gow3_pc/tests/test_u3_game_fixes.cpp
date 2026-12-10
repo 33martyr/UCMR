@@ -3,7 +3,8 @@
 // offsets they have in the game. Checks that every fix changes exactly its bytes, changes nothing when a run is missing,
 // doubled or its switch is 0, and, where the fix has stubs, runs them on small stand-in functions. Also the pure rules:
 // the recoil follow fraction and hold, the UTF-8 cut of the spawn prompt, the net spider pairs and the PhaseSnapshot
-// slots over whole simulated seconds.
+// slots over whole simulated seconds. And the level table updater (level_defs.cpp): offered only with all its bytes.
+#include "u3fix/u3fix.h"
 #include "u3fix/u3fix_hook.h"
 #include "../gpu/shim/gow3_aim_device.h"
 #include "../gpu/shim/gow3_netgame.h"
@@ -803,6 +804,38 @@ void aim_assist_runs() {
     std::puts("aim assist: ok");
 }
 
+// the level table updater (level_defs.cpp): offered only when every checked byte is there and its switch is not 0; it
+// changes no byte of the image
+struct LevelSite {
+    uint64_t at;
+    std::vector<unsigned char> bytes;
+};
+std::vector<LevelSite> g_level_sites;
+void level_defs_runs() {
+    u3fix::level_defs_sites(
+        [](uint64_t at, const unsigned char *b, size_t n) { g_level_sites.push_back({at, std::vector<unsigned char>(b, b + n)}); });
+    assert(g_level_sites.size() >= 10);
+    auto build_level = [](size_t skip) {
+        std::memset(g_img, 0xcc, kSize);
+        for (size_t i = 0; i < g_level_sites.size(); i++)
+            if (i != skip) std::memcpy(g_img + g_level_sites[i].at, g_level_sites[i].bytes.data(), g_level_sites[i].bytes.size());
+        g_before.assign(g_img, g_img + kSize);
+    };
+    build_level(SIZE_MAX);
+    assert(u3fix::install_level_defs(g_img, kSize) && u3fix::level_table_updater() != nullptr);
+    assert(changed().empty());
+    assert(!u3fix::install_level_defs(g_img, 0x1000000) && u3fix::level_table_updater() == nullptr);   // image too small
+    for (size_t skip = 0; skip < g_level_sites.size(); skip++) {
+        build_level(skip);
+        assert(!u3fix::install_level_defs(g_img, kSize) && u3fix::level_table_updater() == nullptr);
+    }
+    build_level(SIZE_MAX);
+    set_switch("UNCHARTED_U3_LEVEL_TABLE_UPDATE", "0");
+    assert(!u3fix::install_level_defs(g_img, kSize) && u3fix::level_table_updater() == nullptr);
+    set_switch("UNCHARTED_U3_LEVEL_TABLE_UPDATE", nullptr);
+    std::puts("level table updater: ok");
+}
+
 }  // namespace
 
 int main() {
@@ -828,6 +861,7 @@ int main() {
     recoil_rules();
     recoil_runs();
     aim_assist_runs();
+    level_defs_runs();
     std::puts("u3 game fixes: ok");
     return 0;
 }

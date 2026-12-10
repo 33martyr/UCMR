@@ -9,8 +9,15 @@
 //   steps 1..7    the server's game data checked and downloaded ("Connecting...")
 //   steps 8..18   the converter makes the PS4 files from it ("Syncing Level Data...")
 // The converter writes the files into the import's overlay folders, which the game reads (--app0-overlay): new files
-// join the game's file index at once (runtime_file_reindex_overlays). A file the game has already read that changed
-// (a table it loaded at boot) needs a restart of the game; the result says so.
+// join the game's file index at once (runtime_file_reindex_overlays). Of the changed files the game has already read:
+//   level and actor packages, pictures (.pak, .dds)  read again each time they are loaded: nothing to do
+//   the level registry (pak23_ps4.txt, pak22_ps4.txt) loaded at boot: its changed and new level entries are read into
+//                                                    the game's level table at once (the game's updater, registered by
+//                                                    its fixes: u3fix level_defs.cpp), on the game's own thread when it
+//                                                    asks for the result, so the game goes on into multiplayer as PS3
+//   anything else (a script module such as net.bin read before the sync, kept in memory)
+//                                                    needs a restart of the game; the result says so, and so does a
+//                                                    registry the updater could not take.
 //
 // The U3 helper calls it through its host table (uncharted_host.h, level_sync); Uncharted 2's Multiplayer entry
 // (src/u2mp/session.cpp) calls runtime_level_sync_game(2, ...). Implementation: runtime_level_sync.cpp.
@@ -63,8 +70,35 @@ struct Progress {
 // A program run with its output (stdout and stderr) read line by line; its exit code, or -1 when it could not start.
 // The one platform function here (Windows: CreateProcessW and a pipe; elsewhere: posix_spawn and a pipe).
 int run_lines(const std::vector<std::string> &argv, const std::function<void(const std::string &)> &line);
+// What a changed file the game has already read means for this run (by its name, relative to the import's folder).
+enum class Read { PerUse, Registry, Held };
+Read read_kind(const std::string &rel);
 // The final result for a finished Progress: DONE, KEPT or RESTART. `opened`: was this changed file read by the game?
-int outcome(const Progress &p, int exit_code, const std::function<bool(const std::string &)> &opened, std::string &note);
+// `taken`: a level registry among them whose change the game's updater takes (none: it counts as held).
+int outcome(const Progress &p, int exit_code, const std::function<bool(const std::string &)> &opened, std::string &note,
+            const std::function<bool(const std::string &)> &taken = {});
+
+// A level registry as the game's level table loader reads it: an entry starts at each line that begins with
+// "level-name"; its name is the first word after that key, its body the lines after that line up to the next entry
+// (what the loader hands its entry reader). Text before the first entry belongs to none.
+struct LevelEntry {
+    std::string name, body;
+};
+// false: an entry without a name, or a name twice (the loader would make two entries: not taken)
+bool registry_entries(const std::string &text, std::vector<LevelEntry> &out);
+// The entries that differ between the registry the game loaded and the one on disk now. `ok` false: not readable as
+// a registry, or entries were taken away (the loader only adds): the change cannot be taken in the running game.
+struct RegistryChange {
+    bool ok = false;
+    std::vector<LevelEntry> changed, added;   // changed: same name, other body; added: names the game does not know
+    size_t removed = 0;
+};
+RegistryChange registry_change(const std::string &before, const std::string &after);
+// The game's level table updater: reads the changed entries again and adds the new ones, on the game's thread that
+// asked for the sync's result. false (why: a short reason for the log): nothing or not all of it was taken, a restart
+// reads it. Registered by the game's fixes once its image is checked (u3fix level_defs.cpp); none: a restart.
+using RegistryUpdater = bool (*)(int game, const RegistryChange &change, std::string &why);
+void set_registry_updater(int game, RegistryUpdater fn);
 }  // namespace level_sync
 #endif
 #endif

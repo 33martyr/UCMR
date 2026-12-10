@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
@@ -101,6 +102,80 @@ static void outcomes() {
     level_sync::Progress later;
     later.feed("@U3MP {\"phase\": \"server\", \"status\": \"later\", \"note\": \"an update of the import is due first\"}");
     assert(level_sync::outcome(later, 3, none, note) == LEVEL_SYNC_KEPT && note.find("launcher") != std::string::npos);
+
+    // what a changed file the game read means: packages and pictures are read again, the registry can be taken
+    using level_sync::Read;
+    assert(level_sync::read_kind("work/overlay-r3/u3data/build/main/pak23_ps4.txt") == Read::Registry);
+    assert(level_sync::read_kind("u2data/build/main/PAK22_PS4.TXT") == Read::Registry);
+    assert(level_sync::read_kind("work/overlay-r3/u3data/build/main/pak23/ps4/lab-multi-14.pak") == Read::PerUse);
+    assert(level_sync::read_kind("work/overlay-mp/u3data/build/main/vtex1/ps4/net-levels/lab-stadium-v1.dds") == Read::PerUse);
+    assert(level_sync::read_kind("work/overlay-r3/u3data/build/main/dc1/ps4/net.bin") == Read::Held);
+    assert(level_sync::read_kind("work/overlay-r3/u3data/build/main/modules.bin") == Read::Held);
+    assert(level_sync::read_kind("work/pakx_ps4.txt") == Read::Held && level_sync::read_kind("work/pak_ps4.txt") == Read::Held);
+    level_sync::Progress lab;
+    lab.feed("@U3MP {\"phase\": \"server\", \"changed\": [\"r/pak23_ps4.txt\", \"r/pak23/ps4/a.pak\", \"r/vtex1/b.dds\"]}");
+    lab.feed("@U3MP {\"phase\": \"server\", \"status\": \"ok\", \"note\": \"made\"}");
+    auto all = [](const std::string &) { return true; };
+    auto registry = [](const std::string &f) { return f == "r/pak23_ps4.txt"; };
+    assert(level_sync::outcome(lab, 0, all, note) == LEVEL_SYNC_RESTART);                  // the registry, not taken
+    assert(level_sync::outcome(lab, 0, all, note, registry) == LEVEL_SYNC_DONE && note.empty());   // taken
+    lab.feed("@U3MP {\"phase\": \"server\", \"changed\": [\"r/pak23_ps4.txt\", \"r/dc1/ps4/net.bin\"]}");
+    assert(level_sync::outcome(lab, 0, all, note, registry) == LEVEL_SYNC_RESTART);        // a net script read before
+}
+
+// the level registry's entries, as the game's loader splits them
+static const char REG_A[] =
+    "# header\n"
+    "level-name alpha\nlevel-id alpha\npackage alpha\n"
+    "level-name beta \nlevel-id beta\npackage beta\npackage-ts t/common\n"
+    "level-name gamma\r\nlevel-id gamma\r\n";
+static const char REG_B[] =   // beta gets two actors, delta is new
+    "# header\n"
+    "level-name alpha\nlevel-id alpha\npackage alpha\n"
+    "level-name beta \nlevel-id beta\npackage beta\nactor box00\nactor box01\npackage-ts t/common\n"
+    "level-name gamma\r\nlevel-id gamma\r\n"
+    "level-name delta\nlevel-id delta\npackage delta-ingame\n";
+static const char REG_C[] =   // alpha's package changes
+    "# header\n"
+    "level-name alpha\nlevel-id alpha\npackage alpha-2\n"
+    "level-name beta \nlevel-id beta\npackage beta\nactor box00\nactor box01\npackage-ts t/common\n"
+    "level-name gamma\r\nlevel-id gamma\r\n"
+    "level-name delta\nlevel-id delta\npackage delta-ingame\n";
+
+static void registry_entries() {
+    std::vector<level_sync::LevelEntry> e;
+    assert(level_sync::registry_entries(REG_A, e) && e.size() == 3);
+    assert(e[0].name == "alpha" && e[0].body == "level-id alpha\npackage alpha\n");
+    assert(e[1].name == "beta" && e[1].body == "level-id beta\npackage beta\npackage-ts t/common\n");
+    assert(e[2].name == "gamma" && e[2].body == "level-id gamma\r\n");
+    assert(level_sync::registry_entries("", e) && e.empty());
+    assert(!level_sync::registry_entries("level-name a\nx\nlevel-name a\n", e));   // a name twice
+    assert(!level_sync::registry_entries("level-name   \nx\n", e));                // no name
+    assert(level_sync::registry_entries("level-names x\nlevel-name\tb\n", e) && e.size() == 2 && e[1].name == "b");
+
+    level_sync::RegistryChange c = level_sync::registry_change(REG_A, REG_B);
+    assert(c.ok && c.removed == 0 && c.changed.size() == 1 && c.added.size() == 1);
+    assert(c.changed[0].name == "beta" && c.changed[0].body.find("actor box01\n") != std::string::npos);
+    assert(c.added[0].name == "delta" && c.added[0].body == "level-id delta\npackage delta-ingame\n");
+    c = level_sync::registry_change(REG_A, REG_A);
+    assert(c.ok && c.changed.empty() && c.added.empty());
+    c = level_sync::registry_change(REG_B, REG_A);   // delta taken away: the running game cannot drop an entry
+    assert(!c.ok && c.removed == 1);
+    c = level_sync::registry_change(REG_A, "level-name a\nx\nlevel-name a\n");
+    assert(!c.ok);
+}
+
+// the test's level table updater: what it was handed, and whether it takes it
+static int updates = 0;
+static size_t updated_changed = 0, updated_added = 0;
+static bool update_ok = true;
+static bool test_updater(int game, const level_sync::RegistryChange &c, std::string &why) {
+    assert(game == 2);
+    ++updates;
+    updated_changed = c.changed.size();
+    updated_added = c.added.size();
+    if (!update_ok) why = "the test says no";
+    return update_ok;
 }
 
 static std::string self;
@@ -173,7 +248,59 @@ static void whole_sync() {
     std::fclose(f);
     buf[n2] = 0;
     assert(std::strstr(buf, "Uncharted 2 Multiplayer: server data sync") && std::strstr(buf, "the game's sync: done"));
-    // its registry read at boot, then changed by the server: a restart
+    std::remove("level-sync-test-u2.log");
+
+    // its registry read at boot, then changed by the server: the game's level table takes the changed and the new
+    // entry on the thread that polls, and the game goes on (no restart)
+    const std::string reg = dir2 + "/u2data/build/main/pak22_ps4.txt";
+    std::filesystem::create_directories(dir2 + "/u2data/build/main");
+    auto write = [](const std::string &path, const char *text) {
+        std::FILE *w = std::fopen(path.c_str(), "wb");
+        assert(w);
+        std::fputs(text, w);
+        std::fclose(w);
+    };
+    write(reg, REG_A);
+    runtime_level_sync_opened(reg.c_str());
+    level_sync::set_registry_updater(2, test_updater);
+    set_env("LEVEL_SYNC_TEST_REGISTRY", reg);
+    set_env("LEVEL_SYNC_TEST_REGISTRY_TEXT", "b");
+    assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+    for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    assert(r == LEVEL_SYNC_DONE && !note[0]);
+    assert(updates == 1 && updated_changed == 1 && updated_added == 1);
+    assert(runtime_level_sync_game(2, 1, &step, note, sizeof note) == LEVEL_SYNC_DONE && updates == 1);   // taken once
+    f = std::fopen("level-sync-test-u2.log", "rb");
+    assert(f);
+    const size_t n3 = std::fread(buf, 1, sizeof buf - 1, f);
+    std::fclose(f);
+    buf[n3] = 0;
+    assert(std::strstr(buf, "changed after the game read it: u2data/build/main/pak22_ps4.txt (level registry"));
+    assert(std::strstr(buf, "level table took 1 changed and 1 new level entries"));
+    std::remove("level-sync-test-u2.log");
+    // a sync that changes nothing: the table holds the new text, nothing to take
+    set_env("LEVEL_SYNC_TEST_REGISTRY_TEXT", "b");
+    assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+    for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    assert(r == LEVEL_SYNC_DONE && updates == 1);
+    // the updater cannot take a change: a restart, and the later syncs of this run say so too
+    update_ok = false;
+    set_env("LEVEL_SYNC_TEST_REGISTRY_TEXT", "c");
+    assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+    for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    assert(r == LEVEL_SYNC_RESTART && note[0] && updates == 2 && updated_changed == 1 && updated_added == 0);
+    update_ok = true;
+    assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+    for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    assert(r == LEVEL_SYNC_RESTART && updates == 2);   // not tried again: the restart stands
+    set_env("LEVEL_SYNC_TEST_REGISTRY", "");
+    std::remove(reg.c_str());
+
+    // a registry the game read whose text could not be kept (here: not there): changed by the server, a restart
     runtime_level_sync_opened((dir2 + "/u2data/build/main/pak22_ps4.txt").c_str());
     assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
     for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
@@ -201,6 +328,14 @@ int main(int argc, char **argv) {
     }
     if (argc > 1 && !std::strcmp(argv[1], "--child-sync-u2")) {
         const bool unchanged = std::getenv("LEVEL_SYNC_TEST_UNCHANGED") != nullptr;
+        const char *reg = std::getenv("LEVEL_SYNC_TEST_REGISTRY");
+        if (reg && *reg) {   // the server's registry into the import, as the converter writes it
+            const char *which = std::getenv("LEVEL_SYNC_TEST_REGISTRY_TEXT");
+            std::FILE *w = std::fopen(reg, "wb");
+            if (!w) return 1;
+            std::fputs(which && *which == 'c' ? REG_C : REG_B, w);
+            std::fclose(w);
+        }
         for (const char *l : CONVERT_U2)
             if (!unchanged || !std::strstr(l, "\"changed\"")) std::printf("%s\n", l);
         return 0;
@@ -213,6 +348,7 @@ int main(int argc, char **argv) {
 #endif
     progress_steps();
     outcomes();
+    registry_entries();
     lines_of_a_program();
     whole_sync();
     std::puts("level-sync-test ok");

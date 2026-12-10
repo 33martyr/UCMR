@@ -197,6 +197,8 @@ GuestThread *runtime_thread_current(void) {
     attach(t); publish(t);
     return t;
 }
+/* The calling thread's guest TCB, or null on a thread without one (no new record is made). */
+uint64_t *runtime_thread_guest_tcb(void) { return current ? current->tcb : NULL; }
 /* Fourth TCB word is the active fiber context, shared by all fibers of a thread. */
 void **runtime_thread_fiber_slot(void) {
     GuestThread *t=runtime_thread_current();

@@ -29,6 +29,7 @@ void runtime_finalize(void *dso);
 uintptr_t runtime_mutex_resolve(const char *name);
 uintptr_t runtime_fiber_resolve(const char *name);
 void **runtime_thread_fiber_slot(void);
+uint64_t *runtime_thread_guest_tcb(void);
 void runtime_mutex_report(void);
 uintptr_t runtime_memory_resolve(const char *name);
 void runtime_memory_report(void);

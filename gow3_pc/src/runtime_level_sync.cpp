@@ -215,7 +215,24 @@ void Progress::feed(const std::string &line) {
 
 const char *const RESTART_NOTE = "New level data from the server is in place: start the game again to play online.";
 
-int outcome(const Progress &p, int exit_code, const std::function<bool(const std::string &)> &opened, std::string &note) {
+Read read_kind(const std::string &rel) {
+    std::string name = rel.substr(rel.find_last_of("/\\") == std::string::npos ? 0 : rel.find_last_of("/\\") + 1);
+    for (char &c : name) c = (char)std::tolower((unsigned char)c);
+    auto ends = [&](const char *x) {
+        const size_t n = std::strlen(x);
+        return name.size() >= n && name.compare(name.size() - n, n, x) == 0;
+    };
+    // pak<n>_ps4.txt: the level registry of the game's package folder pak<n> (Uncharted 3 pak23, Uncharted 2 pak22)
+    if (name.size() > 11 && name.compare(0, 3, "pak") == 0 && ends("_ps4.txt") &&
+        std::all_of(name.begin() + 3, name.end() - 8, [](char c) { return std::isdigit((unsigned char)c) != 0; }))
+        return Read::Registry;
+    // packages (levels, actors) and pictures are read again each time the game loads them
+    if (ends(".pak") || ends(".dds")) return Read::PerUse;
+    return Read::Held;
+}
+
+int outcome(const Progress &p, int exit_code, const std::function<bool(const std::string &)> &opened, std::string &note,
+            const std::function<bool(const std::string &)> &taken) {
     if (exit_code < 0) {
         note = "The level data converter could not be started.";
         return LEVEL_SYNC_KEPT;
@@ -229,13 +246,65 @@ int outcome(const Progress &p, int exit_code, const std::function<bool(const std
         if (note.empty()) note = "The server's level data could not be synced.";
         return LEVEL_SYNC_KEPT;
     }
-    for (const std::string &f : p.changed)
-        if (opened(f)) {
-            note = RESTART_NOTE;
-            return LEVEL_SYNC_RESTART;
-        }
+    for (const std::string &f : p.changed) {
+        if (!opened(f)) continue;
+        const Read k = read_kind(f);
+        if (k == Read::PerUse || (k == Read::Registry && taken && taken(f))) continue;
+        note = RESTART_NOTE;
+        return LEVEL_SYNC_RESTART;
+    }
     note.clear();
     return LEVEL_SYNC_DONE;
+}
+
+bool registry_entries(const std::string &text, std::vector<LevelEntry> &out) {
+    out.clear();
+    std::set<std::string> names;
+    static const char KEY[] = "level-name";
+    const size_t key = sizeof KEY - 1;
+    LevelEntry *cur = nullptr;
+    size_t body = 0;
+    for (size_t a = 0; a < text.size();) {
+        size_t b = text.find('\n', a);
+        const size_t next = b == std::string::npos ? text.size() : b + 1;
+        if (text.compare(a, key, KEY) == 0) {
+            if (cur) cur->body = text.substr(body, a - body);
+            // the loader's "level-name %s": blanks, then the name up to the next blank
+            size_t s = a + key;
+            const size_t e = b == std::string::npos ? text.size() : b;
+            while (s < e && std::isspace((unsigned char)text[s])) ++s;
+            size_t t = s;
+            while (t < e && !std::isspace((unsigned char)text[t])) ++t;
+            out.push_back(LevelEntry{text.substr(s, t - s), std::string()});
+            cur = &out.back();
+            if (cur->name.empty() || !names.insert(cur->name).second) return false;
+            body = next;
+        }
+        a = next;
+    }
+    if (cur) cur->body = text.substr(body);
+    return true;
+}
+
+RegistryChange registry_change(const std::string &before, const std::string &after) {
+    RegistryChange c;
+    std::vector<LevelEntry> old_entries, new_entries;
+    if (!registry_entries(before, old_entries) || !registry_entries(after, new_entries)) return c;
+    std::map<std::string, const LevelEntry *> old_by_name;
+    for (const LevelEntry &e : old_entries) old_by_name[e.name] = &e;
+    size_t kept = 0;
+    for (const LevelEntry &e : new_entries) {
+        const auto it = old_by_name.find(e.name);
+        if (it == old_by_name.end()) {
+            c.added.push_back(e);
+            continue;
+        }
+        ++kept;
+        if (it->second->body != e.body) c.changed.push_back(e);
+    }
+    c.removed = old_entries.size() - kept;
+    c.ok = c.removed == 0;
+    return c;
 }
 
 // ------------------------------------------------------------------------------------------------ platform
@@ -403,6 +472,21 @@ void append_log(const std::string &path, const std::string &text) {
     std::fwrite(text.data(), 1, text.size(), f);
     std::fclose(f);
 }
+bool read_file(const std::string &path, std::string &out) {
+#ifdef _WIN32
+    std::FILE *f = _wfopen(wide(path).c_str(), L"rb");
+#else
+    std::FILE *f = std::fopen(path.c_str(), "rb");
+#endif
+    if (!f) return false;
+    out.clear();
+    char b[65536];
+    size_t n;
+    while ((n = std::fread(b, 1, sizeof b, f)) > 0) out.append(b, n);
+    const bool ok = !std::ferror(f);
+    std::fclose(f);
+    return ok;
+}
 
 struct Config {
     std::vector<std::string> argv;
@@ -431,6 +515,10 @@ const Config &config(int game) {
     return game == 2 ? u2 : u3;
 }
 
+// internal result: the files are in place, and changed level registry entries are still to be taken into the game's
+// level table on the game's thread (the next poll does it, then answers DONE or RESTART)
+constexpr int LEVEL_SYNC_TAKE = 100;
+
 std::mutex g_lock;
 bool g_running = false, g_started = false;
 int g_game = 3;   // the game of the sync started last (one at a time)
@@ -439,9 +527,42 @@ int g_result = LEVEL_SYNC_NONE;
 Progress g_progress;
 std::string g_note;
 std::set<std::string> g_opened;   // path keys of the files below an import's folder the game opened
+// the level registries the game read (path key): the text its level table holds now, captured before the first sync
+// could change the file and replaced only when a change was taken into the table
+struct Registry {
+    int game;
+    std::string text;
+};
+std::map<std::string, Registry> g_registry;
+RegistryUpdater g_updater[2] = {};   // Uncharted 2, 3
+struct Take {
+    std::string key, text;   // the registry and its new text
+    RegistryChange change;
+};
+std::vector<Take> g_take;   // with LEVEL_SYNC_TAKE: what the next poll takes into the level table
+bool g_taking = false;      // a poll is taking it (outside the lock: the updater runs game code)
+
+bool is_registry_key(const std::string &k) { return read_kind(k) == Read::Registry; }
+int game_index(int game) { return game == 2 ? 0 : 1; }
 
 void work() {
     const Config &c = config(g_game);   // set before the thread started, not changed while it runs
+    {   // the registries the game has read, as they are before the converter changes anything
+        std::vector<std::string> keys;
+        {
+            std::lock_guard<std::mutex> l(g_lock);
+            for (const std::string &k : g_opened)
+                if (!c.dir.empty() && k.size() > c.dir.size() && k.compare(0, c.dir.size(), c.dir) == 0 && k[c.dir.size()] == '/' &&
+                    is_registry_key(k) && !g_registry.count(k))
+                    keys.push_back(k);
+        }
+        for (const std::string &k : keys) {
+            std::string text;
+            if (!read_file(k, text)) continue;
+            std::lock_guard<std::mutex> l(g_lock);
+            g_registry.emplace(k, Registry{g_game, std::move(text)});
+        }
+    }
     std::string stamp;
     {
         char b[40];
@@ -464,14 +585,62 @@ void work() {
     }
     // the converter's new or changed files join the game's file index (a file only replaced is read anew anyway)
     if (p.finished && p.status == "ok" && !p.changed.empty()) runtime_file_reindex_overlays();
-    std::string note;
-    int result = outcome(p, code, [&](const std::string &rel) {
+    auto opened = [&](const std::string &rel) {
         std::lock_guard<std::mutex> l(g_lock);
         return g_opened.count(path_key(c.dir + "/" + rel)) != 0;
-    }, note);
+    };
+    // the level registries the game holds: what changed since it read them (compared by content, so a change an earlier
+    // sync of this run made but could not take counts too)
+    std::vector<Take> take;
+    std::string held_why;   // a registry change that cannot be taken in the running game
+    std::map<std::string, Registry> regs;
+    {
+        std::lock_guard<std::mutex> l(g_lock);
+        for (const auto &[k, r] : g_registry)
+            if (r.game == g_game) regs.emplace(k, r);
+    }
+    for (const auto &[k, r] : regs) {
+        std::string now;
+        if (!read_file(k, now)) {
+            held_why = "the level registry could not be read again";
+            continue;
+        }
+        if (now == r.text) continue;
+        RegistryChange ch = registry_change(r.text, now);
+        if (!ch.ok)
+            held_why = ch.removed ? "level registry entries were taken away" : "the level registry has an entry twice or without a name";
+        else
+            take.push_back(Take{k, std::move(now), std::move(ch)});
+    }
+    std::string note;
+    int result = outcome(p, code, opened, note, [&](const std::string &rel) { return regs.count(path_key(c.dir + "/" + rel)) != 0; });
+    // every changed file the game had already read, and what it means
+    if (result != LEVEL_SYNC_KEPT)
+        for (const std::string &f : p.changed) {
+            if (!opened(f)) continue;
+            const Read k = read_kind(f);
+            const bool tracked = regs.count(path_key(c.dir + "/" + f)) != 0;
+            const char *what = k == Read::PerUse                ? "read again when the game loads it"
+                               : k == Read::Registry && tracked ? "level registry: its changes can go into the game's level table"
+                                                                : "kept in memory by the game: a restart reads it";
+            std::printf("Runtime: level sync: changed after the game read it: %s (%s)\n", f.c_str(), what);
+            append_log(c.log, "changed after the game read it: " + f + " (" + what + ")\n");
+        }
+    bool updater = false;
+    {
+        std::lock_guard<std::mutex> l(g_lock);
+        updater = g_updater[game_index(g_game)] != nullptr;
+    }
+    if (result == LEVEL_SYNC_DONE && (!held_why.empty() || (!take.empty() && !updater))) {
+        if (held_why.empty()) held_why = "the game's level table cannot be updated in this run";
+        std::printf("Runtime: level sync: %s\n", held_why.c_str());
+        append_log(c.log, "level registry: " + held_why + "\n");
+        result = LEVEL_SYNC_RESTART;
+        note = RESTART_NOTE;
+    }
     {   // what the game read before a sync that needs a restart stays loaded: every later sync of this run says so too
         std::lock_guard<std::mutex> l(g_lock);
-        bool &stale = g_restart[g_game == 2 ? 0 : 1];
+        bool &stale = g_restart[game_index(g_game)];
         if (result == LEVEL_SYNC_RESTART) {
             stale = true;
         } else if (stale) {
@@ -479,16 +648,69 @@ void work() {
             note = RESTART_NOTE;
         }
     }
+    if (result == LEVEL_SYNC_DONE && !take.empty()) result = LEVEL_SYNC_TAKE;
     std::printf("Runtime: level sync: %s (converter exit %d, %zu files changed)%s%s\n",
-                result == LEVEL_SYNC_DONE ? "in place" : result == LEVEL_SYNC_RESTART ? "in place, restart needed" : "kept the files the game has",
+                result == LEVEL_SYNC_DONE     ? "in place"
+                : result == LEVEL_SYNC_TAKE   ? "in place, the level registry's changes go into the game's level table"
+                : result == LEVEL_SYNC_RESTART ? "in place, restart needed"
+                                              : "kept the files the game has",
                 code, p.changed.size(), note.empty() ? "" : ": ", note.c_str());
     std::fflush(stdout);
-    append_log(c.log, "==== the game's sync: " + std::string(result == LEVEL_SYNC_DONE ? "done" : result == LEVEL_SYNC_RESTART ? "done, restart needed" : "not synced") +
+    append_log(c.log, "==== the game's sync: " +
+                          std::string(result == LEVEL_SYNC_DONE     ? "done"
+                                      : result == LEVEL_SYNC_TAKE   ? "done, the level registry's changes are taken in the game"
+                                      : result == LEVEL_SYNC_RESTART ? "done, restart needed"
+                                                                    : "not synced") +
                           (note.empty() ? "" : ": " + note) + "\n");
     std::lock_guard<std::mutex> l(g_lock);
+    g_take = result == LEVEL_SYNC_TAKE ? std::move(take) : std::vector<Take>();
     g_note = note;
     g_result = result;
     g_running = false;
+}
+
+// LEVEL_SYNC_TAKE, on the game's thread that polls: the registry changes into the game's level table (the updater runs
+// game code, so outside the lock), then DONE, or RESTART when it could not take them all. Called with `l` held.
+int take_registry(std::unique_lock<std::mutex> &l) {
+    const int game = g_game;
+    const RegistryUpdater fn = g_updater[game_index(game)];
+    std::vector<Take> take = std::move(g_take);
+    g_take.clear();
+    g_taking = true;
+    l.unlock();
+    bool ok = fn != nullptr;
+    std::string why = ok ? "" : "no level table updater";
+    size_t changed = 0, added = 0;
+    std::vector<size_t> done;
+    for (size_t i = 0; ok && i < take.size(); ++i) {
+        ok = fn(game, take[i].change, why);
+        if (!ok) break;
+        changed += take[i].change.changed.size();
+        added += take[i].change.added.size();
+        done.push_back(i);
+    }
+    const Config &c = config(game);
+    if (ok) {
+        std::printf("Runtime: level sync: the game's level table took %zu changed and %zu new level entries: going on\n", changed, added);
+        append_log(c.log, "==== the game's level table took " + std::to_string(changed) + " changed and " + std::to_string(added) +
+                              " new level entries: no restart needed\n");
+    } else {
+        std::printf("Runtime: level sync: the game's level table could not take the registry's changes (%s): restart needed\n", why.c_str());
+        append_log(c.log, "==== the game's level table could not take the registry's changes (" + why + "): restart needed: " + RESTART_NOTE + "\n");
+    }
+    std::fflush(stdout);
+    l.lock();
+    for (size_t i : done) g_registry[take[i].key].text = std::move(take[i].text);
+    g_taking = false;
+    if (ok) {
+        g_result = LEVEL_SYNC_DONE;
+        g_note.clear();
+    } else {
+        g_restart[game_index(game)] = true;
+        g_result = LEVEL_SYNC_RESTART;
+        g_note = RESTART_NOTE;
+    }
+    return g_result;
 }
 
 void copy_note(const std::string &note, char *out, uint32_t cap) {
@@ -503,15 +725,16 @@ void copy_note(const std::string &note, char *out, uint32_t cap) {
 extern "C" int runtime_level_sync_game(int game, int op, uint32_t *step, char *note, uint32_t cap) {
     if (note && cap) note[0] = 0;
     game = game == 2 ? 2 : 3;
-    std::lock_guard<std::mutex> l(g_lock);
+    std::unique_lock<std::mutex> l(g_lock);
     if (op == 0) {
-        if (g_running) return g_game == game ? LEVEL_SYNC_RUNNING : LEVEL_SYNC_NONE;
+        if (g_running || g_taking) return g_game == game ? LEVEL_SYNC_RUNNING : LEVEL_SYNC_NONE;
         if (config(game).argv.empty()) return LEVEL_SYNC_NONE;
         g_game = game;
         g_running = g_started = true;
         g_result = LEVEL_SYNC_RUNNING;
         g_progress = Progress();
         g_note.clear();
+        g_take.clear();   // a change not taken yet is found again by content after this sync
         try {
             std::thread(work).detach();
         } catch (...) {
@@ -525,7 +748,8 @@ extern "C" int runtime_level_sync_game(int game, int op, uint32_t *step, char *n
     }
     if (!g_started || g_game != game) return LEVEL_SYNC_NONE;
     if (step) *step = g_progress.step;
-    if (g_running) return LEVEL_SYNC_RUNNING;
+    if (g_running || g_taking) return LEVEL_SYNC_RUNNING;
+    if (g_result == LEVEL_SYNC_TAKE) take_registry(l);   // this poll is the game's own thread: the table is updated now
     copy_note(g_note, note, cap);
     return g_result;
 }
@@ -533,6 +757,13 @@ extern "C" int runtime_level_sync_game(int game, int op, uint32_t *step, char *n
 extern "C" int runtime_level_sync(int op, uint32_t *step, char *note, uint32_t cap) {
     return runtime_level_sync_game(3, op, step, note, cap);
 }
+
+namespace level_sync {
+void set_registry_updater(int game, RegistryUpdater fn) {
+    std::lock_guard<std::mutex> l(g_lock);
+    g_updater[game_index(game == 2 ? 2 : 3)] = fn;
+}
+}  // namespace level_sync
 
 extern "C" void runtime_level_sync_opened(const char *host_path) {
     if (!host_path) return;
