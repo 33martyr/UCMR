@@ -992,6 +992,24 @@ template <size_t N> Value setup_buttons(const std::string &key, const SetupButto
     return box("native:setup:buttons:" + key, "h", std::move(line));
 }
 
+// Update 1.02: the first step of both Multiplayer tabs (the campaigns play without it; the multiplayer import and
+// multiplayer starts need it, core.cpp update_ok). Its check is the core's "update" check (core.cpp check_update); its
+// button is a TOOLS action, so act_tools runs it on any page. p: the page's prefix ("native:u3mp:").
+std::vector<Value> update_rows(const State &state, const std::string &p) {
+    std::vector<Value> rows;
+    Value line = array();
+    for (auto &b : SETUP_UPDATE)
+        line.items.push_back(packed(button(std::string("native:tools:") + b.action, b.label, "secondary"), "left"));
+    rows.push_back(row(p + "row:update", "Your update 1.02 folder (when needed)",
+                       "The port's fixes need the game's update 1.02. If your game folder already has it (the "
+                       "update installed into the dump), it is found by itself; else choose your own extracted "
+                       "update 1.02 folder. Its version, region and files are checked.",
+                       box(p + "buttons:update", "h", std::move(line))));
+    if (const Value *t = state.tools.get("update"))
+        if (!text_of(*t).empty()) rows.push_back(label(p + "line:update", text_of(*t), DIM, CARD, 9));
+    return rows;
+}
+
 Value page_setup(const State &state) {
     const std::string p = "native:setup:";
     const std::vector<Preset> list = presets();
@@ -1000,19 +1018,17 @@ Value page_setup(const State &state) {
     const Value *gpu = state.gpu.get("name"), *rec = state.gpu.get("recommended");
     const std::string gpu_name = gpu ? text_of(*gpu) : "", recommended = rec ? text_of(*rec) : "";
 
-    // The first thing a new player sees: the setup, one step at a time (the game dump, update 1.02, a quality level).
-    // Each step is checked (core.cpp setup_check): a green check when it is good, a red X with the reason and what to
-    // do when it is not, and Next opens only after a good step. Once set up, the same three steps stay here as a list
-    // to change the folders or the quality level.
+    // The first thing a new player sees: the setup, one step at a time (the game dump, a quality level; update 1.02 is
+    // the Multiplayer tabs' first step, update_rows). The game step is checked (core.cpp setup_check): a green check
+    // when it is good, a red X with the reason and what to do when it is not, and Next opens only after a good step.
+    // Once set up, the same two steps stay here as a list to change the folder or the quality level.
     const Value *steps = state.tools.get("steps");
     const Value none = Value::object();
     const Value &game_check = steps && steps->get("game_check") ? *steps->get("game_check") : none;
-    const Value &update_check = steps && steps->get("update_check") ? *steps->get("update_check") : none;
     const bool game_done = str_or(game_check.get("state"), "") == "ok";
-    const bool update_done = str_or(update_check.get("state"), "") == "ok";
     const bool complete = steps && steps->get("complete") && steps->get("complete")->truthy();
     const bool quality_done = !current.empty();
-    const int first_open = !game_done ? 1 : !update_done ? 2 : 3;
+    const int first_open = !game_done ? 1 : 2;
     int now = (int)config_num(state, "setup_step", 1);
     now = std::max(1, std::min(now, first_open));
 
@@ -1042,16 +1058,6 @@ Value page_setup(const State &state) {
         if (const Value *t = state.tools.get("game_dir"))
             if (!text_of(*t).empty()) items.push_back(label(p + "line:game_dir", text_of(*t), DIM, CARD, 9));
         for (auto &v : status_line("game", game_check)) items.push_back(std::move(v));
-    };
-    auto update_step = [&](std::vector<Value> &items) {
-        items.push_back(row(p + "row:update", "Your update 1.02 folder (when needed)",
-                            "The port's fixes need the game's update 1.02. If your game folder already has it (the "
-                            "update installed into the dump), it is found by itself; else choose your own extracted "
-                            "update 1.02 folder. Its version, region and files are checked.",
-                            setup_buttons("update", SETUP_UPDATE)));
-        if (const Value *t = state.tools.get("update"))
-            if (!text_of(*t).empty()) items.push_back(label(p + "line:update", text_of(*t), DIM, CARD, 9));
-        for (auto &v : status_line("update", update_check)) items.push_back(std::move(v));
     };
     auto quality_step = [&](std::vector<Value> &items) {   // one row of cards, the chosen one's description under it
         if (!recommended.empty()) {
@@ -1097,20 +1103,18 @@ Value page_setup(const State &state) {
     // the steps top to bottom: done ones with their check (a click goes back), this one open, the rest dimmed
     std::vector<Value> body;
     if (now == 1) game_step(body);
-    else if (now == 2) update_step(body);
     else quality_step(body);
     const std::vector<StepLine> lines = {
         {"Game dump", str_or(game_check.get("state"), "none"), str_or(game_check.get("reason"), "")},
-        {"Update 1.02", str_or(update_check.get("state"), "none"), str_or(update_check.get("reason"), "")},
-        {"Quality level", quality_done && game_done && update_done ? "ok" : "none", ""},   // done once the steps before it are
+        {"Quality level", quality_done && game_done ? "ok" : "none", ""},   // done once the step before it is
     };
     // Back / Next (Finish on the last step); Next stays off until the step is good
-    const bool step_ok = now == 1 ? game_done : now == 2 ? update_done : quality_done;
+    const bool step_ok = now == 1 ? game_done : quality_done;
     Value nav = array();
     if (now > 1) nav.items.push_back(packed(button(p + "back", "Back", "secondary"), "left"));
-    if (now < 3) nav.items.push_back(packed(button("native:setup:recheck", "Check again", "secondary"), "left"));
-    if (now < 3 || !complete) {   // once set up, the last step needs no Finish
-        Value next = button(p + (now < 3 ? "next" : "finish"), now < 3 ? "Next" : "Finish setup", "primary");
+    if (now < 2) nav.items.push_back(packed(button("native:setup:recheck", "Check again", "secondary"), "left"));
+    if (now < 2 || !complete) {   // once set up, the last step needs no Finish
+        Value next = button(p + (now < 2 ? "next" : "finish"), now < 2 ? "Next" : "Finish setup", "primary");
         if (!step_ok) next.set("disabled", Value::boolean(true));
         nav.items.push_back(packed(std::move(next), "right"));
     }
@@ -1136,7 +1140,7 @@ bool act_setup(const State &state, const std::string &id, const std::string &kin
             const Value *c = steps ? steps->get(key) : nullptr;
             return c && str_or(c->get("state"), "") == "ok";
         };
-        const int first_open = !good("game_check") ? 1 : !good("update_check") ? 2 : 3;
+        const int first_open = !good("game_check") ? 1 : 2;
         int now = std::max(1, std::min((int)config_num(state, "setup_step", 1), first_open));
         now = id == "native:setup:back" ? std::max(1, now - 1) : std::min(first_open, now + 1);
         changes.config.set("setup_step", Value::integer(now));
@@ -2423,6 +2427,12 @@ Value mp_wizard(const State &state, const char *page, const std::string &game, c
         line.items.push_back(packed(label(p + "check:why", str_or(check->get("reason"), ""),
                                           st == "ok" ? OK_GREEN : st == "bad" ? BAD_RED : MUTED, CARD, 10), "left"));
         body.push_back(box(p + "check", "h", std::move(line)));
+        const std::string detail = str_or(check->get("detail"), "");   // e.g. the files a bad update dump lacks
+        if (!detail.empty()) {
+            Value d = label(p + "check:detail", detail, DIM, CARD, 9);
+            d.set("mono", Value::boolean(true));
+            body.push_back(std::move(d));
+        }
     }
 
     Value nav = array();
@@ -2489,6 +2499,7 @@ bool act_mp_wizard(const State &state, const char *page, const std::vector<MpSte
 }
 const std::vector<MpStep> &u3_steps() {
     static const std::vector<MpStep> s = {
+        {"Update 1.02", "update", {"row:update", "line:update"}},   // update_rows; the campaigns play without it
         {"Game disc", "disc", {"row:disc"}},
         {"RPCS3 folder", "rpcs3", {"row:rpcs3"}},
         {"EBOOT", "elf", {"row:ps3_elf", "line:ps3_elf"}},
@@ -2499,6 +2510,7 @@ const std::vector<MpStep> &u3_steps() {
 }
 const std::vector<MpStep> &u2_steps() {
     static const std::vector<MpStep> s = {
+        {"Update 1.02", "update", {"row:update", "line:update"}},   // update_rows; the campaigns play without it
         {"Game folder", "ps3", {"row:ps3", "line:ps3"}},
         {"RPCS3 folder", "rdata", {"row:data", "line:data", "line:dlc"}},
         {"EBOOT", "elf", {"row:ps3_elf", "line:ps3_elf"}},
@@ -3040,6 +3052,7 @@ Value page_u3mp(const State &state) {
                         "have, from any region's release. Map packs that are not there are left out: their maps "
                         "stay off.",
                         buttons_box(p, "rpcs3", {{"choose", "Choose folder"}})));
+    for (auto &r : update_rows(state, p)) setup.push_back(std::move(r));
     Value wizard = mp_wizard(state, "u3mp", "Uncharted 3", mp, setup, u3_steps(), ready, running, status == "failed");
     (void)voice;   // on AUDIO now
     return mp_layout(state, p, "Uncharted 3", std::move(wizard), {{"Storage", std::move(storage)}},
@@ -3162,6 +3175,7 @@ Value page_u2mp(const State &state) {
                     const std::string id = str_or(v.get("id"), "");
                     return id == p + "row:dns" || id == p + "line:dns";
                 }), setup.end());
+    for (auto &r : update_rows(state, p)) setup.push_back(std::move(r));
     Value wizard = mp_wizard(state, "multiplayer", "Uncharted 2", mp, setup, u2_steps(), imported, running, status == "failed");
     (void)voice;   // on AUDIO now
     std::vector<Value> storage = keep_rows(state, p, s, "u2mp_", "Uncharted 2", "the files the import reads");

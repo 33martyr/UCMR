@@ -48,7 +48,7 @@ int game_files_verdict(int status, const char *report, const std::filesystem::pa
     return status == 0 ? 0 : status == 1 ? 1 : 2;
 }
 
-// After a complete game, update 1.02 (the launcher's SETUP step 2): in the game folder already (version 01.02 or
+// After a complete game, update 1.02 (the launcher's Multiplayer step 1): in the game folder already (version 01.02 or
 // later), or RecompLauncher's update input, which it copies to <install>/update; that one must be version 01.02 with
 // every file and archive good (gameupdate.cpp check_update). version(folder): the folder's APP_VER, "" when it has
 // none; problems(folder, out): 0 with one problem per line in out ("" when good), else not 0 with why.
@@ -67,9 +67,9 @@ int update_verdict(const std::function<std::string(const std::filesystem::path &
         const bool there = std::filesystem::is_directory(update, ec);
         const std::string uv = there ? version(update) : "";
         std::string out;
-        if (!there) {   // RecompLauncher may place its update input only before the start: the launcher's SETUP asks
+        if (!there) {   // RecompLauncher may place its update input only before the start; the campaigns play without it
             std::printf("Note: the game folder is version %s and no update 1.02 is placed yet. Add your own extracted "
-                        "update 1.02 folder (the update input); the launcher's Setup checks it before the first game.\n",
+                        "update 1.02 folder (the update input) for multiplayer; the campaigns play without it.\n",
                         v.empty() ? "?" : v.c_str());
         } else if (uv != "01.02") {
             std::printf("The update folder is version %s; the port needs update 1.02.\n", uv.empty() ? "?" : uv.c_str());
@@ -84,7 +84,7 @@ int update_verdict(const std::function<std::string(const std::filesystem::path &
     }
     if (status == 0) {   // the step's line: an update that is not placed yet is not "there"
         const bool placed = (!v.empty() && v >= "01.02") || std::filesystem::is_directory(root / "update");
-        std::puts(placed ? "progress 1 Update 1.02 is there" : "progress 1 Update 1.02 is not placed yet (Setup asks for it)");
+        std::puts(placed ? "progress 1 Update 1.02 is there" : "progress 1 Update 1.02 is not placed yet (multiplayer asks for it)");
     }
     else {   // the setup is not complete: no mark
         std::error_code ec;

@@ -52,8 +52,7 @@ Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000
 
 1. Download the UCMR Launcher from **[releases](../../releases/)** and extract it.
 2. Open **UCMR_Launcher** and select your dumped game folder.
-3. Add Update **1.02**.
-4. Choose a game and preset, then press **PLAY**. First launch compiles shaders, so loading and stutter are expected.
+3. Choose a game and preset, then press **PLAY**. First launch compiles shaders, so loading and stutter are expected.
 
 - **In-game menu:** `Insert` or `R3 + L2` (configurable in the launcher settings).
 - **Settings:** Saved separately for each game.
@@ -65,7 +64,7 @@ See [Controls and PC setup](tools/README-Windows.txt) for more help.
 
 ## Uncharted 2 & Uncharted 3 multiplayer (beta)
 
-Competitive, co-op and LAN party modes are restored through the **MULTIPLAYER** tab. Import requires your own copies and:
+Competitive, co-op and LAN party modes are restored through the **MULTIPLAYER** tab. Its first step is Update **1.02** (the campaigns play without it). Import requires your own copies and:
 
 - **PS4 Collection:** Version **1.02**, from any region.
 - **PS3 Uncharted 3:** Update **1.19**, from any region.

@@ -879,8 +879,9 @@ json::Value play_questions(const json::Value &state) {
         json::Value q = question("without_update",
             "Update 1.02 is missing: this game folder holds version " + lstrip_zeros(version) +
                 " only.\n\nThe port's fixes, crash fixes included, were built mainly around update 1.02, so expect "
-                "more crashes without it.\n\nTo add it, dump update 1.02 from your PS4 and unpack it next to the "
-                "game folder, named " + title + "-patch. TOOLS will then show it.\n\nStart the game anyway?");
+                "more crashes without it, and multiplayer stays off.\n\nTo add it, dump update 1.02 from your PS4 and "
+                "unpack it next to the game folder, named " + title + "-patch, or choose its folder in step 1 of the "
+                "Multiplayer tab of Uncharted 2 or 3.\n\nStart the game anyway?");
         q.get("remember")->set("warned_no_update", json::Value::text(game));
         list.items.push_back(std::move(q));
     }
@@ -893,7 +894,8 @@ json::Value play_questions(const json::Value &state) {
             list.items.push_back(question("update_files",
                 "Some files of the game update are missing or damaged:\n\n" + named + "\n\n" + update +
                     "\n\nWith these files broken, the games will probably not get past startup. Unpack the update "
-                    "once more and choose it with SETUP -> step 2 -> Choose update folder. Start the game anyway?"));
+                    "once more and choose it with MULTIPLAYER (Uncharted 2 or 3) -> step 1 -> Choose update folder. "
+                    "Start the game anyway?"));
         }
     }
 

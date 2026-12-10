@@ -489,8 +489,14 @@ Value read_config(const fs::path &config_file, const fs::path &prefix_file, cons
     // less: they went over their memory with the full reserves and lost half their frame rate); the choice stored
     // before, "off" for nearly everyone, would keep it off. Once: a choice made since stays
     if (version_of(config) < 10) config.remove("low_vram");
+    // migration to 11: update 1.02 became step 1 of both Multiplayer tabs' setup (pages.cpp u3_steps, u2_steps), so a
+    // saved step moves down by one and still names the same step
+    if (version_of(config) < 11)
+        for (const char *key : {"u3mp_setup_step", "multiplayer_setup_step"})
+            if (const Value *step = config.get(key); step && step->kind == Value::Int)
+                config.set(key, Value::integer(step->i + 1));
     for (auto &d : game_setting_defaults()) config.remove(d.first);
-    config.set("version", Value::integer(10));
+    config.set("version", Value::integer(11));
     // on Wine, store the game folder's Linux path as well, since a different prefix can map that folder to a
     // different drive letter
     const Value *folder = config.get("game_dir");

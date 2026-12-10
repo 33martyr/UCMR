@@ -16,7 +16,7 @@
     },
     {
       "id": "update",
-      "label": "Update 1.02 of the same game (your own extracted update folder, with eboot.bin in it). Leave it out when your game folder already has update 1.02.",
+      "label": "Update 1.02 of the same game (your own extracted update folder, with eboot.bin in it). Leave it out when your game folder already has update 1.02. Multiplayer needs it; the campaigns play without it.",
       "role": "update",
       "optional": true,
       "formats": [{ "type": "folder" }],
