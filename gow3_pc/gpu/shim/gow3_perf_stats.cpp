@@ -20,6 +20,14 @@
 #include <pdh.h>
 #include <pdhmsg.h>
 #include <psapi.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <unistd.h>
+#include <cstring>
+#include <fstream>
+#include <sstream>
 #endif
 
 namespace Gow3PerfStats {
@@ -391,6 +399,10 @@ void Run(const Vulkan::Instance* instance) {
         WaitWhileHidden();
         Sample s;
         s.gpu_name = std::string(instance->GetModelName());
+        // The game's memory in RAM, as on Windows (9 Dec 2026).
+        if (const HostMemory memory = QueryHostMemory(); memory.resident_mib >= 0) {
+            s.ram_used_gb = memory.resident_mib / 1024.0;
+        }
         {
             std::scoped_lock lock{mutex};
             latest = std::move(s);
@@ -425,6 +437,85 @@ void Start(const Vulkan::Instance& instance) {
 Sample Latest() {
     std::scoped_lock lock{mutex};
     return latest;
+}
+
+HostMemory QueryHostMemory() {
+    HostMemory m;
+    const auto mib = [](unsigned long long bytes) { return static_cast<long long>(bytes >> 20); };
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS_EX process{};
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&process),
+                                sizeof(process))) {
+        m.private_mib = mib(process.PrivateUsage);
+        m.resident_mib = mib(process.WorkingSetSize);
+    }
+    MEMORYSTATUSEX system{.dwLength = sizeof(MEMORYSTATUSEX)};
+    if (GlobalMemoryStatusEx(&system)) {
+        m.total_mib = mib(system.ullTotalPhys);
+        m.available_mib = mib(system.ullAvailPhys);
+    }
+#elif defined(__APPLE__)
+    task_vm_info_data_t task{};
+    mach_msg_type_number_t task_count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&task), &task_count) ==
+        KERN_SUCCESS) {
+        m.private_mib = mib(task.phys_footprint);
+        m.resident_mib = mib(task.resident_size);
+    }
+    unsigned long long total = 0;
+    size_t size = sizeof(total);
+    if (sysctlbyname("hw.memsize", &total, &size, nullptr, 0) == 0) {
+        m.total_mib = mib(total);
+    }
+    const mach_port_t host = mach_host_self();
+    vm_size_t page = 0;
+    vm_statistics64_data_t vm{};
+    mach_msg_type_number_t vm_count = HOST_VM_INFO64_COUNT;
+    if (host_page_size(host, &page) == KERN_SUCCESS &&
+        host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &vm_count) ==
+            KERN_SUCCESS) {
+        m.compressed_mib = mib(static_cast<unsigned long long>(vm.compressor_page_count) * page);
+        m.swapped_out_mib = mib(static_cast<unsigned long long>(vm.swapouts) * page);
+    }
+    mach_port_deallocate(mach_task_self(), host);
+    xsw_usage swap{};
+    size = sizeof(swap);
+    if (sysctlbyname("vm.swapusage", &swap, &size, nullptr, 0) == 0) {
+        m.swap_used_mib = mib(swap.xsu_used);
+    }
+    int level = 0;
+    size = sizeof(level);
+    if (sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nullptr, 0) == 0) {
+        m.pressure = level;
+    }
+#elif defined(__linux__)
+    const auto read = [](const char* path) {
+        std::ifstream file(path);
+        std::stringstream text;
+        text << file.rdbuf();
+        return text.str();
+    };
+    // The number after `key` (kB in /proc/self/status and /proc/meminfo, pages in /proc/vmstat).
+    const auto field = [](const std::string& text, const char* key) -> long long {
+        const auto at = text.find(key);
+        return at == std::string::npos ? -1 : std::strtoll(text.c_str() + at + std::strlen(key), nullptr, 10);
+    };
+    const auto kib = [](long long kb) { return kb < 0 ? -1 : kb >> 10; };
+    const std::string status = read("/proc/self/status"), meminfo = read("/proc/meminfo"),
+                      vmstat = "\n" + read("/proc/vmstat");
+    m.private_mib = kib(field(status, "RssAnon:"));
+    m.resident_mib = kib(field(status, "VmRSS:"));
+    m.total_mib = kib(field(meminfo, "MemTotal:"));
+    m.available_mib = kib(field(meminfo, "MemAvailable:"));
+    if (const long long swap_total = field(meminfo, "SwapTotal:"), swap_free = field(meminfo, "SwapFree:");
+        swap_total >= 0 && swap_free >= 0) {
+        m.swap_used_mib = kib(swap_total - swap_free);
+    }
+    if (const long long pages = field(vmstat, "\npswpout "); pages >= 0) {
+        m.swapped_out_mib = mib(static_cast<unsigned long long>(pages) * sysconf(_SC_PAGESIZE));
+    }
+#endif
+    return m;
 }
 
 } // namespace Gow3PerfStats

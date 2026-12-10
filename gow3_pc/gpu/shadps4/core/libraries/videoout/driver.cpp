@@ -15,7 +15,6 @@
 #include <time.h>
 #ifdef _WIN32
 #include <windows.h>
-#include <psapi.h>
 #endif
 #ifndef _WIN32
 #include <sys/resource.h>
@@ -32,6 +31,7 @@
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/videoout/driver.h"
 #include "gow3_profiler.h"
+#include "gow3_perf_stats.h"
 #include "core/libraries/videoout/videoout_error.h"
 #include "imgui/renderer/imgui_core.h"
 #include "video_core/amdgpu/liverpool.h"
@@ -707,16 +707,10 @@ void VideoOutDriver::Flip(const Request& req) {
             // every 5 s, so a long run shows which part grows.
             {
                 const auto& instance = presenter->GetInstance();
-                u64 private_mib = 0, working_mib = 0;
-#ifdef _WIN32
-                PROCESS_MEMORY_COUNTERS_EX memory{};
-                if (K32GetProcessMemoryInfo(GetCurrentProcess(),
-                                            reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory),
-                                            sizeof(memory))) {
-                    private_mib = memory.PrivateUsage >> 20;
-                    working_mib = memory.WorkingSetSize >> 20;
-                }
-#endif
+                // gow3 9 Dec 2026: on every system (macOS and Linux printed 0 here).
+                const Gow3PerfStats::HostMemory host = Gow3PerfStats::QueryHostMemory();
+                const u64 private_mib = std::max(host.private_mib, 0ll);
+                const u64 working_mib = std::max(host.resident_mib, 0ll);
                 const bool vram = instance.CanReportMemoryUsage();
                 std::printf("Memory: RAM %llu MiB private, %llu MiB working set; video memory %llu of "
                             "%llu MiB (driver); buffer arenas %llu MiB (%llu in use, %llu given back "
@@ -730,6 +724,43 @@ void VideoOutDriver::Flip(const Request& req) {
                             static_cast<unsigned long long>(Gow3Stats::arena_released_bytes.load() >> 20),
                             static_cast<unsigned long long>(Gow3Stats::image_bytes.load() >> 20),
                             static_cast<unsigned long long>(Gow3Stats::images_live.load()));
+                // The system's side: a game slowed down by a full RAM shows swap written in the
+                // window (an 8 GB Mac at 5 FPS, 9 Dec 2026). Only the numbers this system has.
+                {
+                    static long long last_swapped_out = -1;
+                    std::string line = "  System memory:";
+                    const auto add = [&line](const char* format, long long value) {
+                        char part[64];
+                        std::snprintf(part, sizeof(part), format, value);
+                        line += line.back() == ':' ? " " : ", ";
+                        line += part;
+                    };
+                    if (host.total_mib >= 0) {
+                        add("%lld MiB RAM", host.total_mib);
+                    }
+                    if (host.available_mib >= 0) {
+                        add("%lld MiB available", host.available_mib);
+                    }
+                    if (host.compressed_mib >= 0) {
+                        add("%lld MiB compressed", host.compressed_mib);
+                    }
+                    if (host.swap_used_mib >= 0) {
+                        add("swap %lld MiB in use", host.swap_used_mib);
+                    }
+                    if (host.swapped_out_mib >= 0 && last_swapped_out >= 0) {
+                        add("%lld MiB written to swap in this window", host.swapped_out_mib - last_swapped_out);
+                    }
+                    last_swapped_out = host.swapped_out_mib;
+                    if (host.pressure >= 0) {
+                        line += line.back() == ':' ? " " : ", ";
+                        line += host.pressure >= 4   ? "pressure critical"
+                                : host.pressure >= 2 ? "pressure warning"
+                                                     : "pressure normal";
+                    }
+                    if (line.back() != ':') {
+                        std::printf("%s\n", line.c_str());
+                    }
+                }
                 // gow3 1 Nov 2026: GOW3_VRAM_REPORT (test aid), at the 6th and 24th report.
                 static u32 memory_reports = 0;
                 if (++memory_reports == 6 || memory_reports == 24) {

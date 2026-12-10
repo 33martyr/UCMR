@@ -127,4 +127,20 @@ void Start(const Vulkan::Instance& instance);
 /// upscaler name are left for the caller to fill in.
 Sample Latest();
 
+/// gow3 9 Dec 2026: the game's and the system's memory for the 5 s "Memory:" log line, on every
+/// system (an 8 GB Mac ran at 5 FPS and its log could not show whether it was swapping). -1 where
+/// the system has no such number.
+struct HostMemory {
+    long long private_mib = -1;    // the game's own memory: private bytes, macOS physical footprint,
+                                   // Linux anonymous resident memory
+    long long resident_mib = -1;   // the game's memory in RAM (working set / resident size)
+    long long total_mib = -1;      // the system's RAM
+    long long available_mib = -1;  // RAM free for new use (Windows, Linux)
+    long long compressed_mib = -1; // RAM held compressed by the system (macOS)
+    long long swap_used_mib = -1;  // the system's swap in use (macOS, Linux)
+    long long swapped_out_mib = -1; // written out to swap since the system started (macOS, Linux)
+    int pressure = -1;             // macOS memory pressure: 1 normal, 2 warning, 4 critical
+};
+HostMemory QueryHostMemory();
+
 } // namespace Gow3PerfStats
