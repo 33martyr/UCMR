@@ -1261,6 +1261,9 @@ std::string u3_pending(const Value &s) {
     return out;
 }
 
+// Each game has its own Community DNS (RPCN online play on its Multiplayer tab, and OVERVIEW while it is picked):
+// Uncharted 3's is u3mp_dns, Uncharted 2's u2mp_dns. An empty u2mp_dns started from u3mp_dns once (config.cpp,
+// migration to 12), so a DNS left empty on purpose stays empty.
 std::string u3_dns() {   // the Multiplayer tab's DNS, else the in-game RPCN settings' dns= line
     const std::string v = strip(text(g.config, "u3mp_dns"));
     if (!v.empty()) return v;
@@ -1268,11 +1271,7 @@ std::string u3_dns() {   // the Multiplayer tab's DNS, else the in-game RPCN set
         if (line.compare(0, 4, "dns=") == 0) return strip(line.substr(4));
     return "";
 }
-// Uncharted 2's community server DNS: its own, else the one under RPCN online play (one sign-in and one DNS for both)
-std::string u2_dns() {
-    const std::string own = strip(text(g.config, "u2mp_dns"));
-    return own.empty() ? strip(text(g.config, "u3mp_dns")) : own;
-}
+std::string u2_dns() { return strip(text(g.config, "u2mp_dns")); }
 
 // ------------------------------------------------------------------------------------------------ server sets
 // The imports keep the files made from the community server's game data once per server (<data>/servers/<id>,
@@ -1887,8 +1886,8 @@ std::vector<std::string> u2_import_args(const std::string &ps3, bool server = fa
     // none found: a GOTY-only import as before
     const U2Dlc dlc = u2_dlc_source();
     if (!dlc.folder.empty()) { cmd.push_back("--ps3-dlc"); cmd.push_back(dlc.folder); }
-    // the server phase only: the Uncharted 2 community server DNS the game data (NPUA80698DATA2) is downloaded through,
-    // its own DNS, else the one under RPCN online play (u3mp_dns: one sign-in and one DNS for both games)
+    // the server phase only: the Uncharted 2 community server DNS the game data (NPUA80698DATA2) is downloaded through
+    // (u2mp_dns, the one under Uncharted 2's RPCN online play)
     const std::string dns = server ? u2_dns() : std::string();
     if (!dns.empty()) { cmd.push_back("--dns"); cmd.push_back(dns); }
     const std::string elf = text(g.config, "u2mp_ps3_elf");   // else the import looks for USRDIR/EBOOT.elf
@@ -2063,10 +2062,14 @@ Value online_host() {
     Value h = Value::object();
     h.set("game_alive", Value::boolean(g.playing));
     h.set("game", Value::text(game_key()));
-    // the "Set up multiplayer" DNS box is the same setting as the online section's: a change there reaches it here
+    // each game's DNS setting is the same as that game's box in the online section: a change here reaches it there
+    // (Uncharted 3: u3mp_dns, Uncharted 2: u2mp_dns)
     h.set("dns", Value::text(text(g.config, "u3mp_dns")));
+    h.set("dns_u2", Value::text(text(g.config, "u2mp_dns")));
     return h;
 }
+// the game OVERVIEW's multiplayer box shows: the one picked at the top (Uncharted 1: Uncharted 3's)
+std::string overview_online_game() { return game_key() == "u2" ? "u2" : "u3"; }
 void online_apply(const Value &r) {
     if (const Value *c = r.get("config"))
         for (auto &f : c->fields)
@@ -2120,6 +2123,7 @@ void online_open() {
     Value open = online_op("open"), state = Value::object();
     open.set("user_dir", Value::text(g.user_dir));
     state.set("dns", Value::text(text(g.config, "u3mp_dns")));
+    state.set("dns_u2", Value::text(text(g.config, "u2mp_dns")));
     state.set("direct", Value::boolean(!g.direct.empty()));
     open.set("state", state);
     if (!truthy(online_request(open).get("ok"))) { g.online_call = nullptr; return; }
@@ -2144,10 +2148,11 @@ Value online_page(const std::string &game) {
     Value v = online_out(online_request(online_op("page", game)));
     return v.kind == Value::Array ? v : array();
 }
-// an online control on a MULTIPLAYER page: the page says which game's account and server it belongs to
+// an online control on a MULTIPLAYER page (the page says which game's DNS, account and server it belongs to) or on
+// OVERVIEW (the game picked at the top)
 void online_act(const std::string &id, const std::string &kind, const Value &value) {
     if (!g.online) return;
-    Value act = online_op("act", g.tab == "multiplayer" ? "u2" : "u3");
+    Value act = online_op("act", g.tab == "multiplayer" ? "u2" : g.tab == "overview" ? overview_online_game() : "u3");
     act.set("id", Value::text(id));
     act.set("kind", Value::text(kind));
     act.set("value", value);
@@ -2794,24 +2799,28 @@ Value progress_pair(const Import &imp) {
     return p;
 }
 
-// the community server DNS (u3mp_dns): whether it answers a question from this PC (netcheck.cpp), asked again every
-// minute while OVERVIEW is shown, on a thread
-struct DnsCheck { std::string ip, state; long long at = 0; bool busy = false; } g_dns;
-void dns_refresh() {
-    std::string ip = text(g.config, "u3mp_dns");
+// a game's community server DNS (key: u3mp_dns or u2mp_dns): whether it answers a question from this PC (netcheck.cpp),
+// asked again every minute while OVERVIEW is shown, on a thread
+struct DnsCheck { std::string ip, state; long long at = 0; bool busy = false; };
+std::map<std::string, DnsCheck> g_dns;   // by setting
+const DnsCheck &dns_refresh(const std::string &key) {
+    DnsCheck &d = g_dns[key];
+    std::string ip = text(g.config, key.c_str());
     ip.erase(std::remove_if(ip.begin(), ip.end(), [](char c) { return c == ' ' || c == '\t'; }), ip.end());
-    if (ip.empty()) { g_dns = DnsCheck(); g_dns.state = "unset"; return; }
-    if (g_dns.busy || (ip == g_dns.ip && now_ms() - g_dns.at < 60000)) return;
-    if (ip != g_dns.ip) g_dns.state = "checking";
-    g_dns.ip = ip;
-    g_dns.busy = true;
+    if (ip.empty()) { d = DnsCheck(); d.state = "unset"; return d; }
+    if (d.busy || (ip == d.ip && now_ms() - d.at < 60000)) return d;
+    if (ip != d.ip) d.state = "checking";
+    d.ip = ip;
+    d.busy = true;
     auto result = std::make_shared<int>(0);
     background([ip, result]() { *result = un_dns_probe(ip.c_str(), 2500); },
-               [ip, result]() {
-                   g_dns.busy = false;
-                   g_dns.at = now_ms();
-                   if (ip == g_dns.ip) g_dns.state = *result == 1 ? "ok" : *result < 0 ? "invalid" : "no_answer";
+               [key, ip, result]() {
+                   DnsCheck &done = g_dns[key];
+                   done.busy = false;
+                   done.at = now_ms();
+                   if (ip == done.ip) done.state = *result == 1 ? "ok" : *result < 0 ? "invalid" : "no_answer";
                });
+    return d;
 }
 // ------------------------------------------------------------------------------------------------ short-lived cache
 // The window asks for its model 5 times a second; the checks that look at folders (the multiplayer steps, the saves)
@@ -2936,13 +2945,11 @@ StepCheck dns_check(const std::string &key, bool data_there) {
         else good = false;
     }
     if (!good || parts != 4) { c.state = "bad"; c.reason = ip + " is not an IPv4 address (four numbers with dots, e.g. 10.0.0.1)."; return c; }
-    if (key == "u3mp_dns") {
-        dns_refresh();
-        if (g_dns.state == "no_answer") { c.state = "bad"; c.reason = ip + " does not answer from this PC: check the address, your network or firewall."; return c; }
-        if (g_dns.state == "checking") { c.state = "now"; c.reason = "Asking " + ip + "..."; return c; }
-    }
+    const DnsCheck &probe = dns_refresh(key);   // each game its own DNS and its own check
+    if (probe.state == "no_answer") { c.state = "bad"; c.reason = ip + " does not answer from this PC: check the address, your network or firewall."; return c; }
+    if (probe.state == "checking") { c.state = "now"; c.reason = "Asking " + ip + "..."; return c; }
     c.state = "ok";
-    c.reason = ip + (key == "u3mp_dns" && g_dns.state == "ok" ? " answers from this PC." : " is set.");
+    c.reason = ip + (probe.state == "ok" ? " answers from this PC." : " is set.");
     return c;
 }
 Value list_of(const Value *v) { return v && v->kind == Value::Array ? *v : array(); }
@@ -3182,15 +3189,17 @@ Value saves_overview() {
 }
 
 Value overview_state() {
-    dns_refresh();
+    // the multiplayer box is the game picked at the top: its DNS (Uncharted 1: Uncharted 3's)
+    const DnsCheck &probe = dns_refresh(overview_online_game() == "u2" ? "u2mp_dns" : "u3mp_dns");
     Value o = Value::object();
     o.set("saves", cached("saves", g.user_dir, 5000, [] { return saves_overview(); }));
     Value dns = Value::object();
-    dns.set("ip", Value::text(g_dns.ip));
-    dns.set("state", Value::text(g_dns.state));
+    dns.set("ip", Value::text(probe.ip));
+    dns.set("state", Value::text(probe.state));
     o.set("dns", dns);
     o.set("mp_setup", Value::text(text(g.config, "mp_setup")));
     o.set("online", Value::boolean(g.online));
+    o.set("online_game", Value::text(overview_online_game()));
     Value names = array();
     for (auto &game : g.games.items) {
         Value e = Value::object();
@@ -3229,7 +3238,8 @@ Value model() {
     m.set("tab", Value::text(g.tab));
     const bool mp_tab = g.tab == "u3mp" || g.tab == "multiplayer";
     Value online = mp_tab ? online_page(g.tab == "u3mp" ? "u3" : "u2")
-                   : g.tab == "overview" && (mp_setup == "done" || mp_setup == "wanted") ? online_page("u3") : array();
+                   : g.tab == "overview" && (mp_setup == "done" || mp_setup == "wanted") ? online_page(overview_online_game())
+                                                                                          : array();
     if (mp_tab || g.tab == "overview") {   // a part of the page (Multiplayer: its RPCN part; OVERVIEW: account and friends)   // the Multiplayer setup's account step, or a panel of OVERVIEW
         native.set("online_page", online);
         online = array();

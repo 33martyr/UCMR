@@ -495,8 +495,16 @@ Value read_config(const fs::path &config_file, const fs::path &prefix_file, cons
         for (const char *key : {"u3mp_setup_step", "multiplayer_setup_step"})
             if (const Value *step = config.get(key); step && step->kind == Value::Int)
                 config.set(key, Value::integer(step->i + 1));
+    // migration to 12: each game has its own Community DNS (u3mp_dns, u2mp_dns). Until now the RPCN online play box
+    // was one for both games (u3mp_dns), and Uncharted 2 used it whenever its own u2mp_dns was empty: that one starts
+    // from it, so nobody loses the choice. Once: a DNS emptied later stays empty
+    if (version_of(config) < 12) {
+        const Value *u2 = config.get("u2mp_dns"), *u3 = config.get("u3mp_dns");
+        const bool u2_empty = !u2 || u2->kind != Value::String || trim(u2->s).empty();
+        if (u2_empty && u3 && u3->kind == Value::String && !trim(u3->s).empty()) config.set("u2mp_dns", Value::text(trim(u3->s)));
+    }
     for (auto &d : game_setting_defaults()) config.remove(d.first);
-    config.set("version", Value::integer(11));
+    config.set("version", Value::integer(12));
     // on Wine, store the game folder's Linux path as well, since a different prefix can map that folder to a
     // different drive letter
     const Value *folder = config.get("game_dir");
