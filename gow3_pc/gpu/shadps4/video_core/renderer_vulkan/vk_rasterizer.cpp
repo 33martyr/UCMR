@@ -836,6 +836,36 @@ bool IsEopReadbackShader(u64 hash) {
            EopReadbackMode() != 0;
 }
 
+/// gow3 10 Dec 2026 (Apple silicon): Uncharted 3's exposure state (U3ExposureTrace) is read back
+/// at the end-of-pipe event without read-protecting its page (eop_soft_readbacks), so the CPU
+/// reads the last value that came back until the new one lands. The game loads it in its
+/// per-frame constant fill (image 0xee018e) with no fence or label check before the load: on the
+/// PS4 that load returns whatever the GPU has written so far, usually the previous frame's value
+/// while the GPU still runs the frame (and the readback-pending reads below prove the load comes
+/// before the fence that follows the exposure write). Protected, every such read faulted and
+/// waited on the GPU command thread for that frame's submission: on an M5 Pro (MoltenVK under
+/// Rosetta, ~20 ms from submission to completion) ~100 faults per 5 s, 2.0 s of waiting, ~94% of
+/// all readback waits, while the command thread fed the GPU nothing. The fence after it is still
+/// written once it lands (ReadBackEopResults' soft readbacks defer it as before), and with
+/// GOW3_ASYNC_READBACK=1 a piece that has not landed within 500 ms (the first after a pause) is
+/// still protected. GOW3_READBACK_EXPOSURE_SOFT=0: protected, as before.
+static bool ExposureSoftReadback() {
+    static const bool on = [] {
+        const char* env = std::getenv("GOW3_READBACK_EXPOSURE_SOFT");
+        const bool soft = !(env && env[0] == '0');
+        std::printf("U3 exposure: its readback %s\n",
+                    soft ? "leaves the page readable: the CPU reads the last value back until the "
+                           "new one lands (GOW3_READBACK_EXPOSURE_SOFT=0: protected)"
+                         : "read-protects the page: a CPU read waits for the GPU "
+                           "(GOW3_READBACK_EXPOSURE_SOFT=0)");
+        std::fflush(stdout);
+        return soft;
+    }();
+    return on;
+}
+/// Statistics: exposure readbacks queued without / with read protection (EOP readbacks line).
+static std::atomic<u32> g_exposure_soft_readbacks{0}, g_exposure_protected_readbacks{0};
+
 /// gow3: a T# that passes the format check but cannot be a real texture: Uncharted 2's treasure
 /// effects fetch T#s from resource table slots that hold other data (CPU-written; the shader
 /// branches using them are not taken). Built, such an image spans gigabytes or reaches past
@@ -4214,7 +4244,8 @@ void Rasterizer::SyncDmaMemory(std::span<const Shader::Info* const> stages) {
 }
 
 bool Rasterizer::ReadBackEopResults() {
-    // gow3: tiny GPU-written images (TextureCache::ProcessTinyReadbacks), unprotected: the CPU
+    // gow3: tiny GPU-written images (TextureCache::ProcessTinyReadbacks) and Uncharted 3's
+    // exposure state (ExposureSoftReadback), unprotected: the CPU
     // reads the previous value until they land (Uncharted 2 reads its aim focus distance every
     // frame; a read fault waiting for the GPU each time stalled its threads). Queued first, so the
     // fence waits for the last readback below if there is one.
@@ -4242,38 +4273,43 @@ bool Rasterizer::ReadBackEopResults() {
         }
         eop_open_readbacks.clear();
     }
-    if (eop_readbacks.empty()) {
-        return soft_pending || open_pending;
-    }
-    std::erase_if(eop_readbacks, [this](const auto& r) { return !IsMapped(r.first, r.second); });
-    static u32 described = 0;
-    for (const auto& [address, size] : eop_readbacks) {
-        if (described < 6) {
-            ++described;
-            std::printf("EOP readback range %#llx size %llu\n", static_cast<unsigned long long>(address),
-                        static_cast<unsigned long long>(size));
-        }
-    }
-    bool pending = false;
-    if (EopReadbackMode() == 2) {
-        buffer_cache.DownloadRanges(eop_readbacks);
-    } else {
-        buffer_cache.DownloadRangesAsync(eop_readbacks, true, true);
-        pending = true;
-    }
-    eop_readbacks.clear();
     static u32 readbacks = 0;
     static auto last = std::chrono::steady_clock::now();
-    ++readbacks;
+    bool pending = false;
+    if (!eop_readbacks.empty()) {
+        std::erase_if(eop_readbacks, [this](const auto& r) { return !IsMapped(r.first, r.second); });
+        static u32 described = 0;
+        for (const auto& [address, size] : eop_readbacks) {
+            if (described < 6) {
+                ++described;
+                std::printf("EOP readback range %#llx size %llu\n", static_cast<unsigned long long>(address),
+                            static_cast<unsigned long long>(size));
+            }
+        }
+        if (EopReadbackMode() == 2) {
+            buffer_cache.DownloadRanges(eop_readbacks);
+        } else {
+            buffer_cache.DownloadRangesAsync(eop_readbacks, true, true);
+            pending = true;
+        }
+        eop_readbacks.clear();
+        ++readbacks;
+    }
+    // gow3 10 Dec 2026: printed for the soft exposure readbacks too (they need no batch above).
     if (const auto now = std::chrono::steady_clock::now(); now - last >= std::chrono::seconds(5)) {
-        std::printf("EOP readbacks (5 s): %u (ray cast results and 6a6422a9 copies, read-protected "
-                    "until copied); fence labels inside one: %u\n",
-                    readbacks, VideoCore::BufferCache::TakeLabelsInReadbacks());
-        std::fflush(stdout);
+        const u32 soft = g_exposure_soft_readbacks.exchange(0, std::memory_order_relaxed);
+        const u32 hard = g_exposure_protected_readbacks.exchange(0, std::memory_order_relaxed);
+        if (readbacks || soft || hard) {
+            std::printf("EOP readbacks (5 s): %u (ray cast results and 6a6422a9 copies, read-protected "
+                        "until copied); fence labels inside one: %u; U3 exposure: %u unprotected, %u "
+                        "read-protected (GOW3_READBACK_EXPOSURE_SOFT)\n",
+                        readbacks, VideoCore::BufferCache::TakeLabelsInReadbacks(), soft, hard);
+            std::fflush(stdout);
+        }
         readbacks = 0;
         last = now;
     }
-    return pending || open_pending;
+    return soft_pending || open_pending || pending;
 }
 
 void Rasterizer::SyncSmallGpuWrites() {
@@ -6287,7 +6323,14 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                 }
                 if (U3ExposureTrace(stage.pgm_hash, buffer_index, vsharp.base_address, desc.is_written) &&
                     size >= 16) {
-                    eop_readbacks.emplace_back(vsharp.base_address, 16);
+                    // gow3 10 Dec 2026: unprotected (ExposureSoftReadback), as the tiny images.
+                    if (ExposureSoftReadback()) {
+                        eop_soft_readbacks.emplace_back(vsharp.base_address, 16);
+                        g_exposure_soft_readbacks.fetch_add(1, std::memory_order_relaxed);
+                    } else {
+                        eop_readbacks.emplace_back(vsharp.base_address, 16);
+                        g_exposure_protected_readbacks.fetch_add(1, std::memory_order_relaxed);
+                    }
                 }
                 static const bool cloth_peek = [] {
                     const char* env = std::getenv("GOW3_CLOTH_PEEK");

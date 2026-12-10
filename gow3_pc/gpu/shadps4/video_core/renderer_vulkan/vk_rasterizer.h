@@ -579,7 +579,8 @@ private:
     /// frames, then one of 25-35 ms). Opt-in, GOW3_OPEN_RAYCAST_READBACKS=1: measured on the
     /// rooftops it removed the faults on ray-cast pages but not the uneven frames (18 Oct).
     std::vector<std::pair<VAddr, u64>> eop_open_readbacks;
-    std::vector<std::pair<VAddr, u64>> eop_soft_readbacks; ///< gow3: tiny images, unprotected
+    /// gow3: tiny images and Uncharted 3's exposure state, unprotected
+    std::vector<std::pair<VAddr, u64>> eop_soft_readbacks;
     struct ClothPeek {
         VAddr address;
         u64 size;
