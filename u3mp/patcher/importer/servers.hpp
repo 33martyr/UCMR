@@ -1,8 +1,9 @@
 // importer/servers.hpp: the server sets of a multiplayer data folder (Uncharted 3 and 2), servers.cpp.
 //
-// The import converts some files from the community server's game data (DATA2: Uncharted 3's net18.bin, EULA pages
-// and one actor archive; Uncharted 2's net-patch9.bin and spawn packages). Each server has its own copy of those
-// files, so the player can switch the DNS back and forth without downloading again or importing again:
+// The import converts some files from the community server's game data (DATA2: Uncharted 3's net18.bin, EULA pages,
+// one actor archive and the optional Lab map packs; Uncharted 2's net-patch9.bin and spawn packages). Each server has
+// its own copy of those files, so the player can switch the DNS back and forth without downloading again or importing
+// again:
 //
 //   <data>/servers/<id>/data2/<title>DATA2/USRDIR   that server's game data (the download, or the old ps3-data2 folder)
 //   <data>/servers/<id>/out/set.json                 the set: every file of the import that depends on it (relative to
@@ -73,5 +74,10 @@ struct Build {
 Build build_begin(const fs::path &data, const fs::path &root, const fs::path &scan, const std::string &id, const std::vector<std::string> &part);
 Set build_end(const fs::path &data, const fs::path &root, const std::string &id, const Build &b, std::vector<std::string> files,
               const std::string &recipe, const std::string &data_digest, const Value &records);
+
+// The files (relative to root) whose content differs between the set that was in place (none: every file counts) and
+// the one in place now, those only in the old set included: a game that runs the server phase itself (gow3_pc
+// runtime_level_sync.cpp) asks for a restart only when it has already read one of them.
+std::vector<std::string> changed(const std::optional<Set> &before, const Set &now);
 
 }  // namespace u3imp::servers

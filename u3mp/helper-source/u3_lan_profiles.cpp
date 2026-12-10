@@ -357,6 +357,9 @@ __attribute__((visibility("hidden"))) void u3x_party_created(uintptr_t base,cons
 __attribute__((visibility("hidden"))) void u3x_invite_click(uintptr_t base,void *s,const int32_t *ev);
 __attribute__((visibility("hidden"))) void u3x_invite_tab_widget(uint8_t *tabs,uint32_t n);   /* v7.234 #91 */
 __attribute__((visibility("hidden"))) void u3x_friends_row_click(uintptr_t base,void *s,const int32_t *ev);   /* v7.234 #91 */
+__attribute__((visibility("hidden"))) void u3x_met_tab_widget(uint8_t *tabs,uint32_t n);   /* players-met */
+__attribute__((visibility("hidden"))) int u3x_met_tab_rows(uintptr_t base,int32_t *ev,void *s);   /* players-met */
+__attribute__((visibility("hidden"))) int u3x_met_tab_click(uintptr_t base,void *s,const int32_t *ev,uint8_t *target);   /* players-met */
 __attribute__((visibility("hidden"))) void u3x_send_join(uintptr_t base,const uint8_t *id,uint64_t party,uintptr_t callback);
 __attribute__((visibility("hidden"))) void u3x_join_party(uintptr_t base,void *s,uintptr_t callback);
 __attribute__((visibility("hidden"))) void u3x_invite_accept(uintptr_t base,void *s,uintptr_t callback);
@@ -824,6 +827,7 @@ __attribute__((visibility("hidden"))) void u3x_retag_page_source(uint8_t *page);
 __attribute__((visibility("hidden"))) void u3x_retag_treasure_list(uint8_t *page);   /* S03 */
 __attribute__((visibility("hidden"))) void u3x_retag_cinema_page(uint8_t *page);   /* S03 */
 __attribute__((visibility("hidden"))) int u3x_native_gate_closed(uintptr_t base,int32_t *event);   /* S03 */
+__attribute__((visibility("hidden"))) void u3x_ctc_r2(uintptr_t base,void *s,int32_t op,int32_t before);   /* custom-team-change */
 __attribute__((visibility("hidden"))) int u3x_rpm_source(uintptr_t base,int32_t *event,void *s,uint8_t *eu_row);   /* S03 */
 __attribute__((visibility("hidden"))) int u3x_k04_blank(uintptr_t base,uint8_t *row);   /* S03 */
 __attribute__((visibility("hidden"))) int u3x_register_lobby_click(uintptr_t base);   /* S03 */
@@ -2477,7 +2481,9 @@ EXT static int r2_team_source(uintptr_t base,int32_t *event,ProfileState *s){
  int16_t *ngi=(int16_t*)(base+0x17cb060+0x661c);int16_t keep=*ngi,sel=*(int16_t*)(base+0x17d167c);
  int sub=keep<0&&sel>=0;X.r2[0]++;X.r2[2]=(uint32_t)event[0];
  if(sub){*ngi=sel;X.r2[1]++;}X.r2[3]=(uint32_t)(int32_t)*ngi;
+ {uint8_t *pf=*(uint8_t**)(base+0x17dd610u);int32_t op=event[0],before=pf?*(int32_t*)(pf+0x77c):0;   /* custom-team-change: the choice before */
  ((void(*)(int32_t*))(base+0x754d30u))(event);
+ u3x_ctc_r2(base,s,op,before);}   /* custom-team-change: a boot.log line when the choice or its state changes */
  if(sub)*ngi=keep;
  (void)s;return 1;}
 /* OnButton 0xea1f40c5 (take the selected mission): PS3 Menu::OnButton -> f_34d328, then save.
@@ -2539,6 +2545,7 @@ EXT static void lan_delete_profile(uintptr_t base,ProfileState *s,uint32_t actio
 EXT static void mp_quit119(uintptr_t base,ProfileState *s){u3x_mp_quit(base,s);}   /* v7.213 C++ (G32) */
 __attribute__((section(".text.ext"),noinline)) static int rpm_catch(uintptr_t base,ProfileState *s,uint32_t id);
 __attribute__((visibility("hidden"))) void u3x_vc_action(uintptr_t base,const int32_t *ev);__attribute__((visibility("hidden"))) void u3x_vc_frame(uintptr_t base,void *s,void (*log)(uintptr_t,const char*));__attribute__((visibility("hidden"))) void u3x_vc_party_image(uintptr_t base,int32_t *ev);   /* v7.228 #81 voice chat (C++); v7.233 the speaker picture */
+__attribute__((visibility("hidden"))) void u3x_split_guest_badge(uintptr_t base,int32_t *ev,void *s);   /* splitscreen 2026-12-10: the guest row's rank badge (u3x_fixes.cpp) */
 EXT static void catch_all(uintptr_t base,int32_t *event,ProfileState *s){
  u3x_vc_action(base,event);u3x_menu_action(base,event,s);}   /* v7.142 C++; v7.228 #81: voice rows (Mute / Unmute) */
 /* PS3 0x28dbf8 case 0xcd127c29 (Splitscreen): with no second user available (splitscreen manager
@@ -3762,6 +3769,7 @@ EXT static void fr_fb_tab(ProfileState *s){
  for(uint32_t i=0;i<*(uint32_t*)t;i++){uint8_t *x=r+(size_t)i*0x20;if(*(uint32_t*)x!=0xc8d836e4u||*(uint32_t*)(x+4)!=0)continue;
   uint32_t n=*(uint32_t*)(x+8);uint8_t *tb=*(uint8_t**)(x+0x10);if(!tb)continue;
   u3x_invite_tab_widget(tb,n);   /* v7.234 #91: the Invites tab shows the Friends list control */
+  u3x_met_tab_widget(tb,n);   /* players-met: so does the Players Met tab */
   for(uint32_t k=0;k<n;k++)if(*(uint32_t*)(tb+k*0xc)==0xb1bd6793u){
    for(uint32_t j=k;j+1<n;j++)copy(tb+j*0xc,tb+(j+1)*0xc,0xc);
    *(uint32_t*)(x+8)=n-1;if(*(uint32_t*)(x+0x18)>=n-1)*(uint32_t*)(x+0x18)=0;X.ea[87]++;break;}}}
@@ -3769,7 +3777,8 @@ EXT static void fr_fb_tab(ProfileState *s){
  * 0x671580, 3 = the report popup's page handler (f_280e38) */
 EXT static int fr_kind(uintptr_t base,ProfileState *s,uint64_t *ev){
  uint32_t sub=(uint32_t)ev[3];ev[3]=0;
- if(sub==1){u3x_friends_row_click(base,s,(int32_t*)ev[0]);return 1;}   /* v7.234 #91: invite rows on the Invites tab */
+ if(sub==1){if(u3x_met_tab_click(base,s,(int32_t*)ev[0],nf_pmtarget))return 1;   /* players-met: Players Met tab rows */
+  u3x_friends_row_click(base,s,(int32_t*)ev[0]);return 1;}   /* v7.234 #91: invite rows on the Invites tab */
  if(sub==2){fr_pm_click(base,(int32_t*)ev[0]);return 1;}
  if(sub==3)return 1;   /* pl01: the report popup is gone */
  if(sub>=4&&sub<=9)return fi_kind(base,s,sub,(int32_t*)ev[0]);   /* agent A a020 */
@@ -3784,6 +3793,7 @@ EXT static void retag_friends(uint8_t *page){
   if((pid==0xc8d836e4u&&((id==0x7e4e92d5u&&en==0xae)||(id==0xa94357b7u&&en==0xaf)||(id==0x369314b2u&&en==0x15)||(id==0x6ca335e2u&&en==0xb2)))||
      (pid==0xecc3219du&&id==0&&en==0x13)){*(uint32_t*)(it+0x34)=0xcf;*(uint32_t*)(it+0x40)=0x4c414e00u|en;X.ea[89]++;}}}
 EXT static int fr_sources(uintptr_t base,int32_t *event,ProfileState *s){
+ if(u3x_met_tab_rows(base,event,s))return 1;   /* players-met: the Friends list control on the Players Met tab */
  if(fr_list_source(base,event,s))return 1;
  if(fr_fb_source(base,event))return 1;
  if(fr_pm_source(base,event,s))return 1;
@@ -8505,7 +8515,7 @@ EXT static uint32_t i01_colour(uintptr_t base,int32_t idx){return u3x_i01_colour
 EXT static uint8_t *i01_np_by_code(uintptr_t base,uint32_t id){return u3x_i01_np_by_code(base,id);}   /* v7.212 C++ */
 EXT static int i01_strcmp(const uint8_t *a,const uint8_t *b){return u3x_i01_strcmp(a,b);}   /* v7.212 C++ */
 EXT static void i01_row_colour(uintptr_t base,ProfileState *s,int32_t *event,uint8_t *m,int guest,uint32_t row){u3x_i01_row_colour(base,(void*)s,event,m,guest,row);}   /* v7.212 C++ */
-EXT static int i01_party(uintptr_t base,int32_t *event,ProfileState *s,const char *selfname){int r=u3x_i01_party(base,event,(void*)s,selfname);u3x_vc_party_image(base,event);return r;}   /* v7.212 C++; v7.233 #81: the speaker picture */
+EXT static int i01_party(uintptr_t base,int32_t *event,ProfileState *s,const char *selfname){int r=u3x_i01_party(base,event,(void*)s,selfname);u3x_split_guest_badge(base,event,(void*)s);u3x_vc_party_image(base,event);return r;}   /* v7.212 C++; v7.233 #81: the speaker picture; 2026-12-10: a splitscreen guest row's badge */
 EXT static void i01_click(uintptr_t base,int32_t *ev){u3x_i01_click(base,ev);}   /* v7.212 C++ */
 EXT static int i01_canfocus(uint8_t *c){return u3x_i01_canfocus(c);}   /* v7.212 C++ */
 EXT static int i01_leftctl(uint32_t pid,uint32_t id){return u3x_i01_leftctl(pid,id);}   /* v7.212 C++ */

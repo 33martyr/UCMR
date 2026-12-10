@@ -445,11 +445,27 @@ void Scheduler::KickRecording(bool force) {
     // Callers kick where nobody holds the raw command buffer: deferral resumes.
     direct_mode = false;
     // Batches of tens of KiB keep the queue handoff cheap relative to the work it carries.
+    // gow3 10 Dec 2026 (U1 ruins): except a batch holding a guest memory copy (RecordHostCopy):
+    // it goes over at once, so the copy runs on the recording thread while this thread goes on.
+    // A scalar copy (vk_shader_hle.cpp) waits for every copy before it (WaitHostCopies); it
+    // waited ~50 us, 36 times a frame, mostly for the recording thread to get and record the
+    // commands batched before the copy. The same commands in the same order, handed over sooner;
+    // the copies read guest memory sooner after their draw, as they already could (a forced kick
+    // or a full batch). Gow3Ab::copy_handover (GOW3_COPY_HANDOVER=0: off).
+    bool early = false;
     if (!force && full_chunks.empty() && record_chunk->Size() < 32 * 1024) {
-        return;
+        if (host_copies_issued == host_copies_handed ||
+            !Gow3Ab::copy_handover.load(std::memory_order_relaxed)) {
+            return;
+        }
+        early = true;
     }
+    host_copies_handed = host_copies_issued;
     if (full_chunks.empty() && record_chunk->Empty()) {
         return;
+    }
+    if (early) {
+        Gow3Ab::Count(Gow3Ab::copy_handovers);
     }
     bool wake;
     {

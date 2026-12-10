@@ -36,6 +36,14 @@ extern "C" const void *uncharted_u3_voice(void) {
 // the notification queue: not part of this test either, only that the table reaches it
 static const char *last_toast = nullptr;
 extern "C" void uncharted_toast(const char *utf8_text) { last_toast = utf8_text; }
+// the level sync (runtime_level_sync.cpp, its own test): only that the table reaches it with the helper's arguments
+static int last_sync_op = -1;
+extern "C" int runtime_level_sync(int op, uint32_t *step, char *note, uint32_t cap) {
+    last_sync_op = op;
+    if (step) *step = 12;
+    if (note && cap) note[0] = 0;
+    return 0;
+}
 
 namespace {
 
@@ -178,7 +186,10 @@ int main() {
     static const char hello[] = "friend is online";
     h->toast(hello);
     assert(last_toast == hello);
-    static_assert(sizeof(void *) != 8 || sizeof(UnchartedHost) == 216, "toast is the member after voice");
+    uint32_t step = 0;
+    char note[8];
+    assert(h->level_sync(1, &step, note, sizeof note) == 0 && last_sync_op == 1 && step == 12);
+    static_assert(sizeof(void *) != 8 || sizeof(UnchartedHost) == 224, "toast, then level_sync, after voice");
     std::puts("host-api-test ok");
     return 0;
 }

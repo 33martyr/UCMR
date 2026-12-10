@@ -9,6 +9,8 @@
 // those sources ('L' ops = our own literal lines), the result must have the sha256 of J/recipes/sha256.tsv (else it
 // is reported and not installed), and it replaces the overlay's file (backed up once to work/backup-pak23-registry/).
 // Dry run without --apply. Replaces apply_registry.py, regbuild.py and regsources.py (same messages and files).
+// --rehash (maintainers, after a recipe change, with every DLC and Lab pack present): the built registry's size and
+// sha256 go into J/recipes/sha256.tsv.
 #include "u3fix.hpp"
 #include "psarc.hpp"
 
@@ -92,8 +94,9 @@ int regsources(const std::string &ps4, const std::string &upd, const std::string
     return n + 2;
 }
 
-// regbuild: the registry of one recipe; empty message = built (out = the bytes). A piece taken from a DLC map pack
-// the import did not find (txt__dlc-map<n>__..., no such source file) is left out and named in `left_out`.
+// regbuild: the registry of one recipe; empty message = built (out = the bytes). A piece taken from a DLC map pack or a
+// DATA2 Lab pack the import did not find (txt__dlc-map<n>__... / txt__lab-..., no such source file) is left out and named
+// in `left_out`.
 std::string regbuild(const json::Value &recipe, const std::string &srcdir, Bytes &out, std::vector<std::string> &left_out) {
     std::map<std::string, std::vector<std::string>> cache;
     auto lines = [&](const std::string &sid) -> const std::vector<std::string> & {
@@ -119,7 +122,7 @@ std::string regbuild(const json::Value &recipe, const std::string &srcdir, Bytes
             for (const json::Value &x : op.items.at(1).items) o.push_back(x.s + (op.items.at(2).truthy() ? "\r" : ""));
         } else {
             const std::string sid = op.items.at(1).s;
-            if (sid.rfind("txt__dlc-map", 0) == 0 && !fs::exists(upath(srcdir + "/" + sid + ".txt"))) {
+            if ((sid.rfind("txt__dlc-map", 0) == 0 || sid.rfind("txt__lab-", 0) == 0) && !fs::exists(upath(srcdir + "/" + sid + ".txt"))) {
                 if (std::find(left_out.begin(), left_out.end(), sid) == left_out.end()) left_out.push_back(sid);
                 continue;
             }
@@ -141,9 +144,10 @@ std::string regbuild(const json::Value &recipe, const std::string &srcdir, Bytes
 
 int registry_final(const std::vector<std::string> &argv) {
     std::vector<std::string> opts, want;
-    bool apply = false;
+    bool apply = false, rehash = false;
     for (size_t i = 0; i < argv.size(); i++) {
         if (argv[i] == "--apply") apply = true;
+        else if (argv[i] == "--rehash") rehash = true;
         else if (argv[i].rfind("--", 0) == 0 && i + 1 < argv.size()) {
             opts.push_back(argv[i]);
             opts.push_back(argv[++i]);
@@ -172,6 +176,9 @@ int registry_final(const std::vector<std::string> &argv) {
         if (goty || !u3::first_with(dlc_list, "dlc-map" + std::to_string(n) + ".psarc").empty()) packs |= 1u << (n - 1);
     std::string m = "regsources with GOTY aliases\r\n";
     if (packs != 0xf) m += "packs " + std::to_string(packs) + " from " + dlc_list + "\r\n";
+    // the Lab maps' DATA2 pack (it may come later, with the community server's data): made again when it appears or goes
+    if (const std::string d2 = a.get("--ps3-data2", ""); d2.empty() || !fs::exists(upath(d2 + "/build/main/lab-trench-v1-7.psarc")))
+        m += "no lab-trench-v1-7\r\n";
     bool stale = !fs::exists(upath(src + "\\retail.txt")) || !fs::exists(upath(mark));
     if (!stale) {
         const Bytes have = read_file(upath(mark));
@@ -180,7 +187,8 @@ int registry_final(const std::vector<std::string> &argv) {
     if (stale) {
         std::error_code ec;
         for (const auto &e : fs::directory_iterator(upath(src), ec))   // the old pieces go (a pack that is gone now)
-            if (utf8(e.path().filename()).rfind("txt__dlc-map", 0) == 0) fs::remove(e.path(), ec);
+            if (utf8(e.path().filename()).rfind("txt__dlc-map", 0) == 0 || utf8(e.path().filename()).rfind("txt__lab-", 0) == 0)
+                fs::remove(e.path(), ec);
         std::string printed, err;
         try {
             printed = "sources " + std::to_string(regsources(a.need("--ps4"), a.get("--ps3-update", ""), a.get("--ps3-dlcmaps", ""), a.get("--ps3-disc", ""),
@@ -211,7 +219,19 @@ int registry_final(const std::vector<std::string> &argv) {
         }
         const std::string h = sha256_hex(data);
         for (const std::string &l : left_out)
-            std::printf("%s: left out %s (its DLC map pack was not found)\n", o.c_str(), l.c_str());
+            std::printf("%s: left out %s (its DLC map pack or Lab pack was not found)\n", o.c_str(), l.c_str());
+        if (h != ref[o] && left_out.empty() && rehash) {   // the new reference (sha256.tsv: overlay, size, sha256)
+            const fs::path tf = upath(job + "/recipes/sha256.tsv");
+            std::string t, nt;
+            for (uint8_t c : read_file(tf)) t += char(c);
+            for (const std::string &l : py_splitlines(t)) {
+                const auto p = py_split(l);
+                nt += (p.size() == 3 && p[0] == o ? o + "\t" + std::to_string(data.size()) + "\t" + h : l) + "\r\n";
+            }
+            write_file_replace(tf, Bytes(nt.begin(), nt.end()));
+            std::printf("rehash %s: %s -> %s\n", o.c_str(), ref[o].substr(0, 16).c_str(), h.substr(0, 16).c_str());
+            ref[o] = h;
+        }
         if (h != ref[o] && left_out.empty()) {   // with a DLC piece left out the registry differs from the reference
             std::printf("MISMATCH %s: built %s, reference %s (not written)\n\n", tmp.c_str(), h.substr(0, 16).c_str(), ref[o].substr(0, 16).c_str());
             rc = 1;

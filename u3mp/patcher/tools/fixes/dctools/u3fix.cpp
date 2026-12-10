@@ -1,7 +1,6 @@
 // dctools/u3fix.cpp: u3fix.exe, the C++ recipe steps of the Uncharted 3 import.
 //
 //   u3fix <step> [options]
-//     remove-lab        --project P [--actors lab_actors.txt] [--apply]       (tools/fixes/no-lab)
 //     remove-rpcn-page  --project P [--apply]                                 (tools/fixes/no-rpcn-menu)
 //     world-levels      --project P [--ps4 D] [--apply]                       (tools/fixes/world-levels)
 //     netgame-order     --project P --net18 F [--apply | --verify] [...]      (tools/fixes/netgame-order)
@@ -61,7 +60,6 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
                 u3::sha_cache_load(u3::upath(a[i + 1]));
                 break;
             }
-        if (step == "remove-lab") return u3::remove_lab(a);
         if (step == "remove-rpcn-page") return u3::remove_rpcn_page(a);
         if (step == "world-levels") return u3::world_levels(a);
         if (step == "netgame-order") return u3::netgame_order(a);

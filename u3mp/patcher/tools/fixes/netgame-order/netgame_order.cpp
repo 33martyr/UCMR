@@ -18,15 +18,19 @@
 //   * PC-only netgames (old PS4-retail Hardcore, the lab-custom-* TDM entries, old Lab Dodgeball, ...) are dropped.
 //   * a PS3 map the map list lacks gets a map-list entry: +0x94 = 1 (not listed) when the PC has no paks for it (its
 //     main level is not in overlay-r3's pak23_ps4.txt), else 0; its netgames keep their PS3 indices. PS3's +0x14
-//     (mode bit mask) has no slot in the PS4 record, so it is not converted.
+//     (mode bit mask, with the map packs a map needs) has no slot in the PS4 record, so it is not converted.
 //   * playlists: PS3 order, ids, words, netgame lists with weights and pools; the PC entry of the same id is the
 //     template (PS4 layout, picture string) and keeps its content-pack word (+0x2c).
-//   * no Lab maps on PC (owner decision 2026-11-11): every map whose main level starts with 'lab-' gets +0x94 = 1
-//     (not listed), so Custom Game never lists it. The netgames on Lab maps stay in the table at their PS3 index but
-//     leave every playlist netgame list (order and weights of the others as on PS3). Playlist pools are matchmaking
-//     pool ids, not netgames, so they stay PS3's. A playlist left with no netgame (PS3's 0x5242014b
-//     net-playlists/lab) keeps its place and gets content pack 0xff: PS4's playlist enum (Find Game) lists an entry
-//     only when byte 0x17c3a40[+0x2c] is set, and nothing sets 0xff.
+//   * maps kept off (recipe 1.35.0): PS3 1.19 lists every map (+0x54 = 0), the Lab maps included, and so does the PC.
+//     A map whose main level or one of its sub-levels the level step left out (scratch/dlc-left-out-*.txt: the Lab
+//     levels without the Lab packs) and that needs no map pack (PS3 +0x14 bits 0..4 clear) gets +0x94 = 1 (not
+//     listed), so Custom Game never lists it: a listed map whose level paks are missing hangs LoadLevels. A map that
+//     needs a map pack stays as it is: the helper's content gates keep it off (ps3-values kinds 10 / 13). The netgames
+//     on such a map stay in the table at their PS3 index but leave every playlist netgame list (order and weights of
+//     the others as on PS3). Playlist pools are matchmaking pool ids, not netgames, so they stay PS3's. A playlist left
+//     with no netgame keeps its place and gets content pack 0xff: PS4's playlist enum (Find Game) lists an entry only
+//     when byte 0x17c3a40[+0x2c] is set, and nothing sets 0xff (the helper resets a saved pick of such a playlist).
+//     From 1.15.0 to 1.34.x every Lab map was kept off this way (the owner's decision of 2026-11-11, reversed).
 // Same order on every PC (recipe 1.15.0): the map list is rebuilt as exactly net18's maps in net18 order (PC entries
 // copied whole, missing ones converted; maps only the PC has are dropped).
 // Lab maps are the server's (9 Dec 2026): the entry of a map whose main level on the server starts with 'lab-' is always
@@ -39,11 +43,11 @@
 // Append-only (DcEdit): the original bytes stay, new arrays go after them; only the table headers change.
 // modules.bin: the size word of module 'net' (found by name) is set to the new net.bin size.
 // Dry run by default; --apply writes (net.bin / modules.bin backed up once to work/backup-netgame-order/; the log
-// netgame_order.log.json there lists the Lab maps hidden, the Lab netgames and per playlist what was removed).
-// Idempotent: exits 0 'already applied' when the table already equals net18's with the Lab rules (check() finds
+// netgame_order.log.json there lists the maps kept off, their netgames and per playlist what was removed).
+// Idempotent: exits 0 'already applied' when the table already equals net18's with the maps-off rule (check() finds
 // nothing). --verify: only report the differences (exit 1 when there are any).
-// The same table rules are in dctools/ng119.py, which the older net.bin steps (classic.py, maps-batch/apply_maps.py)
-// still read to leave such a table alone; keep both in step until those are C++ too.
+// The older net.bin steps (dctools/net_edits.cpp classic, lab_reg.cpp maps-batch-dc) leave a table in this order alone
+// (net_is_ps3_order: names, maps and game types of every netgame equal net18's).
 #include "u3fix.hpp"
 
 #include <algorithm>
@@ -101,7 +105,7 @@ bool has_key(const std::vector<Pair> &m, uint64_t k3) {
     return false;
 }
 
-bool is_lab(const std::string &level) { return level.rfind("lab-", 0) == 0; }
+constexpr uint32_t MAP3_PACKS = 0x1f;   // +0x14 bits of the map packs (1..4) and the GOTY-only content: content gates
 
 struct Table { uint64_t hdr; uint32_t n; uint64_t arr; };
 
@@ -124,6 +128,8 @@ std::map<uint32_t, std::string> map_mains(const Dc &c) {
     return r;
 }
 
+bool is_lab(const std::string &level) { return level.rfind("lab-", 0) == 0; }
+
 std::string main_level(const Dc &c, uint64_t at) { return c.isptr(at) ? c.str_or_empty(c.ptr(at)) : std::string(); }
 
 // A Lab map is the server's content (the server adds, renames and removes them), so its map-list entry is made from the
@@ -139,7 +145,8 @@ const std::map<uint32_t, std::vector<std::string>> STADIUM_LEVELS = {
     {0x17d1af73, {"lab-multi-34-pak", "lab34-stage", "lab34-spawners", "sky-village-multi", "multi-all", "chat-obj-pak", "yemen-sound"}},
     {0xc77d7f07, {"lab-multi-34-pak", "lab34-stage", "lab34-spawners", "sky-village-multi", "multi-all", "cha-sound-forest", "yemen-sound"}}};
 
-struct LabInfo {
+// the maps kept off (+0x94 = 1), the PS3 netgames on them and their names
+struct OffInfo {
     std::set<uint32_t> maps;
     std::map<uint32_t, uint32_t> netgames;   // PS3 index -> name
     std::set<uint32_t> names;
@@ -177,11 +184,22 @@ private:
     std::vector<uint64_t> starts_;
 };
 
-// the Lab maps of net18 b's map list and of the PC table c, the PS3 netgames on them and their names
-LabInfo lab_netgames(const Dc &b, const Dc &c) {
-    LabInfo L;
-    for (const auto &[m, s] : map_mains(b)) if (is_lab(s)) L.maps.insert(m);
-    for (const auto &[m, s] : map_mains(c)) if (m && is_lab(s)) L.maps.insert(m);   // id 0: a zero word of the recipe, no map
+// the maps of net18 b's map list kept off: a level of theirs (main level +0x18 or a sub-level of the +0x30 list) is one
+// the level step left out, and they need no map pack (the helper's content gates keep such a map off); the PS3
+// netgames on them and their names
+OffInfo off_netgames(const Dc &b, const std::set<std::string> &left_out) {
+    OffInfo L;
+    const Table tm = table(b, MAPS);
+    for (uint32_t i = 0; i < tm.n && !left_out.empty(); i++) {
+        const uint64_t e = tm.arr + i * MAP3;
+        if (b.u32(e + MAP3_PS3_ONLY) & MAP3_PACKS) continue;
+        bool off = b.isptr(e + MAP_MAIN3) && left_out.count(b.str_or_empty(b.ptr(e + MAP_MAIN3)));
+        if (b.isptr(e + 0x30)) {
+            const uint64_t l3 = b.ptr(e + 0x30);
+            for (uint32_t k = 0; k < b.u32(l3) && !off; k++) off = left_out.count(b.str_or_empty(b.ptr(b.ptr(l3 + 4) + 8 * k))) != 0;
+        }
+        if (off) L.maps.insert(b.u32(e));
+    }
     Table t = table(b);
     for (uint32_t i = 0; i < t.n; i++)
         if (L.maps.count(b.u32(t.arr + i * NG3 + 4))) L.netgames[i] = b.u32(t.arr + i * NG3);
@@ -192,13 +210,40 @@ LabInfo lab_netgames(const Dc &b, const Dc &c) {
     if (!clash.empty()) {
         std::string s;
         for (uint32_t x : clash) s += (s.empty() ? "'" : ", '") + hex8(x) + "'";
-        throw std::invalid_argument("netgame names on Lab and non-Lab maps: [" + s + "]");
+        throw std::invalid_argument("netgame names on maps kept off and on other maps: [" + s + "]");
     }
     return L;
 }
 
-// the +0x94 word a PC map entry must have: 1 for a Lab map, 1 kept, anything else 0
-uint32_t not_listed_want(const std::string &main, uint32_t value) { return is_lab(main) || value == 1 ? 1 : 0; }
+// the +0x94 word a PC map entry must have: 1 for a map kept off, 1 kept, anything else 0
+uint32_t not_listed_want(bool off, uint32_t value) { return off || value == 1 ? 1 : 0; }
+
+// the level names the level steps left out (scratch/dlc-left-out-<family>.txt, one per line: the levels of a DLC map
+// pack or of the Lab packs the import did not find); empty without a project
+std::set<std::string> left_out_levels(const std::string &project) {
+    std::set<std::string> r;
+    if (project.empty()) return r;
+    std::error_code ec;
+    for (const auto &e : fs::directory_iterator(upath(project + "/scratch"), ec)) {
+        if (utf8(e.path().filename()).rfind("dlc-left-out-", 0) != 0) continue;
+        const Bytes t = read_file(e.path());
+        std::string cur;
+        for (uint8_t ch : t) {
+            if (ch == '\n' || ch == '\r') {
+                if (!cur.empty()) r.insert(cur);
+                cur.clear();
+            } else
+                cur += char(ch);
+        }
+        if (!cur.empty()) r.insert(cur);
+    }
+    // a level's in-game part (<name>-ingame12) is loaded with it and never named in the map list: without it the level
+    // is missing too (Lab map 35: its main level is built empty, its -ingame12 part comes from lab-trench-v1-7)
+    const std::string ig = "-ingame12";
+    for (const std::string &n : std::set<std::string>(r))
+        if (n.size() > ig.size() && n.compare(n.size() - ig.size(), ig.size(), ig) == 0) r.insert(n.substr(0, n.size() - ig.size()));
+    return r;
+}
 
 // the map list every PC must have: exactly net18's maps in its order [(map id, PS3 slot)]
 std::vector<std::pair<uint32_t, uint32_t>> map_order(const Dc &b) {
@@ -217,14 +262,14 @@ Items playlist_list(const Dc &b, uint64_t m3) {
     return r;
 }
 
-// PS3's netgame list of playlist m3 without the Lab netgames; hidden = it had netgames and none is left
+// PS3's netgame list of playlist m3 without the netgames on maps kept off; hidden = it had netgames and none is left
 // (and without entries naming a netgame the table does not have: the server removed the netgame but kept the entry)
-Items pc_playlist_list(const Dc &b, uint64_t m3, const std::set<uint32_t> &lab_names, bool &hidden) {
+Items pc_playlist_list(const Dc &b, uint64_t m3, const std::set<uint32_t> &off_names, bool &hidden) {
     Items L3 = playlist_list(b, m3), L;
     std::set<uint32_t> have;
     const Table t = table(b);
     for (uint32_t i = 0; i < t.n; i++) have.insert(b.u32(t.arr + i * NG3));
-    for (const auto &x : L3) if (!lab_names.count(x.first) && have.count(x.first)) L.push_back(x);
+    for (const auto &x : L3) if (!off_names.count(x.first) && have.count(x.first)) L.push_back(x);
     hidden = !L3.empty() && L.empty();
     return L;
 }
@@ -271,11 +316,11 @@ std::vector<std::pair<uint64_t, uint32_t>> character_sides(const Dc &c, const Dc
     return r;
 }
 
-std::vector<std::string> check(const Dc &c, const Dc &b) {
+std::vector<std::string> check(const Dc &c, const Dc &b, const std::set<std::string> &left_out) {
     std::vector<std::string> err;
-    LabInfo L;
+    OffInfo L;
     try {
-        L = lab_netgames(b, c);
+        L = off_netgames(b, left_out);
     } catch (const std::invalid_argument &x) {
         return {x.what()};
     }
@@ -329,7 +374,7 @@ std::vector<std::string> check(const Dc &c, const Dc &b) {
     for (uint32_t i = 0; i < tm.n; i++) {
         uint32_t v = c.u32(tm.arr + i * MAP4 + MAP_NOT_LISTED);
         if (v > 1 || (L.maps.count(c.u32(tm.arr + i * MAP4)) && v != 1))
-            err.push_back(fmt("map %08x +0x94 = %#x (Lab maps 1, others 0 or 1)", c.u32(tm.arr + i * MAP4), v));
+            err.push_back(fmt("map %08x +0x94 = %#x (maps kept off 1, others 0 or 1)", c.u32(tm.arr + i * MAP4), v));
     }
     for (uint32_t i = 0; i < t.n; i++) {
         uint32_t m = c.u32(t.arr + i * NG4 + 4);
@@ -502,7 +547,7 @@ std::set<std::string> pc_levels(const fs::path &registry) {
 }
 
 // ---------------------------------------------------------------- the rebuild
-Bytes build(const fs::path &net, const Dc &b, const fs::path &registry, J &log) {
+Bytes build(const fs::path &net, const Dc &b, const fs::path &registry, const std::set<std::string> &left_out, J &log) {
     Dc a(net);
     if (a.ps != 8 || b.ps != 4) throw Stop("expected a PS4 net.bin and a PS3 net18.bin");
     DcEdit e(net);
@@ -545,20 +590,20 @@ Bytes build(const fs::path &net, const Dc &b, const fs::path &registry, J &log) 
         e.raw32(o, v);
     };
 
-    // ---------------------------------------------------------------- map list in PS3 order, Lab maps hidden
+    // ---------------------------------------------------------------- map list in PS3 order, maps kept off not listed
     Table tm = table(a, MAPS);
     std::map<uint32_t, uint32_t> pc_at;
     std::vector<uint32_t> pc_list;
     for (uint32_t i = 0; i < tm.n; i++) { pc_at[a.u32(tm.arr + i * MAP4)] = i; pc_list.push_back(a.u32(tm.arr + i * MAP4)); }
     auto order = map_order(b);
-    LabInfo L;
+    OffInfo L;
     try {
-        L = lab_netgames(b, a);
+        L = off_netgames(b, left_out);
     } catch (const std::invalid_argument &x) {
         throw Stop(x.what());
     }
     auto mains4 = map_mains(a);
-    J maps_added = J::arr(), lab_hidden = J::arr(), dropped_maps = J::arr();
+    J maps_added = J::arr(), off_hidden = J::arr(), dropped_maps = J::arr();
     std::vector<uint32_t> order_ids;
     std::set<uint32_t> map_ids;
     for (const auto &m : order) { order_ids.push_back(m.first); map_ids.insert(m.first); }
@@ -573,7 +618,7 @@ Bytes build(const fs::path &net, const Dc &b, const fs::path &registry, J &log) 
     for (const auto &[m, slot3] : order) {
         if (!pc_at.count(m)) continue;
         uint32_t v = a.u32(tm.arr + pc_at[m] * MAP4 + MAP_NOT_LISTED);
-        if (v != not_listed_want(mains4[m], v)) hide = true;
+        if (v != not_listed_want(L.maps.count(m) != 0, v)) hide = true;
         // a Lab map whose PC entry is not the server's: the list is made again
         if (is_lab(main_level(b, am3 + slot3 * MAP3 + MAP_MAIN3)) && !same_lab_map(a, tm.arr + pc_at[m] * MAP4, b, am3 + slot3 * MAP3)) hide = true;
     }
@@ -588,10 +633,10 @@ Bytes build(const fs::path &net, const Dc &b, const fs::path &registry, J &log) 
                 uint32_t i = pc_at[mid];
                 e.copy_words(tm.arr + i * MAP4, m, MAP4);
                 uint32_t was = a.u32(tm.arr + i * MAP4 + MAP_NOT_LISTED);
-                uint32_t w = not_listed_want(mains4[mid], was);
+                uint32_t w = not_listed_want(L.maps.count(mid) != 0, was);
                 if (w != was) put(m + MAP_NOT_LISTED, w);
-                if (is_lab(mains4[mid]) && was != 1)
-                    lab_hidden.push(J::obj().add("id", J::latin1(hex8(mid))).add("main", J::latin1(mains4[mid]))
+                if (L.maps.count(mid) && was != 1)
+                    off_hidden.push(J::obj().add("id", J::latin1(hex8(mid))).add("main", J::latin1(mains4[mid]))
                                         .add("slot", J::num(slot)).add("was", J::num(was)));
                 continue;
             }
@@ -628,22 +673,22 @@ Bytes build(const fs::path &net, const Dc &b, const fs::path &registry, J &log) 
             }
             e.putptr(m + 0x58, lst);
             std::string main = b.isptr(src + 0x18) ? b.str_or_empty(b.ptr(src + 0x18)) : std::string();
-            uint32_t not_listed = (!main.empty() && levels.count(main) && !is_lab(main)) ? 0 : 1;
+            uint32_t not_listed = (!main.empty() && levels.count(main) && !L.maps.count(mid)) ? 0 : 1;
             put(m + MAP_NOT_LISTED, not_listed);
-            if (pc_at.count(mid)) {   // a Lab map the PC table had: its entry made again, hidden as before
+            if (pc_at.count(mid)) {   // a Lab map the PC table had: its entry made again (kept off as the maps-off rule says)
                 uint32_t was = a.u32(tm.arr + pc_at[mid] * MAP4 + MAP_NOT_LISTED);
-                if (was != 1)
-                    lab_hidden.push(J::obj().add("id", J::latin1(hex8(mid))).add("main", J::latin1(main)).add("slot", J::num(slot)).add("was", J::num(was)));
+                if (L.maps.count(mid) && was != 1)
+                    off_hidden.push(J::obj().add("id", J::latin1(hex8(mid))).add("main", J::latin1(main)).add("slot", J::num(slot)).add("was", J::num(was)));
                 continue;
             }
             maps_added.push(J::obj().add("id", J::latin1(hex8(mid))).add("ps3_slot", J::num(i3)).add("main", J::latin1(main))
                                 .add("sublevels", J::num(sub.size())).add("not_listed", J::num(not_listed))
-                                .add("lab", J::boolean(is_lab(main))));
+                                .add("off", J::boolean(L.maps.count(mid) != 0)));
         }
         e.put32(tm.hdr, uint32_t(order.size()));
         e.putptr(tm.hdr + 8, na);
     }
-    log.add("maps_added", maps_added).add("lab_maps_hidden", lab_hidden).add("map_order_changed", J::boolean(order_changed))
+    log.add("maps_added", maps_added).add("maps_off_hidden", off_hidden).add("map_order_changed", J::boolean(order_changed))
         .add("pc_only_maps_dropped", dropped_maps);
 
     // ---------------------------------------------------------------- netgames in PS3 order
@@ -839,19 +884,19 @@ Bytes build(const fs::path &net, const Dc &b, const fs::path &registry, J &log) 
         uint32_t shown_pack = hidden ? HIDDEN_PACK : (pack == HIDDEN_PACK ? 1 : pack);
         if (hidden) hidden_ids.push(J::latin1(hex8(pid)));
         plog.push(J::obj().add("id", J::latin1(hex8(pid))).add("name", J::latin1(p3.count(0x10) ? b.str_or_empty(b.ptr(m3 + 0x10)) : ""))
-                      .add("netgames_ps3", J::num(items3.size())).add("netgames", J::num(items.size())).add("lab_removed", removed)
+                      .add("netgames_ps3", J::num(items3.size())).add("netgames", J::num(items.size())).add("off_removed", removed)
                       .add("weight_ps3", J::num(w3)).add("weight", J::num(w)).add("pack", J::latin1(pct_x(shown_pack)))
                       .add("hidden", J::boolean(hidden)).add("pool", J::num(p3.count(0x38) ? b.u32(b.ptr(m3 + 0x38)) : 0)));
     }
     e.put32(tp4.hdr, tp3.n);
     e.putptr(tp4.hdr + 8, npl);
     log.add("playlists", plog);
-    J labmaps = J::arr(), labng = J::arr();
-    for (uint32_t x : L.maps) labmaps.push(J::latin1(hex8(x)));   // ascending ids = sorted hex strings
-    for (const auto &kv : L.netgames) labng.push(J::latin1(fmt("%u:%08x", kv.first, kv.second)));
-    long long hidden_maps = (long long)lab_hidden.a.size();
-    for (const J &x : maps_added.a) if (x.get("lab")->b) hidden_maps++;
-    log.add("lab", J::obj().add("maps", labmaps).add("netgames_kept_unlisted", labng).add("maps_hidden", J::num(hidden_maps))
+    J offmaps = J::arr(), offng = J::arr();
+    for (uint32_t x : L.maps) offmaps.push(J::latin1(hex8(x)));   // ascending ids = sorted hex strings
+    for (const auto &kv : L.netgames) offng.push(J::latin1(fmt("%u:%08x", kv.first, kv.second)));
+    long long hidden_maps = (long long)off_hidden.a.size();
+    for (const J &x : maps_added.a) if (x.get("off")->b) hidden_maps++;
+    log.add("off", J::obj().add("maps", offmaps).add("netgames_kept_unlisted", offng).add("maps_hidden", J::num(hidden_maps))
                        .add("playlist_entries_removed", J::num(removed_total)).add("playlists_hidden", hidden_ids).add("entries_without_netgame", missing_entries));
 
     // the characters' sides as net18 has them (in place: same size)
@@ -894,14 +939,15 @@ int netgame_order(const std::vector<std::string> &argv) {
     std::string h = sha256_hex(n18);
     std::printf("net18.bin %s sha256 %s\n", net18s.c_str(), h.c_str());
     Dc b(std::move(n18), utf8(net18));
-    std::vector<std::string> errs = check(Dc(net), b);
+    const std::set<std::string> left_out = left_out_levels(project);
+    std::vector<std::string> errs = check(Dc(net), b, left_out);
     if (A.has("--verify")) {
         for (size_t i = 0; i < errs.size() && i < 60; i++) std::printf("  %s\n", errs[i].c_str());
         std::printf("differences to net18: %d\n", int(errs.size()));
         return errs.empty() ? 0 : 1;
     }
     if (errs.empty()) {
-        std::printf("already applied: the netgame table and playlists equal net18.bin (%u netgames), Lab maps and netgames hidden\n",
+        std::printf("already applied: the netgame table and playlists equal net18.bin (%u netgames), maps kept off not listed\n",
                     table(b).n);
         return 0;
     }
@@ -930,7 +976,7 @@ int netgame_order(const std::vector<std::string> &argv) {
     J log = J::obj();
     log.add("net18", J::utf8s(net18s)).add("net18_sha256", J::latin1(h))
         .add("net_before", J::obj().add("size", J::num(before.size())).add("sha256", J::latin1(sha256_hex(before))));
-    Bytes out = build(net, b, registry, log);
+    Bytes out = build(net, b, registry, left_out, log);
     uint64_t slot = module_size_slot(Dc(modules), "net");
     Bytes mod = read_file(modules);
     uint64_t old = rd64le(&mod[slot]);
@@ -940,7 +986,7 @@ int netgame_order(const std::vector<std::string> &argv) {
     wr64le(&mod[slot], out.size());
     {   // the result must load and equal net18 before anything is written
         Dc c(out, "rebuilt net.bin");
-        std::vector<std::string> left = check(c, b);
+        std::vector<std::string> left = check(c, b, left_out);
         if (!left.empty()) {
             for (size_t i = 0; i < left.size() && i < 20; i++) std::printf("  ERROR %s\n", left[i].c_str());
             throw Stop(fmt("the rebuilt table still differs from net18.bin in %d place(s); nothing written", int(left.size())));
@@ -950,7 +996,7 @@ int netgame_order(const std::vector<std::string> &argv) {
     log.add("modules_net_size_slot", J::latin1(pct_x(slot)));
     J s = J::obj();
     for (const auto &kv : log.o)
-        if (kv.first != "converted" && kv.first != "pc_only_dropped" && kv.first != "playlists" && kv.first != "lab_maps_hidden")
+        if (kv.first != "converted" && kv.first != "pc_only_dropped" && kv.first != "playlists" && kv.first != "maps_off_hidden")
             s.add(kv.first, kv.second);
     std::printf("%s\n", s.dump().c_str());
     auto latin = [](const J &x) { std::string r; for (char32_t c : x.s) r += char(c); return r; };
@@ -958,14 +1004,14 @@ int netgame_order(const std::vector<std::string> &argv) {
     for (const J &x : log.get("pc_only_dropped")->a) dl += (dl.empty() ? "" : " ") + latin(x);
     std::printf("dropped PC-only netgames: %s\n", dl.c_str());
     std::string hid, add;
-    for (const J &x : log.get("lab_maps_hidden")->a) hid += (hid.empty() ? "" : " ") + latin(*x.get("id")) + " " + latin(*x.get("main"));
+    for (const J &x : log.get("maps_off_hidden")->a) hid += (hid.empty() ? "" : " ") + latin(*x.get("id")) + " " + latin(*x.get("main"));
     for (const J &x : log.get("maps_added")->a)
-        if (x.get("lab")->b) add += (add.empty() ? "" : " ") + latin(*x.get("id")) + " " + latin(*x.get("main"));
-    std::printf("Lab maps hidden (+0x94 = 1): %s | added hidden: %s\n", hid.empty() ? "-" : hid.c_str(), add.empty() ? "-" : add.c_str());
+        if (x.get("off")->b) add += (add.empty() ? "" : " ") + latin(*x.get("id")) + " " + latin(*x.get("main"));
+    std::printf("maps kept off (+0x94 = 1): %s | added hidden: %s\n", hid.empty() ? "-" : hid.c_str(), add.empty() ? "-" : add.c_str());
     for (const J &p : log.get("playlists")->a) {
-        if (p.get("lab_removed")->a.empty() && !p.get("hidden")->b) continue;
+        if (p.get("off_removed")->a.empty() && !p.get("hidden")->b) continue;
         std::string rm;
-        for (const J &x : p.get("lab_removed")->a) rm += (rm.empty() ? "" : " ") + latin(x);
+        for (const J &x : p.get("off_removed")->a) rm += (rm.empty() ? "" : " ") + latin(x);
         std::printf("playlist %s %s: %lld -> %lld netgames (removed %s), weight %lld -> %lld%s\n", latin(*p.get("id")).c_str(),
                     latin(*p.get("name")).c_str(), p.get("netgames_ps3")->i, p.get("netgames")->i, rm.c_str(), p.get("weight_ps3")->i,
                     p.get("weight")->i, p.get("hidden")->b ? (", hidden (content pack " + latin(*p.get("pack")) + ")").c_str() : "");

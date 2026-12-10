@@ -10,7 +10,8 @@
 // never replaces an existing file (a later step owns it); a 'retail' row is not built (the retail PS4 pak of that name is
 // used: an older import's converted copy is removed); other statuses need --allow-equivalent. A build whose sha256
 // differs from an identical / base row is reported (DIFF) and not installed. Replaced files are not backed up (an older
-// import's work/backup-actor33/ is removed). Lab rows (no Lab maps on PC) and rows hidden by a higher overlay are not built.
+// import's work/backup-actor33/ is removed). Rows hidden by a higher overlay are not built. The Lab art groups (source
+// 'labsrc', recipe 1.35.0) come from the Lab packs (dctools/slicepak.cpp lab_art); without those packs they are left out.
 // Methods, all C++: ps4actor and rename (dctools/ps4actor.cpp), anim (anim.cpp), wpnmods and convert_net (ps4mats.cpp);
 // own-skeleton props with collision need the Havok tables of step actors-hk-tables (TMP/hk). PS3 sources and the
 // animstream extract come from the player's archives (dctools/psarc.cpp).
@@ -21,6 +22,7 @@
 #include "ps4actor.hpp"
 #include "ps4mats.hpp"
 #include "ps4stage.hpp"
+#include "slicepak.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -80,7 +82,14 @@ fs::path extract(const std::string &src, const std::string &name) {
     const fs::path d = a_tmp / "ps3" / upath(sd), f = d / upath(name);
     std::lock_guard<std::mutex> lock(a_extract_lock);
     if (fs::exists(f)) return f;
-    if (src == "labsrc") throw Stop("no Lab maps on PC: Lab sources are not extracted");
+    if (src == "labsrc") {   // a Lab art group (recipe 1.35.0): from the Lab packs, cut out of a pak that holds several
+        const std::optional<Bytes> b = slicepak::lab_art(a_update, a_data2, name.substr(0, name.size() - 4));
+        if (!b) throw NotImported("the Lab map packs (DATA2 or the community server's data) the import did not find have " + name);
+        fs::create_directories(d);
+        write_file_replace(f, *b);
+        provide_read_cache(f, Bytes(*b));
+        return f;
+    }
     auto open = [&](const std::string &p) -> OpenArchive & {
         OpenArchive &o = a_open[p];
         if (!o.a) {
@@ -463,12 +472,9 @@ int actors(const std::vector<std::string> &argv) {
         std::printf("removed %s %s (the retail pak is used)\n", r.at("overlay").c_str(), r.at("name").c_str());
     }
     rows.erase(std::remove_if(rows.begin(), rows.end(), [](const Job &r) { return r.at("status") == "retail"; }), rows.end());
-    size_t n0 = rows.size();
-    rows.erase(std::remove_if(rows.begin(), rows.end(), [](const Job &r) { return r.at("source") == "labsrc"; }), rows.end());
-    if (n0 != rows.size()) std::printf("%zu Lab jobs skipped (no Lab maps on PC)\n", n0 - rows.size());
     const auto hidden = shadowed_set();
     if (!hidden.empty()) {
-        n0 = rows.size();
+        const size_t n0 = rows.size();
         rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const Job &r) {
                        return hidden.count({r.at("overlay"), "u3data/build/main/" + std::string(r.at("method") == "convert_net" ? "pak23" : "actor33") + "/ps4/" + r.at("name")}) != 0;
                    }), rows.end());

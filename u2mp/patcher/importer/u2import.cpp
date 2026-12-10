@@ -763,7 +763,9 @@ private:
     bool server_set_fits(std::string &why);
     std::optional<servers::Build> build;   // a server phase making its set on top of the import
     Part part_before;
-    void keep_server_set();
+    std::optional<servers::Set> set_before;   // a server phase: the set in place when it started (none: no set yet)
+    servers::Set keep_server_set();
+    void tell_changed(const servers::Set &now);
 };
 
 int Importer::run() {
@@ -778,6 +780,8 @@ int Importer::run() {
             log("server phase: later: " + note);
             return 3;
         }
+        event(obj({{"phase", str("server")}, {"status", str("running")}, {"id", str(servers::id_of(a.dns))}, {"stage", str("check")},
+                   {"note", str("Server data " + servers::id_of(a.dns) + ": checking...")}}));
     }
     // the folders of a "U2 Multiplayer" folder, named as in "U3 Multiplayer" (image: the launcher's menu overlay)
     for (const fs::path &d : {out / "image", out / "tools", out / "recipe" / "_recipe", work, files})
@@ -856,21 +860,26 @@ int Importer::run() {
         // the server's set in place when it fits; else it is made by the steps below, on top of the import (only the steps
         // that read the server's game data run again), and kept at the end (keep_server_set)
         const std::string id = servers::id_of(a.dns);
+        const servers::Active act = servers::active(out);
+        if (!act.id.empty()) set_before = servers::load(out, act.id);
         std::string why;
         if (server_set_fits(why)) {
-            const servers::Active act = servers::active(out);
-            if (act.id != id || act.state != "active")
+            if (act.id != id || act.state != "active") {
+                const servers::Set s = *servers::load(out, id);
                 try {
-                    servers::activate(out, files, *servers::load(out, id), [&](const Value &r) { put_server_records(r); });
+                    servers::activate(out, files, s, [&](const Value &r) { put_server_records(r); });
                 } catch (const std::exception &e) {
                     return finish("failed", {{"error", str(std::string("the server set could not be put in place: ") + e.what())}});
                 }
+                tell_changed(s);
+            }
             state.set("server", str(id));
             event(obj({{"phase", str("server")}, {"status", str("ok")}, {"id", str(id)}, {"note", str("server set " + id + " is in place")}}));
             return finish(prev_status);
         }
         lg("server phase: the set of " + id + " is made now (" + why + ")");
-        event(obj({{"phase", str("server")}, {"status", str("running")}, {"id", str(id)}, {"note", str("Server data " + id + ": converting...")}}));
+        event(obj({{"phase", str("server")}, {"status", str("running")}, {"id", str(id)}, {"stage", str("convert")},
+                   {"note", str("Server data " + id + ": converting...")}}));
         part_before = server_part();
         build = servers::build_begin(out, files, files, id, part_before.files);
     }
@@ -1142,7 +1151,7 @@ bool Importer::server_set_fits(std::string &why) {
     return why.empty();
 }
 // at the end of a good run: the set of the server whose game data it read
-void Importer::keep_server_set() {
+servers::Set Importer::keep_server_set() {
     const std::string id = servers::id_of(a.dns), recipe = text_of(state.get("recipe_id")), digest = data2_digest();
     Part p = server_part();
     if (build) {
@@ -1150,13 +1159,25 @@ void Importer::keep_server_set() {
             if (std::find(p.keys.begin(), p.keys.end(), k) == p.keys.end()) p.keys.push_back(k);
         std::vector<std::string> f = p.files;
         f.insert(f.end(), part_before.files.begin(), part_before.files.end());
-        servers::build_end(out, files, id, *build, f, recipe, digest, server_records(p));
-    } else {
-        const servers::Set s = servers::capture(out, id, files, p.files, recipe, digest, server_records(p));
-        servers::set_active(out, id, "active");
-        lg(fmt("server set %s kept: %zu files", id.c_str(), s.files.size()));
+        servers::Set s = servers::build_end(out, files, id, *build, f, recipe, digest, server_records(p));
+        state.set("server", str(id));
+        return s;
     }
+    servers::Set s = servers::capture(out, id, files, p.files, recipe, digest, server_records(p));
+    servers::set_active(out, id, "active");
+    lg(fmt("server set %s kept: %zu files", id.c_str(), s.files.size()));
     state.set("server", str(id));
+    return s;
+}
+
+// The files (relative to recipe/work) whose content differs between the set that was in place and the one in place now,
+// as the event {"phase": "server", "changed": [...]}: Uncharted 2 runs the server phase itself when the player picks
+// Multiplayer (gow3_pc runtime_level_sync.cpp) and asks for a restart only when it has already read one of them.
+void Importer::tell_changed(const servers::Set &now) {
+    Value list;
+    list.kind = Value::Array;
+    for (const std::string &f : servers::changed(set_before, now)) list.items.push_back(str(f));
+    event(obj({{"phase", str("server")}, {"changed", list}}));
 }
 
 // a skipped step must still have its files: the import-list step's converted files and its level lists (the later
@@ -1426,11 +1447,20 @@ std::string Importer::fetch_data2(const std::string &elf, const fs::path &target
             const std::string line = strip(raw);
             const size_t sp = line.find(' ');
             const std::string kind = line.substr(0, sp), rest = sp == std::string::npos ? "" : line.substr(sp + 1);
-            if (kind == "file") {
+            auto digits = [](const std::string &s) { return !s.empty() && std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; }); };
+            if (kind == "get") {   // <path> <got> <total>: Uncharted 2's own sync (gow3_pc runtime_level_sync.cpp) moves its bar by these
+                const std::vector<std::string> parts = split(rest, ' ');
+                if (parts.size() == 3 && digits(parts[1]) && digits(parts[2])) {
+                    const std::string nm = parts[0].substr(parts[0].rfind('/') == std::string::npos ? 0 : parts[0].rfind('/') + 1);
+                    event(obj({{"phase", str("data2")}, {"status", str("running")},
+                               {"note", str(fmt("Downloading the game data: %s, %lld of %lld KB", nm.c_str(), std::stoll(parts[1]) >> 10, std::stoll(parts[2]) >> 10))},
+                               {"file", str(nm)}, {"got", num(std::stoll(parts[1]))}, {"total", num(std::stoll(parts[2]))}}));
+                }
+            } else if (kind == "file") {
                 const size_t k = rest.rfind(' ');
                 const std::string size = k == std::string::npos ? "0" : rest.substr(k + 1);
                 files++;
-                done += std::all_of(size.begin(), size.end(), [](char c) { return c >= '0' && c <= '9'; }) && !size.empty() ? std::stoll(size) : 0;
+                done += digits(size) ? std::stoll(size) : 0;
                 lg("game data: downloaded " + (k == std::string::npos ? rest : rest.substr(0, k)) + " (" + size + " bytes)");
                 event(obj({{"phase", str("data2")}, {"status", str("running")},
                            {"note", str(fmt("Downloading the game data: %lld files, %lld KB", files, done >> 10))}}));
@@ -2373,7 +2403,8 @@ int Importer::finish(const std::string &status_in, std::vector<std::pair<std::st
     }
     if ((status == "imported" || status == "partial") && a.only.empty() && (!a.server_only || build)) {
         try {
-            keep_server_set();
+            const servers::Set now = keep_server_set();
+            if (a.server_only) tell_changed(now);
             if (a.server_only)
                 event(obj({{"phase", str("server")}, {"status", str("ok")}, {"id", str(servers::id_of(a.dns))}, {"note", str("server set made")}}));
         } catch (const std::exception &e) {

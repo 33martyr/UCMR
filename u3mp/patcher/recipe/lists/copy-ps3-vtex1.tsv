@@ -327,6 +327,9 @@ overlay-mp	u3data/build/main/vtex1/ps4/net-levels/gompa.dds	ps3-u3-goty-psarc	go
 overlay-mp	u3data/build/main/vtex1/ps4/net-levels/graveyard.dds	ps3-u3-goty-psarc	goty-patch.psarc	build/main/vtex1/net-levels/graveyard.dds	174928	47530904fba646b14638383ee5924b0ba426f5e075228111b66f680cadd76ee9
 overlay-mp	u3data/build/main/vtex1/ps4/net-levels/highrise.dds	ps3-u3-disc-loose	loose	build/main/vtex1/net-levels/highrise.dds	174928	2f27bd4c2cb41f7594d420d85e7f8a7c07fee94251a225f959b4371877805ca5
 overlay-mp	u3data/build/main/vtex1/ps4/net-levels/ice-cave.dds	ps3-u3-goty-psarc	goty-patch.psarc	build/main/vtex1/net-levels/ice-cave.dds	174928	6e01c62ba791bb1859fcac596733b298cdce9474b6084e7659f0c2aa519790b1
+overlay-mp	u3data/build/main/vtex1/ps4/net-levels/lab-stadium-v1.dds	ps3-u3-patch-dlc-psarc	lab-trench-v1-7.psarc	vtex1/net-levels/lab-stadium-v1.dds	174928	52df1ec84b4cf4f36993fc1e2cc1d85b188b8cb9916b4298fb74495bd0f5f263
+overlay-mp	u3data/build/main/vtex1/ps4/net-levels/lab-stage.dds	ps3-u3-patch-dlc-psarc	dlc-patch13.psarc	build/main/vtex1/net-levels/lab-stage.dds	174928	11488b812f6810844f54d9bb35fdde98cb824a34abcdb38aba09f7b8821dd407
+overlay-mp	u3data/build/main/vtex1/ps4/net-levels/lab-trenches-v1.dds	ps3-u3-patch-dlc-psarc	lab-trench-v1-7.psarc	vtex1/net-levels/lab-trenches-v1.dds	174928	40073bda8987be52403bf25deb1e4b59a4d390fa88a42774870d19fab7628044
 overlay-mp	u3data/build/main/vtex1/ps4/net-levels/ldn-tdm.dds	ps3-u3-patch-dlc-psarc	dlc-patch13.psarc	build/main/vtex1/net-levels/ldn-tdm.dds	174928	b6542210b204b11b23ef5ff78855d883dc9f62258050de4584b6520ddc8e1e94
 overlay-mp	u3data/build/main/vtex1/ps4/net-levels/ldn.dds	ps3-u3-disc-loose	loose	build/main/vtex1/net-levels/ldn.dds	174928	5d2a835d3dda003db0e9e0e6ff679d22868335d6cd835c0b1b5ecebff0df41e5
 overlay-mp	u3data/build/main/vtex1/ps4/net-levels/museum.dds	ps3-u3-disc-loose	loose	build/main/vtex1/net-levels/museum.dds	174928	ab515298a5c97a86d5097cbd7d0438ddd54f6545d17b79f67678162eab23968f

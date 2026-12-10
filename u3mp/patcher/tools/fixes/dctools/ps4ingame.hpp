@@ -22,7 +22,9 @@ struct ExtraSpawner {
 Bytes ps4ingame_convert(const fs::path &src, const std::set<std::string> &anim_arts, const std::vector<ExtraSpawner> &extra = {});
 // one Uncharted 2 NAV_MESH_1 item in the PS4 layout (throws NavMeshUnsupported)
 std::shared_ptr<class Blob> nav_mesh_u2(const class Pak &p, const struct PakItem &it);
-// drop_nav: NAV_MESH_1 items left out (the U2 import's --drop-navmesh fallback)
-Bytes ps4ingame_convert(const class Pak &p, const std::set<std::string> &anim_arts, const std::vector<ExtraSpawner> &extra = {}, bool drop_nav = false);
+// drop_nav: NAV_MESH_1 items left out (the U2 import's --drop-navmesh fallback); marker_arts: the spawners of these arts
+// become type-0 markers (nothing spawns; Lab map 34's 'sd-pitch' / 'sd-structure', arts no PS3 file holds)
+Bytes ps4ingame_convert(const class Pak &p, const std::set<std::string> &anim_arts, const std::vector<ExtraSpawner> &extra = {}, bool drop_nav = false,
+                        const std::set<std::string> &marker_arts = {});
 
 }  // namespace u3

@@ -342,6 +342,26 @@ Test run (2026-11-07, `--only mp-hero`, 49 skins):
   `sky-ruins-multi`, `ruins-multi-npc` (+ -ingame10), the DLC props and `ruins-multi.bnk`. Without the map packs
   the PS4 base Ruins stays and none of the map pack pieces is added. Why: see "Map packs from any release".
 
+## The server's data synced by the game (Multiplayer)
+
+PS3 GOTY downloads the server's live data (`net-patch9.bin` and the maps' spawn packages, the `*DATA2` files) when the
+player goes online, before it reads `net-patch9.bin`. The PC game does the same on the "Connecting" page after
+**Multiplayer**: the runtime (gow3_pc `runtime_level_sync.cpp`, called from `connecting_handler` in
+`src/u2mp/session.cpp`) runs the import's own server phase, `u2import --server-only`, with the arguments the launcher
+hands the game (`UNCHARTED_U2MP_SYNC`, one per line; `UNCHARTED_U2MP_SYNC_DIR` = `recipe/work`, the folder the game lays
+over /app0; `UNCHARTED_U2MP_SYNC_LOG` = `launcher-run.log`, which gets its output). The first half of the bar follows it
+(the check and download, then the conversion); then the start-up runs as before.
+
+* The server's files are kept per server (`servers/<id>`, `u3mp/patcher/importer/servers.hpp`): a set that is in place
+  costs a check, a known server's set is only put back, a new one is downloaded and converted.
+* The phase reports which files changed (`{"phase": "server", "changed": [...]}`). When the game has already read one
+  of them (for example the level registry `pak22_ps4.txt`, when the game read it at boot), Multiplayer is not entered: "New level data from the
+  server is in place: start the game again to play online." shows at the top right. `net-patch9.bin` is read after the
+  sync, so a change to it alone needs no restart.
+* A sync that cannot be made (no server answer, an import update due) keeps the files the game has, with the reason at
+  the top right; LAN-only installs and older launchers have no sync. The launcher no longer runs the server phase
+  itself (no background check, PLAY never waits for it).
+
 ## Validation (reference pairs, 2026-11-07, `--validate`)
 
 | check | result |

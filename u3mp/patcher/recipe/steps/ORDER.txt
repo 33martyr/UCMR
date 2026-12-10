@@ -29,7 +29,6 @@ coop-audit-option-defaults
 coop-voice-all
 airport-igc3
 registry-final
-remove-lab
 remove-rpcn-page
 netgame-order-119
 booster-table

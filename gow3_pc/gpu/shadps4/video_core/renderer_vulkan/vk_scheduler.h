@@ -1027,6 +1027,7 @@ private:
     volatile u32* crumb_mapped = nullptr;
     u64 crumb_pending = 0; ///< the open render pass's checkpoints: written at EndRendering
     u64 host_copies_issued = 0;
+    u64 host_copies_handed = 0; ///< host_copies_issued when commands were last handed over
     std::atomic<u64> host_copies_done{0};
     std::atomic<u64> guest_write_epoch{0};
     std::atomic<u64> deferred_signals_issued{0}; ///< by the thread recording (A or B)

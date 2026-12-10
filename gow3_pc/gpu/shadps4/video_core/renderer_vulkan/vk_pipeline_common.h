@@ -7,6 +7,8 @@
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
+#include <span>
+
 #include <boost/container/small_vector.hpp>
 
 namespace Shader {
@@ -58,7 +60,14 @@ public:
     }
 
     using DescriptorWrites = std::vector<vk::WriteDescriptorSet>;
-    void BindResources(DescriptorWrites& set_writes, const Shader::PushData& push_data) const;
+    /// gow3: the arrays the writes' buffer and image infos point into (the rasterizer's), so
+    /// that a deferred push copies each array once instead of every write's infos apart.
+    struct DescriptorInfos {
+        std::span<const vk::DescriptorBufferInfo> buffers;
+        std::span<const vk::DescriptorImageInfo> images;
+    };
+    void BindResources(DescriptorWrites& set_writes, const Shader::PushData& push_data,
+                       const DescriptorInfos* infos = nullptr) const;
 
 protected:
     [[nodiscard]] std::string GetDebugString() const;

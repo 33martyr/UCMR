@@ -8,6 +8,7 @@
 // numbers, Winsock (= FreeBSD) socket option numbers, millisecond timeouts, no SIGPIPE.
 #include "uncharted_host.h"
 
+#include "runtime_level_sync.h"
 #include "u3voice/u3voice.h"
 #include "uncharted_toast.h"
 
@@ -668,12 +669,14 @@ HOST const void *h_voice() { return uncharted_u3_voice(); }
 
 HOST void h_toast(const char *utf8_text) { uncharted_toast(utf8_text); }
 
+HOST int h_level_sync(int op, uint32_t *step, char *note, uint32_t cap) { return runtime_level_sync(op, step, note, cap); }
+
 const UnchartedHost g_table = {
     UNCHARTED_HOST_VERSION, sizeof(UnchartedHost),
     h_startup, h_socket, h_close, h_bind, h_connect, h_accept, h_listen, h_send, h_recv, h_sendto, h_recvfrom,
     h_setsockopt, h_nonblocking, h_getsockname, h_last_error, h_resolve,
     h_alloc, h_thread, h_sleep_ms, h_utc, h_random, h_env_take, h_diag_append, h_textbox, h_voice,
-    h_toast,
+    h_toast, h_level_sync,
 };
 
 }  // namespace

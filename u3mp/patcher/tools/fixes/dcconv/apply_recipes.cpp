@@ -156,6 +156,51 @@ int coop_look_colours(Bytes &looks, const Bytes &store_bytes) {
     return int(add.size());
 }
 
+// Converter rule for net-always-loaded.bin (overlay-r3), 10 Dec 2026: the Tau Sniper aims as on PS3 1.19. The
+// multiplayer weapon table (symbol 0x9e354807, read only in net games: multiplayer and co-op) is the PS4 game's own,
+// and its Tau entry (pistol-sniper, 0x8458e3f0) still holds the values PS3 had before 1.19. The 1.19 update changed
+// four of them in its own net.bin: the aim field of view, two more aim values and the "has a scope" flag, which it
+// cleared. With the flag set, aiming goes straight into the scope and a grenade thrown from the aim falls short; with
+// it clear, aiming is over the shoulder (the aim field of view), the zoom button brings the scope (the zoomed field of
+// view), and the aimed grenade throw keeps its full arc. Those four words are taken from the player's PS3 1.19 net.bin
+// (the PS3 record is big-endian with 4-byte pointers, so the flag sits 0x14 bytes earlier there); each PS4 word must
+// still hold the PS3 1.13 value, else the rule throws (the caller then leaves the file as the recipe builds it). Single
+// player reads another table. Returns the words changed.
+const char *NAL_KEY = "overlay-r3/dc1/ps4/net-always-loaded.bin";
+int tau_aim_119(Bytes &nal, const Bytes &net113, const Bytes &net119) {
+    static constexpr uint32_t MP_WEAPONS = 0x9e354807, TAU = 0x8458e3f0;
+    struct Field { uint32_t ps3, ps4; const char *what; };
+    constexpr Field FIELDS[] = {{0x68, 0x68, "aim field of view"}, {0x8c, 0x8c, "aim value"}, {0x90, 0x90, "aim value"},
+                                {0x170, 0x184, "has a scope"}};
+    constexpr uint32_t TYPE_PS3 = 0x13c, TYPE_PS4 = 0x144;   // the weapon type: both "sniper"
+    auto entry = [](const Dc &c) -> uint64_t {
+        const auto t = c.bysid.find(MP_WEAPONS);
+        if (t == c.bysid.end()) throw Fail(c.name + ": no multiplayer weapon table");
+        const uint64_t o = t->second.second, ids = c.ptr(o + c.ps), list = c.ptr(o + 2 * c.ps);
+        for (uint32_t i = 0, n = c.u32(o); i < n; i++)
+            if (c.u32(ids + 4ull * i) == TAU) {
+                const uint64_t e = c.ptr(list + uint64_t(c.ps) * i);
+                if (e && c.ptr(e)) return c.ptr(e);
+            }
+        throw Fail(c.name + ": no Tau Sniper in the multiplayer weapon table");
+    };
+    const Dc pc(nal, "net-always-loaded.bin"), old(net113, "PS3 1.13 net.bin"), now(net119, "PS3 1.19 net.bin");
+    const uint64_t e4 = entry(pc), e13 = entry(old), e19 = entry(now);
+    if (pc.u32(e4 + TYPE_PS4) != old.u32(e13 + TYPE_PS3) || now.u32(e19 + TYPE_PS3) != old.u32(e13 + TYPE_PS3))
+        throw Fail("net-always-loaded.bin: the Tau Sniper records do not line up");
+    int changed = 0;
+    for (const Field &f : FIELDS) {
+        const uint64_t o = e4 + f.ps4;
+        if (pc.isptr(o) || old.isptr(e13 + f.ps3) || now.isptr(e19 + f.ps3)) throw Fail(fmt("net-always-loaded.bin: Tau %s is a pointer", f.what));
+        const uint32_t was = old.u32(e13 + f.ps3), want = now.u32(e19 + f.ps3), have = pc.u32(o);
+        if (have == want) continue;
+        if (have != was) throw Fail(fmt("net-always-loaded.bin: Tau %s at +%x is %08x, not the PS3 1.13 value", f.what, f.ps4, have));
+        wr32le(&nal[o], want);
+        changed++;
+    }
+    return changed;
+}
+
 // rebuild a recipe's file
 Bytes apply(const json::Value &rec, std::map<std::string, std::optional<Bytes>> &sources, const std::map<int, int> &opmap) {
     const json::Value *srcs = rec.get("sources");
@@ -262,8 +307,9 @@ int dc_recipes(const std::vector<std::string> &argv) {
         const size_t sl = key.find('/');
         const fs::path dst = upath(project + "/work/" + key.substr(0, sl) + "/u3data/build/main/" + key.substr(sl + 1));
         const std::string want = rec.get("sha256")->s;
-        // the recipe's bytes plus a converter rule (option boxes, co-op look colours, the looks size): compared with dst below
-        const bool menu = key == MENU_KEY || key == LOOKS_KEY || key == MODULES_KEY;
+        // the recipe's bytes plus a converter rule (option boxes, co-op look colours, the looks size, the Tau's 1.19
+        // aim): compared with dst below
+        const bool menu = key == MENU_KEY || key == LOOKS_KEY || key == MODULES_KEY || key == NAL_KEY;
         if (!menu && fs::exists(dst) && sha_file(dst) == want) {
             count("already");
             continue;
@@ -279,6 +325,21 @@ int dc_recipes(const std::vector<std::string> &argv) {
                 if (!store) throw Fail("bp-store.bin not found");
                 std::printf("looks.bin: %d co-op looks take their skin's colours\n", coop_look_colours(out, *store));
                 looks_size = out.size();
+            }
+            if (key == NAL_KEY) {
+                // the Tau rule only adds to the recipe's file: when it cannot apply (a PS3 net.bin missing, a word that is
+                // not the 1.13 value, records that do not line up) the file stays as the recipe builds it, whole, and the
+                // import goes on
+                Bytes tau = out;
+                try {
+                    const std::optional<Bytes> n113 = src("ps3/patch13:dc1/ps4/net.bin"), n119 = src("ps3/patch18:dc1/ps4/net.bin");
+                    if (!n113 || !n119) throw Fail("the PS3 1.13 / 1.19 net.bin not found");
+                    const int n = tau_aim_119(tau, *n113, *n119);
+                    out.swap(tau);
+                    std::printf("net-always-loaded.bin: %d Tau Sniper aim values as on PS3 1.19\n", n);
+                } catch (const std::exception &ex) {
+                    std::printf("net-always-loaded.bin: Tau Sniper aim rule skipped, its values stay as on PS4 (%s)\n", ex.what());
+                }
             }
             if (key == MODULES_KEY) {   // the looks module's size word: the looks.bin this step writes
                 if (!looks_size) {

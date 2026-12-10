@@ -107,6 +107,7 @@ static int plat_sys_bind(void){return plat_ps4.fn[PF_PTHREAD_CREATE]&&plat_ps4.f
 static int plat_thread_ready(void){return plat_ps4.fn[PF_PTHREAD_CREATE]!=0;}
 __attribute__((visibility("hidden"),noinline)) void *u3h_voice_api(void){return 0;}
 __attribute__((visibility("hidden"),noinline)) void u3h_toast(const char *text){(void)text;}   /* v7.279: the PC runtime's notifications */   /* v7.228 #81: voice chat is PC only */
+__attribute__((visibility("hidden"),noinline)) int u3h_level_sync(int op,uint32_t *step,char *note,uint32_t cap){(void)op;(void)step;(void)note;(void)cap;return -1;}   /* v7.310: the PC runtime's level sync; none here */
 
 /* ---- raw sockets on the X.net[NETF_*] slots (sceNet: int descriptors, negative SCE errors) ---- */
 typedef struct { uint8_t len,family; uint16_t port; uint32_t addr; uint8_t zero[8]; } PlatSaIn;

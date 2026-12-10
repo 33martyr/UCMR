@@ -17,6 +17,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "cinema.h"
@@ -36,6 +37,8 @@
 #include "grenades.h"
 #include "unlocks.h"
 #include "voice.h"
+#include "runtime_level_sync.h"   // the server's live data synced on the connecting page
+#include "uncharted_toast.h"
 
 extern "C" int runtime_file_translate(const char *guest, char *out, size_t size);
 
@@ -3179,6 +3182,10 @@ U2MP_GUEST void state_send_trace(void *tracker) {
 // the button shows the page; a page handler runs our start-up over the next frames (the same calls as before, in the
 // same order), moves the bar with it and then opens the Multiplayer page. The box stays at least kConnectingShown
 // seconds so it can be seen (PS3's start-up took seconds; ours takes a few frames).
+// First the server's live data: PS3 GOTY downloads net-patch9.bin and the maps' spawn packages from the server when it
+// goes online, before it reads net-patch9; here the game runs the import's converter for them (runtime_level_sync.h,
+// u2import --server-only from the launcher) on its own thread while the bar's first half follows it. When a file the
+// game has already read changed (its level registry, read at boot), Multiplayer is not entered: a restart reads it.
 constexpr uint32_t kPageConnecting = sid("PAGE_MULTIPLAYER_CONNECTING");
 static_assert(kPageConnecting == 0x9e1863b1u, "connecting page id");
 constexpr uint64_t kConnectSteps = 0x2c0;   // netInfo s32: start-up steps done, the bar shows steps / 44
@@ -3189,6 +3196,7 @@ struct Connecting {
     bool on = false;
     int step = 0;
     double since = 0.0;
+    bool sync_started = false;
 };
 Connecting connecting;
 
@@ -3222,15 +3230,38 @@ void enter_multiplayer() {
 U2MP_GUEST void connecting_handler(uint32_t *event) {
     if (!event || event[0] != 6 || !connecting.on) return;   // 6: per-frame update
     switch (connecting.step) {
-    case 0:
+    case 0: {   // the server's live data (none handed: LAN-only, an older launcher)
+        uint32_t synced = 0;   // 0..18
+        char note[UNCHARTED_TOAST_MAX_BYTES];
+        const int r = runtime_level_sync_game(2, connecting.sync_started ? 1 : 0, &synced, note, sizeof note);
+        connecting.sync_started = true;
+        if (r == LEVEL_SYNC_RUNNING) {
+            set_connect_steps(int32_t(std::min<uint32_t>(synced, 18) * uint32_t(kConnectStepCount / 2) / 18));
+            return;
+        }
+        if (r == LEVEL_SYNC_RESTART) {
+            log("level sync: %s; staying in the main menu", note);
+            connecting.on = false;
+            pop_connecting_page();
+            uncharted_toast(note);
+            return;
+        }
+        if (r == LEVEL_SYNC_KEPT) {
+            log("level sync: kept the files the game has: %s", note);
+            if (note[0]) uncharted_toast(note);
+        }
+        connecting.step = 1;
+        return;
+    }
+    case 1:
         netheap_install();
         netinit_prepare();
         progression_multiplayer_entered();   // the PS3 NetInit leaderboard start-over (progression.md 1.5.19)
         netpatch_load();
         set_connect_steps(kConnectStepCount / 2);
-        connecting.step = 1;
+        connecting.step = 2;
         return;
-    case 1:
+    case 2:
         if (!active) {
             voice::reset_volume();   // PS3 voice init (NetInit) made the speaker port at full volume each time (J6)
             if (!start_transport()) {
@@ -3245,7 +3276,7 @@ U2MP_GUEST void connecting_handler(uint32_t *event) {
             }
             active = true;
         }
-        connecting.step = 2;
+        connecting.step = 3;
         return;
     default: {
         const double shown = gamenet::clock() - connecting.since;
@@ -3272,7 +3303,10 @@ U2MP_GUEST void button_multiplayer(void *, void *, void *) {
         log("connecting page: no page handler slot, entering Multiplayer directly");
         uint32_t frame[1] = {6};
         connecting.since -= kConnectingShown;   // no page to show: the same steps at once
-        while (connecting.on) connecting_handler(frame);
+        while (connecting.on) {
+            connecting_handler(frame);
+            if (connecting.step == 0) std::this_thread::sleep_for(std::chrono::milliseconds(10));   // the sync works on its thread
+        }
         return;
     }
     show_page(kPageConnecting);

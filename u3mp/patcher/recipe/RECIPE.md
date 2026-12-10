@@ -29,7 +29,7 @@ The four map packs are optional. The import takes each pack from the first place
 
 A pack is never taken twice (`PS3_DLCMAPS` lists the chosen folders, `|` between them). A pack found nowhere does
 not stop the import: its levels, actors, sounds and registry pieces are left out ("skipped ... its DLC map pack was
-not found"; `scratch/dlc-left-out-<family>.txt` for world-levels), and the `ps3-values` step writes the packs this
+not found"; `scratch/dlc-left-out-<family>.txt` for world-levels and netgame-order-119), and the `ps3-values` step writes the packs this
 import has (kind 13) and the packs each PS3 net game needs (kind 10, from net18.bin's level table). The helper
 offers only the maps every player in the room has, and the profile's **DLC** row (as PS3 1.19) turns the map
 packs on or off for matchmaking. Bit 4 of the pack masks is the content only `goty-dlc.psarc` has (the
@@ -168,16 +168,29 @@ converted pak run once the conversion exists.
    `classic-netgames`*, `skins-net-names`*, `maps-batch-dc`*, `eula-menu-box`*, `hair-key`*,
    `eula-pages`, `coop-desc-fix`, `enemy-stall-option-defaults`, `coop-audit-option-defaults`, `coop-voice-all` (since 1.34.10 with the Fort co-op vox-mp.bin entries of the removed `coop-voice-fort`),
    `airport-igc3` (* = dctools steps: restored 2026-11-05, verified sha256-identical from their backups with `tools/dcconv/verify_dctools_chain.py`; maps-batch is now `maps-batch-dc` + `maps-batch-files`, and `eula-menu-box` follows `rpcn-menu-page`). No step patches a converted level or actor pak any more (recipe 1.30.0)
-5. `registry-final` (pak23_ps4.txt of the four overlays, line provenance), `remove-lab` (recipe 1.15.0: no Lab maps on
-   PC; deletes the Lab level / actor paks and Lab map pictures older imports have and strips the Lab blocks of
-   pak23_ps4.txt; `levels-lab`, `levels-maps-batch` and `maps-batch-files` are retired, convert-actors skips the 48
-   labsrc jobs, the DATA2 Lab psarcs are never read), `remove-rpcn-page` (1.16.0: no RPCN page in the game's menus;
-   the launcher has the RPCN section), then `netgame-order-119` (recipe 1.14.0,
+5. `registry-final` (pak23_ps4.txt of the four overlays, line provenance), `remove-rpcn-page` (1.16.0: no RPCN page
+   in the game's menus; the launcher has the RPCN section), then `netgame-order-119` (recipe 1.14.0,
    `tools/fixes/netgame-order/netgame_order.cpp`, with_jobs dctools): the overlay net.bin netgame table and playlists
    rebuilt in the order of the player's DATA2 `net18.bin` (exactly PS3's netgames: count, order, names, maps, types;
-   PS3 scalar values; PC-only netgames dropped; a PS3 map the PC lacks added with +0x94 = 1), modules.bin net size
-   word by module name. Last, after every other net.bin step; those steps exit 0 on a table in this order
-   (`dctools/ng119.py`: classic.py and apply_maps.py check it, the others' own guards already hold).
+   PS3 scalar values; PC-only netgames dropped; a PS3 map the PC lacks added with +0x94 = 1 when its main level is not
+   registered), modules.bin net size word by module name. Maps kept off (1.35.0): a map whose levels the level step
+   left out (`scratch/dlc-left-out-*.txt`) and that needs no map pack gets +0x94 = 1 and its netgames leave the
+   playlists (indices kept); map-pack maps are kept off by the helper's content gates. Last, after every other net.bin
+   step; those steps exit 0 on a table in this order (`net_is_ps3_order` in `dctools/net_edits.cpp`).
+   The Lab maps (recipe 1.35.0, the owner's call): back in the import as on PS3 1.19 (listed, their netgames in PS3's
+   playlists). From 1.15.0 to 1.34.x they were left out (no Lab maps on PC, from any source): a `remove-lab` step
+   deleted the Lab level / actor paks and pictures and stripped the Lab registry blocks, and netgame-order hid every Lab
+   map. That step is gone; the Lab level paks (`convert-levels-r3` 'labsrc' rows), the 48 Lab art groups
+   (`convert-actors-r3`) and the 3 Lab map pictures (`copy-ps3-vtex1`) are made again. Their sources are the DATA2
+   Lab packs (`build/main/lab-multi-01-7.psarc`, `lab-trench-v1-7.psarc`, optional: without them the rows they feed
+   are left out and those maps stay off), `actor-parts-7.psarc` and dlc-patch13; the server download fetches the Lab
+   packs again, and each server set keeps the Lab files (importer `recipe.cpp` DATA2_READS / server_part).
+   In the game's own sync (Play Online, `u3import --server-only`) the steps that read a Lab pack run again only when
+   those packs change: `convert-levels-r3` (the 55 'labsrc' / 'copy' Lab level paks), `convert-actors-r3` (the 48 Lab
+   art groups), `copy-ps3-vtex1` (the Lab map pictures), `registry-final` (overlay-r3's Lab registry blocks, from
+   `lab-trench-v1-7.psarc`) and `netgame-order-119` (the maps kept off). The Lab paks and pictures are new files (the
+   game adds them to its index); the registry overlay-r3 `pak23_ps4.txt` (and net.bin / modules.bin when the maps kept
+   off change) are files the game read at start, so the first sync that brings the Lab packs asks for a restart.
    Since 2026-11-12 these three steps are C++: `u3fix.exe <step>` (sources `tools/fixes/dctools/u3fix.cpp`, `dc.cpp`
    and the `.cpp` in each step's job folder), built into `u3mp/bin` by `tools/package_windows.sh`; the importer puts
    `u3mp/bin` on PATH. Their output is byte-identical to the Python versions they replaced (recipe version unchanged: no player needs a rerun).

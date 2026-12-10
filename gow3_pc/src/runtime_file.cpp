@@ -9,6 +9,7 @@
 #include <time.h>
 #include "runtime.h"
 #include "uncharted_host.h"   /* UNCHARTED_HOST_PATH: the U3 helper's host function table */
+#include "runtime_level_sync.h"   /* the U3 multiplayer level sync: files the game read, the overlays indexed again */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -139,11 +140,15 @@ void runtime_file_configure(const char *app0,const char *user) {
 /* Update layers over /app0 and /hostapp (--app0-overlay, the first added wins). A game update
  * (1.02) holds only the files it changes: those are read from the update and everything else
  * from the game, as the PS4 mounts a patch over the disc. The launcher uses this instead of
- * building a link view of the whole game. Each layer is indexed once at start, names without
- * case, so a lookup costs no system call; the index never changes. */
+ * building a link view of the whole game. Each layer is indexed at start, names without case,
+ * so a lookup costs no system call. The Uncharted 3 multiplayer level sync (runtime_level_sync.cpp)
+ * indexes the layers again after it added files: a new index replaces the old one as a whole (one
+ * pointer, read once per lookup); an old index is never freed, since a lookup on another thread
+ * may still read it. */
 #define MAX_OVERLAYS 8
 typedef struct { char *key, *rel; int dir; } OverlayEntry;
-typedef struct { char root[512]; OverlayEntry *entries; size_t count, capacity, files, dirs; } Overlay;
+typedef struct { OverlayEntry *entries; size_t count, capacity, files, dirs; } OverlayIndex;
+typedef struct { char root[512]; OverlayIndex *index; } Overlay;
 static Overlay overlays[MAX_OVERLAYS];
 static size_t overlay_count;
 static int overlay_mount(const char *guest) { return !strcmp(guest,"/app0") || !strcmp(guest,"/hostapp"); }
@@ -166,12 +171,14 @@ static int overlay_key(const char *rest,char *key,size_t size) {
 }
 static int overlay_compare(const void *a,const void *b) { return strcmp(((const OverlayEntry *)a)->key,((const OverlayEntry *)b)->key); }
 static const OverlayEntry *overlay_find(const Overlay *o,const char *key) {
+    const OverlayIndex *x=__atomic_load_n(&o->index,__ATOMIC_ACQUIRE);
+    if (!x) return NULL;
     OverlayEntry probe={(char *)key,NULL,0};
-    return (const OverlayEntry *)bsearch(&probe,o->entries,o->count,sizeof(*o->entries),overlay_compare);
+    return (const OverlayEntry *)bsearch(&probe,x->entries,x->count,sizeof(*x->entries),overlay_compare);
 }
-static void overlay_index(Overlay *o,const char *rel) {
+static void overlay_scan(const char *root,OverlayIndex *x,const char *rel) {
     char path[1100];
-    snprintf(path,sizeof(path),"%s%s%s",o->root,*rel ? "/" : "",rel);
+    snprintf(path,sizeof(path),"%s%s%s",root,*rel ? "/" : "",rel);
     DIR *d=opendir(path);
     if (!d) return;
     struct dirent *e;
@@ -180,18 +187,27 @@ static void overlay_index(Overlay *o,const char *rel) {
         char child[1024], host[1100], key[1024];
         HostStat s;
         if ((size_t)snprintf(child,sizeof(child),"%s%s%s",rel,*rel ? "/" : "",e->d_name)>=sizeof(child)) continue;
-        snprintf(host,sizeof(host),"%s/%s",o->root,child);
+        snprintf(host,sizeof(host),"%s/%s",root,child);
         if (host_stat(host,&s) || overlay_key(child,key,sizeof(key))<=0) continue;
-        if (o->count==o->capacity) {
-            o->capacity=o->capacity ? o->capacity*2 : 256;
-            o->entries=(OverlayEntry *)realloc(o->entries,o->capacity*sizeof(*o->entries));
-            if (!o->entries) { fputs("Out of memory indexing an /app0 overlay\n",stderr); exit(1); }
+        if (x->count==x->capacity) {
+            x->capacity=x->capacity ? x->capacity*2 : 256;
+            x->entries=(OverlayEntry *)realloc(x->entries,x->capacity*sizeof(*x->entries));
+            if (!x->entries) { fputs("Out of memory indexing an /app0 overlay\n",stderr); exit(1); }
         }
         int dir=S_ISDIR(s.st_mode);
-        o->entries[o->count++]=(OverlayEntry){strdup(key),strdup(child),dir};
-        if (dir) { ++o->dirs; overlay_index(o,child); } else ++o->files;
+        x->entries[x->count++]=(OverlayEntry){strdup(key),strdup(child),dir};
+        if (dir) { ++x->dirs; overlay_scan(root,x,child); } else ++x->files;
     }
     closedir(d);
+}
+/* A layer's index, sorted for lookups; NULL when it holds nothing. */
+static OverlayIndex *overlay_index(const char *root) {
+    OverlayIndex *x=(OverlayIndex *)calloc(1,sizeof(*x));
+    if (!x) { fputs("Out of memory indexing an /app0 overlay\n",stderr); exit(1); }
+    overlay_scan(root,x,"");
+    if (!x->count) { free(x); return NULL; }
+    qsort(x->entries,x->count,sizeof(*x->entries),overlay_compare);
+    return x;
 }
 int runtime_file_add_overlay(const char *root) {
     if (overlay_count==MAX_OVERLAYS || strlen(root)>=sizeof(overlays[0].root)) return -1;
@@ -199,12 +215,22 @@ int runtime_file_add_overlay(const char *root) {
     snprintf(o->root,sizeof(o->root),"%s",root);
     /* Trailing separators go, except a drive root's ("E:" alone is that drive's current folder). */
     for (size_t n=strlen(o->root);n>1 && !(n==3 && o->root[1]==':') && (o->root[n-1]=='/' || o->root[n-1]=='\\');) o->root[--n]=0;
-    overlay_index(o,"");
-    if (!o->count) { printf("Runtime: /app0 overlay %s is empty or unreadable; not used\n",root); return -1; }
-    qsort(o->entries,o->count,sizeof(*o->entries),overlay_compare);
-    printf("Runtime: /app0 overlay %s: %zu files, %zu folders over the game\n",o->root,o->files,o->dirs);
+    OverlayIndex *x=overlay_index(o->root);
+    if (!x) { printf("Runtime: /app0 overlay %s is empty or unreadable; not used\n",root); return -1; }
+    __atomic_store_n(&o->index,x,__ATOMIC_RELEASE);
+    printf("Runtime: /app0 overlay %s: %zu files, %zu folders over the game\n",o->root,x->files,x->dirs);
     ++overlay_count;
     return 0;
+}
+/* Every layer indexed again (runtime_level_sync.h): files added since the start become visible. A layer that cannot be
+ * read now keeps its old index. */
+void runtime_file_reindex_overlays(void) {
+    for (size_t i=0;i<overlay_count;++i) {
+        OverlayIndex *x=overlay_index(overlays[i].root);
+        if (!x) continue;
+        const OverlayIndex *old=__atomic_exchange_n(&overlays[i].index,x,__ATOMIC_ACQ_REL);
+        printf("Runtime: /app0 overlay %s indexed again: %zu files (was %zu)\n",overlays[i].root,x->files,old ? old->files : 0);
+    }
 }
 /* Resolve a guest path to a host path (through the /app0 overlays unless base_only);
  * returns 0 or a host errno. */
@@ -496,6 +522,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     ++opens;
     note_sfx_stream(guest);
     pthread_mutex_unlock(&lock);
+    if (!dir) runtime_level_sync_opened(path);   /* an import file read: the level sync asks for a restart when it changes */
     if (files[fd].traced && file_trace_line())
         printf("File trace: open(%s) -> fd %d, %lld bytes\n",guest,fd,(long long)s.st_size);
     if (audio_trace() && (strstr(guest,"sound/") || strstr(guest,"sound1/"))) printf("Audio trace: open(%s) -> fd %d, %lld bytes\n",guest,fd,(long long)s.st_size);

@@ -1325,8 +1325,18 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                         tx3.erase(std::remove_if(tx3.begin(), tx3.end(), [](const std::string &x) { return has(lower(x), "foam"); }), tx3.end());
                     }
                     const std::string *bestk = nullptr;
-                    std::tuple<bool, bool, bool, bool, bool, int, int, int, int64_t, std::string> bestkey;
+                    std::tuple<bool, bool, bool, bool, bool, bool, bool, int, int, int, int64_t, std::string> bestkey;
                     const auto wk = wkind.find(n);
+                    // U3: a PS3 water of the older program gives its water its own colours: the deep water's
+                    // (g_cRefracDepthColor) and the surface's (g_cBaseColor). A template without the depth colour
+                    // colours the depth itself, with its own refraction colour and depth-colour map (the Chateau rivers:
+                    // a moss texture), and the PS3 colour is dropped: co-op Syria's puzzle-room water, dark grey on PS3,
+                    // drew moss green on cha-forest-river-wide. Such a template is taken only when none keeps the PS3
+                    // depth colour; among the templates of the surface's own kind, one that also keeps the base colour
+                    // first (the next one, a Yemen fountain, would have added its own algae-coloured foam map where the
+                    // PS3 program adds one grey channel of its foam map)
+                    const std::set<std::string> p3set = split_names(p3names);
+                    const bool depth_colour3 = !g_u2 && p3set.count("g_cRefracDepthColor"), base_colour3 = !g_u2 && p3set.count("g_cBaseColor");
                     std::set<std::string> tb(tx3.begin(), tx3.end());
                     for (const auto &[k, c] : cands) {
                         const json::Value &t = *wtpl->get(bg::utf8_of(k));
@@ -1360,8 +1370,10 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                         // every outdoor water has none). Fort's ocean on a Syria puzzle-room template mirrored a sky far
                         // brighter than PS3's. Such a template is taken only when no other fits as well
                         const bool expc = !g_u2 && std::find(tfeats.begin(), tfeats.end(), "ND_EXPOSURE_COMPENSATION") != tfeats.end();
-                        const auto key = std::make_tuple(kind_ok, g_u2 || water_diffuse_ok(tx3, tbinds), water_env_ok(tx3, tbinds), !expc, same_kind, s, tov,
-                                                         common, -int64_t(pi == psz.end() ? 0 : pi->second), k);
+                        const std::set<std::string> tset = split_names(tparams);
+                        const bool depth_ok = !depth_colour3 || tset.count("g_cRefracDepthColor"), base_ok = !base_colour3 || tset.count("g_cBaseColor");
+                        const auto key = std::make_tuple(kind_ok, g_u2 || water_diffuse_ok(tx3, tbinds), water_env_ok(tx3, tbinds), depth_ok, !expc, same_kind,
+                                                         base_ok, s, tov, common, -int64_t(pi == psz.end() ? 0 : pi->second), k);
                         if (!bestk || key > bestkey) {
                             bestk = &k;
                             bestkey = key;

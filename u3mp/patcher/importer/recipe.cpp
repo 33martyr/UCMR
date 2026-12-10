@@ -937,11 +937,19 @@ struct FpEnv {
 // step does not read, reruns nothing; the server sets (servers.cpp) depend on it. A step listed here gets the term
 // whatever its "needs" say (ps3-values reads net18.bin without needing it); a step that needs ps3_data2 and is not
 // listed keeps the digest of the whole folder (FP_VERSION 2). convert-levels-r3 indexes DATA2's level archives, but no
-// plan.tsv row takes a level from them: no DATA2 file changes what it writes.
+// plan.tsv row takes a level from them, except the 'labsrc' rows (recipe 1.35.0): the Lab level paks, from the DATA2
+// files dctools/slicepak.cpp indexes (lab_paks: the two optional Lab packs and actor-parts-7.psarc, which holds most of
+// them). netgame-order-119 follows the same files: a Lab level the level step leaves out keeps its map off.
+// registry-final takes the Lab level blocks of overlay-r3's registry from lab-trench-v1-7.psarc (its only DATA2 pieces,
+// pak23-registry/recipes): with that pack present or not, or another one, its registry differs.
 const std::vector<std::string> NET18_READS = {"net18.bin"};
+const std::vector<std::string> LAB_SOURCES = {"build/main/actor-parts-7.psarc", "build/main/lab-multi-01-7.psarc",
+                                              "build/main/lab-trench-v1-7.psarc"};
 const std::map<std::string, std::vector<std::string>> DATA2_READS = {
-    {"convert-levels-r3", {}},
-    {"convert-actors-r3", {"build/main/actor-parts-7.psarc"}},   // the 'am' rows' first source (actor33/build_actors.cpp)
+    {"copy-ps3-vtex1", {"build/main/lab-trench-v1-7.psarc"}},   // the two Lab map pictures it holds
+    {"convert-levels-r3", LAB_SOURCES},
+    // the 'am' rows' first source and the Lab art groups (actor33/build_actors.cpp)
+    {"convert-actors-r3", LAB_SOURCES},
     {"convert-dc1", NET18_READS},
     // dc-recipes reads nothing from net18.bin, but the steps after it edit its net.bin in place for one server file: a
     // new server file makes dc-recipes write the recipe's net.bin again, and those steps start from it
@@ -950,7 +958,8 @@ const std::map<std::string, std::vector<std::string>> DATA2_READS = {
     {"elim-pic", NET18_READS},
     {"maps-batch-dc", NET18_READS},
     {"eula-pages", {"http-cache/*"}},
-    {"netgame-order-119", NET18_READS},
+    {"registry-final", {"build/main/lab-trench-v1-7.psarc"}},
+    {"netgame-order-119", {NET18_READS[0], LAB_SOURCES[0], LAB_SOURCES[1], LAB_SOURCES[2]}},
     {"booster-table", NET18_READS},
     {"ps3-values", NET18_READS},
 };
@@ -1263,7 +1272,8 @@ std::string basename_of(const std::string &a) {
 struct InputMissing : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
-// a copy-list file only a DLC source the import does not have holds (left out, not an error)
+// a copy-list file only a source the import does not have holds (left out, not an error): a DLC source, or ("data2") a
+// pack of the server's game data (DATA2 build/main/*-7.psarc: the Lab map pictures of lab-trench-v1-7.psarc)
 struct NotImported : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
@@ -1333,7 +1343,7 @@ Value step_copy_list(const Value &s, const Inputs &inp, const fs::path &out, con
         throw std::out_of_range("archive " + name + " not found in any PS3 input");
     };
     OutList outputs;
-    size_t no_dlc = 0;
+    size_t no_dlc = 0, no_data2 = 0;
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<std::string> bad;
     // speech: the English files (the reference), then the same files for every other speech language: the languages the
@@ -1370,6 +1380,15 @@ Value step_copy_list(const Value &s, const Inputs &inp, const fs::path &out, con
             if (f == o.at.end()) throw std::out_of_range(a + " has no entry " + ent);
             return o.p->read(f->second + 1);
         };
+        // a Lab pack of the server's game data that this import's game data does not have: its files are left out, as
+        // the level step leaves out the Lab levels (the Lab packs are optional)
+        if (ends(arc, "-7.psarc")) {
+            try {
+                archive(w, arc);
+            } catch (const std::out_of_range &) {
+                throw NotImported("data2");
+            }
+        }
         if (arc != "goty-dlc.psarc") return from(arc);
         // a Game of the Year disc's DLC file: without that disc the same file from a DLC map pack or the 1.19 update
         // (byte for byte the same; the row's sha256 checks it); a file only the GOTY disc has is left out
@@ -1424,8 +1443,9 @@ Value step_copy_list(const Value &s, const Inputs &inp, const fs::path &out, con
         try {
             data = read_source(w, r, t.arc, t.ent);
             if (!t.lv.empty()) t.lang = 1;
-        } catch (const NotImported &) {
-            t.what = Task::NOT_IMPORTED;   // only the Game of the Year disc has it, and the import has no such disc
+        } catch (const NotImported &e) {
+            t.what = Task::NOT_IMPORTED;   // only the Game of the Year disc (or a game-data pack) has it, and the import has none
+            t.why = e.what();
             return;
         } catch (const std::out_of_range &e) {
             if (t.lv.empty()) {
@@ -1536,12 +1556,13 @@ Value step_copy_list(const Value &s, const Inputs &inp, const fs::path &out, con
         else if (t.lang == 2) lang_counts[t.lv].second++;
         if (t.what == Task::SET) outputs.set(t.rel, str(t.h));
         else if (t.what == Task::BAD) bad.push_back(t.why);
-        else if (t.what == Task::NOT_IMPORTED) no_dlc++;
+        else if (t.what == Task::NOT_IMPORTED) (t.why == "data2" ? no_data2 : no_dlc)++;
     }
     for (const auto &[l, c] : lang_counts)
         lg(fmt("        speech %s: %zu files from the PS3 %s archives, %zu English (the PS3 copy lacks them)", l.c_str(), c.first,
                l.c_str(), c.second));
     if (no_dlc) lg(fmt("        %zu DLC file(s) only the Game of the Year disc has: left out", no_dlc));
+    if (no_data2) lg(fmt("        %zu file(s) of a Lab pack the game data does not have: left out", no_data2));
     if (!bad.empty()) {
         lg(fmt("        %zu file(s) could not be copied:", bad.size()));
         for (size_t i = 0; i < bad.size() && i < 20; i++) lg("          " + bad[i]);
@@ -2238,11 +2259,37 @@ namespace u3imp {
 // The server's part of an import (servers.cpp). Steps: the ones with a DATA2 term (DATA2_READS with files, or the whole
 // folder), then every step that writes a file one of them writes (the edits of net.bin, modules.bin, menu.bin ... that
 // follow dc-recipes), until none is added; never a copy-list step (PS3 / PS4 files as they are: a rerun copies the same
-// bytes, and none of their files a later step left as it was), never a step whose DATA2 term is empty
-// (convert-levels-r3) and never
-// convert-actors-r3: only its 'am' paks found in a server's actor-parts-7.psarc (their first source) can differ, so
-// those files are in the part and its record goes with them. Files: what those steps recorded (relative to `out`) and
-// everything in the steps' backup folders.
+// bytes, and none of their files a later step left as it was), never a step whose DATA2 term is empty and never one of
+// the PARTIAL steps, which take only a few of their files from DATA2: those files are in the part (present or not) and
+// the step's record goes with them:
+//   convert-actors-r3  its 'am' paks found in a server's actor-parts-7.psarc (their first source) and its Lab art groups
+//                      (jobs.tsv source 'labsrc'),
+//   convert-levels-r3  its Lab level paks (plan.tsv family r3, archive 'labsrc', and the 'copy' rows made from them),
+//   copy-ps3-vtex1     the files its list takes from a game-data pack (build/main/*-7.psarc: the Lab map pictures).
+// The Lab files come from the server's Lab packs and actor-parts-7.psarc (dctools/slicepak.cpp); a server without the
+// Lab packs has the Lab levels left out, so its set records them as absent. Files: what those steps recorded (relative
+// to `out`), the PARTIAL steps' files above and everything in the steps' backup folders.
+const std::set<std::string> PARTIAL = {"copy-ps3-vtex1", "convert-levels-r3", "convert-actors-r3"};
+
+// a tools/fixes table (plan.tsv, jobs.tsv): the first line that is not a '# ' comment names the columns
+std::vector<Row> read_table(const fs::path &path) {
+    std::vector<Row> rows;
+    if (!present(path)) return rows;
+    std::vector<std::string> head;
+    for (const std::string &l : split(text_crlf_to_lf(read_text(path)), '\n')) {
+        if (strip(l).empty() || starts(l, "# ")) continue;
+        const std::vector<std::string> c = split(l, '\t');
+        if (head.empty()) {
+            head = c;
+            continue;
+        }
+        Row r;
+        for (size_t k = 0; k < head.size() && k < c.size(); k++) r.f[head[k]] = c[k];
+        rows.push_back(std::move(r));
+    }
+    return rows;
+}
+
 ServerPart server_part(const fs::path &out, const std::vector<fs::path> &actor_parts) {
     ServerPart sp;
     const std::vector<Value> steps = load_steps([](const std::string &) {});
@@ -2257,14 +2304,14 @@ ServerPart server_part(const fs::path &out, const std::vector<fs::path> &actor_p
     };
     std::set<std::string> in, files;
     std::vector<std::string> order;
-    std::set<std::string> copies;   // copy-list steps: PS3 / PS4 files as they are (no list names a DATA2 archive)
+    std::set<std::string> copies;   // copy-list steps: PS3 / PS4 files as they are (copy-ps3-vtex1's DATA2 rows: below)
     for (const Value &s : steps) {
         const std::string id = val_s(s, "id");
         const auto r = DATA2_READS.find(id);
         const auto needs = val_list(s, "needs");
         bool seed = r != DATA2_READS.end() ? !r->second.empty() : std::find(needs.begin(), needs.end(), "ps3_data2") != needs.end();
         for (const auto &x : val_list(s, "fingerprint_inputs")) seed = seed || starts(x, "data2/");
-        if (id == "convert-actors-r3") seed = false;
+        if (PARTIAL.count(id)) seed = false;
         if (seed) in.insert(id);
         if (val_s(s, "kind") == "copy-list") copies.insert(id);
         order.push_back(id);
@@ -2292,7 +2339,7 @@ ServerPart server_part(const fs::path &out, const std::vector<fs::path> &actor_p
                 for (const auto &f : outputs(id)) if (!plain_copy(f)) grew |= files.insert(f).second;
         for (const std::string &id : order) {
             const auto r = DATA2_READS.find(id);
-            if (in.count(id) || copies.count(id) || id == "convert-actors-r3" || (r != DATA2_READS.end() && r->second.empty())) continue;
+            if (in.count(id) || copies.count(id) || PARTIAL.count(id) || (r != DATA2_READS.end() && r->second.empty())) continue;
             for (const auto &f : outputs(id))
                 if (files.count(f)) {
                     in.insert(id);
@@ -2310,11 +2357,42 @@ ServerPart server_part(const fs::path &out, const std::vector<fs::path> &actor_p
             const u3::Psarc p(a);
             for (const std::string &n : p.names) names.insert(n.substr(n.find_last_of('/') == std::string::npos ? 0 : n.find_last_of('/') + 1));
         }
-    if (!names.empty()) {
-        sp.steps.push_back("convert-actors-r3");
-        for (const Row &r : read_tsv(tools_dir() / "fixes" / "actor33" / "jobs.tsv"))
-            if (r.at("method") == "am" && names.count(r.at("name")))
-                files.insert("work/" + r.at("#overlay") + "/u3data/build/main/actor33/ps4/" + r.at("name"));
+    // and the Lab art groups (from the server's Lab packs and actor-parts-7.psarc)
+    bool actors = false;
+    for (const Row &r : read_tsv(tools_dir() / "fixes" / "actor33" / "jobs.tsv"))
+        if ((r.at("method") == "am" && names.count(r.at("name"))) || r.at("source") == "labsrc") {
+            files.insert("work/" + r.at("#overlay") + "/u3data/build/main/actor33/ps4/" + r.at("name"));
+            actors = true;
+        }
+    if (actors) sp.steps.push_back("convert-actors-r3");
+    // the Lab level paks of convert-levels-r3 (a 'copy' row takes its bytes from the row it names)
+    {
+        const std::vector<Row> plan = read_table(tools_dir() / "fixes" / "pak23-levels" / "plan.tsv");
+        auto lab = [&](const Row &r) {
+            if (r.at("method") != "copy") return r.at("archive") == "labsrc";
+            for (const Row &s : plan)
+                if (s.at("overlay") == r.at("overlay") && s.at("name") == r.at("src") && s.at("method") != "copy") return s.at("archive") == "labsrc";
+            return false;
+        };
+        bool levels = false;
+        for (const Row &r : plan)
+            if (r.at("family") == "r3" && lab(r)) {
+                files.insert("work/" + r.at("overlay") + "/u3data/build/main/pak23/ps4/" + r.at("name") + ".pak");
+                levels = true;
+            }
+        if (levels) sp.steps.push_back("convert-levels-r3");
+    }
+    // the files copy-ps3-vtex1 takes from a game-data pack (the Lab map pictures)
+    {
+        bool pics = false;
+        for (const Value &s : steps)
+            if (val_s(s, "id") == "copy-ps3-vtex1")
+                for (const Row &r : read_tsv(recipe_dir() / "lists" / P(val_s(s, "list"))))
+                    if (ends(r.at("archive"), "-7.psarc")) {
+                        files.insert("work/" + r.at("overlay") + "/" + r.at("dest"));
+                        pics = true;
+                    }
+        if (pics) sp.steps.push_back("copy-ps3-vtex1");
     }
     // the steps' own copies of the files they edit (work/backup-*, about 12 MB, not recorded as outputs): a step that runs
     // again for another server rewrites them

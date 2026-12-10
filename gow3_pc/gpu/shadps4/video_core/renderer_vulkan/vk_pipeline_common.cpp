@@ -23,8 +23,75 @@ Pipeline::Pipeline(const Instance& instance_, Scheduler& scheduler_, DescriptorH
 Pipeline::~Pipeline() = default;
 
 
-void Pipeline::BindResources(DescriptorWrites& set_writes,
-                             const Shader::PushData& push_data) const {
+// gow3 10 Dec 2026 (U1 ruins: the draw recording thread is the limit): the writes and the two
+// info arrays they point into are each copied once into the recording chunk, and every write
+// is aimed at the copy at the same position. The command reads the same descriptors as with
+// each write's infos copied apart, for ~3 copies instead of ~2 per write. False (nothing
+// recorded) when a write points elsewhere or the block does not fit a chunk.
+static bool PushDescriptorBlock(Scheduler& scheduler, const Pipeline::DescriptorWrites& set_writes,
+                                const Pipeline::DescriptorInfos& infos,
+                                vk::PipelineBindPoint bind_point, vk::PipelineLayout layout) {
+    const auto inside = [](const auto* pointer, u32 count, const auto& array) {
+        const auto at = reinterpret_cast<std::uintptr_t>(pointer);
+        const auto begin = reinterpret_cast<std::uintptr_t>(array.data());
+        return at >= begin && at + u64(count) * sizeof(*pointer) <= begin + array.size_bytes();
+    };
+    for (const auto& write : set_writes) {
+        if (write.pTexelBufferView ||
+            (write.pBufferInfo && !inside(write.pBufferInfo, write.descriptorCount, infos.buffers)) ||
+            (write.pImageInfo && !inside(write.pImageInfo, write.descriptorCount, infos.images))) {
+            return false;
+        }
+    }
+    const size_t bytes = set_writes.size() * sizeof(vk::WriteDescriptorSet) +
+                         infos.buffers.size_bytes() + infos.images.size_bytes() + 3 * 64;
+    if (bytes + 2048 > RecordChunk::Capacity) {
+        return false;
+    }
+    // One reservation: the data and the command that uses it stay in one chunk.
+    scheduler.ReserveRecordData(bytes);
+    const auto writes = scheduler.RecordData(std::span<const vk::WriteDescriptorSet>{set_writes});
+    const auto buffers = scheduler.RecordData(infos.buffers);
+    const auto images = scheduler.RecordData(infos.images);
+    auto* patched = const_cast<vk::WriteDescriptorSet*>(writes.data());
+    for (size_t i = 0; i < writes.size(); ++i) {
+        auto& write = patched[i];
+        if (write.pBufferInfo) {
+            write.pBufferInfo = buffers.data() + (write.pBufferInfo - infos.buffers.data());
+        }
+        if (write.pImageInfo) {
+            write.pImageInfo = images.data() + (write.pImageInfo - infos.images.data());
+        }
+    }
+    Gow3Ab::Count(Gow3Ab::descriptor_blocks);
+    if (Gow3Ab::CheckNow()) {
+        // Every write reads the same infos as the rasterizer's own.
+        bool same = true;
+        for (size_t i = 0; i < writes.size(); ++i) {
+            const auto& copy = writes[i];
+            const auto& original = set_writes[i];
+            same &= copy.descriptorCount == original.descriptorCount &&
+                    copy.descriptorType == original.descriptorType &&
+                    copy.dstBinding == original.dstBinding &&
+                    (copy.pBufferInfo == nullptr) == (original.pBufferInfo == nullptr) &&
+                    (copy.pImageInfo == nullptr) == (original.pImageInfo == nullptr) &&
+                    (!copy.pBufferInfo ||
+                     std::memcmp(copy.pBufferInfo, original.pBufferInfo,
+                                 copy.descriptorCount * sizeof(vk::DescriptorBufferInfo)) == 0) &&
+                    (!copy.pImageInfo ||
+                     std::memcmp(copy.pImageInfo, original.pImageInfo,
+                                 copy.descriptorCount * sizeof(vk::DescriptorImageInfo)) == 0);
+        }
+        Gow3Ab::Checked(same);
+    }
+    scheduler.Record([bind_point, layout, writes](vk::CommandBuffer cmdbuf) {
+        cmdbuf.pushDescriptorSetKHR(bind_point, layout, 0, writes);
+    });
+    return true;
+}
+
+void Pipeline::BindResources(DescriptorWrites& set_writes, const Shader::PushData& push_data,
+                             const DescriptorInfos* infos) const {
     const auto bind_point =
         IsCompute() ? vk::PipelineBindPoint::eCompute : vk::PipelineBindPoint::eGraphics;
     const auto stage_flags = IsCompute() ? vk::ShaderStageFlagBits::eCompute : AllGraphicsStageBits;
@@ -43,6 +110,10 @@ void Pipeline::BindResources(DescriptorWrites& set_writes,
             scheduler.Record([&](vk::CommandBuffer cmdbuf) {
                 cmdbuf.pushDescriptorSetKHR(bind_point, layout, 0, set_writes);
             });
+            return;
+        }
+        if (infos && Gow3Ab::descriptor_block.load(std::memory_order_relaxed) &&
+            PushDescriptorBlock(scheduler, set_writes, *infos, bind_point, layout)) {
             return;
         }
         // Writes and the infos they point to are laid out in the recording chunk, with the

@@ -2669,6 +2669,8 @@ U3H_IMPORT void u3h_k01_lan(void);
 U3H_IMPORT uint32_t u3h_k01_back_page(void);
 U3H_IMPORT void u3h_onp_name_apply(uintptr_t base);
 U3H_IMPORT void u3h_k43_step(uintptr_t base, uint32_t v);
+U3H_IMPORT int u3h_level_sync(int op, uint32_t *step, char *note, uint32_t cap);   // v7.310: plat_pc.inc (-1: none)
+U3H_IMPORT void u3h_toast(const char *text);
 U3H_IMPORT int u3h_onp_pending(void);
 U3H_IMPORT int u3h_srv_retry_pending(void);
 U3H_IMPORT int32_t u3h_rc_state(void);
@@ -5017,6 +5019,7 @@ extern "C" U3X_FN void u3x_split_lan_netinit(uintptr_t base, void *s) {
     u3x_lan_netinit(base, s);
 }
 
+extern "C" void u3x_ctc_start(uintptr_t base, const uint8_t *rec, int made);   // custom-team-change block (end of the file)
 namespace split_players {
 using Factory = uint8_t *(*)(void *, uint8_t *, uint8_t *, uint32_t, uint32_t);
 
@@ -5049,6 +5052,9 @@ U3X_FN int u3x_make_match_players(uintptr_t base, uint8_t *ss, Factory create) {
                 p[0x365] = 0;
                 ++ext_eb()[93];
                 ++made;
+                if (match) u3x_ctc_start(base, p, 1);   // custom-team-change
+            } else if (match) {
+                u3x_ctc_start(base, p, 0);   // custom-team-change: a record kept from the last match
             }
             // Respawn, camera and input dispatch use these per-screen pointers.
             if (local && pair) {
@@ -31520,11 +31526,30 @@ U3X_FN void stop_with_error(void *s, uint32_t error) {
 // 0x5da090 draw it the same way). LAN: no 1 / 3 and no live data (PS3 skips them too). Before the live-data frames
 // nothing of the network state is set (only the net script module is loaded). Switch U3MP_CONNECT_WORK=0 (eb[3] bit 9,
 // byte rw2+0x405d bit1): NetInit in the sign-in's frame as before, no live-data frames.
-constexpr uint8_t NI_SIGNIN = 0, NI_MODULE = 1, NI_LEVELS = 2, NI_ACTORS = 3, NI_MAIN = 4;
+//
+// v7.310, the server's live data synced by the game itself, as PS3 does on this page (owner, 8 Dec 2026): online,
+// after the sign-in and before the net script module, the runtime runs the import's server phase (gow3_pc
+// runtime_level_sync.h: u3import --server-only, the command the launcher hands the game): the server's game data
+// checked and downloaded (net18.bin, the Lab maps and skins of its live-data lists, the text), steps 1..7
+// "Connecting...", then converted into the PS4 files the game reads, steps 8..18 "Syncing Level Data...". The net
+// script module then loads the converted net.bin. The bar never goes back (ni_show): after a conversion the level walk
+// shows nothing new. A sync that could not be made keeps the files the game has (a note at the top right); one that
+// changed a file the game had already read (a table loaded at boot, a net script of an earlier session) ends the
+// startup with a note to start the game again. A runtime without the sync (or a launcher that hands no command): as
+// before.
+constexpr uint8_t NI_SIGNIN = 0, NI_MODULE = 1, NI_LEVELS = 2, NI_ACTORS = 3, NI_MAIN = 4, NI_SYNC = 5;
+constexpr int LEVEL_SYNC_RUNNING = 0, LEVEL_SYNC_KEPT = 2, LEVEL_SYNC_RESTART = 3;   // runtime_level_sync.h
 constexpr uint32_t SYM_LIVE_LEVELS = 0x4e45f19f, SYM_LIVE_ACTORS = 0x5a4731d2;
 U3X_BSS uint8_t ni_stage;     // NI_*: where this startup's NetInit is
 U3X_BSS uint32_t ni_index;    // the next entry of the live-data list being walked
+U3X_BSS uint32_t ni_shown;    // v7.310: the highest live step shown this startup
 [[gnu::always_inline]] inline bool work_steps_on() { return (ext_eb()[3] & 0x200u) == 0; }
+// a live step on the bar, never one below what it showed (v7.310)
+U3X_FN void ni_show(uintptr_t base, uint32_t step) {
+    if (step <= ni_shown) return;
+    ni_shown = step;
+    u3h_k43_step(base, step);
+}
 
 // entries of one of the net script's live-data lists (u32 count, entry array at +8); 0 when the list is not there
 U3X_FN uint32_t live_list_count(void *s, uint32_t sym) {
@@ -31540,12 +31565,35 @@ U3X_FN void netinit_step(uintptr_t base, void *s) {
     if (ni_stage == NI_SIGNIN) {
         if (u3h_onb_signin_wait(base, s)) return;   // still waiting (step 0 holds), or it has ended the startup
         ni_stage = NI_MODULE;   // signed in: NetInit starts in this frame, as before
+        // v7.310: online, the server's live data first, downloaded and converted by the game
+        if (work_steps_on() && !u3h_onb_lan_flag() && u3h_level_sync(0, nullptr, nullptr, 0) == LEVEL_SYNC_RUNNING) {
+            ni_stage = NI_SYNC;
+            return;
+        }
     }
     const bool live = work_steps_on() && !u3h_onb_lan_flag();   // v7.270: online, PS3's steps 1..30
+    if (ni_stage == NI_SYNC) {
+        uint32_t step = 0;
+        char note[160];
+        note[0] = 0;
+        const int r = u3h_level_sync(1, &step, note, sizeof note);
+        ni_show(base, step);
+        if (r == LEVEL_SYNC_RUNNING) return;
+        if (r == LEVEL_SYNC_RESTART) {
+            // a file the game had already read changed: this run cannot use the new data
+            u3h_toast(note);
+            field<uint32_t>(s, S_PHASE) = PHASE_IDLE;
+            if (field<uintptr_t>(s, S_SHOW_PAGE)) u3h_show(base, s, u3h_k01_back_page(), 1);
+            return;
+        }
+        if (r == LEVEL_SYNC_KEPT && note[0]) u3h_toast(note);   // goes on with the files it has
+        ni_stage = NI_MODULE;
+        return;
+    }
 
     if (ni_stage == NI_MODULE) {
         // the net script module (PS3 steps 1 -> 3 online)
-        if (live) u3h_k43_step(base, 1);
+        if (live) ni_show(base, 1);
         if (!net_script_present(s)) {
             uint32_t tag = NET_LOAD_TAG;
             game_call<void>(field<uintptr_t>(s, S_MODULE_LOADER), SID_NET, &tag);
@@ -31555,16 +31603,16 @@ U3X_FN void netinit_step(uintptr_t base, void *s) {
         if (!live) {
             ni_stage = NI_MAIN;   // LAN / switch off: the rest in this frame
         } else {
-            u3h_k43_step(base, 3);
+            ni_show(base, 3);
             ni_stage = NI_LEVELS;
             return;
         }
     }
     // v7.270: the live-data lists, one entry per frame (PS3 steps 8..18 "Syncing Level Data...", 19..29, then 30)
     if (ni_stage == NI_LEVELS) {
-        const uint32_t n = live_list_count(s, SYM_LIVE_LEVELS);
+        const uint32_t n = ni_shown >= 18 ? 0 : live_list_count(s, SYM_LIVE_LEVELS);   // v7.310: shown by the sync
         if (ni_index < n) {
-            u3h_k43_step(base, 8 + ni_index * 11 / n);
+            ni_show(base, 8 + ni_index * 11 / n);
             ni_index++;
             return;
         }
@@ -31574,11 +31622,11 @@ U3X_FN void netinit_step(uintptr_t base, void *s) {
     if (ni_stage == NI_ACTORS) {
         const uint32_t n = live_list_count(s, SYM_LIVE_ACTORS);
         if (ni_index < n) {
-            u3h_k43_step(base, 19 + ni_index * 11 / n);
+            ni_show(base, 19 + ni_index * 11 / n);
             ni_index++;
             return;
         }
-        u3h_k43_step(base, 30);
+        ni_show(base, 30);
         ni_stage = NI_MAIN;
         return;
     }
@@ -31666,6 +31714,7 @@ extern "C" U3X_FN void u3x_begin_startup(uintptr_t base, void *s) {
     u3h_k43_step(base, 0);
     ni_stage = NI_SIGNIN;   // v7.270: NetInit's stages start over
     ni_index = 0;
+    ni_shown = 0;
     if (!u3h_show(base, s, PAGE_CONNECTING, 0)) {
         field<uint32_t>(s, S_PHASE) = PHASE_IDLE;
         field<uint32_t>(s, S_ERROR) = ERR_NO_CONNECTING_PAGE;
@@ -46475,10 +46524,13 @@ U3X_FN [[clang::minsize]] static void legacy_fill(uintptr_t base) {
     }
 }
 
+namespace split_diag { void tick(uintptr_t base, Log log); }   // splitscreen block at the end
+
 // once per frame in a net game: a boot.log line every ~30 s when the counts changed (40 at most)
 extern "C" U3X_FN [[clang::minsize]] void u3x_ring_tick(uintptr_t base, Log log) {
     using namespace ring_tint;
     legacy_fill(base);   // v7.294: scoreboard legacy and badge mark of records made too early
+    split_diag::tick(base, log);   // splitscreen: the two screens' state while a split-screen net game runs
     hud_art::tick(base, log);   // v7.295: the PS3 HUD pictures in a net game, the PS4 ones elsewhere
     name_tag::tick(base, log);   // v7.295: clan tags that arrive after a player was made; partner id log
     u3x_pinfo_pull_tick(base, log);   // v7.225: player infos asked for again (every frame, net game or not)
@@ -49658,6 +49710,8 @@ extern "C" U3X_FN void u3x_kd_poll(uintptr_t base, Log log) {
 }
 // ===== v7.299 kd end =====
 
+extern "C" [[gnu::visibility("hidden")]] int u3x_ffa_grenade(uintptr_t base, uint64_t *r, uint32_t sub);   // ffa-grenade block (end of file)
+
 // kind 244 subs 10..23 (n_kind): the value stubs on the event functions (add_xp_hooks). r = the saved registers
 // {r11 = sub, r10, r9, r8, rdi, rsi, rdx, rcx, rax}: rdi = the event (the type for the factory), rsi = the stream.
 // 1 = done here (the function returns rax = r[8]), 0 = the function runs as it is. Nothing changes unless the
@@ -49694,6 +49748,7 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
     if (sub == 22 && !st.peer) return u3x_v52_made(base, r);   // v7.252: a PC player's events (LoadLevel rules)
     if (sub == 41) return glass_local(base, r);   // v7.287: the co-op Monastery window glass on the sending machine
     if (st.peer && (sub == 39 || sub == 40)) return anim16(base, r, sub == 39);   // v7.274: type 16 (builder subs 39 / 40)
+    if (!st.peer && sub >= 13 && sub <= 15) return u3x_ffa_grenade(base, r, sub);   // ffa-grenade diagnostic (PC peers)
     if (!st.peer || sub < 10 || sub > 25) return 0;
     if (sub == 24 || sub == 25) {   // Message (58), at the end of its Write / Read: r10 = the stream, r9 = the event
         Bits *t = reinterpret_cast<Bits *>(r[1]);
@@ -58501,3 +58556,479 @@ SK_FN void u3x_solo_key_tick(uintptr_t base, Log log) {
 }
 }  // extern "C"
 // ===== v7.308 solo key end =====
+
+// ===== players-met: the Players Met tab shows its rows in the Friends list control =====
+// Behaviour (own description of the game, nothing copied):
+//  * The Friends page has one list control per tab: Friends (0x7e4e92d5, helper source tag 0x4c414eae), Invites
+//    (0x6ca335e2) and Players Met (0x369314b2, tag 0x4c414e15). The Players Met control's source is the game's own
+//    (PS4 0x75e2e0; the same as PS3 1.19 0x351954 apart from op 9, which PS4 lost and the helper gives back): while
+//    the Players Met tab is selected it answers op 6 with the number of players met less one (-1 while the friend
+//    list is busy), op 2 column 0 with the 0x28-byte players-met entry (its first bytes are the NUL-padded name),
+//    ops 5 / 10 with its own remembered selection; on any other tab it answers op 6 with -1 and nothing else.
+//    PS3's op 9 reads the players history into the players-met list (here the stored history, u3x_players_met_fetch).
+//  * The game sizes the Friends page's lists once, when the page opens, and the page opens on the Friends tab: the
+//    Players Met control answers -1 then (other tab, and nothing fetched yet), gets no height and is never drawn after
+//    the tab change. Its rows are still there: X sends the control's click with row 0 and the players-met actions
+//    open. The Invites tab had the same fault (#91, v7.234) and shows its rows in the Friends list control since.
+//  * Here the same way: the Players Met tab focuses the Friends list control (the tab row's control id), and that
+//    control's questions are answered on the Players Met tab exactly as the Players Met source answers them (the
+//    game's own source, which checks the tab itself); the list is read from the history at op 6 as well as op 9
+//    (the control asks op 6 first when the tab is entered), op 8 = 1 and op 1 = "" as on the control's other tabs. A
+//    row click on that tab is a players-met click (Add Friend, Statistics, Report Player as before). The Players Met
+//    control itself answers op 6 with -1 always, so its rows are never drawn a second time; its other ops stay as
+//    they were.
+//  * boot.log "U3MP online: Players Met ..." lines: the tab redirect (once per load of the tab table; lost when it
+//    comes before the online memory exists), each op the first time, the row count whenever it changes (the reliable
+//    sign that the rows are asked).
+#define PMT_FN [[gnu::section(".text.d"), gnu::noinline, clang::minsize]]   // region D
+#define PMT_RO [[gnu::section(".rodata.d")]]
+namespace players_met_tab {
+constexpr uintptr_t GAME_SOURCE = 0x75e2e0;                               // the game's players-met list source
+constexpr uint32_t TAG_FRIENDS_LIST = 0x4c414eae, TAG_OWN_LIST = 0x4c414e15;   // helper source tags of the two controls
+constexpr uint32_t TAB_PLAYERS_MET = 0xacb77201;                          // the tab's text id
+constexpr uint32_t WIDGET_PLAYERS_MET = 0x369314b2, WIDGET_FRIENDS = 0x7e4e92d5;
+PMT_RO const char t_empty[] = "";
+PMT_RO const char t_tab[] = "Players Met tab: rows shown in the Friends list control";
+PMT_RO const char t_op[] = "Players Met list: op ", t_first[] = " asked (first time)";
+PMT_RO const char t_rows[] = "Players Met list: ", t_rows_end[] = " rows";
+U3X_BSS uint32_t ops_logged;     // bit k: op k was logged
+U3X_BSS int32_t rows_logged;     // last row count logged + 2 (0 = none logged yet)
+
+[[gnu::always_inline]] inline bool source_is(const int32_t *ev, uint32_t tag) {
+    const uint8_t *d = rd<const uint8_t *>(ev, 0x98);
+    return d && rd<uint32_t>(d, 0x1c) == tag;
+}
+}  // namespace players_met_tab
+
+extern "C" {
+int u3h_gate_closed(uintptr_t base, int32_t *ev);
+void u3h_so_note(const char *a, const char *name, int32_t v, const char *b);
+uint32_t u3x_page_tab_text(uintptr_t base, void *s);
+void u3x_players_met_fetch(uintptr_t base, void *s);
+void u3x_met_click(uintptr_t base, const int32_t *ev, uint8_t *target);
+
+// the Friends page's tab rows (n tabs of 0xc bytes: text, -, control id): the Players Met tab focuses the Friends
+// list control
+PMT_FN void u3x_met_tab_widget(uint8_t *tabs, uint32_t n) {
+    using namespace players_met_tab;
+    for (uint32_t k = 0; k < n && k < 8; k++) {
+        uint32_t *tab = reinterpret_cast<uint32_t *>(tabs + k * 0xc);
+        if (tab[0] != TAB_PLAYERS_MET || tab[2] != WIDGET_PLAYERS_MET) continue;
+        tab[2] = WIDGET_FRIENDS;
+        u3h_so_note(t_tab, nullptr, -1, nullptr);   // once per load of the tab table (silent before the online memory)
+    }
+}
+
+// list questions of the two controls; 1 = answered, 0 = not ours (the other sources go on)
+PMT_FN int u3x_met_tab_rows(uintptr_t base, int32_t *ev, void *s) {
+    using namespace players_met_tab;
+    if (source_is(ev, TAG_OWN_LIST)) {
+        if (ev[0] != 6) return 0;   // the Players Met source as before
+        if (!u3h_gate_closed(base, ev)) ev[1] = -1;
+        return 1;
+    }
+    if (!source_is(ev, TAG_FRIENDS_LIST)) return 0;
+    if (u3x_page_tab_text(base, s) != TAB_PLAYERS_MET) return 0;   // Friends / Invites: the Friends list source
+    if (u3h_gate_closed(base, ev)) return 1;
+    const int32_t op = ev[0];
+    if (op >= 0 && op <= 31 && !(ops_logged >> op & 1)) {
+        ops_logged |= 1u << op;
+        u3h_so_note(t_op, nullptr, op, t_first);
+    }
+    if (op == 6 || op == 9) u3x_players_met_fetch(base, s);   // reads only when the history changed
+    if (op == 1) {
+        *reinterpret_cast<const char **>(reinterpret_cast<uint8_t *>(ev) + 0x40) = t_empty;
+    } else if (op == 8) {
+        ev[1] = 1;
+    } else {
+        game_call<void>(base + GAME_SOURCE, ev);   // ops 2, 5, 6, 10 as the Players Met source; the rest nothing
+    }
+    if (op == 6 && ev[1] + 3 != rows_logged) {
+        rows_logged = ev[1] + 3;
+        u3h_so_note(t_rows, nullptr, ev[1] + 1, t_rows_end);
+    }
+    return 1;
+}
+
+// a row of the Friends list control was clicked: on the Players Met tab it is a players-met row (1 = handled)
+PMT_FN int u3x_met_tab_click(uintptr_t base, void *s, const int32_t *ev, uint8_t *target) {
+    if (u3x_page_tab_text(base, s) != players_met_tab::TAB_PLAYERS_MET) return 0;
+    u3x_met_click(base, ev, target);
+    return 1;
+}
+}  // extern "C"
+// ===== players-met end =====
+
+// ===== splitscreen (night 2026-12-10): the guest row's rank badge; per-screen state in the log =====
+// 1. The lobby party list's rank badge for a split-screen guest row. PS3 1.19's party list (0x35350c, request 4, the rank
+//    badge column 0xf5a294f3) answers every row, the guest row included, with a rank word read from the member's lobby
+//    data by 0x37f8cc(data, user), user 1 for the guest row: the level byte at +0xe + user, and the legacy byte +0x10
+//    and the paw byte +0xd, both from their high nibble for user 1. The word is level | legacy level (bits 0..2) << 16 |
+//    paw (bit 0) << 30 | all five co-op stars (legacy bit 3) << 31 (0x2590d4). The lobby data builder (PS3 0x32b1f8,
+//    PS4 0x74c980) fills the guest's fields from profile 1. The helper's list answered nothing for a guest row, so
+//    the second player's row showed no badge: no level, no prestige.
+//    This PC's guest row takes profile 1's rank word from native 21, as this PC's own row takes profile 0's (a PS4
+//    lobby data block's +0xd is no paw). Another member's guest row reads the block as PS3 does; the paw counts only
+//    in a block without the helper's stamp (a PS3's), as for the member's own row (u3x_member_rank).
+// 2. While a split-screen net game runs, about once a second: one boot.log line whenever a screen's state changes
+//    (its local net player record: joined, dead, user number, whether the screen has a character, and whether each
+//    camera list has a camera for the screen), at most 24 lines per run. A test log then shows whether a black game
+//    screen comes with a missing player, character or camera (game state) or with all of them present (renderer).
+namespace split_badge {
+constexpr uint32_t COLUMN_RANK = 0xf5a294f3u, ANSWER_RANK = 0x29, STAMPED = 0x20000000u;
+constexpr uintptr_t DATA_LENGTH = 0x3c, DATA = 0x40;   // a member slot's lobby data block (0x40 bytes)
+constexpr uintptr_t D_PAW = 0xd, D_LEVEL = 0xe, D_LEGACY = 0x10, D_GUEST = 0x19, D_WORD = 0x3c;
+constexpr uintptr_t STATE_RANK_OF_PROFILE = 936;   // native 21: rank word of a profile object
+
+// the guest's rank word from a member slot's lobby data; 0 when the slot has no full block or no guest
+U3X_FN [[clang::minsize]] int guest_rank(const uint8_t *slot, uint32_t *rank) {
+    if (rd<uint32_t>(slot, DATA_LENGTH) != 0x40) return 0;
+    const uint8_t *d = slot + DATA;
+    if (!d[D_GUEST]) return 0;
+    const uint32_t level = d[D_LEVEL + 1], legacy = static_cast<uint32_t>(d[D_LEGACY] >> 4);
+    const uint32_t w = rd<uint32_t>(d, D_WORD);
+    const bool stamped = (w & STAMPED) && (w & 0xffffu) == d[D_LEVEL];
+    const uint32_t paw = stamped ? 0u : static_cast<uint32_t>(d[D_PAW] >> 4) & 1u;
+    *rank = level | (legacy & 7u) << 16 | paw << 30 | (legacy & 8u) << 28;
+    return 1;
+}
+}  // namespace split_badge
+
+// after the party list's own answer (C side i01_party, u3x_i01_party), before the picture slot 0 (u3x_vc_party_image)
+extern "C" U3X_FN [[clang::minsize]] void u3x_split_guest_badge(uintptr_t base, int32_t *ev, void *s) {
+    using namespace split_badge;
+    if (ev[0] != 4 || static_cast<uint32_t>(ev[0x14]) != COLUMN_RANK) return;
+    const r2_G34::g34a::PartyList *list = r2_G34::g34a::party_list();
+    const uint32_t r = static_cast<uint32_t>(ev[1]);
+    if (r >= list->row_count || !(list->rows[r] & r2_G34::g34a::GUEST_ROW)) return;
+    const uint32_t index = list->rows[r] & 0xffu;
+    if (index >= list->member_count) return;
+    uint8_t *const m = list->members[index];
+    uint32_t rank;
+    if (u3x_i01_self(base, m)) {
+        const uintptr_t rank_of_profile = rd<uintptr_t>(s, STATE_RANK_OF_PROFILE);
+        uint8_t *profile = u3h_lg_profile(base, 1);
+        if (!rank_of_profile || !profile) return;
+        rank = game_call<uint32_t>(rank_of_profile, profile);
+    } else if (!guest_rank(m, &rank)) {
+        return;
+    }
+    // the image answer of kind 0x29 with the rank word, as for a member row
+    ev[2] = ANSWER_RANK;
+    ev[4] = 0;
+    ev[5] = 0;
+    ev[6] = static_cast<int32_t>(rank);
+    ev[7] = 0;
+    ev[8] = 0;
+    ev[9] = -1;
+    ev[10] = 0;
+    ev[11] = -1;
+    ev[12] = static_cast<int32_t>(F_ONE);
+    at<uint32_t>(reinterpret_cast<uintptr_t>(u3h_ext()) + 0x31c0)++;   // the lists' rank badge counter
+    u3h_rank_icon(base, s, ev);
+}
+
+namespace split_diag {
+constexpr uintptr_t NET_ACTIVE = 0x17d5c61, SCREEN_RECORDS = 0x17cb3d0;   // manager + 0x370 + 8 * screen
+constexpr uintptr_t CAMERAS_A = 0x17b39f0, CAMERAS_B = 0x17b3138, FN_SCREEN_CAMERA = 0x4ef790;
+constexpr uintptr_t NP_JOINED = 0xe1, NP_USER = 0x1e8, NP_DEATHS = 0x39c, NP_LIVES = 0x3a0;
+constexpr uint32_t MAX_LINES = 24;
+U3X_RO const char t_head[] = "Uncharted 3: splitscreen: screen ";
+U3X_RO const char t_none[] = " no local net player";
+U3X_RO const char t_rec[] = " record ";
+U3X_RO const char t_joined[] = " joined ";
+U3X_RO const char t_dead[] = " dead ";
+U3X_RO const char t_user[] = " user ";
+U3X_RO const char t_char[] = " character ";
+U3X_RO const char t_cams[] = ", camera in list A ";
+U3X_RO const char t_camb[] = " B ";
+constexpr uint32_t EVERY = 60;   // ticks between two looks (about one second)
+struct State { uint32_t sig[2], lines, ticks; uint8_t told[2]; };
+U3X_BSS State st;
+
+U3X_FN [[clang::minsize]] bool has_camera(uintptr_t base, int32_t screen, uintptr_t list_at) {
+    uint64_t list = base + list_at;
+    return game_call<void *, int32_t, uint64_t *>(base + FN_SCREEN_CAMERA, screen, &list) != nullptr;
+}
+
+U3X_FN [[clang::minsize]] void tick(uintptr_t base, Log log) {
+    if (!log || st.lines >= MAX_LINES || !at<uint8_t>(base + NET_ACTIVE) || !u3x_split_screen(base)) return;
+    if (++st.ticks % EVERY) return;
+    for (int32_t screen = 0; screen < 2; ++screen) {
+        uint8_t *np = at<uint8_t *>(base + SCREEN_RECORDS + 8u * static_cast<uint32_t>(screen));
+        uint32_t sig = 1u;
+        if (np) {   // the character and the cameras are looked at only for a screen with a local net player
+            const bool dead = rd<int32_t>(np, NP_DEATHS) > rd<int32_t>(np, NP_LIVES);
+            sig |= 8u | (np[NP_JOINED] ? 16u : 0u) | (dead ? 32u : 0u) | (u3h_screen_player(base, np) ? 64u : 0u) |
+                   (has_camera(base, screen, CAMERAS_A) ? 2u : 0u) | (has_camera(base, screen, CAMERAS_B) ? 4u : 0u) |
+                   (static_cast<uint32_t>(rd<int32_t>(np, NP_USER)) & 0xffu) << 8;
+        }
+        if (st.told[screen] && st.sig[screen] == sig) continue;
+        st.told[screen] = 1;
+        st.sig[screen] = sig;
+        st.lines++;
+        Line l;
+        l.s(t_head).d(static_cast<uint32_t>(screen));
+        if (!np) {
+            l.s(t_none);
+        } else {
+            l.s(t_rec).x(reinterpret_cast<uintptr_t>(np) - base, 8).s(t_joined).d((sig >> 4) & 1u)
+                .s(t_dead).d((sig >> 5) & 1u).s(t_user).d((sig >> 8) & 0xffu).s(t_char).d((sig >> 6) & 1u)
+                .s(t_cams).d((sig >> 1) & 1u).s(t_camb).d((sig >> 2) & 1u);
+        }
+        log(base, l.z());
+    }
+}
+}  // namespace split_diag
+// ===== splitscreen end =====
+
+// ===== custom-team-change: Change Team (R2) and match-start team lines for boot.log =====
+// Report (2026-12-10): in a Custom Game the players could not change team after the game type went from a co-op type
+// (one team) to a team type. Compared with PS3 1.19 the lobby path does the same: the Change Team widget (PS4
+// 0x754d30 = PS3 0x341140) takes the team count of the net game's type from the rules table (0xf985c7b6 +0xc) and acts
+// on R2 only above 1; its choice count (0x7210a0 = PS3 0x313e7c) follows the type as well; the type change (0x7511f0 =
+// PS3 0x355d9c), the game type list (helper m04) and the guest's selection follow keep no co-op state. So the cause is
+// not known yet; these lines record what decides it (no behaviour change):
+//  - lobby: one line whenever the team choice (profile +0x77c) or anything the R2 press depends on changes: game type,
+//    team count of the type, choice count, co-op byte, popup, the two menu-user bytes, menu mode, the team byte of this
+//    PC's party data (+9) and the team of its net player record (+0x21c); also the NetMenuHost slot the widget reads (the
+//    one whose type is the net game's type, else slot 0: slot count, slot used, its type and that type's team count);
+//  - match start (slot 11): each net player record of the match: made now or kept from the last match, team, choice
+//    (+0x364, from the player's info), info received (+0x365), team given (+0x367). PS3 1.19 sets every room member's
+//    record to "no team" and "no info" at this step and asks the member for its info again (0x2bc67c, state 0x11);
+//    PS4 and the helper do that only for records made new, so a kept record would start with the last match's choice.
+// At most 200 lines per run.
+#define CTC_FN [[gnu::section(".text.d"), gnu::noinline, clang::minsize]]   // region D
+#define CTC_RO [[gnu::section(".rodata.d")]]
+namespace ctc {
+constexpr uintptr_t NGM = 0x17cb060, PROFILE = 0x17dd610, PREF = 0x77c, POPUP = 0x17bd918, MENU_USER_A = 0x17bde75,
+                    MENU_USER_B = 0x17bf714, MENU_MODE = 0x17d603c, COOP_BYTE = 0x17d6065, PARTY = 0x17dc298,
+                    PARTY_DATA = 0x12f4, LOCAL0 = 0x370, R_ID = 0x1e4, R_USER = 0x1e8, R_TEAM = 0x21c, R_PREF = 0x364,
+                    R_INFO = 0x365, R_GIVEN = 0x367, FN_CHOICES = 0x7210a0;
+constexpr uint32_t RULES = 0xf985c7b6u, RULE_SIZE = 0x58, KEYS = 14, MAX_LINES = 200, NO_SLOT = 0xff;
+struct State {
+    uint32_t key[KEYS];
+    uint32_t lines;
+    uint8_t seen;
+};
+U3X_BSS State st;
+CTC_RO const char t_head[] = "U3MP team change: type ", t_teams[] = ", teams ", t_choices[] = ", choices ",
+    t_choice[] = ", choice ", t_arrow[] = " -> ", t_coop[] = ", coop ", t_popup[] = ", popup ",
+    t_users[] = ", users ", t_slash[] = "/", t_mode[] = ", mode ", t_md[] = ", md team ",
+    t_rec[] = ", rec team ", t_minus[] = "-", t_slots[] = ", slots ", t_slot[] = ", slot ",
+    t_slot_type[] = " type ", t_slot_teams[] = " teams ";
+CTC_RO const char t_start[] = "U3MP team change: match start record ", t_made[] = " made", t_kept[] = " kept",
+    t_user[] = " user ", t_team[] = ", team ", t_info[] = ", info ", t_given[] = ", given ";
+
+CTC_FN Line &num(Line &l, int32_t v) {
+    if (v < 0) return l.s(t_minus).d(static_cast<uint32_t>(-static_cast<int64_t>(v)));
+    return l.d(static_cast<uint32_t>(v));
+}
+// the team count of a game type (rules table +0xc), -1 without one
+CTC_FN int32_t type_teams(void *s, int32_t type) {
+    const uint8_t *t = u3x_sym_table(s, RULES);
+    if (!t || type < 0 || type >= rd<int32_t>(t, 0)) return -1;
+    const uint8_t *r = rd<const uint8_t *>(t, 8);
+    return r ? rd<int32_t>(r + static_cast<uintptr_t>(type) * RULE_SIZE, 0xc) : -1;
+}
+CTC_FN bool may_print() { return st.lines < MAX_LINES; }
+}  // namespace ctc
+
+extern "C" {
+// After the Change Team widget's input (op 9) or set (op 10) ran; before = the choice before the call.
+CTC_FN void u3x_ctc_r2(uintptr_t base, void *s, int32_t op, int32_t before) {
+    using namespace ctc;
+    if (op != 9 && op != 10) return;
+    const uint8_t *profile = at<const uint8_t *>(base + PROFILE);
+    if (!profile) return;
+    const int32_t after = rd<int32_t>(profile, PREF);
+    const int32_t type = u3x_pm_type(base, s);
+    const int32_t teams = type_teams(s, type);
+    const int32_t choices = game_call<int32_t>(base + FN_CHOICES, reinterpret_cast<void *>(base + NGM)) + 1;
+    const uint8_t *popup = at<const uint8_t *>(base + POPUP);
+    const uint32_t popup_on = popup && rd<int32_t>(popup, 0x10) != 0 ? 1u : 0u;
+    const uint32_t md_team = at<uint8_t>(base + PARTY + PARTY_DATA + 9);
+    const uint8_t *own = at<const uint8_t *>(base + NGM + LOCAL0);
+    const int32_t rec_team = own ? rd<int32_t>(own, R_TEAM) : -1;
+    // the NetMenuHost slot the widget reads: the one of the net game's type, else slot 0 (helper m04 table)
+    uint32_t slots = NO_SLOT, slot = NO_SLOT;
+    int32_t slot_type = -1;
+    if (r2_G37::g37a::table_on()) {
+        const uint8_t *nmh = r2_G37::g37a::table();
+        slots = r2_G37::g37a::type_count(nmh);
+        for (uint32_t k = 0; k < slots && k < r2_G37::g37a::MAX_TYPES && slot == NO_SLOT; k++)
+            if (rd<int32_t>(nmh, r2_G37::g37a::type_slot_at(k)) == type) slot = k;
+        slot_type = rd<int32_t>(nmh, r2_G37::g37a::type_slot_at(slot == NO_SLOT ? 0u : slot));
+    }
+    const int32_t slot_teams = type_teams(s, slot_type);
+    const uint32_t key[KEYS] = {static_cast<uint32_t>(type), static_cast<uint32_t>(teams), static_cast<uint32_t>(choices),
+                                static_cast<uint32_t>(after), at<uint8_t>(base + COOP_BYTE), popup_on,
+                                at<uint8_t>(base + MENU_USER_A), at<uint32_t>(base + MENU_USER_B),
+                                at<uint32_t>(base + MENU_MODE), md_team, static_cast<uint32_t>(rec_team), slots | slot << 8,
+                                static_cast<uint32_t>(slot_type), static_cast<uint32_t>(slot_teams)};
+    bool same = st.seen != 0;
+    for (uint32_t k = 0; k < KEYS; k++) {
+        if (st.key[k] != key[k]) same = false;
+        st.key[k] = key[k];
+    }
+    st.seen = 1;
+    if (same || !may_print()) return;
+    st.lines++;
+    Line l;
+    num(l.s(t_head), type).s(t_teams);
+    num(l, teams).s(t_choices);
+    num(l, choices).s(t_choice);
+    if (before != after) num(l, before).s(t_arrow);
+    num(l, after).s(t_slots).d(slots).s(t_slot).d(slot).s(t_slot_type);
+    num(l, slot_type).s(t_slot_teams);
+    num(l, slot_teams).s(t_coop).d(key[4]).s(t_popup).d(popup_on).s(t_users).d(key[6]).s(t_slash).d(key[7]);
+    l.s(t_mode).d(key[8]).s(t_md).d(md_team).s(t_rec);
+    num(l, rec_team);
+    u3h_boot_line(base, l.z());
+}
+
+// Match start (slot 11): one line per net player record of the match; made = the record was made by this step.
+CTC_FN void u3x_ctc_start(uintptr_t base, const uint8_t *rec, int made) {
+    using namespace ctc;
+    if (!rec || !may_print()) return;
+    st.lines++;
+    Line l;
+    l.s(t_start).x(rd<uint32_t>(rec, R_ID), 8).s(t_user).d(rd<uint32_t>(rec, R_USER)).s(made ? t_made : t_kept).s(t_team);
+    num(l, rd<int32_t>(rec, R_TEAM)).s(t_choice).d(rec[R_PREF]).s(t_info).d(rec[R_INFO]).s(t_given).d(rec[R_GIVEN]);
+    u3h_boot_line(base, l.z());
+}
+}  // extern "C"
+// ===== custom-team-change end =====
+
+// ===== ffa-grenade: grenade event diagnostic (events to and from PC players) =====
+// In a three-PC Free-for-All some thrown grenades did not go off. That match's counts show no lost event: every
+// EmitGrenade (8) ended in a GrenadeExplode (9) or a throw-back accept (12), and PS4's handlers of 8 / 9 / 10 / 11 / 12
+// do what PS3 1.19's do. What the counts cannot show is the grenade's state on each machine when its 9 is written or
+// read. How a grenade goes off (PS4 image offsets):
+//  * the owner's grenade at the end of its fuse (0xd65e90): when its explosion definition (name id at grenade +0x434,
+//    found by 0x11f2e30) is missing or the definition's +0x54 is 0, nothing explodes and a 9 without hits is sent;
+//    otherwise the explosion runs there and its process sends the 9 with the hits;
+//  * a 9 that arrives (0x6f6b10): the grenade is found by the event's id (+0x1c) in the process table (0x11a30a0 on
+//    0x1b37610) and told to explode (message 0x313722e2, handled by 0xd65a80 under the same definition check); when it
+//    is not found, a remote grenade is made for the id and told to explode, and the id is kept in the eight slots at
+//    0x17d1abc so that a later 8 for it is skipped. Damage comes from the hit lists (counts +0x90, +0x10c);
+//  * an 8 that arrives (0x6f9a20) makes the remote grenade, unless its id is in those slots (the slot is cleared).
+// boot.log lines "U3MP ffa-grenade: " (at most 3000 per run of the game, about 100 a match):
+//  "9 out id <id> hits <a> <b> grenade <0|1> def <name> <0|1> boom <0|1>": once per id, before its first Write
+//    (grenade = found by id; def = the definition found; boom = the explosion would be shown);
+//  "9 in id ..." the same after a PC player's 9 is read, before the game handles it (its turn can come later: an 8
+//    in the same packet or a waiting queue may not have made the copy yet, so "grenade 0" alone is no proof);
+//  "8 in id <id> late list <n> skip <0|1>" when the slots hold the id or 6 or more of them are taken;
+//  "id <id>: 8 in, no 9 after 15 s, grenade <0|1>" (checked at each grenade event): grenade 0 = the copy is gone
+//    (a throw-back accept kills it, a re-throw gives it a new id), grenade 1 = a live grenade that never got its 9.
+// The process lookup is the one the v7.307 netgo lines already make while a packet is read (0x11a30a0 on 0x1b37610).
+// Nothing in the game changes: a Write runs as before (0 returned); a Read is called here (the same function and
+// arguments, its result returned as the function's) so its fields can be read after it. A PS3 player's events keep the
+// u3x_xp_hook path (subs 12..15).
+#define FG_FN [[gnu::section(".text.d"), gnu::noinline, clang::minsize]]   // region D
+#define FG_RO [[gnu::section(".rodata.d")]]
+namespace ffa_grenade {
+constexpr uintptr_t FIND_PROCESS = 0x11a30a0, PROCESS_TABLE = 0x1b37610, FIND_DEF = 0x11f2e30, LATE_IDS = 0x17d1abc;
+constexpr uintptr_t CLOCK = 0x17b4ba4;   // u32, 300 Hz
+constexpr uintptr_t EV_ID = 0x1c, EV_HITS_A = 0x90, EV_HITS_B = 0x10c, G_DEF = 0x434, DEF_BOOM = 0x54;
+constexpr uint32_t MAX_LINES = 3000, RING = 32, WAIT = 15 * 300, LATE_SLOTS = 8;
+struct Seen {
+    uint32_t id, t;
+    uint8_t in8, in9, out9, told;
+};
+struct State {
+    Seen ring[RING];
+    uint32_t next, lines;
+};
+U3X_BSS State st;
+FG_RO const char t_head[] = "U3MP ffa-grenade: ", t_out9[] = "9 out id ", t_in9[] = "9 in id ", t_in8[] = "8 in id ",
+                 t_hits[] = " hits ", t_sp[] = " ", t_grenade[] = " grenade ", t_def[] = " def ", t_boom[] = " boom ",
+                 t_late[] = " late list ", t_skip[] = " skip ", t_id[] = "id ", t_stale[] = ": 8 in, no 9 after 15 s, grenade ";
+
+FG_FN void say(Line &l) {
+    if (!sync253::st.log || !sync253::st.base || st.lines >= MAX_LINES) return;
+    st.lines++;
+    sync253::st.log(sync253::st.base, l.z());
+}
+FG_FN Seen &seen(uintptr_t base, uint32_t id) {
+    for (uint32_t i = 0; i < RING; i++)
+        if (st.ring[i].id == id) return st.ring[i];
+    Seen &s = st.ring[st.next++ % RING];
+    s.id = id;
+    s.t = at<uint32_t>(base + CLOCK);
+    s.in8 = s.in9 = s.out9 = s.told = 0;
+    return s;
+}
+FG_FN void stale(uintptr_t base) {
+    const uint32_t now = at<uint32_t>(base + CLOCK);
+    for (uint32_t i = 0; i < RING; i++) {
+        Seen &s = st.ring[i];
+        if (!s.id || !s.in8 || s.in9 || s.told || static_cast<int32_t>(now - s.t) < static_cast<int32_t>(WAIT)) continue;
+        s.told = 1;
+        Line l;
+        const uint8_t *g = game_call<const uint8_t *>(base + FIND_PROCESS, reinterpret_cast<void *>(base + PROCESS_TABLE), s.id);
+        l.s(t_head).s(t_id).x(s.id, 8).s(t_stale).d(ptr_ok(g) ? 1u : 0u);
+        say(l);
+    }
+}
+// "9 out|in id <id> hits <a> <b> grenade <0|1> def <name> <0|1> boom <0|1>"
+FG_FN void explode_line(uintptr_t base, const uint8_t *ev, bool in) {
+    const uint32_t id = rd<uint32_t>(ev, EV_ID);
+    Line l;
+    l.s(t_head).s(in ? t_in9 : t_out9).x(id, 8).s(t_hits).d(rd<uint32_t>(ev, EV_HITS_A)).s(t_sp).d(rd<uint32_t>(ev, EV_HITS_B));
+    const uint8_t *g = game_call<const uint8_t *>(base + FIND_PROCESS, reinterpret_cast<void *>(base + PROCESS_TABLE), id);
+    l.s(t_grenade).d(ptr_ok(g) ? 1u : 0u);
+    if (ptr_ok(g)) {
+        const uint32_t name = rd<uint32_t>(g, G_DEF);
+        const uint8_t *def = game_call<const uint8_t *>(base + FIND_DEF, name);
+        l.s(t_def).x(name, 8).s(t_sp).d(ptr_ok(def) ? 1u : 0u).s(t_boom).d(ptr_ok(def) && rd<uint32_t>(def, DEF_BOOM) != 0 ? 1u : 0u);
+    }
+    say(l);
+}
+FG_FN void emit_in(uintptr_t base, const uint8_t *ev) {
+    const uint32_t id = rd<uint32_t>(ev, EV_ID);
+    Seen &s = seen(base, id);
+    s.in8 = 1;
+    s.t = at<uint32_t>(base + CLOCK);
+    uint32_t taken = 0;
+    bool listed = false;
+    for (uint32_t i = 0; i < LATE_SLOTS; i++) {
+        const uint32_t v = at<uint32_t>(base + LATE_IDS + 4 * i);
+        taken += v != 0;
+        listed |= v == id;
+    }
+    if (!listed && taken < 6) return;
+    Line l;
+    l.s(t_head).s(t_in8).x(id, 8).s(t_late).d(taken).s(t_skip).d(listed ? 1u : 0u);
+    say(l);
+}
+}  // namespace ffa_grenade
+
+// u3x_xp_hook subs 13 (EmitGrenade Read), 14 (GrenadeExplode Write), 15 (GrenadeExplode Read) for a PC player's
+// connection: r[4] the event, r[5] the stream. 1 = the Read ran here (r[8] its result), 0 = the function runs as it is.
+extern "C" FG_FN int u3x_ffa_grenade(uintptr_t base, uint64_t *r, uint32_t sub) {
+    using namespace ffa_grenade;
+    const uint8_t *ev = reinterpret_cast<const uint8_t *>(r[4]);
+    if (!ptr_ok(ev) || sub < 13 || sub > 15) return 0;
+    if (sub == 14) {   // written once per connection: one line per id
+        Seen &s = seen(base, rd<uint32_t>(ev, EV_ID));
+        if (!s.out9) {
+            s.out9 = 1;
+            explode_line(base, ev, false);
+        }
+        stale(base);
+        return 0;
+    }
+    const uintptr_t own = xp::trampoline(base, sub);
+    if (!own) return 0;
+    r[8] = game_call<uint64_t>(own, reinterpret_cast<void *>(r[4]), reinterpret_cast<void *>(r[5]));
+    if (sub == 13) {
+        emit_in(base, ev);
+    } else {
+        seen(base, rd<uint32_t>(ev, EV_ID)).in9 = 1;
+        explode_line(base, ev, true);
+    }
+    stale(base);
+    return 1;
+}
+// ===== ffa-grenade end =====

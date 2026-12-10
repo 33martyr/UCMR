@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <map>
 #include <set>
 
 namespace u3imp::servers {
@@ -239,6 +240,20 @@ Set build_end(const fs::path &data, const fs::path &root, const std::string &id,
             extend(data, prev->id, root, {}, absent);
     }
     return made;
+}
+
+std::vector<std::string> changed(const std::optional<Set> &before, const Set &now) {
+    std::map<std::string, std::string> was;
+    if (before)
+        for (const Entry &e : before->files) was[e.rel] = e.present ? e.sha256 : "-";
+    std::vector<std::string> r;
+    for (const Entry &e : now.files) {
+        const auto it = was.find(e.rel);
+        if (it == was.end() || it->second != (e.present ? e.sha256 : "-")) r.push_back(e.rel);
+        if (it != was.end()) was.erase(it);
+    }
+    for (const auto &[rel, sha] : was) r.push_back(rel);   // only in the old set: gone now
+    return r;
 }
 
 }  // namespace u3imp::servers

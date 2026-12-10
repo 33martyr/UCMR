@@ -82,3 +82,30 @@ same work, as soon as that work is done on the PC (online; LAN has only 0, 5, 7,
 
 Everything that sets network state still runs in one frame (only 44 shows of 0, 5, 7, 43, 44), so no other per-frame
 code sees half of it. Switch U3MP_CONNECT_WORK=0 (eb[3] bit 9) restores the one-frame NetInit.
+
+### The game syncs the server's live data itself (v7.310)
+
+PS3 downloads the server's live data on this page every time it goes online: net18.bin, then each level and actor
+archive of its live-data lists (the Lab maps, the skins) and the networking text, "Syncing Level Data..." on the bar.
+The PC game reads PS4 files, so the downloaded PS3 data is also converted. Since v7.310 the game does both itself, on
+the same page, when the player picks Play Online (before, the launcher ran this "server phase" before PLAY, at its own
+start and when the DNS changed):
+
+| Step | PC (online) |
+|---|---|
+| 0 | the sign-in, as before |
+| 1..7 "Connecting..." | the server's game data checked (one small request when net18.bin is the same) and downloaded, the bar by the bytes received |
+| 8..18 "Syncing Level Data..." | the downloaded data converted into the PS4 files the game reads, the bar by the converter's steps |
+| then | the net script module loads the converted net.bin; the level walk adds nothing (the bar never goes back); 19..44 as above |
+
+How: the runtime (gow3_pc `runtime_level_sync.cpp`, host table member `level_sync`) runs the import's own converter
+for this, `u3import --server-only`, with the arguments the launcher hands the game (`UNCHARTED_U3MP_SYNC`, one per
+line; `UNCHARTED_U3MP_SYNC_DIR` the import's recipe folder, `UNCHARTED_U3MP_SYNC_LOG` the import log, which gets its
+output). It is the same converter and the same server sets (`<data>/servers/<id>`) as the import, so the files are
+the ones an import makes; it runs as its own process on the game's own thread, so a failing step cannot end the game.
+New files join the game's file index at once (`runtime_file_reindex_overlays`); a replaced file is read anew when the
+game opens it. The converter reports which files changed (`{"phase": "server", "changed": [...]}`): when one of them
+was already read by this run of the game (a table loaded at boot, the net script of an earlier Play Online), the
+startup ends with "New level data from the server is in place: start the game again to play online." at the top
+right. A sync that cannot be made (no server answer, an update of the import due) keeps the files the game has, with
+the reason at the top right. LAN: no sync. A runtime or launcher without it: as before.

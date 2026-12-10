@@ -20,6 +20,7 @@
 #include "gow3_toggles.h"
 #include "gow3_watch_range.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
+#include "gow3_netgame.h"
 #include "common/debug.h"
 #include "common/decoder.h"
 #include "core/debug_state.h"
@@ -2340,7 +2341,12 @@ void Rasterizer::PrintPipeStats() {
             std::atomic<bool>& flag;
             bool allowed;
         };
+        // The newest first: they get the first OFF windows of a run.
         static Item ab_items[] = {
+            {"descriptor block", Gow3Ab::descriptor_block, Gow3Ab::descriptor_block.load()},
+            {"copy handover", Gow3Ab::copy_handover, Gow3Ab::copy_handover.load()},
+            {"begin test in place", Gow3Ab::begin_test_in_place,
+             Gow3Ab::begin_test_in_place.load()},
             {"recorder notes fast", Gow3Ab::recorder_notes_fast, Gow3Ab::recorder_notes_fast.load()},
             {"sampler memo", Gow3Ab::sampler_memo, Gow3Ab::sampler_memo.load()},
             {"stream reads untracked", Gow3Ab::stream_reads_untracked,
@@ -2382,6 +2388,10 @@ void Rasterizer::PrintPipeStats() {
                     "stream reads left out of the tracker, %llu tracked\n",
                     take(Gow3Ab::sampler_memo_hits), take(Gow3Ab::sampler_memo_misses),
                     take(Gow3Ab::stream_reads_skipped), take(Gow3Ab::tracked_binds));
+        std::printf("    descriptor pushes copied as one block: %llu; batches handed over early for "
+                    "a guest copy: %llu; render state memo tests in place: %llu\n",
+                    take(Gow3Ab::descriptor_blocks), take(Gow3Ab::copy_handovers),
+                    take(Gow3Ab::begin_tests_in_place));
         last_frames = frames;
         // The next window: all on after an OFF window, else the next allowed item off.
         for (Item& item : ab_items) {
@@ -2647,6 +2657,68 @@ static bool WallEmblemRecord(const u32 wall_emblem) {
     return true;
 }
 
+// gow3 10 Dec 2026 (#283, Uncharted 3 net games: the treasure in the pickup popup shows blue and
+// white): the popup draws the treasure model straight into the display buffer with a depth test.
+// Offline its paks, textures and material constants match the PS4 campaign's and PS3's, so the
+// next look is at the draw itself. A depth-tested draw into the display buffer is named with its
+// shaders, whether a net game is on, blend, the display-space encode (DisplaySpaceBlend), its
+// depth target and viewport, and every texture its pixel shader reads: each shader pair once in
+// and once outside a net game (the campaign popup is the control), at most 256 pairs a session.
+// The textures are the draw's own (the prepared sharps when a worker read them). Nothing is drawn
+// differently.
+static void LogDisplayModelDraw(const AmdGpu::Regs& regs, const GraphicsPipeline* pipeline,
+                                const Shader::Info* fragment, const PreparedStage* prepared) {
+    static std::atomic<bool> done{false};
+    if (!fragment || !regs.depth_control.depth_enable || done.load(std::memory_order_relaxed)) {
+        return;
+    }
+    const auto& display = regs.color_buffers[0];
+    if (!display || !FrameCapture::IsDisplayBuffer(display.Address())) {
+        return;
+    }
+    static std::mutex mutex;
+    static std::set<u64> named;
+    const bool net_game = Gow3NetGame::Active();
+    const u64 vs_hash = pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash;
+    const u64 pair = (u64(u32(vs_hash)) << 32 | u32(fragment->pgm_hash)) ^ u64(net_game);
+    {
+        std::scoped_lock lock{mutex};
+        if (named.size() >= 256) {
+            done.store(true, std::memory_order_relaxed);
+            std::printf("Model in the display buffer: 256 shader pairs named, no more\n");
+            std::fflush(stdout);
+            return;
+        }
+        if (!named.insert(pair).second) {
+            return;
+        }
+    }
+    const auto& blend = regs.blend_control[0];
+    const auto& key = pipeline->GetGraphicsKey().color_buffers[0];
+    const auto& depth = regs.depth_buffer;
+    const auto& viewport = regs.viewports[0];
+    std::string text = fmt::format(
+        "Model in the display buffer: net game {}, vs {:08x} ps {:08x}, blend {} ({}/{} func {}), "
+        "target fmt {}/{} drawn as {}, display encode {}, depth {:#x} {}x{} write {}, viewport "
+        "{:.0f}x{:.0f}",
+        u32(net_game), u32(vs_hash), u32(fragment->pgm_hash), u32(blend.enable),
+        u32(blend.color_src_factor), u32(blend.color_dst_factor), u32(blend.color_func),
+        u32(display.GetDataFmt()), u32(display.GetNumberFmt()), u32(key.num_format),
+        u32(key.display_encode), depth.DepthAddress(), depth.Pitch(), depth.Height(),
+        u32(regs.depth_control.depth_write_enable), std::abs(viewport.xscale) * 2.0f,
+        std::abs(viewport.yscale) * 2.0f);
+    for (u32 i = 0; i < fragment->images.size(); ++i) {
+        const auto image =
+            prepared ? prepared->image_sharps[i] : fragment->images[i].GetSharp(*fragment);
+        text += fmt::format("\n  ps image {}: {:#x} {}x{} fmt {}/{} type {} levels {}-{}", i,
+                            image.Address(), u32(image.width) + 1, u32(image.height) + 1,
+                            u32(image.GetDataFmt()), u32(image.GetNumberFmt()), u32(image.type),
+                            u32(image.base_level), u32(image.last_level));
+    }
+    std::printf("%s\n", text.c_str());
+    std::fflush(stdout);
+}
+
 void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw* used_prepared,
                             bool is_indexed, u32 index_offset) {
     const auto* fragment=pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
@@ -2753,6 +2825,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     // from the upscale when the game renders below the output size.
     const auto begin_frame = [&]() {
         scene_started = false;
+        ReportSceneViewports();
         camera_motion->OnDisplayPass(cb_descs[0].first);
         if (upscaler->OnFrameStart()) {
             object_motion->InvalidateHistory();
@@ -2800,6 +2873,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     motion_geometry = 0;
 
     PrepareRenderState(pipeline);
+    LogDisplayModelDraw(regs, pipeline, fragment,
+                        fragment ? FindPreparedStage(*fragment) : nullptr);
     const bool upscaled_instead = upscaler->CompositeFrames() && fragment &&
                                   upscaler->OnComposite(fragment->pgm_hash, cb_descs[0].first);
     if (upscaled_instead) {
@@ -2977,7 +3052,11 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             });
         }
     }
-    pipeline->BindResources(set_writes, push_data);
+    const auto infos = BoundInfos();
+    pipeline->BindResources(set_writes, push_data, &infos);
+    if (db_desc.first && db_desc.first == camera_motion->Depth()) {
+        NoteSceneViewport();
+    }
     // gow3: jitter geometry drawn with the scene depth, not full-screen passes (a shifted
     // full-screen quad leaves an edge column unwritten).
     draw_jitter = {};
@@ -3240,7 +3319,11 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     push_data.xoffset *= target_scale[0];
     push_data.yscale *= target_scale[1];
     push_data.yoffset *= target_scale[1];
-    pipeline->BindResources(set_writes, push_data);
+    const auto infos = BoundInfos();
+    pipeline->BindResources(set_writes, push_data, &infos);
+    if (db_desc.first && db_desc.first == camera_motion->Depth()) {
+        NoteSceneViewport();
+    }
     draw_jitter = {};
     if (upscaler->Enabled() && db_desc.first && db_desc.first == camera_motion->Depth()) {
         draw_jitter = upscaler->Jitter();
@@ -3735,7 +3818,8 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
     }();
     const u64 serial_before_bind = scheduler.RecordSerial();
     const auto phase_t2 = g_dispatch_phases ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    pipeline->BindResources(set_writes, push_data);
+    const auto infos = BoundInfos();
+    pipeline->BindResources(set_writes, push_data, &infos);
     const u64 serial_after_bind = scheduler.RecordSerial();
     const auto phase_t3 = g_dispatch_phases ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 
@@ -3853,7 +3937,8 @@ void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr a
     }
 
     scheduler.EndRendering();
-    pipeline->BindResources(set_writes, push_data);
+    const auto infos = BoundInfos();
+    pipeline->BindResources(set_writes, push_data, &infos);
     if (FrameCapture::Active()) {
         const u32* args = reinterpret_cast<const u32*>(address + offset);
         FrameCapture::Dispatch(pipeline->GetStage(Shader::SwStage::Compute).pgm_hash, args[0],
@@ -6962,6 +7047,44 @@ Rasterizer::BeginSignature Rasterizer::MakeBeginSignature(const GraphicsPipeline
     return sig;
 }
 
+// gow3 10 Dec 2026 (U1 ruins, draw recording thread): the render state memo's test field by
+// field in place, the cheap ones first. A view counts only where its target is bound: elsewhere
+// MakeBeginSignature leaves both views default. Gow3Ab::begin_test_in_place.
+bool Rasterizer::SameBeginSignature(const GraphicsPipeline* pipeline,
+                                    const BeginSignature& sig) const {
+    using Sig = BeginSignature;
+    const auto& key = pipeline->GetGraphicsKey();
+    const auto& regs = Regs();
+    u32 depth_control = 0;
+    std::memcpy(&depth_control, &regs.depth_control, sizeof(u32));
+    if (sig.mrt_mask != decltype(Sig::mrt_mask)(key.mrt_mask) ||
+        sig.num_samples != decltype(Sig::num_samples)(key.num_samples) ||
+        sig.motion != decltype(Sig::motion)(key.motion_vectors) ||
+        sig.scene_started != scene_started || sig.depth_control != depth_control ||
+        sig.ids[AmdGpu::NUM_COLOR_BUFFERS] != db_desc.first ||
+        sig.generation != texture_cache.RegistryGeneration() ||
+        sig.raster_scaling != upscaler->RasterScaling() ||
+        sig.upscaler_state != upscaler->RedirectState() ||
+        sig.depth_valid != bool(regs.depth_buffer.DepthValid()) ||
+        sig.stencil_valid != bool(regs.depth_buffer.StencilValid())) {
+        return false;
+    }
+    const u32 num_color = std::bit_width(key.mrt_mask);
+    for (u32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+        const bool used = cb < num_color;
+        const VideoCore::ImageId id = used ? cb_descs[cb].first : VideoCore::ImageId{};
+        const auto samples =
+            used ? decltype(Sig::color_samples)::value_type(key.color_samples[cb])
+                 : decltype(Sig::color_samples)::value_type{};
+        if (sig.ids[cb] != id || sig.color_samples[cb] != samples ||
+            (id && !(sig.views[cb] == cb_descs[cb].second.view_info))) {
+            return false;
+        }
+    }
+    return !db_desc.first ||
+           sig.views[AmdGpu::NUM_COLOR_BUFFERS] == db_desc.second.view_info;
+}
+
 bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedStage* prepared,
                                      u32 first_image_idx, bool& barrier, TextureSet*& slot) {
     const u32 count = static_cast<u32>(stage.images.size());
@@ -7074,15 +7197,31 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         texture_set_why = {};
         begin_memo_hits = begin_memo_misses = texture_set_hits = texture_set_misses = 0;
     }
-    BeginSignature signature;
     if (memo_on) {
-        signature = MakeBeginSignature(pipeline);
         const auto& regs = Regs();
+        // In place, the signature is tested last: the other tests are cheaper (none has side
+        // effects). Off: built first and compared, as before.
+        const bool in_place = Gow3Ab::begin_test_in_place.load(std::memory_order_relaxed);
+        BeginSignature signature;
+        if (!in_place) {
+            signature = MakeBeginSignature(pipeline);
+        }
+        const auto same_signature = [&] {
+            if (!in_place) {
+                return signature == begin_memo.signature;
+            }
+            Gow3Ab::Count(Gow3Ab::begin_tests_in_place);
+            const bool same = SameBeginSignature(pipeline, begin_memo.signature);
+            if (Gow3Ab::CheckNow()) {
+                Gow3Ab::Checked(same == (MakeBeginSignature(pipeline) == begin_memo.signature));
+            }
+            return same;
+        };
         bool usable = begin_memo.valid && scheduler.IsRenderingWith(begin_memo.state) &&
                       !regs.depth_render_control.depth_clear_enable &&
-                      !regs.depth_render_control.stencil_clear_enable &&
-                      signature == begin_memo.signature;
-        for (const auto id : signature.ids) {
+                      !regs.depth_render_control.stencil_clear_enable && same_signature();
+        // (While usable, the memo's targets are this draw's.)
+        for (const auto id : begin_memo.signature.ids) {
             if (usable && id) {
                 const auto& image = texture_cache.GetImage(id);
                 usable = !image.binding.is_bound && !image.binding.needs_rebind;
@@ -8100,6 +8239,69 @@ void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool
                              instance.IsDynamicColorWriteMaskSupported(),
                              instance.IsAttachmentFeedbackLoopLayoutSupported(),
                              [&](auto&& command) { scheduler.Record(std::move(command)); });
+}
+
+void Rasterizer::NoteSceneViewport() {
+    const auto& regs = Regs();
+    const auto& vp = regs.viewports[0];
+    if (regs.IsClipDisabled() || vp.xscale == 0) {
+        return;
+    }
+    const auto& ctl = regs.viewport_control;
+    const float xs = ctl.xscale_enable ? vp.xscale : 1.0f;
+    const float ys = std::abs(ctl.yscale_enable ? vp.yscale : 1.0f);
+    const float xo = ctl.xoffset_enable ? vp.xoffset : 0.0f;
+    const float yo = ctl.yoffset_enable ? vp.yoffset : 0.0f;
+    const std::array<s32, 4> rect{s32(std::lround(xo - xs)), s32(std::lround(yo - ys)),
+                                  s32(std::lround(2.0f * xs)), s32(std::lround(2.0f * ys))};
+    auto& views = scene_viewports;
+    for (u32 i = 0; i < views.count; ++i) {
+        if (views.rect[i] == rect) {
+            ++views.draws[i];
+            return;
+        }
+    }
+    if (views.count < views.rect.size()) {
+        views.rect[views.count] = rect;
+        views.draws[views.count++] = 1;
+    }
+}
+
+void Rasterizer::ReportSceneViewports() {
+    // gow3 diagnostic (split screen): one line the first time a frame shows a set of scene
+    // viewports not seen before in the run (at most 32 sets). One full-size view = one camera per
+    // frame; two halves = the game lays out two screens.
+    auto& views = scene_viewports;
+    const auto same = [](const SceneViewports& a, const SceneViewports& b) {
+        if (a.count != b.count) {
+            return false;
+        }
+        for (u32 i = 0; i < a.count; ++i) {
+            if (std::find(b.rect.begin(), b.rect.begin() + b.count, a.rect[i]) ==
+                b.rect.begin() + b.count) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const auto seen = [&] {
+        for (const auto& known : seen_scene_viewports) {
+            if (same(views, known)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (views.count != 0 && seen_scene_viewports.size() < 32 && !seen()) {
+        seen_scene_viewports.push_back(views);
+        std::string text;
+        for (u32 i = 0; i < views.count; ++i) {
+            text += fmt::format(" {}x{} at {},{} ({} draws)", views.rect[i][2], views.rect[i][3],
+                                views.rect[i][0], views.rect[i][1], views.draws[i]);
+        }
+        std::printf("Scene viewports: %u this frame:%s\n", views.count, text.c_str());
+    }
+    views = {};
 }
 
 void Rasterizer::UpdateViewportScissorState() const {

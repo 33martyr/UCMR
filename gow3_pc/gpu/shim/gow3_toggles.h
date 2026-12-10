@@ -114,6 +114,26 @@ inline std::atomic<bool> stream_reads_untracked{[] {
     const char* env = std::getenv("GOW3_STREAM_READS_UNTRACKED");
     return !(env && env[0] == '0');
 }()};
+/// gow3 10 Dec 2026 (U1 ruins): a draw's descriptor writes and their info arrays go into the
+/// recording chunk as one block each (vk_pipeline_common.cpp PushDescriptorBlock).
+/// GOW3_DESCRIPTOR_BLOCK=0: off.
+inline std::atomic<bool> descriptor_block{[] {
+    const char* env = std::getenv("GOW3_DESCRIPTOR_BLOCK");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 10 Dec 2026 (U1 ruins): commands batched with a guest memory copy go to the Vulkan
+/// recording thread at the end of the draw (vk_scheduler.cpp KickRecording).
+/// GOW3_COPY_HANDOVER=0: off.
+inline std::atomic<bool> copy_handover{[] {
+    const char* env = std::getenv("GOW3_COPY_HANDOVER");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 10 Dec 2026 (U1 ruins): the render state memo's test without building the signature
+/// (vk_rasterizer.cpp SameBeginSignature). GOW3_BEGIN_TEST_IN_PLACE=0: off.
+inline std::atomic<bool> begin_test_in_place{[] {
+    const char* env = std::getenv("GOW3_BEGIN_TEST_IN_PLACE");
+    return !(env && env[0] == '0');
+}()};
 /// GOW3_AB_TEST=1 also checks every 8th use of those short cuts against the full lookup.
 inline const bool testing = [] {
     const char* env = std::getenv("GOW3_AB_TEST");
@@ -133,7 +153,8 @@ inline void Checked(bool ok) {
 /// taken and how often the full path ran instead.
 inline std::atomic<std::uint64_t> add_cache_hits{0}, span_hits{0}, span_misses{0}, page_hits{0},
     page_misses{0}, meta_outside{0}, meta_lookups{0}, sampler_memo_hits{0}, sampler_memo_misses{0},
-    stream_reads_skipped{0}, tracked_binds{0};
+    stream_reads_skipped{0}, tracked_binds{0}, descriptor_blocks{0}, copy_handovers{0},
+    begin_tests_in_place{0};
 inline void Count(std::atomic<std::uint64_t>& counter) {
     if (testing) {
         counter.fetch_add(1, std::memory_order_relaxed);

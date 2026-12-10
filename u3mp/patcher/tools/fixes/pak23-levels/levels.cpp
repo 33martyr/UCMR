@@ -13,11 +13,17 @@
 // In C++: empty (dctools/ps4writer.cpp), ingame (dctools/ps4ingame.cpp), vischeat, windoff, hud (dctools/texcodec.cpp),
 // stage (dctools/ps4stage.cpp with the survey of the retail paks in scratch/pak23-levels-work/res; data/overrides/
 // <overlay>/<name>.json: gobo), sky (dctools/ps4stage.cpp sky_convert: the sky converter's version with its plan,
-// shared template bundle and paramfix; data/water_templates.json).
-// Replaces levels.py for these families (the retired lab and maps-batch families are not supported).
+// shared template bundle and paramfix; data/water_templates.json), copy (another plan row's build under this name),
+// slice / havok (the Lab maps 34 and 37: one sub-package of a PS3 '-ingame12' pak converted, or its Havok background
+// collision alone; dctools/slicepak.cpp, collision.cpp).
+// The Lab maps (recipe 1.35.0, the owner's call; they were left out from 1.15.0): archive 'labsrc' = the Lab level paks
+// of dlc-patch13 and the DATA2 Lab packs (lab-multi-01-7, actor-parts-7, lab-trench-v1-7; a later one wins). A player
+// without those packs gets no Lab levels: the rows are left out, as a DLC map pack the import did not find.
 #include "u3fix.hpp"
 #include "proc.hpp"
 #include "psarc.hpp"
+#include "collision.hpp"
+#include "slicepak.hpp"
 #include "ps4ingame.hpp"
 #include "vischeat.hpp"
 #include "windoff.hpp"
@@ -45,10 +51,10 @@ namespace u3 {
 namespace {
 
 std::string g_here, g_project, g_ps4, g_disc, g_update, g_data2, g_dlcmaps;
+using Row = std::map<std::string, std::string>;
+std::vector<Row> g_plan;   // every plan row (a 'copy' row builds its source row)
 fs::path g_tmp;   // <project>/scratch/pak23-levels-work
 std::set<std::string> g_anim;   // animated actor names for the ingame converter (made once, before the workers)
-
-using Row = std::map<std::string, std::string>;
 
 // wall emblems (wall-emblem/wall_emblem.hpp): the stage row of every '<map>-multi' level the game loads (the highest
 // overlay in the whole plan); its PS3 source gives the level's emblem patches, its build gives the actors, and the
@@ -270,8 +276,12 @@ std::map<std::pair<std::string, std::string>, std::vector<std::string>> ps3_inde
     return idx;
 }
 
+// the Lab level sources ('labsrc', dctools/slicepak.cpp lab_paks)
+const std::map<std::string, std::pair<std::string, size_t>> &lab_index() { return slicepak::lab_paks(g_update, g_data2); }
+
 Bytes ps3_entry(const Row &row, const std::map<std::pair<std::string, std::string>, std::vector<std::string>> &idx) {
     const std::string &arch = row.at("archive"), &src = row.at("src");
+    if (arch == "labsrc") return slicepak::lab_pak(g_update, g_data2, src);
     auto it = idx.find({src, arch});
     if (it == idx.end() && arch.rfind("dlc-map", 0) == 0) it = idx.find({src, "goty-dlc"});   // a GOTY disc without the DLC map packs
     if (it == idx.end()) throw Stop("PS3 source " + src + " not in " + arch);
@@ -281,7 +291,6 @@ Bytes ps3_entry(const Row &row, const std::map<std::pair<std::string, std::strin
 
 fs::path ps3_source(const Row &row, const std::map<std::pair<std::string, std::string>, std::vector<std::string>> &idx) {
     const std::string &arch = row.at("archive"), &src = row.at("src");
-    if (arch == "labsrc") throw Stop("the Lab sources belong to the retired lab family");
     const fs::path d = g_tmp / "ps3" / upath(arch), p = d / upath(src + ".pak");
     if (have_read_cache(p)) return p;   // extracted straight into the RAM cache by the prefetcher
     if (!fs::exists(p)) {
@@ -489,6 +498,34 @@ Bytes build(const Row &row, const std::map<std::pair<std::string, std::string>, 
         return stage::sky_convert(sp, lv, o, upath(g_here + "/data/water_templates.json"));
     }
     if (m == "vischeat") return vischeat_convert(ps3_source(row, idx));   // C++ (dctools/vischeat.cpp)
+    if (m == "copy") {   // another plan row of this overlay built under this name (Lab map 34's stage is map 14's)
+        for (const Row &s : g_plan)
+            if (s.at("overlay") == row.at("overlay") && s.at("name") == row.at("src") && s.at("method") != "copy") return build(s, idx);
+        throw Stop("copy: no plan row " + row.at("src"));
+    }
+    if (m == "slice" || m == "havok") {   // Lab maps 34 / 37: 'page=N' = the sub-package whose login table is on page N
+        const Pak whole(ps3_source(row, idx));
+        const Pak part = opts.count("page") ? Pak(slicepak::slice_pages(whole, uint32_t(std::stoul(opts["page"]))), row.at("src") + ".pak")
+                                            : whole;
+        if (m == "slice") {   // its level data; 'markers=a+b': spawners of these arts become markers (no PS3 file holds them)
+            std::set<std::string> markers;
+            if (opts.count("markers"))
+                for (size_t b = 0, j;; b = j + 1) {
+                    j = opts["markers"].find('+', b);
+                    markers.insert(opts["markers"].substr(b, j == std::string::npos ? std::string::npos : j - b));
+                    if (j == std::string::npos) break;
+                }
+            return ps4ingame_convert(part, g_anim, {}, false, markers);
+        }
+        // its background collision alone: the Havok blob in a package of its own
+        const auto blobs = havok_bg_blobs(part);
+        if (blobs.size() != 1) throw Stop(fmt("AssertionError: %zu Havok background blobs", blobs.size()));
+        PakWriter w;
+        Page &pg = w.page();
+        auto it = pg.item("COLLISION_DATA_HAVOK_BG", blobs[0]);
+        make_login_and_vram_page(w, w.page(), {it}, {});
+        return w.build();
+    }
     if (m == "ingame") {   // C++ (dctools/ps4ingame.cpp); a '<map>-multi-ingame12' row also places the level's wall-emblem spawners
         const std::string &n = row.at("name");
         std::vector<ExtraSpawner> extra;
@@ -611,6 +648,7 @@ int levels(const std::vector<std::string> &argv) {
     std::vector<Row> rows;
     const std::regex only(a.get("--only", ""));
     const std::vector<Row> plan = plan_rows();
+    g_plan = plan;
     for (const Row &r : plan)   // later rows are higher overlays
         if (r.at("method") == "stage" && wallemblem::emblem_level(r.at("name"))) g_emblem_stage[r.at("name")] = r;
     for (const Row &r : plan)
@@ -670,17 +708,33 @@ int levels(const std::vector<std::string> &argv) {
     // left out: the import goes on without them and the game keeps their maps off
     size_t no_dlc = 0;
     std::string left_out;   // scratch/dlc-left-out-<family>.txt: the level names (world-levels reads them)
+    // the source row of a 'copy' row (the row itself for any other)
+    auto source_row = [&](const Row &r) -> const Row & {
+        if (r.at("method") == "copy")
+            for (const Row &s : g_plan)
+                if (s.at("overlay") == r.at("overlay") && s.at("name") == r.at("src") && s.at("method") != "copy") return s;
+        return r;
+    };
     todo.erase(std::remove_if(todo.begin(), todo.end(),
-                              [&](const Row &r) {
+                              [&](const Row &row) {
+                                  const Row &r = source_row(row);
                                   auto ai = r.find("archive"), si = r.find("src");
                                   if (ai == r.end() || si == r.end()) return false;
                                   const std::string &arch = ai->second, &src = si->second;
+                                  if (arch == "labsrc") {   // the Lab packs (DATA2 / the community server's data) not found
+                                      if (lab_index().count(src)) return false;
+                                      std::printf("skipped %s/%s: its Lab map pack was not found\n", row.at("overlay").c_str(),
+                                                  row.at("name").c_str());
+                                      left_out += row.at("name") + "\n";
+                                      no_dlc++;
+                                      return true;
+                                  }
                                   const bool map = arch.rfind("dlc-map", 0) == 0;
                                   if (!map && arch != "goty-dlc") return false;
                                   if (idx.count({src, arch}) || (map && idx.count({src, "goty-dlc"}))) return false;
-                                  std::printf("skipped %s/%s: its DLC map pack (%s) was not found\n", r.at("overlay").c_str(), r.at("name").c_str(),
-                                              arch.c_str());
-                                  left_out += r.at("name") + "\n";
+                                  std::printf("skipped %s/%s: its DLC map pack (%s) was not found\n", row.at("overlay").c_str(),
+                                              row.at("name").c_str(), arch.c_str());
+                                  left_out += row.at("name") + "\n";
                                   no_dlc++;
                                   return true;
                               }),
@@ -695,16 +749,19 @@ int levels(const std::vector<std::string> &argv) {
         } else
             fs::remove(lf, ec);
     }
-    for (const Row &r : todo) {   // PS3 sources first (one reader at a time); with the RAM cache the prefetch pass extracts them
-        const std::string &m = r.at("method");
+    for (const Row &row : todo) {   // PS3 sources first (one reader at a time); with the RAM cache the prefetch pass extracts them
+        const std::string &m = row.at("method");
         if ((m == "stage" || m == "ingame" || m == "vischeat" || m == "hud" || m == "sky") && (!cache_mb || m == "sky"))
-            ps3_source(r, idx);
+            ps3_source(row, idx);
+        // the Lab slices and the copies: their sources here, so no two workers write one scratch file
+        if (m == "slice" || m == "havok") ps3_source(row, idx);
+        if (m == "copy" && &source_row(row) != &row && source_row(row).at("archive") != "-") ps3_source(source_row(row), idx);
     }
     const auto t_extract = std::chrono::steady_clock::now();
     for (const Row &r : todo)
-        if (r.at("method") == "stage" || r.at("method") == "sky") { res_dir(); break; }
+        if (source_row(r).at("method") == "stage" || r.at("method") == "sky") { res_dir(); break; }
     for (const Row &r : todo)
-        if (r.at("method") == "ingame") {
+        if (r.at("method") == "ingame" || r.at("method") == "slice" || source_row(r).at("method") == "ingame") {
             g_anim = anim_actor_names(ps4main() / "actor33" / "ps4", upath(g_here + "/data/conv_anim_actors.json"));
             break;
         }

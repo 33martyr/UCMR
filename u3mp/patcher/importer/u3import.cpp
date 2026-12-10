@@ -184,8 +184,8 @@ fs::path usable_data2(const std::vector<std::string> &folders) {
 // business). Its progress lines: start, get <path> <got> <total>, file <path> <bytes>, note <path> <text>, fail <path>
 // <text>, error <text>, done <files> <bytes> <failed>; exit 0 = complete. With same_as (a USRDIR) the program first
 // compares that copy's net18.bin with the server's and, when they are the same, fetches nothing else and prints "same
-// net18.bin" (*same set; issue 50: one small request instead of ~26 MB per import). Returns "" or what went wrong (no
-// addresses: the program prints none, and the DNS value is not logged).
+// net18.bin" (*same set; issue 50: one small request per import instead of the whole game data, ~230 MB with the Lab
+// packs). Returns "" or what went wrong (no addresses: the program prints none, and the DNS value is not logged).
 std::string fetch_data2(const std::string &dns, const std::string &ps3_elf, const fs::path &target, const fs::path &same_as = {},
                         bool *same = nullptr) {
     const fs::path lib = patcher_dir() / "online" / port::library_name("u3_online");
@@ -213,7 +213,10 @@ std::string fetch_data2(const std::string &dns, const std::string &ps3_elf, cons
                     ev(obj({{"phase", str("data2")},
                             {"status", str("running")},
                             {"note", str(fmt("Downloading the game data: %s, %lld%s MB", nm.c_str(), std::stoll(parts[1]) >> 20,
-                                             total ? fmt(" of %lld", total).c_str() : ""))}}));
+                                             total ? fmt(" of %lld", total).c_str() : ""))},
+                            {"file", str(nm)},   // the game's level sync (gow3_pc runtime_level_sync.cpp) moves its bar by these
+                            {"got", num(std::stoll(parts[1]))},
+                            {"total", num(std::stoll(parts[2]))}}));
                 }
             } else if (kind == "file") {
                 const size_t k = rest.rfind(' ');
@@ -402,11 +405,18 @@ void copytree(const fs::path &src, const fs::path &dst) {
 }
 
 // Tests: a game-data folder on this PC (holding USRDIR) as the server's download. Like the download with --same-as: the
-// same net18.bin as same_as copies nothing.
+// same net18.bin as same_as, with every pack (build/...) the test folder has, copies nothing.
 std::string copy_data2(const fs::path &from, const fs::path &target, const fs::path &same_as, bool *same) {
     const fs::path n18 = from / "USRDIR" / "net18.bin";
     if (!is_file(n18)) return "the test game data has no USRDIR/net18.bin (" + S(from) + ")";
-    if (!same_as.empty() && is_file(same_as / "net18.bin") && sha256_file(same_as / "net18.bin") == sha256_file(n18)) {
+    bool packs = true;   // a copy made while the Lab packs were not fetched (recipe 1.15.0 to 1.34.x) lacks them
+    std::error_code ec;
+    const fs::path fb = from / "USRDIR" / "build";
+    for (auto e = fs::recursive_directory_iterator(fb, ec); packs && !ec && e != fs::recursive_directory_iterator(); e.increment(ec)) {
+        std::error_code e2;
+        if (e->is_regular_file(e2)) packs = is_file(same_as / "build" / e->path().lexically_relative(fb));
+    }
+    if (packs && !same_as.empty() && is_file(same_as / "net18.bin") && sha256_file(same_as / "net18.bin") == sha256_file(n18)) {
         log("game data: (test copy) same net18.bin");
         if (same) *same = true;
         return "";
@@ -837,8 +847,10 @@ std::string recipe_fingerprint() {
 // The import's server part (recipe.cpp server_part: the files that depend on the community server's game data, with
 // their step records) is kept per server in <data>/servers/<id> (servers.hpp). A full import keeps the set of the
 // server it was made for; --server-only puts another server's set in place, or builds it first: that server's game
-// data, then the recipe on the import itself, where only the steps whose inputs differ run again (seconds; never the
-// level steps, which read no server file), then its set.
+// data, then the recipe on the import itself, where only the steps whose inputs differ run again, then its set. The
+// level and actor steps read only the server's Lab packs and actor-parts-7.psarc (recipe.cpp DATA2_READS): they run
+// again only when those packs change (the first server with them: the Lab levels and art groups are built then; the files they make are new, the
+// game adds them to its index), otherwise this takes seconds.
 
 // the game data (USRDIR) the recipe reads among these folders ("" none)
 fs::path data2_in_use(const std::vector<std::string> &folders) {
@@ -892,9 +904,18 @@ servers::Set capture_now(const fs::path &data, const std::string &id, const std:
     return s;
 }
 
-// u3import --server-only (the launcher: before the game starts, when the DNS changed, once per launcher start): the
-// set of the server the DNS names in place. Exit 0: in place; 1: failed (the import keeps the set it had); 3: no
-// import yet or an update of the import is due (the launcher runs the import instead).
+// The files (relative to <data>/recipe) whose content differs between the set that was in place and the one in place
+// now, as the event {"phase": "server", "changed": [...]}: the game's level sync (gow3_pc runtime_level_sync.cpp) asks
+// for a restart only when the game has already read one of them.
+void tell_changed(const std::optional<servers::Set> &before, const servers::Set &now) {
+    ev(obj({{"phase", str("server")}, {"changed", strings(servers::changed(before, now))}}));
+}
+
+// u3import --server-only: the set of the server the DNS names in place. Run by Uncharted 3 itself when the player
+// picks Play Online (gow3_pc runtime_level_sync.cpp, the "Syncing Level Data..." part of the Connecting page, as PS3
+// downloads the live data there), with the command the launcher hands the game (UNCHARTED_U3MP_SYNC). Exit 0: in
+// place; 1: failed (the import keeps the set it had); 3: no import yet or an update of the import is due (the launcher
+// runs the import instead).
 int server_main(Args a) {
     const fs::path data = fs::absolute(a.data).lexically_normal();
     const fs::path state_file = data / "state.json";
@@ -916,7 +937,8 @@ int server_main(Args a) {
     if (st("status") != "imported" && st("status") != "partial") return done("later", "no finished import yet");
     if (recipe_id != shipped_id() || present(data / "recipe-next"))
         return done("later", "an update of the import is due first: the import runs it");
-    ev(obj({{"phase", str("server")}, {"status", str("running")}, {"id", str(id)}, {"note", str("Server data " + id + ": checking...")}}));
+    ev(obj({{"phase", str("server")}, {"status", str("running")}, {"id", str(id)}, {"stage", str("check")},
+           {"note", str("Server data " + id + ": checking...")}}));
     // the PS3 folders as the import takes them (the kept PS3 files after the player's own)
     std::vector<std::string> own_ps3;
     for (const auto &f : a.ps3_u3)
@@ -957,6 +979,8 @@ int server_main(Args a) {
     const ServerPart part = server_part(out, known_actor_parts(data, usrdir));
     log(fmt("timing: server part %.1f s", secs_since(t0)));
     const std::optional<servers::Set> have = servers::load(data, id);
+    // the set in place before this run (the game asks for a restart only when a file it has read changes)
+    const std::optional<servers::Set> before = act.id.empty() ? std::nullopt : act.id == id ? have : servers::load(data, act.id);
     std::string why;
     if (set_fits(have, recipe_id, digest, part, why)) {
         if (act.id == id && act.state == "active") return done("ok", "server set " + id + " is in place");
@@ -965,10 +989,12 @@ int server_main(Args a) {
         } catch (const std::exception &e) {
             return done("failed", std::string("the server set could not be put in place: ") + e.what());
         }
+        tell_changed(before, *have);
         return done("ok", fmt("server set %s put in place in %.1f s", id.c_str(), secs_since(t0)));
     }
     log("server phase: the set of " + id + " is made now (" + why + ")");
-    ev(obj({{"phase", str("server")}, {"status", str("running")}, {"id", str(id)}, {"note", str("Server data " + id + ": converting...")}}));
+    ev(obj({{"phase", str("server")}, {"status", str("running")}, {"id", str(id)}, {"stage", str("convert")},
+           {"note", str("Server data " + id + ": converting...")}}));
     // the recipe on the import itself: only the steps whose inputs differ run again
     const servers::Build b = servers::build_begin(data, out, out / "work", id, part.files);
     const RecipeResult r = run_recipe(a, data, data / "tools" / "u3_ps4.elf", ps3_elf, std::nullopt);
@@ -987,7 +1013,7 @@ int server_main(Args a) {
     files.insert(files.end(), part.files.begin(), part.files.end());
     for (const auto &s : part.steps)
         if (std::find(steps.begin(), steps.end(), s) == steps.end()) steps.push_back(s);
-    servers::build_end(data, out, id, b, files, recipe_id, digest, step_records(out, steps));
+    tell_changed(before, servers::build_end(data, out, id, b, files, recipe_id, digest, step_records(out, steps)));
     state.set("failed", strings(failed));
     return done("ok", fmt("server set %s made in %.1f s%s", id.c_str(), secs_since(t0), failed.empty() ? "" : " (some steps failed)"));
 }

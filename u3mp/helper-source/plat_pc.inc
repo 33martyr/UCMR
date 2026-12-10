@@ -44,8 +44,9 @@ typedef struct {
  int (*textbox)(const char*,const char*,const char*,int,char*,uint32_t,volatile uint8_t*,volatile int32_t*);
  const void *(*voice)(void);
  void (*toast)(const char*);   /* v7.279: a notification at the top right of the game window (runtimes with size >= 216) */
+ int (*level_sync)(int,uint32_t*,char*,uint32_t);   /* v7.310: Play Online's server data sync (runtimes with size >= 224) */
 } PlatHost;
-_Static_assert(sizeof(PlatHost)==216,"uncharted_host.h version 1 with toast");
+_Static_assert(sizeof(PlatHost)==224,"uncharted_host.h version 1 with toast and level_sync");
 __attribute__((visibility("hidden"))) const void *u3x_host(void);   /* u3x_fixes.cpp: the table, or null (an older runtime) */
 #define PH ((const PlatHost*)u3x_host())
 typedef struct { uint16_t family,port; uint32_t addr; uint8_t zero[8]; } WinSa;
@@ -127,6 +128,9 @@ static int plat_thread_ready(void){return pc_bound!=0;}
 __attribute__((visibility("hidden"),noinline)) void *u3h_voice_api(void){return PH?(void*)PH->voice():0;}
 /* v7.279: a notification at the top right of the game window, from any thread; nothing with an older runtime */
 __attribute__((visibility("hidden"),noinline)) void u3h_toast(const char *text){const PlatHost *h=PH;if(h&&h->size>=216&&h->toast)h->toast(text);}
+/* v7.310: Play Online's server data sync, run by the runtime (gow3_pc runtime_level_sync.h: op 0 start, 1 poll; its
+ * LEVEL_SYNC_* result); -1 (none) with an older runtime */
+__attribute__((visibility("hidden"),noinline)) int u3h_level_sync(int op,uint32_t *step,char *note,uint32_t cap){const PlatHost *h=PH;if(h&&h->size>=224&&h->level_sync)return h->level_sync(op,step,note,cap);return -1;}
 static int plat_resolve(const char *host,uint32_t *addr){if(!plat_sys_bind())return -1;return PH->resolve(host,addr);}
 static void *plat_alloc(uint64_t bytes){if(!plat_sys_bind())return 0;return PH->alloc(bytes);}   /* v7.102: bind on first use (LAN had none) */
 static int plat_thread(plat_thread_fn fn,void *arg,uint64_t stack){if(!plat_sys_bind())return -1;return PH->thread(fn,arg,stack);}

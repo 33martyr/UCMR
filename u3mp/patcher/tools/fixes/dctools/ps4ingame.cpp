@@ -85,6 +85,7 @@ public:
     const Pak &p;
     const std::set<std::string> &anim;
     const std::vector<ExtraSpawner> &extra;
+    std::set<std::string> marker_arts;   // spawners of these arts become type-0 markers (nothing spawns)
     std::map<Addr, BlobP> memo;
     std::vector<BlobP> blocks;
     std::map<uint32_t, std::vector<uint64_t>> cuts;
@@ -307,7 +308,7 @@ public:
         }
         const OAddr art = ptr(a, 52);
         const std::optional<std::string> artname = art ? std::optional<std::string>(p.pstr(art->first, art->second)) : std::nullopt;
-        b->u32(u32(a, 48)).u32(PADW);
+        b->u32(artname && marker_arts.count(*artname) ? 0 : u32(a, 48)).u32(PADW);   // type 0: a marker
         ptr_or_null(*b, string(art));
         b->u32(rev32(u32(a, 56))).u32(PADW);
         const OAddr g = ptr(a, 60);
@@ -1040,9 +1041,11 @@ Bytes ps4ingame_convert(const fs::path &src, const std::set<std::string> &anim_a
     return ps4ingame_convert(Pak(src), anim_arts, extra);
 }
 
-Bytes ps4ingame_convert(const Pak &p, const std::set<std::string> &anim_arts, const std::vector<ExtraSpawner> &extra, bool drop_nav) {
+Bytes ps4ingame_convert(const Pak &p, const std::set<std::string> &anim_arts, const std::vector<ExtraSpawner> &extra, bool drop_nav,
+                        const std::set<std::string> &marker_arts) {
     if (!p.ps3) throw Stop("AssertionError: not a PS3 pak");
     Conv c(p, anim_arts, extra);
+    c.marker_arts = marker_arts;
     PakWriter w;
     Page &page = w.page();
     const std::vector<std::string> order = {"TAG_INT", "SPLINE_TABLE", "FEATURE_DB_2", "NAV_MESH_1", "LEVEL_INFO_1", "LEVEL_OFFSET_1", "SPAWNER_GROUP", "REGION_TREE"};

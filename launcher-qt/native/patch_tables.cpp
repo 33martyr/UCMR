@@ -1015,6 +1015,32 @@ Patch scope_grenade_aim() {
                       B("e82f31e3ff 38050a8abf00 0f8224010000"))});
 }
 
+// Uncharted 3 multiplayer, 10 Dec 2026: a grenade thrown while a scoped weapon is aimed flies as far as on PS3 1.19.
+// The quick grenade throw (image 0xa10430) marks "aimed throw" (bit 3 of its word at +0x280) while aim is held; the
+// release (image 0xa17120) then sends the grenade along the aimed arc at the grenade's throw speed, and without the mark
+// uses the shorter default throw. The game drops the mark when the current weapon has a scope. PS3 drops it only
+// outside net games (multiplayer and co-op); the PS4 game lost that exception, so a grenade thrown from the scope fell
+// short. The block at image 0xa13858 is rewritten in the same 90 bytes: the global pointer load takes one instruction
+// instead of two, the second, identical call of the weapon settings lookup (image 0xd436b0, a read-only table search)
+// reuses the first result, and the freed bytes test the net-game byte (image 0x17d5c61): the mark is dropped only for a
+// scoped weapon outside a net game. Single player is unchanged. UNCHARTED_SCOPE_GRENADE_THROW=0 turns it off.
+Patch scope_grenade_throw() {
+    return patch("Uncharted 3 multiplayer: a grenade thrown from a scoped weapon flies as far as on PS3",
+                 {one("488d05d96f1201 488b00 488b80a0000000 8b400c 41898568010000 41808d8002000008 488b07 ff90d8030000"
+                      " 4889c3 4885db 7426 4889df e81cfe3200 4885c0 7419 4889df e80ffe3200 83b88401000000 7408"
+                      " 4180a580020000f7",
+                      0,
+                      B("488d05d96f1201 488b00 488b80a0000000 8b400c 41898568010000 41808d8002000008 488b07 ff90d8030000"
+                        " 4889c3 4885db 7426 4889df e81cfe3200 4885c0 7419 4889df e80ffe3200 83b88401000000 7408"
+                        " 4180a580020000f7"),
+                      // mov rax,[global]; mov rax,[rax+0xa0]; mov eax,[rax+0xc]; mov [r13+0x168],eax; mark aimed;
+                      // weapon = current weapon; if weapon && (settings = lookup(weapon)) && settings has a scope
+                      // && net-game byte == 0: drop the mark; 2-byte nop
+                      B("488b05d96f1201 488b80a0000000 8b400c 41898568010000 41808d8002000008 488b07 ff90d8030000"
+                        " 4889c3 4885db 7429 4889df e81ffe3200 4885c0 741c 83b88401000000 7413 803dbb23dc0000 750a"
+                        " 4180a580020000f7 6690"))});
+}
+
 // The patches for the Uncharted 3 multiplayer image (the import's linked image, copied over the game's image at every
 // start). The patches above are not applied to it: the multiplayer build carries its own fixes (the sleeping job
 // workers of job_sleep() among them; job_sleep_wait() is added here). Otherwise only the multiplayer
@@ -1027,6 +1053,7 @@ Patches mp_image_patches(const std::string &exe) {
     if (env("UNCHARTED_DROPDOWN_VALUE_COLUMN", "1") != "0") patches.push_back(dropdown_value_column());
     if (env("UNCHARTED_TAB_GRADIENT", "1") != "0") patches.push_back(tab_gradient_box());
     if (env("UNCHARTED_SCOPE_GRENADE_AIM", "1") != "0") patches.push_back(scope_grenade_aim());
+    if (env("UNCHARTED_SCOPE_GRENADE_THROW", "1") != "0") patches.push_back(scope_grenade_throw());
     // The multiplayer image has the sleeping job workers built in; the 1 ms limit of their wait goes on top.
     for (Patch &p : job_sleep_wait()) patches.push_back(std::move(p));
     return patches;

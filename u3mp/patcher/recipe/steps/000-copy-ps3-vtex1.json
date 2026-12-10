@@ -1,6 +1,6 @@
 {
  "id": "copy-ps3-vtex1",
- "title": "overlay-mp vtex1: 879 PS3 UI textures (ranks, medals, emblems, playlists, net-levels, controller schemes)",
+ "title": "overlay-mp vtex1: 882 PS3 UI textures (ranks, medals, emblems, playlists, net-levels incl. the Lab map pictures, controller schemes)",
  "kind": "copy-list",
  "list": "copy-ps3-vtex1.tsv",
  "family": "overlay-mp/vtex1",
@@ -10,7 +10,8 @@
  ],
  "tolerate_missing": 0.01,
  "status": "reproducible",
- "applied": "2026-10-26 (pre-session seed) + 2026-11-01 lab-*.dds",
- "notes": "710 loose files of the disc build/main/vtex1, 134 from dlc-patch13.psarc, 11 from dlc-patch18.psarc, 25 from goty-patch.psarc (recipe 1.15.0: the 3 Lab map pictures, 2 of them from DATA2 lab-trench-v1-7.psarc, are no longer copied: no Lab maps on PC). Byte copies (PS3 DDS is accepted by the PS4 loader).",
- "recipe_version_added": "1.0.0"
+ "applied": "2026-10-26 (pre-session seed) + 2026-11-01 lab-*.dds; Lab map pictures again 2026-12-03 (recipe 1.35.0)",
+ "notes": "710 loose files of the disc build/main/vtex1, 134 from dlc-patch13.psarc, 11 from dlc-patch18.psarc, 25 from goty-patch.psarc, 2 from the DATA2 Lab pack lab-trench-v1-7.psarc (net-levels/lab-stadium-v1, lab-trenches-v1). Byte copies (PS3 DDS is accepted by the PS4 loader). Recipe 1.35.0: the 3 Lab map pictures (lab-stage from dlc-patch13, the 2 from lab-trench-v1-7) are copied again (they were left out from 1.15.0, no Lab maps on PC then). The Lab packs are optional: without lab-trench-v1-7.psarc in DATA2 its 2 rows are left out (logged, not an error), as the level step leaves out the Lab levels. The importer counts lab-trench-v1-7.psarc in this step's fingerprint and its 2 files in each server set (recipe.cpp DATA2_READS / server_part).",
+ "recipe_version_added": "1.0.0",
+ "recipe_version_changed": "1.35.0"
 }
