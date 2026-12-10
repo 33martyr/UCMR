@@ -542,6 +542,48 @@ Patch run_group() {
                           {{3, B("488b4c24f8"), B("498d4a1090")}, {12, B("488b4c24f04c8d0431"), B("4989f04d29d849ffc0")}})});
 }
 
+// Owner's request, 10 Dec 2026: starting a campaign (all three games) no longer shows "Friend Stats are not available
+// when offline. Continue without Friend Stats." (the games' own message, text id 0x155d235e). The PS4 remaster used it
+// to compare campaign stats with PSN friends. It appears when the games' friend-stats switch (byte +0x3a04 of a settings
+// block) is on and the friend-stats download is idle or just starting (its state word 0 or 2). A signed-out PS4 ends in
+// state 0 as well, so the runtime's signed-out NP answers give the same prompt; only the game code can drop it. The
+// prompt's single button runs the same code as the path the game takes without the prompt (checked for every place
+// below), so each place now takes that path straight away: the game behaves as if Continue was pressed. The download
+// itself, the setting, trophies and saves are unchanged.
+// Uncharted 2 and 3 test the switch and the state inline at three places: the je behind the switch test becomes a jmp
+// to the same "no prompt" target the state test also uses. Uncharted 1 asks one function (image 0x3b5310) at its
+// three places; there the call returns "no prompt needed" (mov al, 1); its other three callers keep the function.
+// 1.02 images. UNCHARTED_FRIEND_STATS_PROMPT=1 keeps the prompt.
+Patches friend_stats_prompt(const std::string &exe) {
+    const std::string what = "campaign start: no \"Friend Stats are not available when offline\" prompt";
+    // U2/U3: cmp byte [rax+0x3a04], 0; je <no prompt>; lea r, [state block]; mov r, [r+8]; or r, 2; cmp r, 2;
+    // jne <no prompt>; mov rax, [prompt object]
+    auto inline_test = [&](const char *place, const std::string &je, const std::string &tail) {
+        const bool near_jump = je.size() == 12;   // 0f84 rel32 (hex text)
+        return patch(what + " (" + place + ")",
+                     {one("80b8043a000000 " + je + " " + tail, 7, B(je),
+                          near_jump ? B("90e9") + B(je.substr(4)) : B("eb") + B(je.substr(2)))});
+    };
+    // U1: lea rdi, [state block]; call 0x3b5310; test al, al; <branch>
+    auto call_test = [&](const char *place, const std::string &call, const std::string &branch) {
+        return patch(what + " (" + place + ")",
+                     {one("488d3d???????? " + call + " 84c0 " + branch, 7, B(call), B("b001 0f1f00"))});
+    };
+    if (exe == "big3-ps4_Shipping.elf")
+        return {inline_test("1 of 3", "7456", "488d05???????? 8b4008 83c802 83f802 7544 498b8530140000"),
+                inline_test("2 of 3", "0f849e000000", "488d0d???????? 8b4908 83c902 83f902 0f8588000000 488b8330140000"),
+                inline_test("3 of 3", "0f8488000000", "488d05???????? 8b4008 83c802 83f802 7576 488b8330140000")};
+    if (exe == "big2-ps4_Shipping.elf")
+        return {inline_test("1 of 3", "747f", "488d05???????? 8b4008 83c802 83f802 756d 498b85c8170000"),
+                inline_test("2 of 3", "0f848c000000", "488d05???????? 8b4008 83c802 83f802 757a 488b83c8170000"),
+                inline_test("3 of 3", "7474", "488d05???????? 8b4008 83c802 83f802 7562 488b83c8170000")};
+    if (exe == "eboot.bin")
+        return {call_test("1 of 3", "e810b82600", "0f8581010000 8b05"),
+                call_test("2 of 3", "e8c5a42600", "0f84cc000000 c783b4070000ffffffff"),
+                call_test("3 of 3", "e828a42600", "7478 4c8db570ffffff")};
+    return {};
+}
+
 // Everything unlocked: the "Unlock all chapters" option on the launcher's Advanced page (UNCHARTED_UNLOCK=1). Two tweak
 // flags from Bluepoint get switched on, "Unlock Chapter Select by default" and "Unlock Brutal difficulty by default".
 // The chapter flag is set at the spot where the *bp-ucctweaks* table is read, the Brutal flag where that table gets
@@ -910,6 +952,7 @@ Patches image_patches(const std::string &exe) {
     }
     if (env("UNCHARTED_CUE_PRETOUCH", "1") != "0") add(cue_pretouch(exe));
     if (env("UNCHARTED_RUN_GROUP_FIX", "1") != "0") patches.push_back(run_group());
+    if (env("UNCHARTED_FRIEND_STATS_PROMPT", "0") != "1") add(friend_stats_prompt(exe));
     {   // cheats picked under launcher -> Cheats (UNCHARTED_CHEATS)
         std::string list = env("UNCHARTED_CHEATS", ""), t;
         list.erase(std::remove(list.begin(), list.end(), ' '), list.end());
