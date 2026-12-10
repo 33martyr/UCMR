@@ -1041,6 +1041,41 @@ Patch scope_grenade_throw() {
                         " 4180a580020000f7 6690"))});
 }
 
+// Uncharted 3 multiplayer, 10 Dec 2026: a grenade thrown while zoomed in (Tau Sniper, sniper rifles) keeps the zoom, as
+// on PS3 1.19. When the quick grenade throw starts its throw, it looks up the player's zoom camera (image 0x4ef790 with
+// the camera kind 0x17b39f0) and resets the camera's zoom (its virtual slot 0x238, image 0x516670: zoom and remembered
+// zoom both off). PS3 does that only outside net games (multiplayer and co-op); the PS4 game lost the exception, so the
+// view fell back from the zoom to the normal aim at every throw. The game has the reset three times (images 0xa137d7 and
+// 0xa13938 in the throw update, 0xa17083 in the throw start); each block is rewritten in its own bytes: it first tests
+// the net-game byte (image 0x17d5c61) and skips the reset in a net game, the camera kind is passed through the game's
+// own pointer to it (image 0x16e2fc0) instead of a copy on the stack, and the camera goes to rdi by one exchange. The
+// rest of each throw step is unchanged. Single player is unchanged. UNCHARTED_SCOPE_ZOOM_THROW=0 turns it off.
+Patch scope_zoom_throw() {
+    // the three blocks as the game has them: mov rax,[r13/rbx+0x118]; mov edi,[rax+0x1c68]; lea rax,[kind];
+    // mov [stack],rax; lea rsi,[stack]; call 0x4ef790; test rax,rax; je end; mov rcx,[rax]; mov rdi,rax;
+    // call [rcx+0x238]
+    const std::string first = "498b8518010000 8bb8681c0000 488d050502da00 48898424a0020000 488db424a0020000 e890bfadff"
+                              " 4885c0 740c 488b08 4889c7 ff9138020000";
+    const std::string second = "498b8518010000 8bb8681c0000 488d05a400da00 48898424a0020000 488db424a0020000 e82fbeadff"
+                               " 4885c0 740c 488b08 4889c7 ff9138020000";
+    const std::string third = "488b8318010000 8bb8681c0000 488d0559c9d900 488945e0 488d75e0 e8ec86adff"
+                              " 4885c0 740c 488b08 4889c7 ff9138020000";
+    // each block: cmp byte [net-game byte],0; jne end; mov rax,[r13/rbx+0x118]; mov edi,[rax+0x1c68];
+    // lea rsi,[pointer to the kind]; call 0x4ef790; test rax,rax; je end; xchg rax,rdi; mov rcx,[rdi];
+    // call [rcx+0x238]; (8-byte nop in the first two)
+    return patch("Uncharted 3 multiplayer: a grenade thrown while zoomed in keeps the zoom (as PS3)",
+                 {several(first,
+                          {{0, B(first),
+                            B("803d8324dc0000 7531 498b8518010000 8bb8681c0000 488d35ccf7cc00 e897bfadff 4885c0 7413"
+                              " 4897 488b0f ff9138020000 0f1f840000000000")},
+                           {0xa13938 - 0xa137d7, B(second),
+                            B("803d2223dc0000 7531 498b8518010000 8bb8681c0000 488d356bf6cc00 e836beadff 4885c0 7413"
+                              " 4897 488b0f ff9138020000 0f1f840000000000")},
+                           {0xa17083 - 0xa137d7, B(third),
+                            B("803dd7ebdb0000 7529 488b8318010000 8bb8681c0000 488d3520bfcc00 e8eb86adff 4885c0 740b"
+                              " 4897 488b0f ff9138020000")}})});
+}
+
 // The patches for the Uncharted 3 multiplayer image (the import's linked image, copied over the game's image at every
 // start). The patches above are not applied to it: the multiplayer build carries its own fixes (the sleeping job
 // workers of job_sleep() among them; job_sleep_wait() is added here). Otherwise only the multiplayer
@@ -1054,6 +1089,7 @@ Patches mp_image_patches(const std::string &exe) {
     if (env("UNCHARTED_TAB_GRADIENT", "1") != "0") patches.push_back(tab_gradient_box());
     if (env("UNCHARTED_SCOPE_GRENADE_AIM", "1") != "0") patches.push_back(scope_grenade_aim());
     if (env("UNCHARTED_SCOPE_GRENADE_THROW", "1") != "0") patches.push_back(scope_grenade_throw());
+    if (env("UNCHARTED_SCOPE_ZOOM_THROW", "1") != "0") patches.push_back(scope_zoom_throw());
     // The multiplayer image has the sleeping job workers built in; the 1 ms limit of their wait goes on top.
     for (Patch &p : job_sleep_wait()) patches.push_back(std::move(p));
     return patches;
