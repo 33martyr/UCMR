@@ -390,6 +390,68 @@ void LogFrameEvent(char kind) {
     }
 }
 
+// gow3 10 Dec 2026: without GOW3_FRAME_STATS, a 5 s window with under half the flips of the last
+// normal one prints where the time went. An owner's Uncharted 3 custom game fell to about 10 FPS
+// for 20 s with the GPU mostly idle (its fence waits found the GPU done), and the log could not
+// tell what the game was waiting for: the GPU command thread idle (waiting for the game's
+// submissions), threads that run no jobs waiting on job counters (the game's job system), or
+// the runtime's own waits. At most 40 lines; a lower rate lasting 30 s becomes the new normal.
+// GOW3_SLOW_WINDOW_LOG=0: off.
+static void ReportSlowWindow() {
+    using Clock = std::chrono::steady_clock;
+    struct Snap {
+        u64 idle, guest_wait, guest_waits, ticks, recorder, copies, frame_wait, watch_landings, stuck;
+    };
+    const auto snap = [] {
+        return Snap{Gow3Stats::gpu_idle_ns.load(),          Gow3Stats::guest_counter_wait_ns.load(),
+                    Gow3Stats::guest_counter_waits.load(),  Gow3Stats::tick_wait_ns.load(),
+                    Gow3Stats::sync_recording_ns.load(),    Gow3Stats::host_copies_wait_ns.load(),
+                    Gow3Stats::frame_wait_ns.load(),        Gow3Stats::readback_watch_landings.load(),
+                    Gow3Stats::stuck_faults.load()};
+    };
+    static Clock::time_point start = Clock::now(), last = start;
+    static Snap base = snap();
+    static u32 frames = 0, normal = 0, slow_run = 0, shown = 0;
+    static double longest_ms = 0;
+    const auto now = Clock::now();
+    longest_ms = std::max(longest_ms, std::chrono::duration<double, std::milli>(now - last).count());
+    last = now;
+    ++frames;
+    const double window = std::chrono::duration<double>(now - start).count();
+    if (window < 5.0) {
+        return;
+    }
+    const Snap cur = snap();
+    const bool slow = normal >= 50 && frames * 2 < normal;
+    if (slow && shown < 40) {
+        ++shown;
+        const auto share = [window](u64 now_ns, u64 then_ns) { return (now_ns - then_ns) / (window * 1e7); };
+        const auto ms = [](u64 now_ns, u64 then_ns) { return (now_ns - then_ns) / 1e6; };
+        std::printf("Slow 5 s (%u): %u frames in %.1f s (%u in the last normal 5 s), longest frame %.0f ms; "
+                    "GPU command thread waiting for the game %.0f%%; game threads that run no jobs "
+                    "waiting on job counters %.0f ms (%llu sleeps of 1 ms); waits on the GPU %.0f ms, on the "
+                    "recorder %.0f ms, on host copies %.0f ms, for a presentation frame %.0f ms; "
+                    "%llu readbacks landed by a fault, %llu stuck faults (GOW3_SLOW_WINDOW_LOG=0: off)\n",
+                    shown, frames, window, normal, longest_ms, share(cur.idle, base.idle),
+                    ms(cur.guest_wait, base.guest_wait),
+                    static_cast<unsigned long long>(cur.guest_waits - base.guest_waits),
+                    ms(cur.ticks, base.ticks), ms(cur.recorder, base.recorder), ms(cur.copies, base.copies),
+                    ms(cur.frame_wait, base.frame_wait),
+                    static_cast<unsigned long long>(cur.watch_landings - base.watch_landings),
+                    static_cast<unsigned long long>(cur.stuck - base.stuck));
+        std::fflush(stdout);
+    }
+    slow_run = slow ? slow_run + 1 : 0;
+    if (!slow || slow_run >= 6) {
+        normal = frames;
+        slow_run = 0;
+    }
+    start = now;
+    frames = 0;
+    longest_ms = 0;
+    base = cur;
+}
+
 void VideoOutDriver::Flip(const Request& req) {
     LogFrameEvent('P');
     // gow3 26 Oct 2026 (GitHub #236): the frame's GPU work, read before the present can recycle
@@ -793,6 +855,14 @@ void VideoOutDriver::Flip(const Request& req) {
             worst_ms = 0;
             stalls_shown = 0;
             std::fill(std::begin(last_wait) + 1, std::begin(last_wait) + 6, 0);
+        }
+    } else {
+        static const bool slow_log = [] {
+            const char* env = std::getenv("GOW3_SLOW_WINDOW_LOG");
+            return !(env && std::strcmp(env, "0") == 0);
+        }();
+        if (slow_log) {
+            ReportSlowWindow();
         }
     }
 

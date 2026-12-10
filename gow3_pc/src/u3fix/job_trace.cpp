@@ -50,6 +50,9 @@ struct Slot {
     int64_t count;
     uint32_t made_ms;
     Event events[kEvents];
+    uint32_t watched_life;   // the life a recorded job wait is on (counter_wait_log.cpp)
+    uint32_t watched_freed;  // that life once it was given back (0: not yet), and its give-back:
+    Event watched_free;
 };
 
 Slot g_slots[kSlots];
@@ -233,6 +236,10 @@ __attribute__((sysv_abi)) void on_freed(const void *counter, uint64_t ret) {
     Slot &s = g_slots[i];
     lock(i);
     note(s, kFreed, guest(ret), static_cast<uint64_t>(pending > 0 ? pending : 0), held);
+    if (s.life && s.life == s.watched_life) {   // the give-back that ends the life a job wait is on
+        s.watched_freed = s.life;
+        s.watched_free = s.events[(s.next - 1) % kEvents];
+    }
     if (pending <= 0 || (s.trouble & kCounterFreedBusy)) {
         unlock(i);
         return;
@@ -320,6 +327,36 @@ uint32_t counter_trouble(const void *counter, uint32_t *life) {
     if (life) *life = s.life;
     unlock(i);
     return trouble;
+}
+
+uint32_t watch_counter_life(const void *counter) {
+    const int i = slot_of(counter);
+    if (i < 0) return 0;
+    Slot &s = g_slots[i];
+    lock(i);
+    const uint32_t life = s.life;
+    if (s.watched_life != life) {
+        s.watched_life = life;
+        s.watched_freed = 0;
+    }
+    unlock(i);
+    return life;
+}
+
+bool counter_life_given_back(const void *counter, uint32_t life, CounterGiveBack *out) {
+    const int i = slot_of(counter);
+    if (i < 0 || !life) return false;
+    Slot &s = g_slots[i];
+    lock(i);
+    const bool found = s.watched_freed == life;
+    const Event e = s.watched_free;
+    unlock(i);
+    if (!found) return false;
+    out->who = e.who;
+    out->value = e.value;
+    out->unfinished = e.arg;
+    out->ms_ago = now_ms() - e.ms;
+    return true;
 }
 
 void note_settled(const void *counter, int64_t from) {

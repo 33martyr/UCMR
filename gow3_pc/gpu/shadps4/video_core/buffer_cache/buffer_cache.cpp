@@ -763,6 +763,7 @@ void BufferCache::ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks)
         };
         static std::atomic<u32> events{0}, landed{0}, waited{0}, unwatched{0}, other{0};
         const u32 event = events.fetch_add(1, std::memory_order_relaxed) + 1;
+        Gow3Stats::stuck_faults.fetch_add(1, std::memory_order_relaxed);
         u64 newest = 0;
         const u32 held = holders(newest);
         const char* outcome = "not a buffer readback";

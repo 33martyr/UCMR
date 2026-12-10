@@ -8045,6 +8045,7 @@ void Rasterizer::LandWatchedReadback(VAddr addr, bool assume_locks) {
         return;
     }
     static std::atomic<u32> landed{0};
+    Gow3Stats::readback_watch_landings.fetch_add(1, std::memory_order_relaxed);
     if (const u32 n = landed.fetch_add(1, std::memory_order_relaxed); n < 8 || (n & (n - 1)) == 0) {
         std::printf("Readback watch: a fault at %#llx left its page read-protected: landing the "
                     "readback (%u so far)\n",

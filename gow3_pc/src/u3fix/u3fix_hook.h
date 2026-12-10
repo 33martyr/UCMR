@@ -148,6 +148,16 @@ enum CounterTrouble : uint32_t {
     kCounterSettled = 8,     // the runtime settled it
 };
 uint32_t counter_trouble(const void *counter, uint32_t *life);
+// a job wait is recorded on the counter's current life (returned; 0: not traced): the give-back that ends that life is
+// kept for counter_life_given_back (counter_wait_log.cpp)
+uint32_t watch_counter_life(const void *counter);
+struct CounterGiveBack {
+    uint64_t who;          // the guest code that gave it back
+    int64_t value;         // the counter's value then
+    uint64_t unfinished;   // jobs counted on it that had not finished
+    uint32_t ms_ago;
+};
+bool counter_life_given_back(const void *counter, uint32_t life, CounterGiveBack *out);
 void note_settled(const void *counter, int64_t from);
 // the job manager (nullptr before the trace is installed) and its counter update (counter, new value): takes the job
 // lock and releases the jobs waiting for that value
