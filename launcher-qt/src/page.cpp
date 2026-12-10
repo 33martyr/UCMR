@@ -377,7 +377,7 @@ QQuickItem *NodeView::build()
     if (m_kind == "log")
         return logView(this, textOf(n, "text"));
     if (m_kind == "progress")
-        return new ProgressLine(this, n.value("v").toDouble(), theme::field, theme::gold);
+        return new ProgressLine(this, n.value("v").toDouble(), theme::field, theme::gold, id);   // grows on across rebuilds
     if (m_kind == "card")
         return presetCard(this, n);
     if (m_kind == "list")

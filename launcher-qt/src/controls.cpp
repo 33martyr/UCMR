@@ -4,6 +4,7 @@
 #include "navigator.h"
 #include "theme.h"
 
+#include <QHash>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPauseAnimation>
@@ -570,30 +571,81 @@ QQuickRectangle *logView(QQuickItem *parent, const QString &s)
 
 // --- ProgressLine ---------------------------------------------------------------------------------------------------
 
-ProgressLine::ProgressLine(QQuickItem *parent, qreal value, const QColor &track, const QColor &fillColor)
-    : QQuickRectangle(parent), m_value(value)
+namespace {
+// what the bars with a key show, by key, and which bar is the newest of its key (a rebuilt page's old bar lives on
+// until the event loop deletes it; only the newest one notes where its key's bar is)
+struct ShownBar {
+    qreal shown = 0;
+    const ProgressLine *owner = nullptr;
+};
+QHash<QString, ShownBar> &shownBars()
+{
+    static auto *bars = new QHash<QString, ShownBar>();   // never destroyed: a bar may still go after static destruction
+    return *bars;
+}
+} // namespace
+
+ProgressLine::ProgressLine(QQuickItem *parent, qreal value, const QColor &track, const QColor &fillColor, const QString &key)
+    : QQuickRectangle(parent), m_key(key)
 {
     setColor(track);
     setImplicitHeight(8);
     roundEnds(this);
     m_fill = rect(this, fillColor);
-    place(false);
-    QObject::connect(this, &QQuickItem::widthChanged, m_fill, [this] { place(true); });
-    QObject::connect(this, &QQuickItem::heightChanged, m_fill, [this] { place(true); });
+    m_grow = new QVariantAnimation(this);
+    m_grow->setDuration(200);
+    m_grow->setEasingCurve(QEasingCurve::Linear);
+    QObject::connect(m_grow, &QVariantAnimation::valueChanged, this, [this](const QVariant &v) { show(v.toReal()); });
+    qreal from = value;   // the first bar of its key: its value at once
+    if (!m_key.isEmpty()) {
+        auto it = shownBars().find(m_key);
+        if (it != shownBars().end())
+            from = it->shown;   // the page was rebuilt: on from where the bar of before was
+        else
+            it = shownBars().insert(m_key, ShownBar());
+        it->owner = this;
+    }
+    show(from);
+    setValue(value);
+    // a size change (the layout placing the bar) keeps the share shown, and a running growth goes on
+    QObject::connect(this, &QQuickItem::widthChanged, m_fill, [this] { show(m_shown); });
+    QObject::connect(this, &QQuickItem::heightChanged, m_fill, [this] { show(m_shown); });
+}
+
+ProgressLine::~ProgressLine()
+{
+    if (m_key.isEmpty())
+        return;
+    auto it = shownBars().find(m_key);
+    if (it != shownBars().end() && it->owner == this)
+        it->owner = nullptr;   // what it showed stays for the next bar of its key
 }
 
 void ProgressLine::setValue(qreal value)
 {
+    value = std::clamp<qreal>(value, 0, 1);
     if (value == m_value)
         return;
     m_value = value;
-    place(true);
+    m_grow->stop();
+    if (value <= m_shown) {   // the same or lower (a new run starts): at once
+        show(value);
+        return;
+    }
+    m_grow->setStartValue(m_shown);
+    m_grow->setEndValue(value);
+    m_grow->start();
 }
 
-void ProgressLine::place(bool animated)
+void ProgressLine::show(qreal shown)
 {
-    const qreal w = std::max<qreal>(m_value > 0 ? height() : 0, width() * std::clamp<qreal>(m_value, 0, 1));
-    animate(m_fill, "width", w, 200, QEasingCurve::Linear, animated);
+    m_shown = shown;
+    if (!m_key.isEmpty()) {
+        ShownBar &bar = shownBars()[m_key];
+        if (bar.owner == this)
+            bar.shown = shown;
+    }
+    m_fill->setWidth(std::max<qreal>(shown > 0 ? height() : 0, width() * shown));
     m_fill->setHeight(height());
     m_fill->setRadius(radius());
 }

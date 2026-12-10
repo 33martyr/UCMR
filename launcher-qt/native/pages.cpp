@@ -2499,8 +2499,8 @@ bool act_mp_wizard(const State &state, const char *page, const std::vector<MpSte
 }
 const std::vector<MpStep> &u3_steps() {
     static const std::vector<MpStep> s = {
-        {"Update 1.02", "update", {"row:update", "line:update"}},   // update_rows; the campaigns play without it
-        {"Game disc", "disc", {"row:disc"}},
+        {"PS4 update 1.02", "update", {"row:update", "line:update"}},   // update_rows; the campaigns play without it
+        {"Game folder", "disc", {"row:disc"}},
         {"RPCS3 folder", "rpcs3", {"row:rpcs3"}},
         {"EBOOT", "elf", {"row:ps3_elf", "line:ps3_elf"}},
         {"Files", "data", {"row:data", "line:data"}},
@@ -2510,7 +2510,7 @@ const std::vector<MpStep> &u3_steps() {
 }
 const std::vector<MpStep> &u2_steps() {
     static const std::vector<MpStep> s = {
-        {"Update 1.02", "update", {"row:update", "line:update"}},   // update_rows; the campaigns play without it
+        {"PS4 update 1.02", "update", {"row:update", "line:update"}},   // update_rows; the campaigns play without it
         {"Game folder", "ps3", {"row:ps3", "line:ps3"}},
         {"RPCS3 folder", "rdata", {"row:data", "line:data", "line:dlc"}},
         {"EBOOT", "elf", {"row:ps3_elf", "line:ps3_elf"}},

@@ -91,6 +91,12 @@ int main(int argc, char **argv) {
     check(status == 0 && u2_page.find("native:multiplayer:voice") != std::string::npos &&
               u2_page.find("native:multiplayer:field:voice_key") != std::string::npos,
           "un_page multiplayer: Voice chat rows");
+    // the setup steps' names: both games' first step is the PS4 update, the second their game folder
+    const std::string u3_page = text([&](char *o, int c) { return page("u3mp", state.c_str(), o, c); }, status);
+    for (const std::string *pg : {&u2_page, &u3_page})
+        check(pg->find("\"PS4 update 1.02\"") != std::string::npos && pg->find("\"Update 1.02\"") == std::string::npos &&
+                  pg->find("\"Game folder\"") != std::string::npos && pg->find("\"Game disc\"") == std::string::npos,
+              pg == &u2_page ? "un_page multiplayer: setup step names" : "un_page u3mp: setup step names");
     for (const char *game : {"multiplayer", "u3mp"}) {
         const std::string id = std::string("native:") + game + ":voice";
         const std::string r =

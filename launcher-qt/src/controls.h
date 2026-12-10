@@ -8,6 +8,7 @@
 #include <QQuickPaintedItem>
 #include <QStringList>
 #include <QUrl>
+#include <QVariantAnimation>
 #include <QVariantList>
 
 #include <functional>
@@ -44,15 +45,20 @@ QQuickRectangle *inputField(QQuickItem *parent, const QString &value, bool secre
                             const QString &buttonText, const InputHandlers &on);
 // A log (the import's last lines): monospace, scrolled to the end.
 QQuickRectangle *logView(QQuickItem *parent, const QString &text);
-// A rounded progress bar.
+// A rounded progress bar. A higher value grows the fill smoothly from where it is shown; a lower one (a new run) is
+// shown at once. Pages are rebuilt whenever they change (a new step), so a bar made with a key (its page node's id)
+// starts where the last bar of that key was shown and grows on from there, instead of filling up again from 0.
 class ProgressLine : public QQuickRectangle {
 public:
-    ProgressLine(QQuickItem *parent, qreal value, const QColor &track, const QColor &fill);
+    ProgressLine(QQuickItem *parent, qreal value, const QColor &track, const QColor &fill, const QString &key = QString());
+    ~ProgressLine() override;
     void setValue(qreal value);
 private:
-    void place(bool animated);
+    void show(qreal shown);   // the fill across this share of the width
     QQuickRectangle *m_fill;
-    qreal m_value;
+    QVariantAnimation *m_grow;
+    QString m_key;
+    qreal m_value = -1, m_shown = 0;
 };
 // A clickable card drawn by the launcher (Quick Setup's quality levels): its lines of text in a rounded box.
 QQuickRectangle *presetCard(QQuickItem *parent, const QVariantMap &node);
