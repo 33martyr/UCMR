@@ -57093,9 +57093,15 @@ U3X_FN void u3x_gaps_elim_text(uintptr_t base) {
 //     YYYY-MM-DDTHH:MM:SSZ<TAB>name<LF>      (UTC)
 // A player met again loses the old line and gets a new one at the end; the newest 100 lines are kept, lines that do not
 // look like ours are dropped. The whole file is written to u3-recent-players.txt.tmp and renamed over the old one, so a
-// reader never sees half a file. Nothing is kept in memory between matches (no BSS: region C high is nearly full); the
-// old file is read twice in 256-byte pieces (count, then copy). Code and texts in region D.
-// boot.log: "U3MP online: recent players: <n> written (u3-recent-players.txt)" or "... not written (...)".
+// reader never sees half a file. The old file is read twice in 256-byte pieces (count, then copy). Code and texts in
+// region D.
+// Players who are not there yet at match setup are written too (kind 16, every frame, u3x_recent_tick): while an online
+// match is played (net state 0x1d, any mode: matchmaking or custom game, hosted or joined, versus or co-op), a remote
+// player that was not in the last write (a late joiner, a player of the next round, a peer whose record was filled
+// after match setup) writes the match's players again. The last write's names are kept as 10 hashes (BSS), cleared
+// when multiplayer ends.
+// boot.log, one line per write, the count only: "U3MP online: recent players: <n> written (u3-recent-players.txt)"
+// (", a player new in the match" when the in-match watch wrote it), or "... not written (...)".
 // ===== v7.254 recent begin =====
 #ifndef RP_FN
 #define RP_FN [[gnu::section(".text.d"), gnu::noinline, clang::minsize]]   // region D (helpers v7.254 and later)
@@ -57107,6 +57113,7 @@ U3X_FN void u3x_gaps_elim_text(uintptr_t base) {
 extern "C" {
 U3H_IMPORT void u3h_utc(uint16_t *st);
 U3H_IMPORT void u3h_so_note(const char *a, const char *name, int32_t v, const char *b);
+void u3x_met_list_changed();   // players-met: the Players Met list is read again
 }
 namespace recent {
 constexpr uint32_t KEEP = 100, NAME = 16, LINE = 64, PLAYERS = 10;
@@ -57119,6 +57126,10 @@ RP_RO const char tmp[] = "/data/u3-recent-players.txt.tmp";
 RP_RO const char t_head[] = "recent players: ";
 RP_RO const char t_ok[] = " written (u3-recent-players.txt)";
 RP_RO const char t_bad[] = " not written (u3-recent-players.txt could not be written)";
+RP_RO const char t_new[] = " written (u3-recent-players.txt), a player new in the match";
+constexpr uintptr_t NET_STATE = 0x1b68810;   // u32: the game's net state; 0x1d = a match is played
+constexpr uint32_t PLAYING = 0x1d;
+U3X_BSS uint32_t written[PLAYERS];           // hashes of the names of the last write (0 = none)
 
 struct Names { char n[PLAYERS][NAME + 1]; uint32_t count; };
 struct Reader { int64_t fd; uint32_t have, at; uint8_t piece[256]; };
@@ -57307,15 +57318,54 @@ RP_FN uint32_t walk(void *s, uint32_t pick, char *name) {
 
 extern "C" {
 
+}  // extern "C"
+namespace recent {
+RP_FN uint32_t name_hash(const char *p) {
+    uint32_t h = 0x811c9dc5u;
+    for (; *p; p++) h = (h ^ static_cast<uint8_t>(*p)) * 0x01000193u;
+    return h | 1;   // never 0 (0 = an empty place)
+}
+// writes the match's players (m.count > 0), remembers their names and logs the count
+RP_FN void store(void *s, const Names &m, const char *done) {
+    for (uint32_t k = 0; k < PLAYERS; k++) written[k] = k < m.count ? name_hash(m.n[k]) : 0;
+    const bool ok = write_file(s, m);
+    if (ok) u3x_met_list_changed();
+    u3h_so_note(t_head, nullptr, static_cast<int32_t>(m.count), ok ? done : t_bad);
+}
+RP_FN bool online(uintptr_t base) { return at<uint8_t>(base + NET_LAN) == 0 && at<uint8_t>(base + NET_MULTIPLAYER) != 0; }
+}  // namespace recent
+extern "C" {
+
 // kind 10 (match setup): this online match's remote players go to the recent players file
 RP_FN void u3x_recent_match(uintptr_t base, void *s) {
     using namespace recent;
-    if (!base || !s || at<uint8_t>(base + NET_LAN) != 0 || at<uint8_t>(base + NET_MULTIPLAYER) == 0) return;
+    if (!base || !s || !online(base)) return;
     Names m;
     collect(base, m);
     if (m.count == 0) return;
-    const bool ok = write_file(s, m);
-    u3h_so_note(t_head, nullptr, static_cast<int32_t>(m.count), ok ? t_ok : t_bad);
+    store(s, m, t_ok);
+}
+
+// kind 16 (every frame): while an online match is played, a remote player not in the last write writes them again
+RP_FN void u3x_recent_tick(uintptr_t base, void *s) {
+    using namespace recent;
+    if (!base || !s) return;
+    if (!online(base)) {
+        for (uint32_t k = 0; k < PLAYERS; k++) written[k] = 0;
+        return;
+    }
+    if (at<uint32_t>(base + NET_STATE) != PLAYING) return;
+    Names m;
+    collect(base, m);
+    for (uint32_t i = 0; i < m.count; i++) {
+        const uint32_t h = name_hash(m.n[i]);
+        bool known = false;
+        for (uint32_t k = 0; k < PLAYERS; k++) known = known || written[k] == h;
+        if (!known) {
+            store(s, m, t_new);
+            return;
+        }
+    }
 }
 
 // the number of players in the stored history (the recent players file); 0 when there is no file
@@ -58560,52 +58610,155 @@ SK_FN void u3x_solo_key_tick(uintptr_t base, Log log) {
 // ===== players-met: the Players Met tab shows its rows in the Friends list control =====
 // Behaviour (own description of the game, nothing copied):
 //  * The Friends page has one list control per tab: Friends (0x7e4e92d5, helper source tag 0x4c414eae), Invites
-//    (0x6ca335e2) and Players Met (0x369314b2, tag 0x4c414e15). The Players Met control's source is the game's own
-//    (PS4 0x75e2e0; the same as PS3 1.19 0x351954 apart from op 9, which PS4 lost and the helper gives back): while
-//    the Players Met tab is selected it answers op 6 with the number of players met less one (-1 while the friend
-//    list is busy), op 2 column 0 with the 0x28-byte players-met entry (its first bytes are the NUL-padded name),
-//    ops 5 / 10 with its own remembered selection; on any other tab it answers op 6 with -1 and nothing else.
-//    PS3's op 9 reads the players history into the players-met list (here the stored history, u3x_players_met_fetch).
-//  * The game sizes the Friends page's lists once, when the page opens, and the page opens on the Friends tab: the
-//    Players Met control answers -1 then (other tab, and nothing fetched yet), gets no height and is never drawn after
-//    the tab change. Its rows are still there: X sends the control's click with row 0 and the players-met actions
-//    open. The Invites tab had the same fault (#91, v7.234) and shows its rows in the Friends list control since.
+//    (0x6ca335e2) and Players Met (0x369314b2, tag 0x4c414e15). The game sizes the page's lists once, when the page
+//    opens on the Friends tab; the Players Met control then has no rows, gets no height and is never drawn after the
+//    tab change. The Invites tab had the same fault (#91, v7.234) and shows its rows in the Friends list control.
 //  * Here the same way: the Players Met tab focuses the Friends list control (the tab row's control id), and that
-//    control's questions are answered on the Players Met tab exactly as the Players Met source answers them (the
-//    game's own source, which checks the tab itself); the list is read from the history at op 6 as well as op 9
-//    (the control asks op 6 first when the tab is entered), op 8 = 1 and op 1 = "" as on the control's other tabs. A
-//    row click on that tab is a players-met click (Add Friend, Statistics, Report Player as before). The Players Met
-//    control itself answers op 6 with -1 always, so its rows are never drawn a second time; its other ops stay as
-//    they were.
+//    control's questions are answered on the Players Met tab from the list below. The Players Met control itself
+//    answers op 6 with -1 always, so its rows are never drawn a second time.
+//  * The list (players-met-2): the PC's stored players history (u3-recent-players.txt, oldest line first, see the
+//    "v7.254 recent" block), newest first, at most 50 players (the PS3 list's room). As on PS3 a friend is not listed
+//    (the friend list as the Friends tab has it; nobody counts as a friend while that list is still being fetched), and
+//    the player's own network name is never listed. A name that is in the file twice is listed once, at its newest
+//    place. The list is kept here, in the helper's own memory, and read again from the file whenever the tab is
+//    entered (op 23), after a match wrote the file, and once more when the friend list was still busy at the last
+//    read. The questions: op 6 = rows - 1 (an empty list still has its row 0, blank, as the control's other tabs keep
+//    one), op 2 column 0 = the row's name, ops 5 / 10 = the remembered selection, op 8 = 1, op 1 = "". A row click on
+//    this tab opens Add Friend, View Profile, Statistics and (online) Report Player for that row's player.
+//  * Why the old list showed one row only, the player's own name: the old fill skipped friends (right) but not the own
+//    name, and every other player of that history is a friend.
 //  * boot.log "U3MP online: Players Met ..." lines: the tab redirect (once per load of the tab table; lost when it
-//    comes before the online memory exists), each op the first time, the row count whenever it changes (the reliable
-//    sign that the rows are asked).
+//    comes before the online memory exists), each op the first time, one line per read of the history:
+//    "Players Met list: N names in the history, M shown (own name skipped: x, friends skipped: y, duplicates: z, room R)"
+//    (", friend list still busy" when friends could not be told yet), and the row count whenever op 6 answers another.
 #define PMT_FN [[gnu::section(".text.d"), gnu::noinline, clang::minsize]]   // region D
 #define PMT_RO [[gnu::section(".rodata.d")]]
 namespace players_met_tab {
-constexpr uintptr_t GAME_SOURCE = 0x75e2e0;                               // the game's players-met list source
 constexpr uint32_t TAG_FRIENDS_LIST = 0x4c414eae, TAG_OWN_LIST = 0x4c414e15;   // helper source tags of the two controls
 constexpr uint32_t TAB_PLAYERS_MET = 0xacb77201;                          // the tab's text id
 constexpr uint32_t WIDGET_PLAYERS_MET = 0x369314b2, WIDGET_FRIENDS = 0x7e4e92d5;
+constexpr uintptr_t FRIENDS = 0x17caeb0;       // the friend object: +0 count, +8 entries, +0xc8 list fetch still to run
+constexpr uint32_t FRIEND_SIZE = 0x240;        // a friend entry; its id (the network name) at +1
+constexpr uintptr_t OWN_NAME = 0x17d6010;      // the player's network name
+constexpr uintptr_t SELECTED_ID = 0x17c3871;   // the selected player's id (0x24 bytes)
+constexpr uintptr_t NET = 0x17d5c58;           // the net state; +8 non-zero = LAN
+constexpr uint32_t PAGE_DEFAULT_ACTIONS = 0x99ab57c2u;
+constexpr uint32_t ROOM = 50, NAME = 16, ID_SIZE = 0x24;
 PMT_RO const char t_empty[] = "";
 PMT_RO const char t_tab[] = "Players Met tab: rows shown in the Friends list control";
 PMT_RO const char t_op[] = "Players Met list: op ", t_first[] = " asked (first time)";
 PMT_RO const char t_rows[] = "Players Met list: ", t_rows_end[] = " rows";
-U3X_BSS uint32_t ops_logged;     // bit k: op k was logged
-U3X_BSS int32_t rows_logged;     // last row count logged + 2 (0 = none logged yet)
+PMT_RO const char t_read[] = "Players Met list: ", t_read_names[] = " names in the history, ",
+                  t_read_shown[] = " shown (own name skipped: ", t_read_friends[] = ", friends skipped: ",
+                  t_read_dup[] = ", duplicates: ", t_read_room[] = ", room ", t_read_busy[] = ", friend list still busy",
+                  t_read_end[] = ")";
+U3X_BSS uint32_t ops_logged;      // bit k: op k was logged
+U3X_BSS int32_t rows_logged;      // last row count logged + 2 (0 = none logged yet)
+U3X_BSS char names[ROOM][NAME + 1];   // the list, newest first, each name NUL-ended
+U3X_BSS uint32_t shown;           // rows in `names`
+U3X_BSS int32_t selection;        // the remembered selection (ops 5 / 10)
+U3X_BSS uint8_t current;          // 1 = the list was read and nothing asks for a new read
+U3X_BSS uint8_t friends_unknown;  // 1 = the friend list was busy at the last read
 
 [[gnu::always_inline]] inline bool source_is(const int32_t *ev, uint32_t tag) {
     const uint8_t *d = rd<const uint8_t *>(ev, 0x98);
     return d && rd<uint32_t>(d, 0x1c) == tag;
 }
+[[gnu::always_inline]] inline bool friends_busy(uintptr_t base) { return at<uint64_t>(base + FRIENDS + 0xc8) != 0; }
+
+// a and b hold the same name (NUL-ended, at most `max` bytes compared); `fold`: A..Z count as a..z
+PMT_FN bool same_name(const char *a, const char *b, uint32_t max, bool fold) {
+    for (uint32_t i = 0; i < max; i++) {
+        char x = a[i], y = b[i];
+        if (fold && x >= 'A' && x <= 'Z') x = static_cast<char>(x + ('a' - 'A'));
+        if (fold && y >= 'A' && y <= 'Z') y = static_cast<char>(y + ('a' - 'A'));
+        if (x != y) return false;
+        if (!x) return true;
+    }
+    return true;
+}
+
+// is this name on the friend list (never while that list is busy)
+PMT_FN bool is_friend(uintptr_t base, const char *name) {
+    if (friends_busy(base)) return false;
+    const uint8_t *entries = at<const uint8_t *>(base + FRIENDS + 8);
+    if (!entries) return false;
+    const uint32_t n = at<uint32_t>(base + FRIENDS);
+    for (uint32_t i = 0; i < n && i < 100; i++) {
+        const char *id = reinterpret_cast<const char *>(entries + uintptr_t(i) * FRIEND_SIZE + 1);
+        if (id[0] && same_name(id, name, ID_SIZE, false)) return true;
+    }
+    return false;
+}
+
+PMT_FN void copy_name(char *to, const char *from) {
+    uint32_t k = 0;
+    for (; k < NAME && from[k]; k++) to[k] = from[k];
+    for (; k <= NAME; k++) to[k] = 0;
+}
+
+// the list read again from the history file, one line in boot.log
+PMT_FN void read_list(uintptr_t base, void *s) {
+    char line[recent::LINE + 1];
+    uint32_t len;
+    uint32_t total = 0, own = 0, friend_skips = 0, duplicates = 0;
+    const char *own_name = reinterpret_cast<const char *>(base + OWN_NAME);
+    shown = 0;
+    recent::Reader in;
+    in.fd = recent::f_open(s, recent::path, 0);
+    in.have = in.at = 0;
+    if (in.fd >= 0) {
+        // oldest line first: a newer copy of a name replaces the older one, a full list drops its oldest name
+        while (recent::next_line(s, in, line, len)) {
+            if (len >= recent::LINE) continue;
+            uint32_t tab = 0;
+            while (tab < len && line[tab] != '\t') tab++;
+            if (tab == 0 || tab + 1 >= len) continue;
+            line[len] = 0;
+            const char *p = line + tab + 1;
+            const uint32_t pn = recent::name_length(p);
+            if (pn == 0 || pn != len - tab - 1) continue;
+            total++;
+            if (own_name[0] && same_name(own_name, p, NAME + 1, true)) { own++; continue; }
+            if (is_friend(base, p)) { friend_skips++; continue; }
+            uint32_t drop = shown;
+            for (uint32_t k = 0; k < shown; k++)
+                if (same_name(names[k], p, NAME + 1, false)) { drop = k; duplicates++; break; }
+            if (drop == shown && shown == ROOM) drop = 0;
+            if (drop < shown) {
+                for (uint32_t k = drop; k + 1 < shown; k++) copy_name(names[k], names[k + 1]);
+                shown--;
+            }
+            copy_name(names[shown++], p);
+        }
+        recent::f_close(s, in.fd);
+    }
+    // newest first
+    for (uint32_t a = 0, b = shown; a + 1 < b; a++, b--) {
+        char t[NAME + 1];
+        copy_name(t, names[a]);
+        copy_name(names[a], names[b - 1]);
+        copy_name(names[b - 1], t);
+    }
+    friends_unknown = friends_busy(base) ? 1 : 0;
+    current = 1;
+    Line l;
+    l.s(t_read).d(total).s(t_read_names).d(shown).s(t_read_shown).d(own).s(t_read_friends).d(friend_skips);
+    l.s(t_read_dup).d(duplicates).s(t_read_room).d(ROOM);
+    if (friends_unknown) l.s(t_read_busy);
+    l.s(t_read_end);
+    u3h_so_note(l.z(), nullptr, -1, nullptr);
+}
+
+// reads the list when it is not current, or when friends could not be told at the last read and now can
+PMT_FN void refresh(uintptr_t base, void *s) {
+    if (!current || (friends_unknown && !friends_busy(base))) read_list(base, s);
+}
 }  // namespace players_met_tab
 
 extern "C" {
 int u3h_gate_closed(uintptr_t base, int32_t *ev);
-void u3h_so_note(const char *a, const char *name, int32_t v, const char *b);
 uint32_t u3x_page_tab_text(uintptr_t base, void *s);
-void u3x_players_met_fetch(uintptr_t base, void *s);
-void u3x_met_click(uintptr_t base, const int32_t *ev, uint8_t *target);
 
 // the Friends page's tab rows (n tabs of 0xc bytes: text, -, control id): the Players Met tab focuses the Friends
 // list control
@@ -58618,6 +58771,9 @@ PMT_FN void u3x_met_tab_widget(uint8_t *tabs, uint32_t n) {
         u3h_so_note(t_tab, nullptr, -1, nullptr);   // once per load of the tab table (silent before the online memory)
     }
 }
+
+// a match wrote the history file: the list is read again the next time it is asked
+PMT_FN void u3x_met_list_changed() { players_met_tab::current = 0; }
 
 // list questions of the two controls; 1 = answered, 0 = not ours (the other sources go on)
 PMT_FN int u3x_met_tab_rows(uintptr_t base, int32_t *ev, void *s) {
@@ -58635,25 +58791,55 @@ PMT_FN int u3x_met_tab_rows(uintptr_t base, int32_t *ev, void *s) {
         ops_logged |= 1u << op;
         u3h_so_note(t_op, nullptr, op, t_first);
     }
-    if (op == 6 || op == 9) u3x_players_met_fetch(base, s);   // reads only when the history changed
-    if (op == 1) {
+    if (op == 23) current = 0;   // the tab is entered: the history is read again
+    refresh(base, s);
+    if (op == 6) {
+        ev[1] = shown ? static_cast<int32_t>(shown) - 1 : 0;
+        if (ev[1] + 3 != rows_logged) {
+            rows_logged = ev[1] + 3;
+            u3h_so_note(t_rows, nullptr, static_cast<int32_t>(shown), t_rows_end);
+        }
+    } else if (op == 1) {
         *reinterpret_cast<const char **>(reinterpret_cast<uint8_t *>(ev) + 0x40) = t_empty;
     } else if (op == 8) {
         ev[1] = 1;
-    } else {
-        game_call<void>(base + GAME_SOURCE, ev);   // ops 2, 5, 6, 10 as the Players Met source; the rest nothing
-    }
-    if (op == 6 && ev[1] + 3 != rows_logged) {
-        rows_logged = ev[1] + 3;
-        u3h_so_note(t_rows, nullptr, ev[1] + 1, t_rows_end);
+    } else if (op == 5) {
+        ev[1] = selection;
+    } else if (op == 10) {
+        selection = ev[1];
+    } else if (op == 2 && ev[0x15] == 0) {
+        const int32_t row = ev[1];
+        const char *text = row >= 0 && static_cast<uint32_t>(row) < shown ? names[row] : t_empty;
+        if (row == 0 || text != t_empty)
+            *reinterpret_cast<const char **>(reinterpret_cast<uint8_t *>(ev) + 0x40) = text;
     }
     return 1;
 }
 
-// a row of the Friends list control was clicked: on the Players Met tab it is a players-met row (1 = handled)
+// a row of the Friends list control was clicked: on the Players Met tab it is a players-met row (1 = handled); the
+// player becomes the selected player and the actions open for that player
 PMT_FN int u3x_met_tab_click(uintptr_t base, void *s, const int32_t *ev, uint8_t *target) {
-    if (u3x_page_tab_text(base, s) != players_met_tab::TAB_PLAYERS_MET) return 0;
-    u3x_met_click(base, ev, target);
+    using namespace players_met_tab;
+    if (u3x_page_tab_text(base, s) != TAB_PLAYERS_MET) return 0;
+    refresh(base, s);
+    const int32_t row = ev[1];
+    if (row < 0 || static_cast<uint32_t>(row) >= shown) return 1;   // the blank row of an empty list
+    uint8_t *selected = &at<uint8_t>(base + SELECTED_ID);
+    for (uint32_t k = 0; k < ID_SIZE; k++) {
+        const uint8_t c = k <= NAME ? static_cast<uint8_t>(names[row][k]) : 0;
+        target[k] = c;
+        selected[k] = c;
+    }
+    QuickActions q;
+    q.argument = 0;
+    q.page = PAGE_DEFAULT_ACTIONS;
+    q.count = 0;
+    for (int k = 0; k < 16; k++) q.pairs[k] = 0;
+    u3x_quick_action_add(&q, 0x910fb4f9u, 0x20d51153u);                                      // Add Friend
+    u3x_quick_action_add(&q, 0x4040b706u, 0xe1810202u);                                      // View Profile
+    u3x_quick_action_add(&q, 0x2962edc6u, 0x089143eau);                                      // Statistics
+    if (at<uint8_t>(base + NET + 8) == 0) u3x_quick_action_add(&q, 0xc5790997u, 0x0ecbd5bdu);   // Report Player
+    u3h_fr_qa_push(base, &q);
     return 1;
 }
 }  // extern "C"
