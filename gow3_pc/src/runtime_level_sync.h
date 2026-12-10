@@ -12,8 +12,8 @@
 // join the game's file index at once (runtime_file_reindex_overlays). Of the changed files the game has already read:
 //   level and actor packages, pictures (.pak, .dds)  read again each time they are loaded: nothing to do
 //   the level registry (pak23_ps4.txt, pak22_ps4.txt) loaded at boot: its changed and new level entries are read into
-//                                                    the game's level table at once (the game's updater, registered by
-//                                                    its fixes: u3fix level_defs.cpp), on the game's own thread when it
+//                                                    the game's level table at once (the game's updater: u3fix
+//                                                    level_defs.cpp, runtime_level_table_u2.cpp), on the game's thread when it
 //                                                    asks for the result, so the game goes on into multiplayer as PS3
 //   anything else (a script module such as net.bin read before the sync, kept in memory)
 //                                                    needs a restart of the game; the result says so, and so does a
@@ -96,9 +96,22 @@ struct RegistryChange {
 RegistryChange registry_change(const std::string &before, const std::string &after);
 // The game's level table updater: reads the changed entries again and adds the new ones, on the game's thread that
 // asked for the sync's result. false (why: a short reason for the log): nothing or not all of it was taken, a restart
-// reads it. Registered by the game's fixes once its image is checked (u3fix level_defs.cpp); none: a restart.
+// reads it. Registered once the game's image is checked (Uncharted 3: u3fix level_defs.cpp; Uncharted 2:
+// runtime_level_table_u2.cpp); none: a restart.
 using RegistryUpdater = bool (*)(int game, const RegistryChange &change, std::string &why);
 void set_registry_updater(int game, RegistryUpdater fn);
+
+// Uncharted 2 (runtime_level_table_u2.cpp): the updater when the image holds every byte it relies on, else null.
+RegistryUpdater u2_level_table(unsigned char *image, uint64_t size);
+// a package of a new entry as the game's boot reader stores it (name after its rules; package-ts: a texture dictionary)
+struct U2Package {
+    std::string name;
+    bool texture_dictionary;
+};
+// the package lines of an entry as the boot reader reads them; false (why): a line the updater does not take
+bool u2_level_lines(const LevelEntry &entry, bool texture_streaming, std::vector<U2Package> &out, std::string &why);
+// the bytes u2_level_table checks, each address with its bytes (for the stand-in image test)
+void u2_level_table_sites(void (*each)(uint64_t at, const unsigned char *bytes, size_t length));
 }  // namespace level_sync
 #endif
 #endif

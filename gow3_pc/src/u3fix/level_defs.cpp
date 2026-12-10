@@ -27,11 +27,13 @@
 
 #include "../runtime_level_sync.h"
 
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <new>
+#include <set>
 #include <string>
 
 namespace u3fix {
@@ -207,13 +209,21 @@ bool update(int game, const level_sync::RegistryChange &change, std::string &why
         return false;
     }
     const auto find_level = fn<FindLevel>(kFindLevel);
-    // room in the name cache: at most every word of the entries' texts is new there
-    size_t names = 0, lines = 0, bytes = 0;
+    // room in the name cache (each new name takes its length + 1): at most every distinct word of the entries is new
+    size_t lines = 0;
+    std::set<std::string> words;
     auto count_text = [&](const level_sync::LevelEntry &e) {
-        names += e.name.size() + 1;
+        words.insert(e.name);
         for (char c : e.body) lines += c == '\n';
         lines += 1;
-        bytes += e.body.size();
+        size_t i = 0;
+        while (i < e.body.size()) {
+            while (i < e.body.size() && std::isspace(static_cast<unsigned char>(e.body[i]))) ++i;
+            size_t j = i;
+            while (j < e.body.size() && !std::isspace(static_cast<unsigned char>(e.body[j]))) ++j;
+            if (j > i) words.insert(e.body.substr(i, j - i));
+            i = j;
+        }
     };
     for (const auto &e : change.changed) {
         count_text(e);
@@ -244,7 +254,9 @@ bool update(int game, const level_sync::RegistryChange &change, std::string &why
     }
     const uint64_t cache_size = *reinterpret_cast<const uint32_t *>(settings + kCacheSize);
     const uint64_t cache_used = at<uint32_t>(kCacheUsed);
-    if (cache_used + names + bytes + 16 * lines >= cache_size) {
+    size_t bytes = 0;
+    for (const std::string &w : words) bytes += w.size() + 1;
+    if (cache_used + bytes >= cache_size) {
         why = "the name cache is too full";
         return false;
     }

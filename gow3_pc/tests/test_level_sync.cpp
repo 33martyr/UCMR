@@ -4,12 +4,15 @@
 // the converter.
 #include "runtime_level_sync.h"
 
+#include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <initializer_list>
 #include <string>
 #include <thread>
 #include <vector>
@@ -200,6 +203,68 @@ static void set_env(const char *name, const std::string &value) {
 #endif
 }
 
+// Uncharted 2's level table updater (runtime_level_table_u2.cpp): the package lines of a new entry as the game's boot
+// reader stores them, and the updater offered only with all its bytes and its switch not 0
+static void u2_level_table() {
+    using level_sync::U2Package;
+    std::vector<U2Package> p;
+    std::string why;
+    level_sync::LevelEntry e{"facility-multi-pak",
+                             "level-id facility-multi-pak\npackage facility-multi-pak-ingame\n"
+                             "package-ts texturedict1/chunk-21-tstrm\r\npackage-ts texturedict1/common-tstrm\n"};
+    assert(level_sync::u2_level_lines(e, true, p, why) && p.size() == 3);
+    assert(p[0].name == "facility-multi-pak-ingame10" && !p[0].texture_dictionary);
+    assert(p[1].name == "texturedict1/chunk-21-tstrm" && p[1].texture_dictionary);
+    assert(p[2].name == "texturedict1/common-tstrm" && p[2].texture_dictionary);
+    assert(level_sync::u2_level_lines(e, false, p, why) && p.size() == 1);   // texture streaming off: no package-ts
+    e.body = "package main/pak22/foo-ingame\npackage ingame\npackage -ingame\npackagex y\n# note\n";
+    assert(level_sync::u2_level_lines(e, true, p, why) && p.size() == 4);
+    assert(p[0].name == "foo-ingame10" && p[1].name == "ingame" && p[2].name == "-ingame10" && p[3].name == "x");
+    for (const char *refused : {"package\r\n", "actor box\n", "cache c\n", "module m\n", "sound-bank s\n", "package main/pak\n"}) {
+        e.body = refused;
+        assert(!level_sync::u2_level_lines(e, true, p, why) && !why.empty());
+    }
+    e.body.clear();
+    for (int i = 0; i < 17; ++i) e.body += "package p" + std::to_string(i) + "\n";
+    assert(!level_sync::u2_level_lines(e, true, p, why));
+    e.body = std::string("package ") + std::string(128, 'a') + "\n";
+    assert(!level_sync::u2_level_lines(e, true, p, why));   // longer than the reader's buffer
+
+    struct Site {
+        uint64_t at;
+        std::vector<unsigned char> bytes;
+    };
+    static std::vector<Site> sites;
+    level_sync::u2_level_table_sites(
+        [](uint64_t at, const unsigned char *b, size_t n) { sites.push_back({at, std::vector<unsigned char>(b, b + n)}); });
+    assert(sites.size() >= 10);
+    const uint64_t size = 0x600000;
+    std::vector<unsigned char> image(size);
+    auto build = [&](size_t skip) {
+        std::fill(image.begin(), image.end(), 0xcc);
+        for (size_t i = 0; i < sites.size(); ++i)
+            if (i != skip) std::copy(sites[i].bytes.begin(), sites[i].bytes.end(), image.begin() + sites[i].at);
+    };
+    build(SIZE_MAX);
+    const std::vector<unsigned char> before = image;
+    assert(level_sync::u2_level_table(image.data(), size) != nullptr && image == before);
+    assert(level_sync::u2_level_table(image.data(), 0x500000) == nullptr);
+    for (size_t skip = 0; skip < sites.size(); ++skip) {
+        build(skip);
+        assert(level_sync::u2_level_table(image.data(), size) == nullptr);
+    }
+    build(SIZE_MAX);
+    set_env("UNCHARTED_U2_LEVEL_TABLE_UPDATE", "0");
+    assert(level_sync::u2_level_table(image.data(), size) == nullptr);
+    set_env("UNCHARTED_U2_LEVEL_TABLE_UPDATE", "");
+    level_sync::RegistryChange change;
+    change.ok = true;
+    change.changed.push_back({"a", "package a\n"});
+    level_sync::RegistryUpdater fn = level_sync::u2_level_table(image.data(), size);
+    assert(fn);   // (the stand-in image is smaller than the game's: only the game check runs)
+    assert(!fn(3, change, why));
+}
+
 static void whole_sync() {
     uint32_t step = 99;
     char note[200];
@@ -349,6 +414,7 @@ int main(int argc, char **argv) {
     progress_steps();
     outcomes();
     registry_entries();
+    u2_level_table();
     lines_of_a_program();
     whole_sync();
     std::puts("level-sync-test ok");
