@@ -564,6 +564,15 @@ Env build(const Inputs &in, std::vector<std::string> &prints, std::string &captu
     // and the trigger files that can be poked while the game runs (capture, readback, DMA). Enabled by default; only
     // UNCHARTED_DIAGNOSTICS=0 from the launcher disables it.
     const bool diagnostics = env.get("UNCHARTED_DIAGNOSTICS", "1") != "0";
+    // gow3 10 Dec 2026: the performance log's header (gow3_perf_log.h) names the game and the launcher version.
+    env.setdefault("UNCHARTED_GAME", in.game_key);
+    {
+        std::string version;
+        for (const std::string &file : {join(in.root, "VERSION"), join(join(in.root, "tools"), "VERSION")}) {
+            if (version.empty() && exists(file) && read_file(file, version)) version = strip(version.substr(0, version.find('\n')));
+        }
+        if (!version.empty()) env.setdefault("UNCHARTED_LAUNCHER_VERSION", version);
+    }
 #ifdef _WIN32   // the MSYS2 CLANG64 runtime DLLs of a development build (Linux finds its libraries without this)
     env.set("PATH", join(norm(env.get("MSYS2_ROOT", "C:/msys64")), "clang64\\bin") + ";" + env.get("PATH", ""));
 #endif

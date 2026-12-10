@@ -3,6 +3,7 @@
 #include "gow3_write_log.h"
 // gow3: glue between the C loader and the vendored shadPS4 video core.
 #include "gow3_overlay.h"
+#include "gow3_perf_log.h"
 #include "gow3_png.h"
 #include "gow3_settings.h"
 #include "gow3_thumbnail.h" // save list pictures taken from game frames
@@ -676,6 +677,7 @@ extern "C" int gow3gpu_init(const Gow3GpuConfig* config) {
             WindowThreadIdle(window->GetSDLWindow());
         }
         LOG_INFO(Frontend, "Window closed by user");
+        Gow3PerfLog::NoteExit("window closed"); // _Exit runs no atexit handler
         std::fflush(stdout);
         std::_Exit(0);
     };

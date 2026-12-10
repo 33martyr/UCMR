@@ -9,10 +9,16 @@
 // guess ahead of the GPU thread: an assertion there throws, the job is dropped, and the GPU thread
 // compiles the real dispatch itself. Everywhere else an assertion stops the port as before.
 thread_local bool gow3_assert_throws = false;
+// gow3 10 Dec 2026: set by the performance log (gow3_perf_report.cpp): one line with the time,
+// frame and last known memory before the port stops.
+void (*gow3_fatal_report)(const char*) = nullptr;
 
 void assert_fail_impl() {
     if (gow3_assert_throws) {
         throw std::runtime_error("GPU library assertion");
+    }
+    if (gow3_fatal_report) {
+        gow3_fatal_report("GPU library assertion");
     }
     std::fflush(stdout);
     std::fputs("STOP: GPU library assertion failed (see GPU log above)\n", stderr);

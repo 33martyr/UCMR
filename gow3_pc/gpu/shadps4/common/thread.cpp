@@ -13,6 +13,7 @@
 #include "common/error.h"
 #include "common/logging/log.h"
 #include "common/thread.h"
+#include "gow3_perf_log.h"
 #include "ntapi.h"
 #ifdef __APPLE__
 #include <mach/mach.h>
@@ -223,6 +224,7 @@ bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanosec
 void SetCurrentThreadName(const char* name) {
     // gow3: guest thread names are kept by the C runtime.
     SetThreadDescription(GetCurrentThread(), UTF8ToUTF16W(name).data());
+    Gow3PerfLog::RegisterCurrentThread(name); // gow3: its processor time in the performance log
 }
 
 void SetThreadName(void* thread, const char* name) {
@@ -235,6 +237,7 @@ void SetThreadName(void* thread, const char* name) {
 #if !defined(_WIN32) || defined(_MSC_VER)
 void SetCurrentThreadName(const char* name) {
     // gow3: guest thread names are kept by the C runtime.
+    Gow3PerfLog::RegisterCurrentThread(name); // gow3: its processor time in the performance log
 #ifdef __APPLE__
     pthread_setname_np(name);
 #elif defined(__Bitrig__) || defined(__DragonFly__) || defined(__FreeBSD__) || defined(__OpenBSD__)

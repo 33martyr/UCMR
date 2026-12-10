@@ -30,6 +30,7 @@ void LogFrameEvent(char kind); // driver.cpp (GOW3_FRAME_LOG)
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
+#include "gow3_perf_log.h"
 
 extern Frontend::WindowSDL* g_window;
 std::unique_ptr<Vulkan::Presenter> presenter;
@@ -2972,6 +2973,9 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     LOG_INFO(Lib_GnmDriver, "Initializing presenter");
     liverpool = std::make_unique<AmdGpu::Liverpool>();
     presenter = std::make_unique<Vulkan::Presenter>(*g_window, liverpool.get());
+    // gow3 10 Dec 2026: the performance log's header and events from here, so a start that never
+    // shows a frame is in the log too (the first flip starts it otherwise).
+    Gow3PerfLog::Start(presenter->GetInstance());
 
     const s32 result = sceKernelGetCompiledSdkVersion(&sdk_version);
     if (result != ORBIS_OK) {

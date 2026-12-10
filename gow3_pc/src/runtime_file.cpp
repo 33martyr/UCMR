@@ -8,6 +8,7 @@
 #endif
 #include <time.h>
 #include "runtime.h"
+#include "../gpu/shim/gow3_perf_log.h"   /* file reads for the performance log's loading lines */
 #include "uncharted_host.h"   /* UNCHARTED_HOST_PATH: the U3 helper's host function table */
 #include "runtime_level_sync.h"   /* the U3 multiplayer level sync: files the game read, the overlays indexed again */
 #include <stdio.h>
@@ -216,9 +217,9 @@ int runtime_file_add_overlay(const char *root) {
     /* Trailing separators go, except a drive root's ("E:" alone is that drive's current folder). */
     for (size_t n=strlen(o->root);n>1 && !(n==3 && o->root[1]==':') && (o->root[n-1]=='/' || o->root[n-1]=='\\');) o->root[--n]=0;
     OverlayIndex *x=overlay_index(o->root);
-    if (!x) { printf("Runtime: /app0 overlay %s is empty or unreadable; not used\n",root); return -1; }
+    if (!x) { printf("Runtime: /app0 overlay %s is empty or unreadable; not used\n",Gow3PerfLog::HidePath(root).c_str()); return -1; }
     __atomic_store_n(&o->index,x,__ATOMIC_RELEASE);
-    printf("Runtime: /app0 overlay %s: %zu files, %zu folders over the game\n",o->root,x->files,x->dirs);
+    printf("Runtime: /app0 overlay %s: %zu files, %zu folders over the game\n",Gow3PerfLog::HidePath(o->root).c_str(),x->files,x->dirs);
     ++overlay_count;
     return 0;
 }
@@ -229,7 +230,7 @@ void runtime_file_reindex_overlays(void) {
         OverlayIndex *x=overlay_index(overlays[i].root);
         if (!x) continue;
         const OverlayIndex *old=__atomic_exchange_n(&overlays[i].index,x,__ATOMIC_ACQ_REL);
-        printf("Runtime: /app0 overlay %s indexed again: %zu files (was %zu)\n",overlays[i].root,x->files,old ? old->files : 0);
+        printf("Runtime: /app0 overlay %s indexed again: %zu files (was %zu)\n",Gow3PerfLog::HidePath(overlays[i].root).c_str(),x->files,old ? old->files : 0);
     }
 }
 /* Resolve a guest path to a host path (through the /app0 overlays unless base_only);
@@ -520,6 +521,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
                      .traced=file_trace_match() && strstr(guest,file_trace_match()),.dir=dir};
     snprintf(files[fd].path,sizeof(files[fd].path),"%s",guest);
     ++opens;
+    Gow3PerfLog::files_opened.fetch_add(1,std::memory_order_relaxed);
     note_sfx_stream(guest);
     pthread_mutex_unlock(&lock);
     if (!dir) runtime_level_sync_opened(path);   /* an import file read: the level sync asks for a restart when it changes */
@@ -583,6 +585,7 @@ static int64_t do_read(int fd,void *buffer,uint64_t size) {
         printf("File trace: read(fd %d, %llu) -> %lld (errno %d)\n",fd,(unsigned long long)size,(long long)n,n<0 ? errno : 0);
     if (n<0) { if (audio_trace()) printf("Audio trace: read(fd %d, %llu) failed, errno %d\n",fd,(unsigned long long)size,errno); return -errno; }
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
+    Gow3PerfLog::file_bytes_read.fetch_add((uint64_t)n,std::memory_order_relaxed);
     return n;
 }
 static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
@@ -595,6 +598,7 @@ static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
                (long long)offset,(long long)n,n<0 ? errno : 0);
     if (n<0) { if (audio_trace()) printf("Audio trace: pread(fd %d, %llu @%lld) failed, errno %d\n",fd,(unsigned long long)size,(long long)offset,errno); return -errno; }
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
+    Gow3PerfLog::file_bytes_read.fetch_add((uint64_t)n,std::memory_order_relaxed);
     return n;
 }
 static int64_t do_write(int fd,const void *buffer,uint64_t size) {

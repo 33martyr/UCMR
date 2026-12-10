@@ -50,8 +50,19 @@ void SetObjectName(vk::Device device, const HandleType& handle, const char* form
     SetObjectName(device, handle, debug_name);
 }
 
+/// gow3 10 Dec 2026: set by the performance log (gow3_perf_report.cpp): a line with the memory
+/// state when a Vulkan call runs out of memory, before the assertion stops the port.
+inline void (*g_perf_out_of_memory_report)(const char*) = nullptr;
+inline void NoteOutOfMemory(vk::Result r) {
+    if ((r == vk::Result::eErrorOutOfDeviceMemory || r == vk::Result::eErrorOutOfHostMemory) &&
+        g_perf_out_of_memory_report) {
+        g_perf_out_of_memory_report(vk::to_string(r).c_str());
+    }
+}
+
 template <StringLiteral msg = "">
 static void Check(vk::Result r) {
+    NoteOutOfMemory(r);
     if constexpr (msg.len <= 1) {
         ASSERT_MSG(r == vk::Result::eSuccess, "vk::Result={}", vk::to_string(r));
     } else {
@@ -62,6 +73,7 @@ static void Check(vk::Result r) {
 
 template <StringLiteral msg = "", typename T>
 static T Check(vk::ResultValue<T> r) {
+    NoteOutOfMemory(r.result);
     if constexpr (msg.len <= 1) {
         ASSERT_MSG(r.result == vk::Result::eSuccess, "vk::Result={}", vk::to_string(r.result));
     } else {

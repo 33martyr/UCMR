@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <format>
+#include "gow3_perf_log.h"
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -494,6 +495,8 @@ struct CompileTimer {
         ++g_gow3_compiles;
         g_gow3_compile_kind_ns[kind] += ns;
         ++g_gow3_compile_kind_count[kind];
+        Gow3PerfLog::compiles_total.fetch_add(1, std::memory_order_relaxed);
+        Gow3PerfLog::compile_ns_total.fetch_add(ns, std::memory_order_relaxed);
     }
 };
 } // namespace

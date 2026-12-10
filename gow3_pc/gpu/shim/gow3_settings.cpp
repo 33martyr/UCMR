@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "gow3_settings.h"
+#include "gow3_perf_log.h"
 #include "gow3_orbs.h"
 #include "gow3_graphics.h"
 #include "../gow3gpu.h"
@@ -261,7 +262,7 @@ void Load() {
             Set(v, text.substr(0, eq), text.substr(eq + 1));
         }
         std::fclose(file);
-        std::printf("Settings: %s\n", Path());
+        std::printf("Settings: %s\n", Gow3PerfLog::HidePath(Path()).c_str()); // no user folder in the log
     }
     // Environment overrides (scripts, A/B tests).
     if (const char* env = std::getenv("GOW3_UPSCALER")) {

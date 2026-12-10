@@ -717,6 +717,8 @@ std::function<void(u64)> g_describe_gpu_address;
 /// gow3 1 Nov 2026 (11-U3-CH2-CRASH.md): set by the rasterizer: its recent effect-shader
 /// dispatches (loop counts), printed when the device is lost.
 void (*g_device_lost_report)() = nullptr;
+/// gow3 10 Dec 2026: the performance log's line (time, frame, last known memory; gow3_perf_report.cpp).
+void (*g_perf_device_lost_report)() = nullptr;
 void DescribeBoundAddress(u64 address);
 std::string GpuCheckpointsText(const Instance& instance);
 void DumpDeviceFault(const Instance& instance) {
@@ -731,6 +733,9 @@ void DumpDeviceFault(const Instance& instance) {
     std::unique_lock report_lock{report_mutex, std::chrono::seconds(5)};
     if (!report_lock.owns_lock() || reported) return;
     reported = true;
+    if (g_perf_device_lost_report) {
+        g_perf_device_lost_report();
+    }
     if (g_device_lost_report) {
         g_device_lost_report();
     }

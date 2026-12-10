@@ -32,6 +32,7 @@
 #include "core/libraries/videoout/driver.h"
 #include "gow3_profiler.h"
 #include "gow3_perf_stats.h"
+#include "gow3_perf_log.h"
 #include "core/libraries/videoout/videoout_error.h"
 #include "imgui/renderer/imgui_core.h"
 #include "video_core/amdgpu/liverpool.h"
@@ -465,6 +466,10 @@ void VideoOutDriver::Flip(const Request& req) {
     });
     Vulkan::FrameCapture::OnFlip(req.index >= 0 ? req.port->buffer_slots[req.index].address_left
                                                 : 0);
+    // gow3 10 Dec 2026: the performance log (gow3_perf_log.h): its header at the first flip, then
+    // per flip a clock read and relaxed counter loads (a frame over 250 ms is a "Perf event").
+    Gow3PerfLog::Start(presenter->GetInstance());
+    Gow3PerfLog::OnFlip();
 
     // gow3: GOW3_FRAME_STATS=1 prints flip rate and frame time spread every 5 seconds.
     static const bool frame_stats = EmulatorSettingsImpl::Flag("GOW3_FRAME_STATS", false);
@@ -848,6 +853,8 @@ void VideoOutDriver::Flip(const Request& req) {
                             "%u frames over 1.5x median\n",
                             median, std::sqrt(std::max(0.0, sq / intervals.size() - mean * mean)),
                             sorted[std::min(sorted.size() - 1, sorted.size() * 99 / 100)], spikes);
+                // gow3 10 Dec 2026: average, 1% / 0.1% lows and work per frame (gow3_perf_log.h).
+                Gow3PerfLog::ReportFrames(sorted.data(), sorted.size(), window);
             }
             intervals.clear();
             window_start = now;

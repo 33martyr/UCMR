@@ -11,6 +11,7 @@
 #define _GNU_SOURCE
 #endif
 #include "runtime.h"
+#include "../gpu/shim/gow3_perf_log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -352,6 +353,7 @@ static void set_host_name(const char *name) {
     MultiByteToWideChar(CP_UTF8,0,name,-1,wide,63);
     SetThreadDescription(GetCurrentThread(),wide);
 #endif
+    Gow3PerfLog::RegisterCurrentThread(name);   /* gow3: its processor time in the performance log */
 }
 #ifdef _WIN32
 #define exit_setjmp(t) gow3_setjmp((t)->exit_jump)
