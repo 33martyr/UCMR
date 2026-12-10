@@ -12,9 +12,10 @@ given=$build
 build=$(cd -- "$given" && pwd) || { echo "no build folder $given in gow3_pc" >&2; exit 1; }
 exe=
 case $(uname -s) in MINGW*|MSYS*) exe=.exe ;; esac
-# a time limit per test where the system has one (macOS: GNU coreutils' gtimeout, else none)
+# a time limit per test (Linux: timeout; macOS: GNU gtimeout if there, else perl's alarm, which every macOS has)
 limit=()
-if command -v timeout > /dev/null; then limit=(timeout 300); elif command -v gtimeout > /dev/null; then limit=(gtimeout 300); fi
+if command -v timeout > /dev/null; then limit=(timeout 300); elif command -v gtimeout > /dev/null; then limit=(gtimeout 300)
+elif command -v perl > /dev/null; then limit=(perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 300); fi
 tests=("$@")
 if (( ${#tests[@]} == 0 )); then
     tests=(

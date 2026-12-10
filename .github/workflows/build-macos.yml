@@ -57,7 +57,7 @@ jobs:
       - name: Tools
         run: |
           brew install vulkan-headers > /dev/null   # the launcher core's GPU list (display.cpp): headers only
-          bash tools/brew_ccache.sh
+          bash tools/ccache_macos.sh
 
       - name: Build
         run: |
@@ -136,7 +136,7 @@ jobs:
           restore-keys: macos-importers-ccache-v1-
 
       - name: Tools
-        run: bash tools/brew_ccache.sh
+        run: bash tools/ccache_macos.sh
 
       - name: Build the importers
         run: bash tools/build_importers_linux.sh
@@ -193,8 +193,8 @@ jobs:
 
       - name: Tools
         run: |
-          brew install ninja nasm pkg-config coreutils > /dev/null   # coreutils: gtimeout for the unit tests
-          bash tools/brew_ccache.sh   # ccache, its own libraries kept out of /usr/local
+          brew install ninja nasm pkg-config > /dev/null
+          bash tools/ccache_macos.sh
           clang++ --version | head -1; cmake --version | head -1
 
       - name: Reuse the libraries
@@ -403,7 +403,7 @@ jobs:
       - name: Tools
         run: |
           brew install ninja nasm vulkan-headers > /dev/null
-          bash tools/brew_ccache.sh
+          bash tools/ccache_macos.sh
 
       - name: Reuse Qt
         id: qt
@@ -678,7 +678,7 @@ jobs:
         run: |
           uname -m
           brew install ninja > /dev/null
-          bash tools/brew_ccache.sh
+          bash tools/ccache_macos.sh
           clang++ --version | head -1
 
       - name: Reuse Qt
