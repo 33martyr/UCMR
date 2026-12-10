@@ -65,6 +65,10 @@ struct RecipeArgs {
     std::string out, only, from, skip, speech_langs = "english";
     bool force = false, dry_run = false, continue_on_error = false, all_files = false, allow_missing_u2 = false, allow_partial_inputs = false;
     int jobs = 0;
+    // the import (u3import without --server-only): no_server_data = a DATA2 folder found among ps3_u3 (RPCS3's, a
+    // download) is not read; data2 = the import's own stand-in (net18.bin = the PS3 1.19 update's net.bin), "" none
+    bool no_server_data = false;
+    std::string data2;
     std::vector<std::pair<std::string, std::string>> env;   // extra environment of the steps
 };
 int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::string &)> &out_line);

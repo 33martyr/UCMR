@@ -1287,6 +1287,8 @@ std::string server_line(const std::string &folder) {
     const Value a = read_json(join(join(folder, "servers"), "active.json"));
     const std::string id = text(a, "id");
     if (id.empty()) return "";
+    // "base": the import's own files (u3import / u2import make it from the player's copies alone)
+    if (id == "base") return "Server data: none yet (the game downloads and converts it when you play online).";
     return "Server data: set " + id + (text(a, "state") == "active" ? " in place." : " being put in place.");
 }
 void u3_import(bool silent, bool image_only = false, const std::string &reason = "", const std::string &keep = "");
@@ -1424,16 +1426,19 @@ std::vector<std::string> u3_import_folders(const std::vector<std::string> &roots
     return goty ? keep : roots;
 }
 
-// u3import's arguments for a game folder, the player's PS3 folders and the data folder (the import, and the server phase
-// Uncharted 3 runs itself)
-std::vector<std::string> u3_import_args(const std::string &game, const std::vector<std::string> &folders, const std::string &data) {
+// u3import's arguments for a game folder, the player's PS3 folders and the data folder (the import, and with server the
+// server phase Uncharted 3 runs itself). Only the server phase gets the community server DNS: the import (first import,
+// update, repair, image) contacts no server and reads only the player's own copies; whatever comes from the server is
+// downloaded and converted in the game when the player plays online.
+std::vector<std::string> u3_import_args(const std::string &game, const std::vector<std::string> &folders, const std::string &data,
+                                        bool server = false) {
     std::vector<std::string> cmd = {u3import_exe(), "--ps4", game, "--data", data, "--port", g.root};
     const std::string update = update_dir();
     if (!update.empty()) { cmd.push_back("--ps4-update"); cmd.push_back(update); }
     for (auto &f : u3_import_folders(folders)) { cmd.push_back("--ps3-u3"); cmd.push_back(f); }   // GOTY disc first
     if (!text(g.config, "u3mp_ps3_u2").empty()) { cmd.push_back("--ps3-u2"); cmd.push_back(text(g.config, "u3mp_ps3_u2")); }
     if (!text(g.config, "u3mp_ps3_elf").empty()) { cmd.push_back("--ps3-elf"); cmd.push_back(text(g.config, "u3mp_ps3_elf")); }
-    if (!u3_dns().empty()) { cmd.push_back("--dns"); cmd.push_back(u3_dns()); }
+    if (server && !u3_dns().empty()) { cmd.push_back("--dns"); cmd.push_back(u3_dns()); }
     return cmd;
 }
 
@@ -1447,7 +1452,7 @@ std::vector<std::string> u3_server_command() {
     std::vector<std::string> folders;
     if (const Value *f = g.config.get("u3mp_ps3_u3"))
         for (auto &x : f->items) if (x.kind == Value::String && is_dir(x.s)) folders.push_back(x.s);
-    std::vector<std::string> cmd = u3_import_args(game, folders, u3_data());
+    std::vector<std::string> cmd = u3_import_args(game, folders, u3_data(), true);
     cmd.push_back("--server-only");
     return cmd;
 }
@@ -1872,8 +1877,9 @@ std::string u2_ps3_folder() {
     return ps3.empty() ? text(g.config, "u3mp_ps3_u2") : ps3;
 }
 
-// u2import's arguments for the player's folders (the import, and the server phase Uncharted 2 runs itself)
-std::vector<std::string> u2_import_args(const std::string &ps3) {
+// u2import's arguments for the player's folders (the import, and with server the server phase Uncharted 2 runs itself).
+// Only the server phase gets the community server DNS: the import contacts no server (u3_import_args).
+std::vector<std::string> u2_import_args(const std::string &ps3, bool server = false) {
     std::vector<std::string> cmd = {u2import_exe(), "--ps4", game_dir(), "--ps3", ps3, "--out", u2_dir()};
     const std::string data = u2_data_folder();   // the game data folder (net-patch9 and the spawn paks: GOTY's first)
     if (!data.empty()) { cmd.push_back("--ps3-data"); cmd.push_back(data); }
@@ -1881,9 +1887,9 @@ std::vector<std::string> u2_import_args(const std::string &ps3) {
     // none found: a GOTY-only import as before
     const U2Dlc dlc = u2_dlc_source();
     if (!dlc.folder.empty()) { cmd.push_back("--ps3-dlc"); cmd.push_back(dlc.folder); }
-    // the Uncharted 2 community server DNS: the import downloads the game data (NPUA80698DATA2) through it
+    // the server phase only: the Uncharted 2 community server DNS the game data (NPUA80698DATA2) is downloaded through,
     // its own DNS, else the one under RPCN online play (u3mp_dns: one sign-in and one DNS for both games)
-    const std::string dns = u2_dns();
+    const std::string dns = server ? u2_dns() : std::string();
     if (!dns.empty()) { cmd.push_back("--dns"); cmd.push_back(dns); }
     const std::string elf = text(g.config, "u2mp_ps3_elf");   // else the import looks for USRDIR/EBOOT.elf
     if (!elf.empty()) { cmd.push_back("--ps3-elf"); cmd.push_back(elf); }
@@ -1897,7 +1903,7 @@ std::vector<std::string> u2_import_args(const std::string &ps3) {
 std::vector<std::string> u2_server_command() {
     const std::string ps3 = u2_ps3_folder();
     if (ps3.empty() || !is_file(u2import_exe())) return {};
-    std::vector<std::string> cmd = u2_import_args(ps3);
+    std::vector<std::string> cmd = u2_import_args(ps3, true);
     cmd.push_back("--server-only");
     return cmd;
 }
@@ -2916,10 +2922,10 @@ StepCheck dns_check(const std::string &key, bool data_there) {
     std::string ip = text(g.config, key.c_str());
     ip.erase(std::remove_if(ip.begin(), ip.end(), [](char ch) { return ch == ' ' || ch == '\t'; }), ip.end());
     if (ip.empty()) {
-        c.state = data_there ? "ok" : "bad";
-        c.reason = data_there ? "Not set; the game data is in your RPCS3 folder, so the import does not need it."
-                              : "Enter the community server DNS (four numbers with dots), or run the game once online in "
-                                "RPCS3 so its game data is in dev_hdd0/game.";
+        // the import never needs it; online play does (the game downloads the server's game data through it)
+        (void)data_there;
+        c.state = "none";
+        c.reason = "Enter the community server DNS (four numbers with dots) to play online. The import does not need it.";
         return c;
     }
     int parts = 0, value = -1;
@@ -2984,15 +2990,10 @@ Value u3_checks(const Value &state) {
                       "build/main/pak23.psarc).";
     } else disc.reason = "Choose your disc dump's PS3_GAME/USRDIR (it holds build/main/pak23.psarc).";
     // RPCS3's game folder with update 1.19
-    const bool dns_set = dns_check("u3mp_dns", false).state == "ok";
-    if (!update_at.empty() && (data2 || dns_set)) {
+    // the import needs no online game data (BCES01670DATA2): the game downloads and converts it when the player plays online
+    if (!update_at.empty()) {
         rpcs3.state = "ok";
-        rpcs3.reason = "Update found in " + update_at + (data2 ? ", with the online game data." : "; the online game data "
-                                                                 "comes with the DNS under RPCN online play.");
-    } else if (!update_at.empty()) {
-        rpcs3.state = "bad";
-        rpcs3.reason = "Update found, but not the online game data (BCES01670DATA2): enter the community server DNS under "
-                       "RPCN online play below, or go online once in RPCS3.";
+        rpcs3.reason = "Update found in " + update_at + ". The server's game data is downloaded in the game when you play online.";
     } else if (folders.size() > (disc_at.empty() ? 0u : 1u)) {
         rpcs3.state = "bad";
         rpcs3.reason = "No game update in the chosen folder: choose RPCS3's dev_hdd0/game, which holds update 1.19 "
@@ -3033,15 +3034,13 @@ Value u2_checks() {
         folder.reason = "No Uncharted 2 game found here: choose the disc dump's PS3_GAME/USRDIR (it holds EBOOT.BIN).";
     } else { folder.state = "ok"; folder.reason = "Uncharted 2 found: " + ps3; }
     Value c = Value::object();
-    // RPCS3 game data (dev_hdd0/game): found by itself or chosen; without it the community server DNS is needed
+    // RPCS3 game data (dev_hdd0/game): not needed by the import; the game downloads the server's when the player picks
+    // Multiplayer
     const std::string found = u2_data_folder();
     StepCheck rdata;
-    const bool dns_set = dns_check("u2mp_dns", false).state == "ok" || dns_check("u3mp_dns", false).state == "ok";
-    rdata.state = !found.empty() || dns_set ? "ok" : "bad";
+    rdata.state = "ok";
     rdata.reason = !found.empty() ? "Game data found: " + found
-                   : dns_set ? "Not in your RPCS3 folder: the import downloads it with the DNS under RPCN online play."
-                             : "Not found: enter the community server DNS under RPCN online play below, or start Uncharted 2 "
-                               "GOTY once in RPCS3 and enter multiplayer, then check again.";
+                                  : "Not needed for the import: the game downloads the server's game data when you play online.";
     c.set("ps3", step_value(folder));
     c.set("rdata", step_value(rdata));
     c.set("dns", step_value(dns_check("u2mp_dns", !found.empty())));

@@ -177,6 +177,11 @@ Active active(const fs::path &data) {
     return a;
 }
 
+std::string import_id(const fs::path &data) {
+    const std::string id = active(data).id;
+    return id.empty() ? id_of("") : id;
+}
+
 void set_active(const fs::path &data, const std::string &id, const std::string &state) {
     const fs::path dir = data / "servers";
     fs::create_directories(dir);

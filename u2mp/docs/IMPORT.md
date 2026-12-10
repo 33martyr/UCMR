@@ -328,7 +328,10 @@ Test run (2026-11-07, `--only mp-hero`, 49 skins):
   photos); none of them is named by the PS4 dc, the PS4 executable, the GOTY dc or the GOTY net-patch9, so the
   GOTY copy is used (since 2026-11-08; earlier runs had 107).
 * **Multiplayer spawners** (`<map>-pak-ingame10.pak`, registered as level `<map>-pak`) and **net-patch9.bin**
-  (the server live-data DC module): from the server download (`--dns`), else a PS3 `*DATA2` folder: `--ps3-data`
+  (the server live-data DC module): server data, so never read by the import (it contacts no server and reads no
+  `*DATA2` folder; the import keeps its own set "base" without them). The server phase the game runs on the
+  Connecting page after **Multiplayer** (`--server-only`) takes them from the server download (`--dns`), else a PS3
+  `*DATA2` folder: `--ps3-data`
   itself when it is one, else the GOTY `NPUA80698DATA2`, and only when that has none another release's (sorted). The
   folder name order never puts BCES/BCUS before the GOTY: net-patch9 sets the skin table order every PC of a match
   must share. The import log names the folder (`net-patch9: from ...`, `net spawn paks: from ...`). The spawn paks were downloaded from the PS3 server and are byte-identical in BCUS98123DATA2 and

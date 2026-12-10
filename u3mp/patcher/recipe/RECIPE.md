@@ -84,8 +84,13 @@ records every file its `writes` patterns match: each rerun of `coop-voice-fort` 
 speech files through `copy-ps3-speech`, ten minutes on a hard disk). The log says for each step why it runs ("runs
 because its code changed (u3fix levels)") or that it is "already applied, unchanged". Records of the previous fingerprint (step file + all files of
 its job folders) are carried over once when that one covered all the code the step runs; otherwise the step runs once.
-With a community server DNS the import downloads the server's current game data (DATA2) when its net18.bin changed,
-so every PC converts the same version (same net game order, issue 92).
+The import contacts no server and reads no server data (no DATA2: not RPCS3's, not a download). The steps that read
+the server's net18.bin read the PS3 1.19 update's own net.bin instead (u3import `base_data2`: written as net18.bin into
+`<data>/servers/base/data2`, the import's own set "base"), so LAN has PS3's offline net game tables, modes and playlists;
+the steps that read only server files (`eula-pages`) are skipped, and the Lab maps, Lab actors and Lab pictures are left
+out as a missing pack. When the player plays online the game runs `u3import --server-only` (gow3_pc
+runtime_level_sync.cpp): it downloads the server's current game data and runs again only the steps whose DATA2 term
+differs, so every PC converts the server's version (same net game order, issue 92).
 
 Hidden files (1.8.0): the game loads the overlays first-wins (r3, r2, port, mp), so a level or actor pak of a
 lower overlay with the same path as one in a higher overlay is never read. 740 manifest files are hidden that way

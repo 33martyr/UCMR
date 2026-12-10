@@ -57,6 +57,9 @@ struct Active {
 };
 Active active(const fs::path &data);
 void set_active(const fs::path &data, const std::string &id, const std::string &state);
+// The set an import (no server contact, no DNS) keeps and whose game data copy already on this PC it reads: the one in
+// place, else "local"
+std::string import_id(const fs::path &data);
 
 // A set into the import: active.json says "switching" while its files (put_files) and records (put_records, each
 // game's own) replace the import's, then "active": a run cut off part-way leaves no doubt that no complete set is in place.
