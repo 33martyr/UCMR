@@ -9,6 +9,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScreen>
 #include <QUrl>
 #include <QWindow>
 
@@ -120,6 +121,14 @@ void Backend::start()
 #endif
     QJsonObject args;
     args.insert("direct", m_direct.isEmpty() ? QJsonValue() : QJsonValue(m_direct));
+    // the screen for the Video tab's Auto setup: its size in pixels (Qt's size is scaled by the display scaling and
+    // a Mac's Retina factor) and refresh rate, the same on every system
+    if (const QScreen *screen = QGuiApplication::primaryScreen()) {
+        const qreal ratio = screen->devicePixelRatio();
+        args.insert("screen", QJsonObject{{"w", qRound(screen->size().width() * ratio)},
+                                          {"h", qRound(screen->size().height() * ratio)},
+                                          {"hz", qRound(screen->refreshRate())}});
+    }
     const QByteArray a = QJsonDocument(args).toJson(QJsonDocument::Compact);
     const auto r = corePath(root);
     m_coreOpen(r.c_str(), a.constData());

@@ -467,6 +467,18 @@ inline int hardware_threads() {
 #endif
 }
 
+// installed RAM in MiB; 0 when unknown
+inline long long ram_mib() {
+#ifdef _WIN32
+    MEMORYSTATUSEX m{};
+    m.dwLength = sizeof m;
+    return GlobalMemoryStatusEx(&m) ? (long long)(m.ullTotalPhys >> 20) : 0;
+#else
+    const long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
+    return pages > 0 && size > 0 ? ((long long)pages * size) >> 20 : 0;
+#endif
+}
+
 // The processor of the machine: true on an arm64 machine, also when this program is an x86-64 build that the system
 // translates (Windows on Arm's emulation, macOS's Rosetta 2), so such an install can move to the arm64 package. The game
 // runtime stays x86-64 on every machine (it runs the PS4's x86-64 code directly); the rest of an arm64 package is arm64.

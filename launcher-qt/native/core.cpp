@@ -54,6 +54,7 @@ extern "C" {
 UN_API int un_controls(const char *what, const char *in_json, char *out, int cap);
 UN_API int un_gpu_recommendation(const un_path_char *logs, char *out, int cap);
 UN_API int un_gpu_query(const char *what, const char *name, int integrated, char *out, int cap);
+UN_API int un_machine_specs(const un_path_char *logs, char *out, int cap);
 UN_API int un_play_env(const char *config_json, const un_path_char *user_dir, char *out, int cap);
 UN_API int un_u3_session_value(const un_path_char *data_dir, const un_path_char *eboots, const un_path_char *image);
 UN_API int un_play_start(const char *request_json, char *out, int cap);
@@ -568,6 +569,9 @@ struct Core {
     std::string tab = "setup";
     std::string status, detail;
     std::string gpu_name, recommended;
+    Value screen = Value::object();   // the window's screen: {"w", "h" (pixels), "hz"}
+    Value specs = Value::object();    // this PC for Auto setup (detect_specs); empty until looked at
+    std::atomic<bool> gpu_looking{false};   // the GPU list runs in the background (start); closing waits for it
     long long ini_seen = -2;
     // the game
     bool playing = false, stopping = false, game_started = false;
@@ -785,7 +789,16 @@ const char *const CONTROL_KEYS[] = {"mouse", "mouse_sens", "mouse_invert", "prom
                                     "mouse_invert_x", "vibration", "controls", "pad_controls",
                                     "dead_zone_left", "dead_zone_right", "anti_dead_zone_left", "anti_dead_zone_right"};
 
+// A new install runs Auto setup once its look at the PC is done (auto_setup_pending); a setting the player changes
+// before that (a Quick Setup card, the Video tab) is theirs, and Auto setup then waits for its button.
+void settings_chosen() {
+    if (!g.config.get("auto_setup_pending")) return;
+    g.config.remove("auto_setup_pending");
+    write_config();   // at once: the next start must not run it either
+}
+
 void change_ini(const std::string &key, const Value &value) {   // edits from a page switch the preset to Custom
+    settings_chosen();
     g.ini.set(key, value);
     Value u = Value::object();
     u.set(key, value);
@@ -799,13 +812,16 @@ void change_game_setting(const std::string &key, const Value &value) {
     game_settings().set(key, value);
     for (const char *k : CONTROL_KEYS)
         if (key == k) { save_controls(); return; }
+    settings_chosen();
     write_config();
 }
 void change_config(const std::string &key, const Value &value) {
+    if (key == "low_vram" || key == "anisotropy") settings_chosen();   // the Video tab's settings kept in launcher.json
     g.config.set(key, value);
     write_config();
 }
 void change_all_games(const std::string &key, const Value &value) {   // written to all three inis, preset untouched
+    settings_chosen();
     g.ini.set(key, value);
     Value u = Value::object();
     u.set(key, value);
@@ -2204,6 +2220,66 @@ void apply_preset(const std::string &name) {
     if (const Value *game = changes.get("game")) for (auto &f : game->fields) change_game_setting(f.first, f.second);
 }
 
+// ------------------------------------------------------------------------------------------------ auto setup
+// The Video tab's Auto setup (GitHub #281). This PC as display.cpp un_machine_specs finds it (the card the game will
+// use, video memory, RAM, processor threads, Arm or not) plus the window's screen; slow on some PCs, so start() runs it
+// in the background.
+std::string game_logs() {   // the games' logs, one per line: the newest one naming a graphics card decides
+    std::string logs;
+    for (const char *folder : {"uncharted", "big2-ps4_Shipping", "big3-ps4_Shipping"})
+        logs += (logs.empty() ? "" : "\n") + join(join(join(g.data, "analysis"), folder), "boot.log");
+    return logs;
+}
+Value detect_specs(const std::string &logs) {
+    Value specs;
+    if (!json::parse(text_call([&](char *o, int c) { return un_machine_specs(port::arg(logs).c_str(), o, c); }).second, specs) ||
+        !specs.is_object())
+        specs = Value::object();
+    return specs;
+}
+void add_screen(Value &specs) {
+    for (const char *key : {"w", "h", "hz"}) {
+        const Value *v = g.screen.get(key);
+        specs.set(std::string("screen_") + key, Value::integer(v && v->kind == Value::Int ? v->i : 0));
+    }
+}
+
+// Auto setup's settings (pages.cpp auto_setup) for all three games, each written as its Video tab writes them. Runs
+// when the player presses the button, and once by itself on a new install (auto_setup_pending) when nothing was set.
+void auto_setup_all() {
+    if (g.specs.fields.empty()) {   // pressed before the look at the PC in the background ended
+        g.specs = detect_specs(game_logs());
+        add_screen(g.specs);
+    }
+    Value config_changes = Value::object();
+    Value *games = g.config.get("games");
+    for (const char *game : GAME_KEYS) {
+        Value *entry = games ? games->get(game) : nullptr;
+        if (!entry || !entry->is_object()) continue;
+        Value config = g.config;
+        config.set("game", Value::text(game));
+        Value state = Value::object();
+        state.set("config", config);
+        state.set("ini", game == game_key() ? g.ini : read_ini(game));
+        state.set("root", Value::text(g.root));
+        state.set("specs", g.specs);
+        const Value changes = page_act("display", "native:display:auto_apply", state);
+        if (const Value *ini = changes.get("ini"))
+            if (!ini->fields.empty()) {
+                if (game == game_key()) {
+                    for (auto &f : ini->fields) g.ini.set(f.first, f.second);
+                    save_ini(*ini);
+                } else
+                    write_ini(game, *ini);
+            }
+        if (const Value *s = changes.get("game")) for (auto &f : s->fields) entry->set(f.first, f.second);
+        if (const Value *c = changes.get("config")) config_changes = *c;
+    }
+    for (auto &f : config_changes.fields) g.config.set(f.first, f.second);
+    if (!text(g.specs, "gpu").empty()) settings_chosen();   // a new install without a card found yet tries at the next start
+    write_config();
+}
+
 Value default_game_settings() {
     Value d = Value::object();
     d.set("preset", Value::text("medium"));
@@ -3217,6 +3293,7 @@ Value model() {
     native.set("config", g.config);
     native.set("ini", g.ini);
     native.set("gpu", gpu_state());
+    native.set("specs", g.specs);
     native.set("game_dir", Value::text(game_dir()));
     native.set("tools", cached("tools", config_key({"game_dir", "update_dir", "game"}) + g.progress_game_dir + g.progress_update,
                                 2000, [] { return tools_lines(); }));   // reads the games' param.sfo: not 5 times a second
@@ -3696,6 +3773,7 @@ void call(const std::string &name, const Value *value) {
     }
     else if (name == "check_updates") { Value f = Value::object(); f.set("manual", Value::boolean(true)); update_op("check", f); }
     else if (name == "reset") reset_settings();
+    else if (name == "auto_setup") auto_setup_all();   // the Video tab's Auto setup button
     else if (name == "update_mode") { change_config("update_mode", v); update_op("mode"); }
     else if (name == "reset_controls") reset_controls();
     // the step-by-step setup (SETUP, then MULTIPLAYER) and OVERVIEW
@@ -4061,6 +4139,11 @@ void start(const std::string &root, const Value &args) {
         g.prefix_file = !shared.empty() && is_file(shared) ? shared : appdata_file();
     }
     g.direct = text(args, "direct");
+    if (const Value *s = args.get("screen")) if (s->is_object()) g.screen = *s;
+    // a new install: no settings file of its own, none to start from, no game settings file: Auto setup runs once
+    // (before the files below are written, which make every install look set up)
+    bool fresh = !is_file(g.config_file) && !is_file(g.prefix_file);
+    for (const char *file : {"probe-u1.ini", "probe-u2.ini", "probe-u3.ini", "probe.ini"}) fresh &= !is_file(join(g.user_dir, file));
     {
         auto t = text_call([](char *o, int c) { return un_system_tables(o, c); });
         Value tables;
@@ -4080,6 +4163,7 @@ void start(const std::string &root, const Value &args) {
         if (json::parse(t.second, cfg) && cfg.is_object()) g.config = cfg;
     }
     if (!game_entry(game_key())) g.config.set("game", Value::text("u1"));
+    if (fresh && g.direct.empty()) g.config.set("auto_setup_pending", Value::boolean(true));
     restore_settings();   // a game settings file or the online settings missing: made again from launcher.json's record
     for (const char *game : GAME_KEYS) {   // the ini is the source of truth for bindings, since the in-game menu edits it;
                                            // an ini with none yet gets the launcher's copy
@@ -4120,13 +4204,17 @@ void start(const std::string &root, const Value &args) {
     if (truthy(g.config.get("check_updates")) || !g.config.get("check_updates"))
         if (g.direct.empty()) after(1500, []() { update_op("check"); });
     if (g.direct.empty()) {   // detect the GPU off-thread (Windows is slow to enumerate) for the Quick Setup suggestion
-        auto found = std::make_shared<std::string>();
-        background([found]() {
-            std::wstring logs;
-            for (const char *folder : {"uncharted", "big2-ps4_Shipping", "big3-ps4_Shipping"})
-                logs += (logs.empty() ? L"" : L"\n") + wide(join(join(join(g.data, "analysis"), folder), "boot.log"));
+        auto found = std::make_shared<std::string>();   // and this PC for Auto setup, which a new install runs now
+        auto specs = std::make_shared<Value>();
+        g.gpu_looking = true;
+        background([found, specs, logs = game_logs()]() {
             *found = text_call([&](char *o, int c) { return un_gpu_recommendation(port::arg(logs).c_str(), o, c); }).second;
-        }, [found]() {
+            *specs = detect_specs(logs);
+            g.gpu_looking = false;
+        }, [found, specs]() {
+            g.specs = *specs;
+            add_screen(g.specs);
+            if (truthy(g.config.get("auto_setup_pending"))) auto_setup_all();
             std::vector<std::string> f;
             size_t at = 0;
             while (at <= found->size()) {
@@ -4196,6 +4284,9 @@ UN_API int un_core_tick(char *out, int cap) {
 UN_API void un_core_close(void) {
     g.closing = true;
     online_close();   // may wait while a game still uses its online session (no window then)
+    // a GPU list still running (on Linux a Vulkan instance) ends before the program does, so the driver is not torn
+    // down under it at exit; 10 s at most
+    for (int i = 0; i < 200 && g.gpu_looking; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
 }
 
 }  // extern "C"

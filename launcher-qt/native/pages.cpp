@@ -13,7 +13,8 @@
 // runs), launcher (its updates), controls (mouse, controller and the key / controller bindings; a click on a slot
 // returns {"ui": ...}, the window's new state for the page: which slot waits for an input, the hint line), u3mp and
 // multiplayer (the Uncharted 3 and 2 imports: state["mp"]; their buttons are launcher actions). state also has "root": the launcher's
-// folder (which upscalers it has), and "gpu": {"name", "recommended"}: the graphics card the launcher found and its preset.
+// folder (which upscalers it has), and "gpu": {"name", "recommended"}: the graphics card the launcher found and its preset,
+// and "specs": this PC for the Video tab's Auto setup (graphics card, memory, processor, screen).
 
 #include <array>
 #include <set>
@@ -25,6 +26,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <ctime>
 #include <cstdio>
 #include <cstdlib>
@@ -36,6 +38,7 @@ extern "C" UN_API int un_monitor_refresh_hz(void);   // display.cpp
 extern "C" {   // display.cpp
 UN_API int un_display_table(const char *name, char *out, int cap);
 UN_API int un_resolution_options(const char *aspect, char *out, int cap);
+UN_API int un_aspect_resolution(const char *resolution, const char *aspect, char *out, int cap);
 UN_API int un_game_sizes(const char *resolution, const char *aspect, const char *upscale, const char *upscaling, char *out,
                          int cap);
 UN_API int un_upscaling_choice(const char *upscaler, const char *fsr1, char *out, int cap);
@@ -66,6 +69,7 @@ struct State {
     Value online_page = Value();       // the online library's sections, for the Multiplayer setup's account step
     Value overview = Value::object();  // OVERVIEW: saves, the DNS check, mp_setup (core.cpp overview_state)
     Value mp = Value::object();    // the Multiplayer tabs' imports (state, running, progress ...): {"u3", "u2"}
+    Value specs = Value::object(); // this PC for Auto setup (core.cpp detect_specs); empty until it was looked at
 };
 struct Changes {
     Value config = Value::object();   // launcher.json keys
@@ -89,6 +93,7 @@ bool read_state(const char *state_json, State &state) {
     if (const Value *m = v.get("mp")) if (m->is_object()) state.mp = *m;
     if (const Value *o = v.get("overview")) if (o->is_object()) state.overview = *o;
     if (const Value *o = v.get("online_page")) if (o->kind == Value::Array) state.online_page = *o;
+    if (const Value *s = v.get("specs")) if (s->is_object()) state.specs = *s;
     return true;
 }
 
@@ -346,7 +351,8 @@ Value page_performance(const State &state) {
     page.items.push_back(label(p + "intro", "\xe2\x98\x85 = recommended setting.", DIM, BG, 9));
 
     Value rate = array();
-    const int hz = un_monitor_refresh_hz();
+    const Value *screen_hz = state.specs.get("screen_hz");   // the window's screen (Auto setup's look at the PC), else the OS
+    const int hz = screen_hz && screen_hz->kind == Value::Int && screen_hz->i > 1 ? (int)screen_hz->i : un_monitor_refresh_hz();
     rate.items.push_back(row(p + "row:fps_limit", "Frame rate limit",
                              "60 FPS is what the games were designed for. Higher settings run smoother but are "
                              "experimental; if a game starts running too fast or Nate falls through the world, set it "
@@ -581,6 +587,9 @@ Options upscaling_options(const State &state) {
     return rows_of(native_text([&](char *o, int c) { return un_upscaling_options(port::arg(root).c_str(), o, c); }));
 }
 
+std::vector<Value> auto_setup_rows(const State &state);                 // auto setup, below
+bool auto_setup(const State &state, Changes &changes);
+
 Value page_display(const State &state) {
     const std::string p = "native:display:";
     const Value *settings = game_settings(state);
@@ -589,7 +598,7 @@ Value page_display(const State &state) {
     const auto sizes = sizes_of(settings, upscaling);
     Value page = array();
 
-    std::vector<Value> res;
+    std::vector<Value> res = auto_setup_rows(state);
     res.push_back(row(p + "row:aspect", "Aspect ratio",
                       "In Borderless or Fullscreen, 21:9 and 32:9 ultrawide screens show extra picture at the left "
                       "and right while keeping the vertical view of 16:9. 16:10 fills the screen too and reveals "
@@ -688,6 +697,12 @@ bool act_display(const State &state, const std::string &id, const std::string &k
     const std::string key = id.substr(p.size()), v = text_of(value);
     const Value *settings = game_settings(state);
     auto in = [](const Options &o, const std::string &x) { return has_option(o, x); };
+    if (key == "auto_setup" && kind == "button") {   // the launcher looks at the PC (if not yet) and sets all three games
+        changes.call = Value::object();
+        changes.call.set("name", Value::text("auto_setup"));
+        return true;
+    }
+    if (key == "auto_apply") return auto_setup(state, changes);   // core.cpp auto_setup_all, one game at a time
     if (kind == "choice") {
         if (key == "aspect" && in(display_table("aspects"), v)) changes.game.set("aspect", Value::text(v));
         else if (key == "resolution") {
@@ -1087,8 +1102,13 @@ Value page_setup(const State &state) {
             line.items.push_back(std::move(card));
         }
         items.push_back(box(p + "presets", "h", std::move(line)));
+        const Value *record = state.config.get("auto_setup");
+        const std::string auto_result = record ? str_or(record->get("result"), "") : "";
         items.push_back(label(p + "custom_note", !detail.empty() ? detail
-                                                  : game_name(state) + " uses custom settings you changed yourself.",
+                                                  : current == "auto" && !auto_result.empty()
+                                                      ? "Auto setup picked settings for this PC. " + auto_result +
+                                                            " A card above sets a preset instead."
+                                                      : game_name(state) + " uses custom settings you changed yourself.",
                               MUTED, CARD, 9));
     };
 
@@ -1186,6 +1206,236 @@ bool act_setup(const State &state, const std::string &id, const std::string &kin
     }
     changes.game.set("preset", Value::text(name));   // last: the settings-file changes mark the preset Custom
     return true;
+}
+
+// ------------------------------------------------------------------------------------------------ auto setup
+// The Video tab's Auto setup (GitHub #281): what the launcher found on this PC in, the Video settings out.
+// state["specs"] (core.cpp detect_specs; display.cpp un_machine_specs): "gpu" (the card the game will use, "" when none
+// was found), "integrated", "vram_mib", "ram_mib", "threads", "os" (windows / linux / macos), "arm64", and the screen
+// from the window: "screen_w", "screen_h" (pixels), "screen_hz"; 0 where unknown.
+
+// The PS4 rendered at 1080p, and render sizes above it used to crash during play (config.cpp, migration 2): no rule
+// renders more. The output may be larger (on a bigger screen): the upscaler fills it.
+const int PS4_RENDER_HEIGHT = 1080;
+// Dedicated cards with 4.5 GB or less (where Lower video memory use's Auto turns on): on a 4 GB card the frame rate
+// followed video memory use, so these render at most 720p.
+const long long SMALL_VRAM_MIB = 4608;
+const int SMALL_VRAM_RENDER_HEIGHT = 720;
+
+// One row per kind of graphics (auto_kind below, from Quick Setup's GPU classes in display.cpp). Every row also sets
+// VSync on, Frames queued 1, Lower video memory use Auto (it decides by the card's memory) and Texture filtering 16x.
+// RAM and processor threads are shown and kept in the record, but no rule needs them yet (Waiting game threads' Auto
+// already decides by the thread count); the screen's refresh rate is shown too, as the limit stays at the games' 60.
+struct AutoRule {
+    const char *kind;
+    const char *upscalers;   // tried in order: the first this install has (DLSS only with its two files)
+    int output_height;       // the largest output (a 16:9 height; the screen's own size limits it as well)
+    int render_height;       // the largest render height (at 16:9): the mildest upscaling quality that stays at or under it
+    int fps;                 // frame-rate limit
+    const char *sharpening;  // RCAS strength
+};
+const AutoRule AUTO_RULES[] = {
+    // NVIDIA RTX: DLSS, the best picture for its cost on these cards; without its files, FSR 3.1. Both do the
+    // anti-aliasing and add detail from earlier frames; at 1080p they run at full size (DLAA / Native AA)
+    {"rtx", "dlss fsr3", 2160, PS4_RENDER_HEIGHT, 60, "50"},
+    // the other dedicated cards from the Medium class up: FSR 3.1
+    {"dedicated", "fsr3", 2160, PS4_RENDER_HEIGHT, 60, "50"},
+    // older or unknown dedicated cards (the Low class): as the Low preset, half of 1080p with FSR 1
+    {"older", "fsr1", 1080, 540, 60, "75"},
+    // Macs: FSR 1 Quality at 1080p (720p rendering) gave the steadiest frames in Mac logs
+    {"mac", "fsr1", 1080, 720, 60, "75"},
+    // integrated GPUs, graded as the iGPU preset grades them: the fastest (Radeon 880M/890M, Intel Arc) render 720p,
+    // mainstream ones (Radeon 680M-860M, Iris Xe) 540p for about 60 FPS, the slowest (Intel UHD, Vega, Radeon
+    // 610M-740M) 360p at 30 FPS
+    {"igpu_strong", "fsr1", 1080, 720, 60, "75"},
+    {"igpu", "fsr1", 1080, 540, 60, "75"},
+    {"igpu_weak", "fsr1", 1080, 360, 30, "75"},
+};
+
+std::string spec_text(const State &state, const char *key) { return str_or(state.specs.get(key), ""); }
+long long spec_num(const State &state, const char *key) {
+    const Value *v = state.specs.get(key);
+    return v && v->kind == Value::Int ? v->i : 0;
+}
+bool spec_on(const State &state, const char *key) {
+    const Value *v = state.specs.get(key);
+    return v && v->truthy();
+}
+
+// the row of AUTO_RULES for this PC's graphics, "" when no graphics card was found
+std::string auto_kind(const State &state) {
+    const std::string gpu = spec_text(state, "gpu");
+    if (gpu.empty()) return "";
+    if (spec_text(state, "os") == "macos") return "mac";
+    auto query = [&](const char *what) {
+        return native_text([&](char *o, int c) { return un_gpu_query(what, gpu.c_str(), spec_on(state, "integrated") ? 1 : 0, o, c); });
+    };
+    const std::string preset = query("recommend");   // Quick Setup's choice: igpu, low, medium, high, ultra or ""
+    if (preset == "igpu") {
+        const std::string grade = query("igpu_class");
+        return grade == "strong" ? "igpu_strong" : grade == "weak" ? "igpu_weak" : "igpu";
+    }
+    if (preset == "medium" || preset == "high" || preset == "ultra") {
+        std::string name;
+        for (char c : gpu) name += (char)std::tolower((unsigned char)c);
+        return name.find("rtx") != std::string::npos ? "rtx" : "dedicated";
+    }
+    return "older";
+}
+
+std::string gigabytes(long long mib) { return std::to_string(std::max(1LL, (mib + 512) / 1024)) + " GB"; }
+
+// "1920x1080 at 144 Hz", "" when the window did not say
+std::string screen_text(const State &state) {
+    const long long w = spec_num(state, "screen_w"), h = spec_num(state, "screen_h"), hz = spec_num(state, "screen_hz");
+    if (w <= 0 || h <= 0) return "";
+    return std::to_string(w) + "x" + std::to_string(h) + (hz > 0 ? " at " + std::to_string(hz) + " Hz" : "");
+}
+
+// the graphics card and its memory: "NVIDIA ... RTX 3070, 8 GB video memory" / "AMD Radeon 780M (integrated)"
+std::string gpu_text(const State &state) {
+    const std::string gpu = spec_text(state, "gpu");
+    const long long vram = spec_num(state, "vram_mib");
+    if (spec_on(state, "integrated") || spec_text(state, "os") == "macos")
+        return gpu + (spec_text(state, "os") == "macos" && spec_on(state, "arm64") ? " (Apple silicon, shares the RAM)"
+                                                                                  : " (integrated, shares the RAM)");
+    return vram > 0 ? gpu + ", " + gigabytes(vram) + " video memory" : gpu;
+}
+
+// everything found, in one line
+std::string specs_line(const State &state) {
+    std::string line = spec_text(state, "gpu").empty() ? "no graphics card" : gpu_text(state);
+    if (const long long ram = spec_num(state, "ram_mib")) line += ", " + gigabytes(ram) + " RAM";
+    if (const long long threads = spec_num(state, "threads")) line += ", " + std::to_string(threads) + " processor threads";
+    if (spec_on(state, "arm64")) {
+        const std::string os = spec_text(state, "os");
+        line += os == "macos" ? ", the games run through Rosetta 2" : os == "windows" ? ", the games run through x64 emulation"
+                                                                                       : ", the games run through FEX-Emu or box64";
+    }
+    const std::string screen = screen_text(state);
+    if (!screen.empty()) line += ", screen " + screen;
+    return line;
+}
+
+int height_of(const std::string &size) {   // "1920x1080" -> 1080
+    const size_t x = size.find('x');
+    return x == std::string::npos ? 0 : std::atoi(size.c_str() + x + 1);
+}
+int width_of(const std::string &size) { return std::atoi(size.c_str()); }
+
+// Auto setup's settings for the selected game (state["config"]["game"]), as a click on the Video tab writes them, plus
+// config "auto_setup": {"detected", "result"} for the Video tab's line. The output resolution follows the screen: its
+// aspect ratio, and the largest resolution that fits on it, up to the rule's output height.
+bool auto_setup(const State &state, Changes &changes) {
+    const std::string kind = auto_kind(state);
+    Value record = Value::object();
+    record.set("detected", Value::text(specs_line(state)));
+    if (kind.empty()) {   // nothing to go by: the settings stay as they are
+        record.set("result", Value::text("No graphics card was found, so nothing was changed."));
+        changes.config.set("auto_setup", std::move(record));
+        return true;
+    }
+    const AutoRule *rule = &AUTO_RULES[0];
+    for (const AutoRule &r : AUTO_RULES) if (kind == r.kind) rule = &r;
+
+    const long long w = spec_num(state, "screen_w"), h = spec_num(state, "screen_h");
+    std::string aspect = "16:9";
+    if (w > 0 && h > 0) {   // the screen's shape: the nearest of the aspect ratios the games offer
+        double best = 1e9;
+        for (auto &a : display_table("aspects")) {
+            const double ratio = std::atof(a.first.c_str()) / std::atof(a.first.c_str() + a.first.find(':') + 1);
+            if (std::abs(ratio - (double)w / h) < best) { best = std::abs(ratio - (double)w / h); aspect = a.first; }
+        }
+    }
+    std::string resolution;
+    for (auto &r : display_table("resolutions")) {   // smallest first
+        if (height_of(r.first) > rule->output_height) break;
+        const std::string size = native_text([&](char *o, int c) { return un_aspect_resolution(r.first.c_str(), aspect.c_str(), o, c); });
+        // without the screen's size: the PS4's 1080p at most
+        const bool fits = w > 0 && h > 0 ? width_of(size) <= w && height_of(size) <= h : height_of(r.first) <= PS4_RENDER_HEIGHT;
+        if (fits || resolution.empty()) resolution = r.first;
+        if (!fits) break;
+    }
+
+    const Options offered = upscaling_options(state);
+    std::string upscaling = "fsr1";   // every install has FSR 1
+    for (size_t at = 0; at < std::strlen(rule->upscalers);) {
+        const std::string u(rule->upscalers + at, std::strcspn(rule->upscalers + at, " "));
+        at += u.size() + 1;
+        if (has_option(offered, u)) { upscaling = u; break; }
+    }
+    int render_cap = rule->render_height;
+    const long long vram = spec_num(state, "vram_mib");
+    if (!spec_on(state, "integrated") && vram > 0 && vram <= SMALL_VRAM_MIB) render_cap = std::min(render_cap, SMALL_VRAM_RENDER_HEIGHT);
+    // full size first, then ever smaller; the heights are compared at 16:9 (the resolution list's own sizes), so a
+    // 16:10 or ultrawide screen gets the same quality step
+    std::string upscale;
+    for (auto &q : display_table("upscale_presets")) {
+        if (q.first == "off" && upscaling == "fsr1") continue;   // FSR 1 has no Native AA
+        const std::string sizes = native_text([&](char *o, int c) {
+            return un_game_sizes(resolution.c_str(), "16:9", q.first.c_str(), upscaling.c_str(), o, c);
+        });
+        upscale = q.first;
+        if (height_of(sizes.substr(0, sizes.find('\t'))) <= render_cap) break;
+    }
+    std::string render = native_text([&](char *o, int c) {
+        return un_game_sizes(resolution.c_str(), aspect.c_str(), upscale.c_str(), upscaling.c_str(), o, c);
+    });
+    render = render.substr(0, render.find('\t'));
+
+    // the same keys as the Video tab's Upscaling choice (act_display): FSR 1 turns anti-aliasing off as the iGPU preset
+    // does; the temporal upscalers do their own and keep the stored choice for later
+    const bool temporal = upscaling != "fsr1";
+    const std::string aa = temporal ? anti_aliasing_of(state, game_settings(state)) : "off";
+    changes.ini.set("fsr1", Value::text(temporal ? "0" : "1"));
+    changes.ini.set("upscaler", Value::text(temporal ? upscaling : aa));
+    changes.ini.set("fps_limit", Value::text(std::to_string(rule->fps)));
+    changes.ini.set("vsync", Value::text("1"));
+    changes.ini.set("frames_queued", Value::text("1"));
+    changes.ini.set("rcas", Value::text("1"));
+    changes.ini.set("rcas_strength", Value::text(rule->sharpening));
+    changes.game.set("aspect", Value::text(aspect));
+    changes.game.set("resolution", Value::text(resolution));
+    changes.game.set("upscale", Value::text(upscale));
+    changes.game.set("aa", Value::text(aa));
+    changes.game.set("preset", Value::text("auto"));   // no preset card is picked; the settings-file changes made it Custom
+    changes.config.set("low_vram", Value::text("auto"));
+    changes.config.set("anisotropy", Value::text("16"));
+
+    std::string name = upscaling;
+    for (auto &o : offered) if (o.first == upscaling) name = o.second;
+    std::string quality = upscale == "off" ? (upscaling == "dlss" ? "DLAA" : "Native AA") : upscale;
+    for (auto &q : display_table("upscale_presets")) if (q.first == upscale && upscale != "off") quality = q.second;
+    const std::string output = native_text([&](char *o, int c) { return un_aspect_resolution(resolution.c_str(), aspect.c_str(), o, c); });
+    std::string found = gpu_text(state);
+    if (!screen_text(state).empty()) found += ", " + screen_text(state);
+    record.set("result", Value::text("Set for " + found + ": " + output + ", " + name + " " + quality + " (renders " +
+                                     render + "), " + std::to_string(rule->fps) + " FPS, VSync on."));
+    changes.config.set("auto_setup", std::move(record));
+    return true;
+}
+
+// the Video tab's Auto setup row: the button, what was found on this PC, and what the last Auto setup set
+std::vector<Value> auto_setup_rows(const State &state) {
+    const std::string p = "native:display:";
+    std::vector<Value> rows;
+    Value line = array();
+    line.items.push_back(packed(button(p + "auto_setup", "Auto setup", "secondary"), "left"));
+    rows.push_back(row(p + "row:auto_setup", "Auto setup",
+                       "Looks at your graphics card and its video memory, your RAM, processor and screen, and picks "
+                       "resolution, upscaling, frame rate and picture settings that suit them, for all three games. "
+                       "Nothing changes until you press it (a new install does it once by itself); every setting stays "
+                       "yours to change afterwards.",
+                       box(p + "auto_setup_box", "h", std::move(line))));
+    const Value *record = state.config.get("auto_setup");
+    const Value *settings = game_settings(state);
+    const bool found_gpu = !spec_text(state, "gpu").empty();
+    // the result while the game uses it, or that nothing could be set
+    const bool show = record && ((settings && str_or(settings->get("preset"), "") == "auto") || (!state.specs.fields.empty() && !found_gpu));
+    const std::string found = state.specs.fields.empty() ? "Looking at this PC..." : "Found: " + specs_line(state);
+    rows.push_back(label(p + "auto_found", found, DIM, CARD, 9));
+    if (show) rows.push_back(label(p + "auto_result", str_or(record->get("result"), ""), GOLD, CARD, 9));
+    return rows;
 }
 
 // ------------------------------------------------------------------------------------------------ advanced

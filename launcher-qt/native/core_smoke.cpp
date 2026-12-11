@@ -165,6 +165,112 @@ int main(int argc, char **argv) {
     check(vram_env("{\"low_vram\": \"on\", " + config.substr(1)) == "1", "un_play_env: GOW3_LOW_VRAM on");
     check(vram_env("{\"low_vram\": \"off\", " + config.substr(1)) == "0", "un_play_env: GOW3_LOW_VRAM off");
 
+    // Auto setup (GitHub #281): made-up PCs in, the Video settings out (pages.cpp AUTO_RULES)
+    {
+        std::error_code made;
+        const std::filesystem::path dlss_root =
+            std::filesystem::temp_directory_path(made) / ("core_smoke_dlss_" + std::to_string(std::rand()));
+        std::filesystem::create_directories(dlss_root / "gow3_pc" / "out", made);
+        for (const char *dll : {"gow3_dlss.dll", "nvngx_dlss.dll"}) port::write(dlss_root / "gow3_pc" / "out" / dll, "", 0);
+        struct Case {
+            const char *what, *specs;
+            bool dlss_files;
+            const char *upscaling, *resolution, *aspect, *upscale, *fps, *render;   // upscaling: the ini's upscaler, or fsr1
+        };
+        const Case cases[] = {
+            {"RTX 3070, 1440p screen, no DLSS files", R"("gpu": "NVIDIA GeForce RTX 3070", "vram_mib": 8192, "screen_w": 2560, "screen_h": 1440, "screen_hz": 144)",
+             false, "fsr3", "2560x1440", "16:9", "quality", "60", "1712x960"},
+            {"RTX 3070 with the DLSS files", R"("gpu": "NVIDIA GeForce RTX 3070", "vram_mib": 8192, "screen_w": 2560, "screen_h": 1440, "screen_hz": 144)",
+             true, "dlss", "2560x1440", "16:9", "quality", "60", "1712x960"},
+            {"RTX 4090, 4K screen", R"("gpu": "NVIDIA GeForce RTX 4090", "vram_mib": 24564, "screen_w": 3840, "screen_h": 2160, "screen_hz": 120)",
+             true, "dlss", "3840x2160", "16:9", "performance", "60", "1920x1080"},
+            {"RTX 3050 Laptop 4 GB, 1080p screen", R"("gpu": "NVIDIA GeForce RTX 3050 Laptop GPU", "vram_mib": 4096, "screen_w": 1920, "screen_h": 1080, "screen_hz": 144)",
+             false, "fsr3", "1920x1080", "16:9", "quality", "60", "1280x720"},
+            {"RX 6800 XT, 1080p screen", R"("gpu": "AMD Radeon RX 6800 XT", "vram_mib": 16368, "screen_w": 1920, "screen_h": 1080, "screen_hz": 60)",
+             true, "fsr3", "1920x1080", "16:9", "off", "60", "1920x1080"},
+            {"RX 7900 XTX, ultrawide 1440p screen", R"("gpu": "AMD Radeon RX 7900 XTX", "vram_mib": 24560, "screen_w": 3440, "screen_h": 1440, "screen_hz": 165)",
+             false, "fsr3", "2560x1440", "21:9", "quality", "60", "2288x960"},
+            {"GTX 750 Ti", R"("gpu": "NVIDIA GeForce GTX 750 Ti", "vram_mib": 2048, "screen_w": 1920, "screen_h": 1080, "screen_hz": 60)",
+             false, "fsr1", "1920x1080", "16:9", "performance", "60", "960x540"},
+            {"Radeon 780M, 16:10 screen", R"("gpu": "AMD Radeon 780M Graphics", "integrated": true, "vram_mib": 2048, "screen_w": 1920, "screen_h": 1200, "screen_hz": 60)",
+             false, "fsr1", "1920x1080", "16:10", "performance", "60", "960x600"},
+            {"Intel UHD 620, 1366x768 screen", R"("gpu": "Intel(R) UHD Graphics 620", "integrated": true, "vram_mib": 128, "screen_w": 1366, "screen_h": 768, "screen_hz": 60)",
+             false, "fsr1", "1280x720", "16:9", "performance", "30", "640x360"},
+            {"Apple M2 Mac, Retina screen", R"("gpu": "Apple M2", "integrated": true, "os": "macos", "arm64": true, "vram_mib": 16384, "screen_w": 2940, "screen_h": 1912, "screen_hz": 60)",
+             false, "fsr1", "1920x1080", "16:10", "quality", "60", "1280x800"},
+            {"no screen known", R"("gpu": "NVIDIA GeForce RTX 4070")", false, "fsr3", "1920x1080", "16:9", "off", "60", "1920x1080"},
+        };
+        for (const Case &k : cases) {
+            const std::string root_json = json::dump(json::Value::text(k.dlss_files ? port::utf8(dlss_root) : std::string(argv[2])));
+            const std::string st = std::string("{\"config\": {\"game\": \"u3\", \"games\": {\"u3\": {\"resolution\": \"1920x1080\"}}}, "
+                                               "\"ini\": {}, \"root\": ") + root_json + ", \"specs\": {" + k.specs + "}}";
+            const std::string r = text([&](char *o, int c) {
+                return page_act("display", "native:display:auto_apply", "click", "null", st.c_str(), o, c);
+            }, status);
+            json::Value v;
+            auto field = [&](const char *part, const char *key) {
+                const json::Value *p = v.get(part);
+                const json::Value *f = p ? p->get(key) : nullptr;
+                return f && f->kind == json::Value::String ? f->s : std::string("(none)");
+            };
+            const bool parsed = status == 0 && json::parse(r, v);
+            const std::string upscaling = field("ini", "fsr1") == "1" ? "fsr1" : field("ini", "upscaler");
+            const json::Value *record = parsed && v.get("config") ? v.get("config")->get("auto_setup") : nullptr;
+            const std::string result = record && record->get("result") ? record->get("result")->s : "";
+            const bool ok = parsed && upscaling == k.upscaling && field("game", "resolution") == k.resolution &&
+                            field("game", "aspect") == k.aspect && field("game", "upscale") == k.upscale &&
+                            field("ini", "fps_limit") == k.fps && field("ini", "vsync") == "1" &&
+                            field("ini", "frames_queued") == "1" && field("config", "low_vram") == "auto" &&
+                            field("config", "anisotropy") == "16" && field("game", "preset") == "auto" &&
+                            result.find(std::string("renders ") + k.render + ")") != std::string::npos;
+            check(ok, (std::string("auto setup: ") + k.what).c_str(), ok ? "" : r.substr(0, 700));
+        }
+        {   // no graphics card found: nothing changes, the line says so
+            const std::string st = "{\"config\": {\"game\": \"u3\", \"games\": {\"u3\": {}}}, \"ini\": {}, \"specs\": {\"gpu\": \"\"}}";
+            const std::string r = text([&](char *o, int c) {
+                return page_act("display", "native:display:auto_apply", "click", "null", st.c_str(), o, c);
+            }, status);
+            json::Value v;
+            const bool ok = status == 0 && json::parse(r, v) && v.get("ini") && v.get("ini")->fields.empty() &&
+                            v.get("game") && v.get("game")->fields.empty() && r.find("No graphics card") != std::string::npos;
+            check(ok, "auto setup: no graphics card changes nothing", ok ? "" : r);
+            const std::string shown = "{\"config\": {\"game\": \"u3\", \"games\": {\"u3\": {\"preset\": \"medium\", \"resolution\": "
+                                      "\"1920x1080\"}}, \"auto_setup\": {\"result\": \"No graphics card was found\"}}, \"ini\": {}, "
+                                      "\"specs\": {\"gpu\": \"\", \"ram_mib\": 8192}}";
+            const std::string pg = text([&](char *o, int c) { return page("graphics", shown.c_str(), o, c); }, status);
+            check(status == 0 && pg.find("Found: no graphics card, 8 GB RAM") != std::string::npos &&
+                      pg.find("No graphics card was found") != std::string::npos,
+                  "un_page graphics: Auto setup says it found no graphics card");
+        }
+        {   // the Video tab: the button, what was found; the button asks the launcher for its auto_setup action
+            const std::string st = "{\"config\": {\"game\": \"u3\", \"games\": {\"u3\": {\"preset\": \"auto\", \"resolution\": "
+                                   "\"1920x1080\"}}, \"auto_setup\": "
+                                   "{\"result\": \"Set for test\"}}, \"ini\": {}, \"specs\": {\"gpu\": \"AMD Radeon RX 7800 XT\", "
+                                   "\"vram_mib\": 16368, \"ram_mib\": 32000, \"threads\": 16, \"screen_w\": 2560, \"screen_h\": 1440, "
+                                   "\"screen_hz\": 165}}";
+            const std::string pg = text([&](char *o, int c) { return page("graphics", st.c_str(), o, c); }, status);
+            check(status == 0 && pg.find("native:display:auto_setup") != std::string::npos &&
+                      pg.find("Found: AMD Radeon RX 7800 XT, 16 GB video memory, 31 GB RAM, 16 processor threads, screen "
+                              "2560x1440 at 165 Hz") != std::string::npos &&
+                      pg.find("Set for test") != std::string::npos,
+                  "un_page graphics: Auto setup row and lines");
+            const std::string r = text([&](char *o, int c) {
+                return page_act("display", "native:display:auto_setup", "button", "null", st.c_str(), o, c);
+            }, status);
+            check(status == 0 && r.find("\"auto_setup\"") != std::string::npos && r.find("\"call\"") != std::string::npos,
+                  "un_page_act auto_setup button calls the launcher", r);
+        }
+        std::filesystem::remove_all(dlss_root, made);
+        // this machine as Auto setup sees it (no graphics card on a CI runner is fine): RAM and threads are known
+        auto specs = (int (*)(const un_path_char *, char *, int))port::symbol(lib, "un_machine_specs");
+        const port::arg_string no_logs = port::arg(std::string());
+        const std::string found = specs ? text([&](char *o, int c) { return specs(no_logs.c_str(), o, c); }, status) : "";
+        json::Value v;
+        const bool ok = specs && status == 0 && json::parse(found, v) && v.get("ram_mib") && v.get("ram_mib")->i > 0 &&
+                        v.get("threads") && v.get("threads")->i > 0 && v.get("gpu") && v.get("os");
+        check(ok, "un_machine_specs", found);
+    }
+
     // each game its own Community DNS: Uncharted 2's empty one starts once from the one both games shared (u3mp_dns)
     auto config_read = (int (*)(const un_path_char *, const un_path_char *, const un_path_char *, int, char *, int))
         port::symbol(lib, "un_config_read");

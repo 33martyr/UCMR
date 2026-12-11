@@ -1,14 +1,16 @@
 // display.cpp - GPU and monitor helpers in uncharted_native.dll. Picks a Quick Setup preset from the GPU model,
-// grades integrated GPUs, reads the display refresh rate, and does the size math (resolution, aspect ratio,
-// upscaling) plus the option tables used by the Display page.
+// grades integrated GPUs, reads the display refresh rate, finds this PC's graphics card, memory and processor for
+// Auto setup, and does the size math (resolution, aspect ratio, upscaling) plus the option tables used by the
+// Display page.
 
 #include "native.h"
+#include "json.h"
 #include "port.h"
 
 #include <cctype>
 #include <cstdlib>
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
 #include <vulkan/vulkan.h>
 #endif
 #ifdef _WIN32
@@ -211,51 +213,74 @@ bool from_logs(const std::vector<fs::path> &logs, std::string &name, int &integr
     return false;
 }
 
+// a graphics card: its name, on-die or not, and its own video memory (on-die GPUs: what the system sets aside)
+struct Adapter {
+    std::string name;
+    bool integrated = false;
+    long long vram_mib = 0;
+};
+
 #ifdef _WIN32
-// names of the DXGI adapters, skipping software renderers and duplicates
-std::vector<std::string> adapters() {
-    std::vector<std::string> out;
+// the DXGI adapters, skipping software renderers and duplicates. DXGI does not say which GPU is on-die: one with less
+// than 1 GiB of its own memory (Intel's 128 MiB) or an on-die name (AMD APUs set aside more) counts as integrated
+std::vector<Adapter> adapter_list() {
+    std::vector<Adapter> out;
     IDXGIFactory1 *factory = nullptr;
     if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory))) return out;
     IDXGIAdapter1 *a = nullptr;
     for (UINT i = 0; factory->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; ++i) {
         DXGI_ADAPTER_DESC1 d;
         if (SUCCEEDED(a->GetDesc1(&d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
-            std::string name = port::utf8(std::wstring(d.Description));
-            if (!name.empty() && std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
+            Adapter g;
+            g.name = port::utf8(std::wstring(d.Description));
+            g.vram_mib = (long long)(d.DedicatedVideoMemory >> 20);
+            g.integrated = g.vram_mib < 1024 || is_integrated(name_key(g.name));
+            bool seen = false;
+            for (const Adapter &o : out) seen |= o.name == g.name;
+            if (!g.name.empty() && !seen) out.push_back(g);
         }
         a->Release();
     }
     factory->Release();
     return out;
 }
+#elif defined(__APPLE__)
+// macOS: the graphics are part of the chip and share the RAM; on Apple silicon they carry the chip's name ("Apple M2
+// Pro"). The launcher does not start the Vulkan driver (MoltenVK) only to read that: in the launcher it aborted on a
+// CI Mac. Every Mac gets the same Auto setup row anyway.
+std::vector<Adapter> adapter_list() {
+    Adapter g;
+    g.integrated = true;
+    char brand[256] = {};
+    size_t size = sizeof brand - 1;
+    if (sysctlbyname("machdep.cpu.brand_string", brand, &size, nullptr, 0) == 0 && std::strncmp(brand, "Apple", 5) == 0)
+        g.name = brand;
+    else
+        g.name = port::machine_arm64() ? "Apple silicon graphics" : "Mac graphics";
+    return {g};
+}
 #else
-// names of the Vulkan devices, skipping CPU renderers and duplicates (the runtime renders through Vulkan too)
-std::vector<std::string> adapters() {
-    std::vector<std::string> out;
-#ifdef __APPLE__
-    // macOS: the Vulkan loader the package brings for the game (gow3_pc/out, beside MoltenVK), found from this
-    // library's own place (launcher/native)
-    Dl_info self{};
-    void *lib = nullptr;
-    if (dladdr(reinterpret_cast<void *>(&adapters), &self) && self.dli_fname)
-        lib = port::load_library(port::fs::path(self.dli_fname).parent_path().parent_path().parent_path() / "gow3_pc" /
-                                 "out" / "libvulkan.1.dylib");
-#else
+// Linux: the Vulkan devices, skipping CPU renderers and duplicates (the runtime renders through Vulkan too); video
+// memory is the largest device-local heap, the size the runtime compares when it picks a device
+std::vector<Adapter> adapter_list() {
+    std::vector<Adapter> out;
     void *lib = port::load_library_name("libvulkan.so.1");
-#endif
     if (!lib) return out;
     typedef VkResult (*CreateInstance)(const VkInstanceCreateInfo *, const VkAllocationCallbacks *, VkInstance *);
     typedef void (*DestroyInstance)(VkInstance, const VkAllocationCallbacks *);
     typedef VkResult (*EnumerateDevices)(VkInstance, uint32_t *, VkPhysicalDevice *);
     typedef void (*DeviceProperties)(VkPhysicalDevice, VkPhysicalDeviceProperties *);
+    typedef void (*MemoryProperties)(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties *);
     CreateInstance create = (CreateInstance)port::symbol(lib, "vkCreateInstance");
     DestroyInstance destroy = (DestroyInstance)port::symbol(lib, "vkDestroyInstance");
     EnumerateDevices enumerate = (EnumerateDevices)port::symbol(lib, "vkEnumeratePhysicalDevices");
     DeviceProperties properties = (DeviceProperties)port::symbol(lib, "vkGetPhysicalDeviceProperties");
-    if (!create || !destroy || !enumerate || !properties) return out;
+    MemoryProperties memory = (MemoryProperties)port::symbol(lib, "vkGetPhysicalDeviceMemoryProperties");
+    if (!create || !destroy || !enumerate || !properties || !memory) return out;
+    VkInstanceCreateInfo info{};   // the loader refuses a null one
+    info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     VkInstance instance = VK_NULL_HANDLE;
-    if (create(nullptr, nullptr, &instance) != VK_SUCCESS) return out;
+    if (create(&info, nullptr, &instance) != VK_SUCCESS) return out;
     uint32_t count = 0;
     if (enumerate(instance, &count, nullptr) == VK_SUCCESS && count) {
         std::vector<VkPhysicalDevice> devices(count);
@@ -264,8 +289,17 @@ std::vector<std::string> adapters() {
                 VkPhysicalDeviceProperties p;
                 properties(devices[i], &p);
                 if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
-                const std::string name = p.deviceName;
-                if (!name.empty() && std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
+                Adapter g;
+                g.name = p.deviceName;
+                g.integrated = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+                VkPhysicalDeviceMemoryProperties m;
+                memory(devices[i], &m);
+                for (uint32_t h = 0; h < m.memoryHeapCount; ++h)
+                    if (m.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+                        g.vram_mib = std::max(g.vram_mib, (long long)(m.memoryHeaps[h].size >> 20));
+                bool seen = false;
+                for (const Adapter &o : out) seen |= o.name == g.name;
+                if (!g.name.empty() && !seen) out.push_back(g);
             }
         }
     }
@@ -273,6 +307,43 @@ std::vector<std::string> adapters() {
     return out;
 }
 #endif
+
+std::vector<std::string> adapters() {
+    std::vector<std::string> names;
+    for (const Adapter &a : adapter_list()) names.push_back(a.name);
+    return names;
+}
+
+// the graphics card the game will use: the one the newest game log names, else the one the runtime picks
+// (vk_instance.cpp: a dedicated card before an on-die one, then the most video memory)
+bool game_adapter(const std::vector<fs::path> &logs, Adapter &out) {
+    std::vector<Adapter> list = adapter_list();
+    if (list.empty()) return false;
+    std::string used;
+    int integrated = -1;
+    if (from_logs(logs, used, integrated))
+        for (const Adapter &a : list)
+            if (a.name == used) { out = a; return true; }
+    std::stable_sort(list.begin(), list.end(), [](const Adapter &a, const Adapter &b) {
+        return a.integrated != b.integrated ? !a.integrated : a.vram_mib > b.vram_mib;
+    });
+    out = list[0];
+    return true;
+}
+
+std::vector<fs::path> path_lines(const un_path_char *logs) {
+    std::vector<fs::path> paths;
+    const std::wstring all = port::wtext(logs, L"");
+    for (size_t pos = 0; pos <= all.size();) {
+        size_t end = all.find(L'\n', pos);
+        std::wstring p = all.substr(pos, end == std::wstring::npos ? std::wstring::npos : end - pos);
+        if (!p.empty() && p.back() == L'\r') p.pop_back();
+        if (!p.empty()) paths.push_back(port::path(p));
+        if (end == std::wstring::npos) break;
+        pos = end + 1;
+    }
+    return paths;
+}
 
 // ------------------------------------------------------------------------------------------------ screen and sizes
 
@@ -324,16 +395,7 @@ extern "C" {
 // Suggests a preset. `logs` lists game log paths, one per line; the newest one naming a GPU decides. Without such
 // a log, the highest-ranked DXGI adapter is used. Output: name\tintegrated(1/0/-1)\tpreset, preset possibly empty.
 UN_API int un_gpu_recommendation(const un_path_char *logs, char *out, int cap) {
-    std::vector<fs::path> paths;
-    const std::wstring all = port::wtext(logs, L"");
-    for (size_t pos = 0; pos <= all.size();) {
-        size_t end = all.find(L'\n', pos);
-        std::wstring p = all.substr(pos, end == std::wstring::npos ? std::wstring::npos : end - pos);
-        if (!p.empty() && p.back() == L'\r') p.pop_back();
-        if (!p.empty()) paths.push_back(port::path(p));
-        if (end == std::wstring::npos) break;
-        pos = end + 1;
-    }
+    const std::vector<fs::path> paths = path_lines(logs);
     std::string name;
     int integrated = -1;
     if (!from_logs(paths, name, integrated)) {
@@ -350,6 +412,31 @@ UN_API int un_gpu_recommendation(const un_path_char *logs, char *out, int cap) {
     }
     std::string preset = name.empty() ? "" : recommendation(name, integrated);
     return give(name + "\t" + std::to_string(integrated) + "\t" + preset, out, cap);
+}
+
+// What Auto setup (pages.cpp auto_setup) needs to know about this PC, as JSON: "gpu" (the card the game will use, ""
+// when none was found), "integrated", "vram_mib" (its own video memory), "ram_mib", "threads" (logical processors),
+// "os" (windows / linux / macos) and "arm64" (an Arm machine, where the x86-64 game runs through Rosetta 2 on a Mac,
+// Windows' x64 emulation or FEX-Emu / box64 on Linux). `logs`: game logs as for un_gpu_recommendation. The screen
+// comes from the window (core.cpp). Slow on some PCs (the GPU list): call it off the window's thread.
+UN_API int un_machine_specs(const un_path_char *logs, char *out, int cap) {
+    Adapter gpu;
+    game_adapter(path_lines(logs), gpu);
+    json::Value v = json::Value::object();
+    v.set("gpu", json::Value::text(gpu.name));
+    v.set("integrated", json::Value::boolean(gpu.integrated));
+    v.set("vram_mib", json::Value::integer(gpu.vram_mib));
+    v.set("ram_mib", json::Value::integer(port::ram_mib()));
+    v.set("threads", json::Value::integer(port::hardware_threads()));
+#if defined(_WIN32)
+    v.set("os", json::Value::text("windows"));
+#elif defined(__APPLE__)
+    v.set("os", json::Value::text("macos"));
+#else
+    v.set("os", json::Value::text("linux"));
+#endif
+    v.set("arm64", json::Value::boolean(port::machine_arm64()));
+    return give(json::dump(v, false), out, cap);
 }
 
 // single GPU lookup selected by `what`: "tier", "recommend", "igpu_class" or "integrated" (`integrated` arg: 1/0/-1)
