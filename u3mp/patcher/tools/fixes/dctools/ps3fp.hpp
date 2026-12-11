@@ -13,6 +13,7 @@
 #pragma once
 #include "ps3bg.hpp"
 #include <set>
+#include <tuple>
 
 namespace u3::fp {
 
@@ -30,6 +31,7 @@ struct Ps3Programs {   // per PS3 pak: the tables the three readers share (built
     std::optional<std::map<std::string, std::pair<std::vector<std::string>, std::vector<Ref_>>>> table;
     std::map<std::string, std::optional<double>> mask;
     std::optional<std::set<std::string>> vcpow;   // materials whose main-pass vertex program raises a vertex input to a power
+    std::optional<std::set<std::string>> vctint_gamma;   // materials whose main-pass vertex program gamma-decodes v[4].rgb (3x LG2 on v[4])
     std::optional<std::map<std::string, std::set<std::string>>> tokens;   // material -> program_tokens
 };
 
@@ -66,6 +68,9 @@ bool hard_blend(Ps3Programs &P, const std::string &name);
 // constants left out ('MAD H.xyz, R, {K}.xxxx, R'); the main pass's lines as they are, the other passes' prefixed
 // '@<pass id>:' (and '@<pass id>:' alone for each such pass). Empty for a material without a program
 std::set<std::string> program_tokens(Ps3Programs &P, const std::string &name);
+// U3: the main-pass fragment program outputs zero specular (reads tex14 only as .xyz, no tex15, no env/TXB/TXL, ends with
+// diffuse MUL H0.xyz): PS3's debug pass (@5) may still reference tex14/tex15 when authored with COLOR_4_BLACK+COLOR_5_BLACK
+bool no_specular(Ps3Programs &P, const std::string &name);
 // U3: the prime-shader lighting / layer features the PS3 program decides. Learned on the PS3 programs of the 6185 PS3
 // materials whose retail PS4 twins carry their feature set (427 retail U3 levels): one normalised instruction of a
 // pass implies the feature (need = true) or its absence implies no feature (need = false); checked on the 20184
@@ -82,14 +87,27 @@ std::vector<FeatureNeed> program_features(Ps3Programs &P, const std::string &nam
 struct ColourSpecMask {
     int layer = 0;
     std::string full;   // the colour texture ('' when the sampler unit could not be mapped to a reference)
-    char c1 = 0, c2 = 0;
+    char c1 = 0, c2 = 0, c3 = 0;
     bool gamma = false;
 };
 std::vector<ColourSpecMask> colour_spec_mask(Ps3Programs &P, const std::string &name);
 // U3: the mean of c1 * c2 over the top mip of a PS3 colour texture (gamma: the sampler decodes sRGB), NaN without one
 double colour_mask_mean(const Pak &p, const std::string &full, char c1, char c2, bool gamma);
+// U3: the mean of the product of channels in 'chans' ('x', 'xy', 'yz', 'xyz', ...) over the top mip of a PS3 colour texture
+double colour_mask_mean_channels(const Pak &p, const std::string &full, const std::string &chans, bool gamma);
 // U3: the mean of channel c over the top mip of a PS3 texture (gamma: the sampler decodes sRGB), NaN without one
 double channel_mean(const Pak &p, const std::string &full, char c, bool gamma);
+// U3: colour layer (1 or 2, else 0) whose PS3 program blends an overlay colour map over it using f[COL0].y
+// (retail: COLOR_<d>_APPLY_OVERLAY_TEXTURE + COLOR_<d>_VERTEX_OVERLAY_CONTROL, e.g. horse-cliff-rock-two-layer-sand-slope-*)
+int vertex_overlay_layer(Ps3Programs &P, const std::string &name);
+// U3: colour layer (1, else 0) whose PS3 program multiplies its diffuse colour by f[COL0].rgb (retail: COLOR_1_APPLY_VERTEX_TINT)
+struct VertexTint {
+    int layer = 0;
+    bool gamma = false;
+};
+VertexTint vertex_tint(Ps3Programs &P, const std::string &name);
+// U3: linear RGB tint (mR, mG, mB) baked into an sRGB BC1 copy (PS4 tiled, full mip chain) of a PS3 colour texture
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB);
 // U3: a '-detail' (grime / streak) map that the PS3 program multiplies straight into one colour map's layer: one channel
 // of the detail read is a factor of the colour read (only copies and scalings in between: the layer's tint and
 // brightness), so on PS3 the layer is colour * tint * brightness * detail. Fort's stone ground: brightness 5 on a dark

@@ -186,3 +186,21 @@ fountain's algae, is no better). The puzzle-room water is now on a Sanctuary cis
 2026-12-08), and Fort co-op cistern's env-reflection water keeps its PS3 base colour on `san-fountain-cube-reflect-01`.
 Only four PS3 waters of the converted level rows have a base colour. Changed rows: `coop-syria-connection` and
 `fort-coop-cistern` (r2 and r3); every other level row rebuilds identical.
+
+## Rock / cliff specular masks, slope overlays, matte shaders and lost colour tints (2026-12-11)
+
+Checked across all 152 locally available U3 stage paks (10 298 materials) and 43 retail twin matte materials; all rules
+are Uncharted 3 only (`!g_u2`):
+
+| rule | where | effect |
+|---|---|---|
+| a pass-0 PS3 program that outputs zero specular (reads `tex14` only as `.xyz`, no `tex15`, no env / `TXB` / `TXL`, ends in diffuse `MUL H0.xyz`) drops debug-pass `@5` specular demands (`FINAL_COLOR_ADD_SPECULAR_LIGHT = false`), clears `spec3`, and zeroes leftover `g_specularBrightness` on non-exact fallback templates | `ps3fp.cpp` `no_specular`, `stageplan.cpp`, `ps4stage.cpp` | 43 of 43 retail twin checks match; 69 matte concrete / brick walls in London Streets (plus Village, Warzone, Facility, Gompa) lose glossy highlights |
+| colour-map specular masks now detect 1-, 2- and 3-channel products (skipping NV40 no-op self-move barriers in `writer()`), detect structural `COLOR_4_BLACK` (`MAD dst.w, blend, -mask2, mask2`) and `COLOR_5_BLACK` (`MUL dst.w, blend, mask1`), ignore dead `COLOR_4_BLACK` / `COLOR_5_BLACK` on non-specular templates, penalize foreign `COLOR_4/5/6_APPLY_MASK_TEXTURE` slots (-18) when PS3 has no spec/mask texture (avoids binding all-black `flat-mask.tga`), and calibrate `g_specularBrightness` by `(M_ps3 * tint6_luma) / M_ps4` | `ps3fp.cpp`, `stageplan.cpp`, `ps4stage.cpp` | glossy unmasked rocks 120 -> 26, dead `flat-mask.tga` specular masks 154 -> 35; fixes Oasis cliffs, Shambhala stone / walls (79 materials), Ruins, Village, Facility, Train Wreck |
+| vertex-controlled 3-layer rock overlays (`f[COL0].y` blending an overlay colour + normal map, `fp::vertex_overlay_layer`), packed camelCase slope constants (`g_slopeParamIn_slopeParamOut` unpacked to `g_slopeParamIn` / `g_slopeParamOut`), higher missing-slope penalty (-60), `TEX6.xy -> g_uvScale3` remapping, and `g_normalStrength<d> -> 1.0` in `paramfix()` | `ps3fp.cpp`, `stageplan.cpp`, `ps4stage.cpp` | Oasis canyon cliffs (`06-sand-slp`, `04-sand-slp`) match retail `horse-cliff-rock-two-layer-sand-slope-03/04` with all 3 layers bound; missing-slope rocks 24 -> 8 (Oasis 5 -> 0) |
+| lost PS3 layer colour tints (`g_colorTint<d> * g_colorBrightness<d>`) and layer-1 vertex tints (`fp::vertex_tint`, `pow(vcol, 2.2)`) on templates without `APPLY_COLOR_TINT` / `APPLY_VERTEX_TINT` are scaled onto `g_colorBrightness1` / `g_colorTint1` when available, or baked into a cached sRGB BC1 copy (`tc::encode_bc1`, `fp::tint_texels`) when no colour-map specular mask reads that layer | `texcodec.cpp`, `ps3fp.cpp`, `ps4stage.cpp` | Oasis boulders (`smooth-01-tint`, `smooth-01-sand-slp-tint`) and cliff sand layers match PS3 brightness and hue |
+| foreign `CAUSTICS` penalty raised to -30 when PS3 sets no `g_caustics*` constants and `g_caustics*Intensity` zeroed in `paramfix()` | `stageplan.cpp`, `ps4stage.cpp` | non-water caustics 13 -> 0 (Oasis `far-large-01` and 12 Shambhala stone / moss materials) |
+
+Changed rows: 92 of 152 `r3` stage rows (plus 82 `r2` and 34 `port` rows) rehashed in `plan.tsv` (1 325 materials updated,
+0 regressions). The tint copy is BC1 without alpha: it is made only from a DXT1 PS3 colour map and never for a
+template with a `TRANSPARENCY_*` feature (cut-out nets, cloth, leaves keep their own colour maps). `lab-multi-14`, `lab34-stage`
+and the r2 `coop-syria-area2` row are rehashed too.
