@@ -1536,44 +1536,61 @@ Value step_copy_list(const Value &s, const Inputs &inp, const fs::path &out, con
     // English stand-in): one file on the drive with a name in each language folder (a hard link), so every language stays
     // complete without storing the same bytes again. The writers of these folders put a new file in place by renaming
     // it over the old name, so a later change to one language's file never reaches another's. Where the drive has no hard
-    // links (FAT, exFAT), or the English file is missing, a copy as before.
-    size_t linked = 0;
-    uint64_t linked_bytes = 0;
-    {
-        Worker w;
-        const size_t per_row = variants.size();
-        for (size_t i = 0; i < tasks.size(); i++) {
-            Task &t = tasks[i];
-            if (!t.link) continue;
-            const Task &en = tasks[i - i % per_row];   // the row's English file
-            const bool have_en = en.what == Task::SET && present(en.dp);
-            std::error_code ec;
-            if (have_en && present(t.dp) && fs::equivalent(t.dp, en.dp, ec)) continue;   // already the same file
-            const fs::path tmp = P(S(t.dp) + ".tmp");
-            fs::create_directories(t.dp.parent_path(), ec);
-            fs::remove(tmp, ec);
-            bool done = false;
-            if (have_en) {
-                ec.clear();
-                fs::create_hard_link(en.dp, tmp, ec);
-                if (!ec) {
-                    done = true;
-                    linked++;
-                    linked_bytes += fs::file_size(en.dp, ec);
-                }
+    // links (FAT, exFAT), or the English file is missing, a copy as before. The same threads make them (each link is a
+    // name of its own; about 28 000 of them took 40 s on one thread).
+    std::atomic<size_t> linked{0};
+    std::atomic<uint64_t> linked_bytes{0};
+    const size_t per_row = variants.size();
+    auto link = [&](Worker &w, size_t i) {
+        Task &t = tasks[i];
+        if (!t.link) return;
+        const Task &en = tasks[i - i % per_row];   // the row's English file
+        const bool have_en = en.what == Task::SET && present(en.dp);
+        std::error_code ec;
+        if (have_en && present(t.dp) && fs::equivalent(t.dp, en.dp, ec)) return;   // already the same file
+        const fs::path tmp = P(S(t.dp) + ".tmp");
+        fs::create_directories(t.dp.parent_path(), ec);
+        fs::remove(tmp, ec);
+        bool done = false;
+        if (have_en) {
+            ec.clear();
+            fs::create_hard_link(en.dp, tmp, ec);
+            if (!ec) {
+                done = true;
+                linked++;
+                linked_bytes += fs::file_size(en.dp, ec);
             }
-            if (!done) {
-                const Bytes data = t.lang == 1 ? read_source(w, *t.r, t.arc, t.ent) : read_source(w, *t.r, t.r->at("archive"), t.r->at("entry"));
-                write_bytes(tmp, data);
-            }
-            fs::rename(tmp, t.dp);
-            sha256_remember(t.dp, t.h);
-            t.wrote = true;
         }
-    }
+        if (!done) {
+            const Bytes data = t.lang == 1 ? read_source(w, *t.r, t.arc, t.ent) : read_source(w, *t.r, t.r->at("archive"), t.r->at("entry"));
+            write_bytes(tmp, data);
+        }
+        fs::rename(tmp, t.dp);
+        sha256_remember(t.dp, t.h);
+        t.wrote = true;
+    };
+    next = 0;
+    pool.clear();
+    for (unsigned k = 0; k < threads; k++)
+        pool.emplace_back([&] {
+            Worker w;
+            for (size_t c; (c = next.fetch_add(CHUNK)) < tasks.size();)
+                for (size_t i = c; i < std::min(tasks.size(), c + CHUNK); i++) {
+                    try {
+                        link(w, i);
+                    } catch (...) {
+                        std::lock_guard<std::mutex> l(log_m);
+                        if (!failure) failure = std::current_exception();
+                        next = tasks.size();
+                        return;
+                    }
+                }
+        });
+    for (auto &t : pool) t.join();
+    if (failure) std::rethrow_exception(failure);
     if (linked)
-        lg(fmt("        %zu speech files of other languages equal the English file: stored once (hard links, %.0f MB saved)", linked,
-               linked_bytes / 1e6));
+        lg(fmt("        %zu speech files of other languages equal the English file: stored once (hard links, %.0f MB saved)", size_t(linked),
+               double(linked_bytes) / 1e6));
     for (const Task &t : tasks) {
         if (t.lang == 1) lang_counts[t.lv].first++;
         else if (t.lang == 2) lang_counts[t.lv].second++;

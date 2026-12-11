@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <mutex>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -13,6 +14,25 @@
 #endif
 
 namespace u3 {
+
+// every "\r\n" replaced by "\n" until none is left, in one pass: a run of "\r" right before a "\n" goes with it (the
+// repeated find-and-replace from the start this stands for removed one such "\r" per round), any other "\r" stays
+void crlf_to_lf(std::string &s) {
+    if (s.find('\r') == std::string::npos) return;
+    std::string o;
+    o.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        if (s[i] != '\r') {
+            o += s[i++];
+            continue;
+        }
+        size_t j = i;
+        while (j < s.size() && s[j] == '\r') j++;
+        if (j == s.size() || s[j] != '\n') o.append(s, i, j - i);
+        i = j;
+    }
+    s.swap(o);
+}
 
 #ifdef _WIN32
 std::wstring wide(const std::string &s) {
@@ -114,8 +134,7 @@ std::string run(const std::vector<std::string> &cmd, const Env &env, const std::
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(out_r); CloseHandle(err_r);
-    for (std::string *s : {&out, &err})   // text mode
-        for (size_t k; (k = s->find("\r\n")) != std::string::npos;) s->replace(k, 2, "\n");
+    for (std::string *s : {&out, &err}) crlf_to_lf(*s);   // text mode
     if (code) {
         const std::string script = cmd.size() > 1 ? cmd[1].substr(cmd[1].find_last_of("/\\") == std::string::npos ? 0 : cmd[1].find_last_of("/\\") + 1) : cmd[0];
         throw Stop(fmt("%s failed (%lu): %s %s", script.c_str(), (unsigned long)code, out.substr(out.size() > 800 ? out.size() - 800 : 0).c_str(),
@@ -291,8 +310,7 @@ std::string run(const std::vector<std::string> &cmd, const Env &env, const std::
     te.join();
     port::close(c);
     const int code = port::wait(c);
-    for (std::string *t : {&out, &err})   // text mode
-        for (size_t k; (k = t->find("\r\n")) != std::string::npos;) t->replace(k, 2, "\n");
+    for (std::string *t : {&out, &err}) crlf_to_lf(*t);   // text mode
     if (code) {
         const std::string script = cmd.size() > 1 ? cmd[1].substr(cmd[1].find_last_of("/\\") == std::string::npos ? 0 : cmd[1].find_last_of("/\\") + 1) : cmd[0];
         throw Stop(fmt("%s failed (%lu): %s %s", script.c_str(), (unsigned long)code, out.substr(out.size() > 800 ? out.size() - 800 : 0).c_str(),
@@ -367,7 +385,7 @@ int run_to_lines(const std::vector<std::string> &cmd, const std::function<void(c
 std::string text_file(const fs::path &p) {   // read in text mode
     const Bytes b = read_file(p);
     std::string s(b.begin(), b.end());
-    for (size_t k; (k = s.find("\r\n")) != std::string::npos;) s.replace(k, 2, "\n");
+    crlf_to_lf(s);
     return s;
 }
 void write_text(const fs::path &p, const std::string &s) {   // written in text mode: CRLF
@@ -379,8 +397,10 @@ void write_text(const fs::path &p, const std::string &s) {   // written in text 
     write_file_replace(p, b);
 }
 namespace {
-// path ('/' between names) -> size, modification time, sha256; filled once before any step work, then only read
+// path ('/' between names) -> size, modification time, sha256; filled on the first sha_file call, then only read
 std::unordered_map<std::string, std::tuple<uint64_t, int64_t, std::string>> g_sha_cache;
+fs::path g_sha_project;      // sha_cache_load's project ("" = no cache)
+std::once_flag g_sha_once;
 std::string sha_key(const fs::path &p) {
     std::error_code ec;
     fs::path a = fs::absolute(p, ec);
@@ -389,7 +409,11 @@ std::string sha_key(const fs::path &p) {
     return k;
 }
 }  // namespace
-void sha_cache_load(const fs::path &project) {
+void sha_cache_load(const fs::path &project) { g_sha_project = project; }
+namespace {
+void sha_cache_read() {
+    if (g_sha_project.empty()) return;
+    const fs::path project = g_sha_project;
     std::ifstream f(project / "_recipe" / "hashes.tsv", std::ios::binary);
     if (!f) return;
     const std::string base = sha_key(project) + "/";
@@ -405,7 +429,9 @@ void sha_cache_load(const fs::path &project) {
         }
     }
 }
+}  // namespace
 std::string sha_file(const fs::path &p) {
+    std::call_once(g_sha_once, sha_cache_read);
     if (!g_sha_cache.empty()) {
         std::error_code ec;
         const uint64_t size = fs::file_size(p, ec);

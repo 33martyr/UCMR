@@ -10,10 +10,44 @@
 #pragma once
 #include "dc.hpp"
 
+#include <algorithm>
 #include <map>
 #include <optional>
+#include <vector>
 
 namespace u3 {
+
+// (src page, offset) -> dst page of a package's fixups (the last fixup of a place wins): one table sorted by place, read
+// like the std::map it replaced (find / count / iteration in key order). A tree node per pointer made each lookup a
+// chain of cache misses, and the converters look up pointers millions of times per level.
+class PtrMap {
+public:
+    using key_type = std::pair<uint32_t, uint32_t>;
+    using value_type = std::pair<key_type, uint32_t>;
+    using const_iterator = std::vector<value_type>::const_iterator;
+    const_iterator begin() const { return v.begin(); }
+    const_iterator end() const { return v.end(); }
+    size_t size() const { return v.size(); }
+    bool empty() const { return v.empty(); }
+    const_iterator find(const key_type &k) const {
+        auto it = std::lower_bound(v.begin(), v.end(), k, [](const value_type &e, const key_type &x) { return e.first < x; });
+        return it != v.end() && it->first == k ? it : v.end();
+    }
+    size_t count(const key_type &k) const { return find(k) != v.end() ? 1 : 0; }
+    // all (place, dst page) pairs in fixup order; a later pair for the same place replaces an earlier one
+    void assign(std::vector<value_type> all) {
+        std::stable_sort(all.begin(), all.end(), [](const value_type &a, const value_type &b) { return a.first < b.first; });
+        v.clear();
+        v.reserve(all.size());
+        for (const value_type &e : all) {
+            if (!v.empty() && v.back().first == e.first) v.back().second = e.second;
+            else v.push_back(e);
+        }
+    }
+
+private:
+    std::vector<value_type> v;
+};
 
 struct PakItem {
     uint32_t page = 0, off = 0;   // item header offset in its page
@@ -55,7 +89,7 @@ public:
         uint32_t off;
     };
     std::vector<Fixup> fixups;
-    std::map<std::pair<uint32_t, uint32_t>, uint32_t> ptrmap;   // (src page, offset) -> dst page (the last fixup wins)
+    PtrMap ptrmap;   // (src page, offset) -> dst page (the last fixup wins)
     int64_t vram_base = 0;
     std::vector<PakItem> items;
     struct PageEntries {
