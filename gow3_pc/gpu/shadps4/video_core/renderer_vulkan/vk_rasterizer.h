@@ -6,6 +6,7 @@
 #include <chrono>
 #include <deque>
 #include <functional>
+#include <source_location>
 #include <unordered_map>
 #include <unordered_set>
 #include <array>
@@ -183,7 +184,10 @@ public:
     void ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks);
     bool ReadMemory(VAddr addr, u64 size, bool assume_locks = false);
     /// gow3: after a fault: lands a buffer readback that still read-protects the page of `addr`.
-    void LandWatchedReadback(VAddr addr, bool assume_locks);
+    /// `caller` (the read or the write fault) names the GPU wait in the GOW3_PERF_DIAG wait
+    /// profile.
+    void LandWatchedReadback(VAddr addr, bool assume_locks,
+                             std::source_location caller = std::source_location::current());
     void WaitDrawPipeForCapture();
     void ProcessDownloadImages();
     bool IsMapped(VAddr addr, u64 size);

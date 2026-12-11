@@ -33,6 +33,9 @@
 
 namespace Vulkan {
 
+// gow3 10 Dec 2026: DrawPipe::OnStageB() (vk_rasterizer.cpp), for the tick wait statistics.
+bool OnDrawRecordingThread() noexcept;
+
 std::mutex Scheduler::submit_mutex;
 
 namespace {
@@ -882,7 +885,7 @@ void Scheduler::Wait(u64 tick, std::source_location caller, u64 submit_ns) {
         SubmitInfo info{};
         Flush(info);
     }
-    Gow3Stats::WaitTimer timer{Gow3Stats::tick_wait_ns};
+    Gow3Stats::TickWaitTimer timer{OnDrawRecordingThread()};
     const auto submitted = diagnose ? std::chrono::steady_clock::now() : start;
     work_semaphore.Wait(tick);
     if (diagnose) {

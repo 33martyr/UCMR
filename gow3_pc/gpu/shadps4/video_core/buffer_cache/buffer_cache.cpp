@@ -2572,7 +2572,7 @@ void BufferCache::SweepTracking() {
     }
 }
 
-void BufferCache::CompleteReadbacks(bool wait, u64 wait_until) {
+void BufferCache::CompleteReadbacks(bool wait, u64 wait_until, std::source_location caller) {
     // Pages of a readback are read-protected once its submission is out: a read fault waits
     // for submitted work only (never for the command buffer this thread is still recording).
     // gow3 1 Nov 2026: only when the tick moved or a readback was added since the last scan
@@ -2627,7 +2627,7 @@ void BufferCache::CompleteReadbacks(bool wait, u64 wait_until) {
         }
         if (!semaphore->IsFree(readback.tick)) {
             if (wait && readback.tick <= wait_until) {
-                scheduler.Wait(readback.tick);
+                scheduler.Wait(readback.tick, caller);
             } else {
                 // Querying the timeline semaphore is an ioctl: once per 16 polls.
                 if (!wait && (++readback_polls & 15) != 0) {
@@ -2819,10 +2819,10 @@ u64 BufferCache::WatchingTick(VAddr page) const {
     return tick;
 }
 
-void BufferCache::LandReadbacksWatching(VAddr page) {
+void BufferCache::LandReadbacksWatching(VAddr page, std::source_location caller) {
     const u64 tick = WatchingTick(page);
     if (tick) {
-        CompleteReadbacks(true, tick);
+        CompleteReadbacks(true, tick, caller);
         return;
     }
     // A read watch no pending readback owns would keep the page inaccessible for good.

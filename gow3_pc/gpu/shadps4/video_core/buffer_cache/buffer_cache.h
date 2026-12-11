@@ -18,6 +18,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <source_location>
 #include <unordered_map>
 #include <functional>
 #include <unordered_set>
@@ -395,7 +396,10 @@ private:
 
     /// gow3: writes finished asynchronous readbacks to guest memory, oldest first. With
     /// `wait_until` set, waits for the GPU up to that readback tick (~0: all of them).
-    void CompleteReadbacks(bool wait, u64 wait_until = ~0ULL);
+    /// gow3 10 Dec 2026: `caller` names the waiting call site in the GOW3_PERF_DIAG wait profile
+    /// (every caller used to show up as this function's one wait line).
+    void CompleteReadbacks(bool wait, u64 wait_until = ~0ULL,
+                           std::source_location caller = std::source_location::current());
 
     /// gow3: the latest tick of the pending readbacks with bytes in [address, address + size),
     /// or 0. With `newest_only`, only readbacks holding the newest GPU data of those bytes
@@ -764,7 +768,8 @@ private:
 public:
     /// gow3: lands the pending readbacks that read-protect `page`, waiting for the GPU if needed
     /// (GPU thread: a CPU access faulted on that page and would fault again).
-    void LandReadbacksWatching(VAddr page);
+    void LandReadbacksWatching(VAddr page,
+                               std::source_location caller = std::source_location::current());
     /// gow3 21 Oct 2026 (GPU worker): the newest tick of the pending readbacks that
     /// read-protect `page` (0: none), GPU thread. A faulting guest thread waits for it itself
     /// before LandReadbacksWatching (which then has nothing to wait for), so the command thread

@@ -8033,6 +8033,10 @@ void Rasterizer::NoteWriteFaultTime(VAddr addr, bool gpu_side, const std::array<
     std::fflush(stdout);
 }
 
+bool OnDrawRecordingThread() noexcept {
+    return DrawPipe::OnStageB();
+}
+
 void Rasterizer::ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks) {
     DrainDrawPipe();
     buffer_cache.ReleaseStuckPage(page, is_write, assume_locks);
@@ -8040,7 +8044,7 @@ void Rasterizer::ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks) 
 
 // gow3 18 Oct 2026: a fault handled while a pending readback still read-protects the page would
 // fault again on the retried access (BufferCache::LandReadbacksWatching): land that readback.
-void Rasterizer::LandWatchedReadback(VAddr addr, bool assume_locks) {
+void Rasterizer::LandWatchedReadback(VAddr addr, bool assume_locks, std::source_location caller) {
     if (!page_manager.IsReadWatched(addr)) {
         return;
     }
@@ -8054,7 +8058,7 @@ void Rasterizer::LandWatchedReadback(VAddr addr, bool assume_locks) {
     }
     const VAddr page = Common::AlignDown(addr, VAddr{4096});
     if (assume_locks) {
-        buffer_cache.LandReadbacksWatching(page);
+        buffer_cache.LandReadbacksWatching(page, caller);
         return;
     }
     // gow3 21 Oct 2026 (GPU worker): GOW3_LAND_ON_GUEST=1 - the faulting guest thread waits for
@@ -8119,8 +8123,9 @@ void Rasterizer::LandWatchedReadback(VAddr addr, bool assume_locks) {
         ++fallback;
         report();
     }
-    liverpool->SendCommand<true>([this, page] { buffer_cache.LandReadbacksWatching(page); },
-                                 AmdGpu::Liverpool::CommandKind::Readback);
+    liverpool->SendCommand<true>(
+        [this, page, caller] { buffer_cache.LandReadbacksWatching(page, caller); },
+        AmdGpu::Liverpool::CommandKind::Readback);
 }
 
 // gow3 18 Oct 2026: a shader capture for the GPU command thread (which waits for it) handles its

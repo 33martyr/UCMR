@@ -20,6 +20,7 @@
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
+#include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
 #include "video_core/amdgpu/liverpool.h" // gow3 21 Oct 2026: ServiceQueuedCommands
 #include "video_core/texture_cache/image.h"
 
@@ -51,6 +52,23 @@ void DumpGpuCheckpoints(const Instance& instance); // vk_scheduler.cpp
 void DumpDeviceFault(const Instance& instance);
 
 namespace {
+/// gow3 10 Dec 2026: the frames-ahead wait (PrepareFrame) as a whole: its time goes to
+/// Gow3Stats::tick_wait_frames_ahead_ns and, with GOW3_PERF_DIAG=1, into the wait profile under
+/// the line that made this record.
+struct FramesAheadWaitRecord {
+    std::source_location where = std::source_location::current();
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    ~FramesAheadWaitRecord() {
+        const auto ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                             std::chrono::steady_clock::now() - start)
+                                             .count());
+        Gow3Stats::tick_wait_frames_ahead_ns.fetch_add(ns, std::memory_order_relaxed);
+        if (WaitDiagnostics::Enabled()) {
+            WaitDiagnostics::Get().Add(where.file_name(), where.line(), 0, ns);
+        }
+    }
+};
+
 /// gow3 22 Nov 2026: a lost device seen by a frame wait reports what the GPU was doing before
 /// the assertion stops the port (or waits until another thread's report is complete).
 void ReportDeviceLost(const Instance& instance, vk::Result result) {
@@ -692,6 +710,10 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
             const u64 tick = recent_frame_ticks.front();
             recent_frame_ticks.pop_front();
             if (recent_frame_ticks.size() == frames_ahead) {
+                // gow3 10 Dec 2026 (Mac statistics): this whole wait goes into the wait profile
+                // (GOW3_PERF_DIAG; its polls wait through the semaphore, not Scheduler::Wait)
+                // and is the "frames-ahead" part of the Frame stats "GPU ticks" share.
+                const FramesAheadWaitRecord wait_record{};
                 // gow3 18 Oct 2026: while the command thread waits here for the GPU (up to a
                 // frame), readbacks whose GPU work is done land meanwhile, and with them the
                 // fences the guest waits for (ray-cast results). A plain wait held them until the
@@ -734,7 +756,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
                     AmdGpu::Liverpool::WaitServicesFaults()) {
                     auto* semaphore = draw_scheduler.GetWorkSemaphore();
                     auto& buffer_cache = rasterizer->GetBufferCache();
-                    Gow3Stats::WaitTimer timer{Gow3Stats::tick_wait_ns};
+                    Gow3Stats::TickWaitTimer timer{DrawPipe::OnStageB()};
                     buffer_cache.PollReadbacksNow();
                     while (!semaphore->IsFree(tick)) {
                         liverpool->ServiceQueuedCommands();
@@ -753,7 +775,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
                 } else if (poll_while_waiting && rasterizer) {
                     auto* semaphore = draw_scheduler.GetWorkSemaphore();
                     auto& buffer_cache = rasterizer->GetBufferCache();
-                    Gow3Stats::WaitTimer timer{Gow3Stats::tick_wait_ns};
+                    Gow3Stats::TickWaitTimer timer{DrawPipe::OnStageB()};
                     if (poll_on_completion) {
                         bool on_completion = true;
                         buffer_cache.PollReadbacksNow();

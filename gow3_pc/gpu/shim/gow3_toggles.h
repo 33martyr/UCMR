@@ -220,6 +220,26 @@ struct WaitTimer {
                         std::memory_order_relaxed);
     }
 };
+/// gow3 10 Dec 2026 (Mac 5 s statistics): of tick_wait_ns, the part on the draw recording
+/// thread, and the presenter's frames-ahead wait (the command side running a frame ahead of a
+/// busy GPU; every other tick wait is the GPU's result needed at once).
+inline std::atomic<std::uint64_t> tick_wait_recording_ns{0}, tick_wait_frames_ahead_ns{0};
+/// A wait for GPU ticks: adds to tick_wait_ns, and to tick_wait_recording_ns on the draw
+/// recording thread (`recording`: Vulkan::DrawPipe::OnStageB()).
+struct TickWaitTimer {
+    bool recording;
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    ~TickWaitTimer() {
+        const auto ns = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - start)
+                .count());
+        tick_wait_ns.fetch_add(ns, std::memory_order_relaxed);
+        if (recording) {
+            tick_wait_recording_ns.fetch_add(ns, std::memory_order_relaxed);
+        }
+    }
+};
 /// gow3 20 Oct 2026 (hybrid laptops): wall time (ns) waiting on presentation: for a free
 /// presentation frame (Presenter::GetRenderFrame), for the submit lock (draw scheduler), and in
 /// the swapchain's acquire and present calls (swap thread).

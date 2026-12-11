@@ -35,7 +35,7 @@ folder, and environment values that could hold such data show `<set>`.
 | `Perf frames (5 s)` | FPS, average frame time, 1% and 0.1% low FPS, the longest frame, and counts of frames over 33, 50 and 100 ms. Per frame: draws, dispatches, guest submissions, queue submits, images created. |
 | `Perf threads (5 s, % of one core)` | Processor time of every named thread: game threads (`main`, `NdJobWorkerThread x6`, ...), the GPU command thread (`GpuCommandProcessor`), the draw recording thread (`DrawRec`), the Vulkan recorder (`VkRecorder`), draw preparation (`DrawScan`), copy threads, the swap thread. It also gives the GPU command thread's µs per draw, now on macOS too. |
 | `Perf system (5 s)` | The game's processor time against the whole system's. "Other programs" is processor time the game did not use: a browser, an emulator, a recorder. Also page faults (from disk on macOS and Linux), thermal state (macOS) and memory. |
-| `Frame stats` | FPS, worst frame, compiles, GPU command thread idle share, and blocked shares (recorder, host copies, copy threads, GPU ticks = waiting for the GPU). |
+| `Frame stats` | FPS, worst frame, compiles, GPU command thread idle share, and blocked shares (recorder, host copies, copy threads, GPU ticks = waiting for the GPU; of that, the frames-ahead wait and the part on the draw recording thread). |
 | `Frame pacing` | Median, spread and p99 of frame times. |
 | `Stall:` (plus indented lines) | Breakdown of each frame over 40 ms. |
 | `Memory:` / `System memory:` | Game RAM, video memory against the driver's budget, arenas and images. System RAM, compressed memory, swap and memory pressure (macOS). |
@@ -49,8 +49,13 @@ folder, and environment values that could hold such data show `<set>`.
   game"), while a game thread is near 100 in `Perf threads`. U3's `main` mostly waits on job counters (see `Slow 5 s`).
 - **Our renderer is the limit**: `GpuCommandProcessor` or `DrawRec` near 100 in `Perf threads` and little GPU wait.
   µs per draw lets you compare builds.
-- **The GPU is the limit**: high `GPU ticks` share in `Frame stats` and a high `Wait profile buffer_cache` semaphore
-  wait, with the processor threads below 100.
+- **The GPU is the limit**: most of the `GPU ticks` share in `Frame stats` is the frames-ahead wait (the command side
+  is a frame ahead and waits for the GPU), with the processor threads below 100.
+- **The processor and the GPU take turns**: the `GPU ticks` share is mostly other waits: `Wait profile` lines of
+  `buffer_cache.cpp` or `vk_rasterizer.cpp` (GPU results the game needs at once: readbacks a fault has to land,
+  downloads). The profile names the calling line (needs `GOW3_PERF_DIAG=1`). Of its two `vk_presenter.cpp` lines,
+  the one with the large wait is the frames-ahead wait as a whole; the other is the short final wait inside it. The two
+  shares in brackets after `GPU ticks` can overlap (the frames-ahead wait may run on the draw recording thread).
 - **Video memory**: `Memory: video memory X of Y MiB` near Y, slow image creates, and FPS that follows memory use.
 - **RAM or swap**: `System memory` shows swap written or pressure warning, and `Perf system` shows page faults from
   disk.
