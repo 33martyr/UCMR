@@ -133,6 +133,17 @@ static void outcomes() {
     assert(level_sync::outcome(lab, 0, all, note, registry) == LEVEL_SYNC_DONE && note.empty());   // taken
     lab.feed("@U3MP {\"phase\": \"server\", \"changed\": [\"r/pak23_ps4.txt\", \"r/dc1/ps4/net.bin\"]}");
     assert(level_sync::outcome(lab, 0, all, note, registry) == LEVEL_SYNC_RESTART);        // a net script read before
+    // the net script module the U3 helper loads again (op 2): no restart for it, but for any other held file
+    auto again = [](const std::string &f) { return level_sync::net_module(f); };
+    assert(level_sync::outcome(lab, 0, all, note, registry, again) == LEVEL_SYNC_DONE && note.empty());
+    lab.feed("@U3MP {\"phase\": \"server\", \"changed\": [\"r/dc1/ps4/net.bin\", \"r/dc1/ps4/net-always-loaded.bin\"]}");
+    assert(level_sync::outcome(lab, 0, all, note, registry, again) == LEVEL_SYNC_RESTART && !note.empty());
+    assert(level_sync::net_module("work/overlay-r3/u3data/build/main/dc1/ps4/net.bin"));
+    assert(level_sync::net_module("work\\overlay-r3\\u3data\\build\\main\\DC1\\PS4\\NET.BIN"));
+    assert(!level_sync::net_module("work/overlay-r3/u3data/build/main/dc1/ps4/net-always-loaded.bin"));
+    assert(!level_sync::net_module("work/overlay-r3/u3data/build/main/dc1/ps4/modules.bin"));
+    assert(!level_sync::net_module("work/overlay-r3/u3data/build/main/dc1/net.bin"));
+    assert(!level_sync::net_module("work/overlay-r3/u3data/build/main/dc1/ps4/xnet.bin"));
 }
 
 // the level registry's entries, as the game's loader splits them
@@ -409,6 +420,79 @@ static void whole_sync() {
     std::remove("level-sync-test-u2.log");
 }
 
+// Uncharted 3 after a LAN game: the net script module was read, then a Play Online sync changes it. With the helper's
+// op 2 the result is RELOAD (the helper loads it again, as PS3 loads the downloaded net data at each online start), not a
+// restart; the switch UNCHARTED_U3_NET_RELOAD=0 and a runtime whose module memory does not follow the file sizes keep
+// the restart. Each case runs in its own process: a restart is kept for the rest of a run.
+static int net_reload_case(const char *which) {
+    uint32_t step = 0;
+    char note[200];
+    const std::string dir = std::string("level-sync-test-reload-") + which;
+    set_env("UNCHARTED_U3MP_SYNC", self + "\n--child-sync");
+    set_env("UNCHARTED_U3MP_SYNC_DIR", dir);
+    set_env("UNCHARTED_U3MP_SYNC_LOG", dir + ".log");
+    std::remove((dir + ".log").c_str());
+    set_env("LEVEL_SYNC_TEST_UNCHANGED", "");   // (the parent's whole_sync set it)
+    set_env("UNCHARTED_U2MP_SYNC", "");
+    if (!std::strcmp(which, "off")) set_env("UNCHARTED_U3_NET_RELOAD", "0");
+    assert(runtime_level_sync_game(2, 2, &step, note, sizeof note) == LEVEL_SYNC_NONE);   // no command: nothing to sync
+    if (!std::strcmp(which, "fixed")) level_sync::set_module_sizes_follow(3, false);
+    runtime_level_sync_opened((dir + "/work/overlay-r3/u3data/build/main/dc1/ps4/net.bin").c_str());   // a LAN game read it
+    if (std::strcmp(which, "old") != 0) assert(runtime_level_sync(2, &step, note, sizeof note) == LEVEL_SYNC_AVAILABLE);
+    assert(runtime_level_sync(0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+    int r = LEVEL_SYNC_RUNNING;
+    for (int i = 0; i < 1000 && (r = runtime_level_sync(1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    std::FILE *f = std::fopen((dir + ".log").c_str(), "rb");
+    assert(f);
+    char buf[4096];
+    const size_t n = std::fread(buf, 1, sizeof buf - 1, f);
+    std::fclose(f);
+    buf[n] = 0;
+    std::remove((dir + ".log").c_str());
+    auto sync_again = [&]() {   // a later sync that changes nothing
+        set_env("LEVEL_SYNC_TEST_UNCHANGED", "1");
+        assert(runtime_level_sync(0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+        int q = LEVEL_SYNC_RUNNING;
+        for (int i = 0; i < 1000 && (q = runtime_level_sync(1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        std::remove((dir + ".log").c_str());
+        return q;
+    };
+    if (!std::strcmp(which, "on")) {
+        assert(r == LEVEL_SYNC_DONE && !note[0]);
+        assert(std::strstr(buf, "dc1/ps4/net.bin (the net script module: loaded again from the new file"));
+        assert(runtime_level_sync(4, &step, note, sizeof note) == LEVEL_SYNC_RELOAD);
+        // the player leaves before the module was loaded again: a later sync changes nothing, it is still to be done
+        assert(sync_again() == LEVEL_SYNC_DONE && !note[0]);
+        assert(runtime_level_sync(4, &step, note, sizeof note) == LEVEL_SYNC_RELOAD);
+        // loaded again: nothing more to do, and no restart was kept
+        assert(runtime_level_sync(3, &step, note, sizeof note) == LEVEL_SYNC_DONE);
+        assert(runtime_level_sync(4, &step, note, sizeof note) == LEVEL_SYNC_DONE);
+        assert(sync_again() == LEVEL_SYNC_DONE && runtime_level_sync(4, &step, note, sizeof note) == LEVEL_SYNC_DONE);
+    } else {
+        assert(r == LEVEL_SYNC_RESTART && note[0]);   // old helper (no op 2), switch off, or module memory fixed at boot
+        assert(std::strstr(buf, "dc1/ps4/net.bin (kept in memory by the game: a restart reads it)"));
+        assert(runtime_level_sync(4, &step, note, sizeof note) == LEVEL_SYNC_DONE);   // nothing for the helper to load
+        assert(sync_again() == LEVEL_SYNC_RESTART);   // the restart stands for the run
+    }
+    std::printf("net-reload %s ok\n", which);
+    return 0;
+}
+
+static void net_reload() {
+    for (const char *which : {"on", "old", "off", "fixed"}) {
+        std::vector<std::string> out;
+        const int code = level_sync::run_lines({self, "--net-reload-case", which}, [&](const std::string &l) { out.push_back(l); });
+        const std::string want = std::string("net-reload ") + which + " ok";
+        if (code != 0 || std::find(out.begin(), out.end(), want) == out.end()) {
+            for (const std::string &l : out) std::fprintf(stderr, "  %s\n", l.c_str());
+            std::fprintf(stderr, "net-reload case %s failed (exit %d)\n", which, code);
+            std::abort();
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !std::strcmp(argv[1], "--child-lines")) {
         std::fputs("first\ncrlf\r\n", stdout);
@@ -417,11 +501,15 @@ int main(int argc, char **argv) {
         return 3;
     }
     if (argc > 1 && !std::strcmp(argv[1], "--child-sync")) {
-        for (const char *l : CONVERT) std::printf("%s\n", l);
+        const char *unchanged_env = std::getenv("LEVEL_SYNC_TEST_UNCHANGED");
+        const bool unchanged = unchanged_env && *unchanged_env;
+        for (const char *l : CONVERT)
+            if (!unchanged || !std::strstr(l, "\"changed\"")) std::printf("%s\n", l);
         return 0;
     }
     if (argc > 1 && !std::strcmp(argv[1], "--child-sync-u2")) {
-        const bool unchanged = std::getenv("LEVEL_SYNC_TEST_UNCHANGED") != nullptr;
+        const char *unchanged_env = std::getenv("LEVEL_SYNC_TEST_UNCHANGED");
+        const bool unchanged = unchanged_env && *unchanged_env;
         const char *reg = std::getenv("LEVEL_SYNC_TEST_REGISTRY");
         if (reg && *reg) {   // the server's registry into the import, as the converter writes it
             const char *which = std::getenv("LEVEL_SYNC_TEST_REGISTRY_TEXT");
@@ -440,12 +528,14 @@ int main(int argc, char **argv) {
 #else
     if (self.find('/') == std::string::npos) self = "./" + self;
 #endif
+    if (argc > 2 && !std::strcmp(argv[1], "--net-reload-case")) return net_reload_case(argv[2]);
     progress_steps();
     outcomes();
     registry_entries();
     u2_level_table();
     lines_of_a_program();
     whole_sync();
+    net_reload();
     std::puts("level-sync-test ok");
     return 0;
 }

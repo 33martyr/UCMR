@@ -62,8 +62,9 @@ typedef struct UnchartedHost {
     /* a notification at the top right of the game window (thread-safe; uncharted_toast.h); present when size >= 216 */
     void (UNCHARTED_HOST_ABI *toast)(const char *utf8_text);
     /* Uncharted 3 Play Online: the server's live data downloaded and converted by the game (runtime_level_sync.h): op 0
-     * starts it, op 1 polls; a LEVEL_SYNC_* result, *step the Connecting bar's step, note a text for the player (KEPT,
-     * RESTART); present when size >= 224 */
+     * starts it, op 1 polls; op 2 says the helper loads the net script module again (answers whether there is a sync),
+     * op 4 asks whether to, op 3 says it did; a LEVEL_SYNC_* result, *step the Connecting bar's step, note a text for
+     * the player (KEPT, RESTART); present when size >= 224 */
     int (UNCHARTED_HOST_ABI *level_sync)(int op, uint32_t *step, char *note, uint32_t cap);
 } UnchartedHost;
 

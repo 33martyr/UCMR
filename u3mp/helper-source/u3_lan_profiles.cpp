@@ -946,6 +946,8 @@ __attribute__((visibility("hidden"))) int64_t u3x_onb_s1(void *be);
 __attribute__((visibility("hidden"))) int u3x_lso_note(uint32_t type);   /* launcher sign-out (lso), C++ */
 __attribute__((visibility("hidden"))) int u3x_lso_active(void);
 __attribute__((visibility("hidden"))) int u3x_lso_retry(uintptr_t base);
+__attribute__((visibility("hidden"))) void u3x_lso_take(const uint8_t *p,uint32_t n);   /* v7.312: the launcher's reason */
+__attribute__((visibility("hidden"))) const char *u3x_lso_status(void);
 __attribute__((visibility("hidden"))) int64_t u3x_onb_s_nop(void);
 __attribute__((visibility("hidden"))) void u3x_onb_vtable(void);
 __attribute__((visibility("hidden"))) int u3x_handle_obj_valid(uint8_t *h);
@@ -6141,6 +6143,7 @@ PLX static void so_toast(const char *name,int added){static const char t_on[]=" 
  char b[200];int n=0;so_c_(b,&n,name);so_c_(b,&n,added?t_new:t_on);b[n]=0;u3h_toast(b);}
 PLX static void so_notify(RcMem *m,uint32_t type,uint32_t sz){
  const uint8_t *p=m->pkt+15,*e=m->pkt+sz;const char *nm;int i;
+ if(type==0x7f01&&sz>15)u3x_lso_take(p,sz-15);   /* v7.312: its reason (the notice's text) */
  if(u3x_lso_note(type))return;   /* lso: the launcher signed out (its relay's own notification) */
  if(type==12){u3x_pl2_helper(p,(uint32_t)(e-p),m->me);return;}   /* v7.245: SignalingHelper, someone looked us up */
  if(type==5){if(so_str(&p,e))m->so_c[SC_FRQ_RX]++;return;}
@@ -6521,7 +6524,7 @@ PLAT_THREAD_ATTR static PLAT_THREAD_RET rc_thread(void *arg){
  {plat_sock f=plat_sock_open(2,1,0);if(f==PLAT_BADSOCK){res=RC_E_CONN;goto out;}rc_fd=f;
   if(plat_sock_connect(f,rip,be16(31313))<0){X.room[14]=(uint32_t)plat_sock_err();res=RC_E_CONN;goto out;}}
  rc_state=RC_TLS;if(!plat_tls_handshake(&m->tls,rc_fd,rc_host)){res=RC_E_TLS;goto out;}}
- {uint32_t c,sz;int t=rc_packet(m,&c,&sz);if(t!=3){if(t==2)u3x_lso_note(c);res=RC_E_LOST;goto out;}}   /* ServerInfo (lso: or the launcher's "signed out") */
+ {uint32_t c,sz;int t=rc_packet(m,&c,&sz);if(t!=3){if(t==2){if(c==0x7f01)u3x_lso_take(m->pkt+15,sz-15);u3x_lso_note(c);}res=RC_E_LOST;goto out;}}   /* ServerInfo (lso: or the launcher's "signed out") */
  rc_state=RC_LOGIN;
  if(!rc_is_derived(rp_val[RP_PASS])){char d[72];rc_derive(rp_val[RP_PASS],d);rp_set(RP_PASS,d,64);clear(d,sizeof(d));rc_dirty=1;}   /* x034 */
  {uint8_t q[200];uint32_t n=0;for(int f=RP_ID;f<=RP_TOKEN;f++){const char *v=rp_val[f];while(*v&&n<190)q[n++]=(uint8_t)*v++;q[n++]=0;}
@@ -6877,7 +6880,7 @@ EXT static void rp_tick(uintptr_t base,ProfileState *s){
  uint32_t pad=pad_pressed(base,0);X.room[11]=pad;
  if(0&&(pad&0x100u)&&s->phase==0&&!rpm_on&&!rp_launcher&&active_page(base)!=0x52504e01u){X.room[10]++;rpm_open(base,s);}}   /* x037 (v7.59 lh01: not with the launcher's sign-in) */
 EXT static const char *rp_status(void){
- int rs=rc_state;const char *e=rs==RC_CONNECT||rs==RC_TLS||rs==RC_LOGIN||rs==RC_TICKET?"signing in":rs==RC_E_NOTLS?"not available":rs==RC_E_DNS?"no internet":rs==RC_E_CONN?"can't connect":rs==RC_E_TLS?"secure link failed":rs==RC_E_LOST?"disconnected":rs==RC_E_LOGIN?"login error":rs==RC_E_NAME?"wrong account":rs==RC_E_PASS?"wrong password":rs==RC_E_TOKEN?"wrong token":rs==RC_E_DUP?"already signed in elsewhere":rs==RC_E_TICKET?"ticket refused":0;
+ int rs=rc_state;const char *e=rs==RC_CONNECT||rs==RC_TLS||rs==RC_LOGIN||rs==RC_TICKET?"signing in":rs==RC_E_NOTLS?"not available":rs==RC_E_DNS?"no internet":rs==RC_E_CONN?"can't connect":rs==RC_E_TLS?"secure link failed":rs==RC_E_LOST?(u3x_lso_active()?u3x_lso_status():"disconnected"):rs==RC_E_LOGIN?"login error":rs==RC_E_NAME?"wrong account":rs==RC_E_PASS?"wrong password":rs==RC_E_TOKEN?"wrong token":rs==RC_E_DUP?"already signed in elsewhere":rs==RC_E_TICKET?"ticket refused":0;
  if(e||(rs==RC_READY&&rc_m)){const char *srv=rc_srv==1?(X.ec[87]!=1?"srv OK, session failed":X.ec[96]?"srv OK, session off (frames)":smn_up()==1?"srv OK, session live":smn_up()==2?"srv OK, session reconnecting":"srv OK, session lost"):rc_srv==2?nl_fail_text():rp_st==10?"server OK":rp_st==11?"no DNS":rp_st==12?"not served":rp_st==13?"server closed":"";int n=0;
   #define RPA(x) for(const char *q=(x);*q&&n<62;q++)rp_ptxt[n++]=*q
   RPA("|L2| RPCN: ");
@@ -11561,6 +11564,14 @@ U3H void u3h_k43_step(uintptr_t base,uint32_t v){k43_step(base,v);}
 U3H int u3h_onp_pending(void){return onp_pending();}
 U3H int u3h_srv_retry_pending(void){return srv_retry_pending();}
 U3H int32_t u3h_rc_state(void){return rc_state;}
+/* v7.312: what the RPCN sign-in is doing, in a few words (at most 20 characters), for the Play Online failure note */
+U3H const char *u3h_rc_state_name(void){int rs=rc_state;
+ return rs==RC_IDLE?((!rp_val[RP_ID][0]||!rp_val[RP_PASS][0])?"no account set":"not signed in"):rs==RC_CONNECT||rs==RC_TLS||rs==RC_LOGIN||rs==RC_TICKET?"signing in":
+  rs==RC_READY?"signed in":rs==RC_E_NOTLS?"not available":rs==RC_E_DNS?"no internet":rs==RC_E_CONN?"can't connect":rs==RC_E_TLS?"secure link failed":
+  rs==RC_E_LOST?(u3x_lso_active()?"launcher signed out":"disconnected"):rs==RC_E_LOGIN?"login error":rs==RC_E_TICKET?"ticket refused":rs==RC_E_NAME?"wrong account":rs==RC_E_PASS?"wrong password":
+  rs==RC_E_TOKEN?"wrong token":rs==RC_E_DUP?"signed in elsewhere":"unknown state";}
+/* v7.312: where the sign-in settings come from: 1 the launcher, 2 u3-rpcn.cfg (an account set), 0 none */
+U3H int u3h_rp_settings(void){return rp_lh_state==1?1:(rp_val[RP_ID][0]&&rp_val[RP_PASS][0])?2:0;}
 U3H uint32_t u3h_profile_state(int *has){RcMem *pm=rc_m;*has=pm!=0;return pm?__atomic_load_n(&pm->pf_state,__ATOMIC_ACQUIRE):1u;}
 U3H int u3h_rc_server_ready(void){return rc_running&&rc_srv==1;}
 U3H void u3h_profile_retry(void){__atomic_store_n(&pf_want,1u,__ATOMIC_RELEASE);}

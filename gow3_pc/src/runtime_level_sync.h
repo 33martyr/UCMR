@@ -15,7 +15,13 @@
 //                                                    the game's level table at once (the game's updater: u3fix
 //                                                    level_defs.cpp, runtime_level_table_u2.cpp), on the game's thread when it
 //                                                    asks for the result, so the game goes on into multiplayer as PS3
-//   anything else (a script module such as net.bin read before the sync, kept in memory)
+//   the net script module (dc1/ps4/net.bin) read by an earlier LAN game and kept in memory
+//                                                    loaded again by the U3 helper before the game goes online, when
+//                                                    the helper has said it does (op 2): PS3 1.19 does the same at each
+//                                                    online start (it releases its own net module and loads the
+//                                                    downloaded net18.bin as the net module); op 4 says RELOAD until
+//                                                    the helper has done it (op 3)
+//   anything else (another script module read before the sync, kept in memory)
 //                                                    needs a restart of the game; the result says so, and so does a
 //                                                    registry the updater could not take.
 // A script module the game has not loaded yet is read from the new file when it is loaded; Uncharted 3 reserves its
@@ -41,13 +47,20 @@
 #define LEVEL_SYNC_DONE 1         // the server's files are in place (nothing changed, or only files not read yet)
 #define LEVEL_SYNC_KEPT 2         // not synced (note: why); the game goes on with the files it has
 #define LEVEL_SYNC_RESTART 3      // in place, but a file the game already read changed: the game must start again
+#define LEVEL_SYNC_RELOAD 4       // op 4: a sync changed the net script module the game holds (after op 2): the caller
+                                  // loads it again from the new file before the game goes online, then says so (op 3)
+#define LEVEL_SYNC_AVAILABLE 16   // op 2's answer: this game has a sync command (NONE: it has none)
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-// game: 3 (Uncharted 3) or 2 (Uncharted 2). op 0: start a sync (a running one goes on); op 1: poll. *step: the
-// Connecting bar's step (0..18) to show; note: a short text for the player (UTF-8, NUL-ended, cut to cap), for KEPT and
-// RESTART.
+// game: 3 (Uncharted 3) or 2 (Uncharted 2). op 0: start a sync (a running one goes on); op 1: poll. op 2 (starts
+// nothing): the caller loads the net script module again when a sync changed it after the game had read it, so such a
+// change is no reason for a restart from now on (switch UNCHARTED_U3_NET_RELOAD=0: not taken, a restart as before);
+// answers AVAILABLE when the game has a sync command, NONE when it has none. op 4: RELOAD while the net script module
+// the game holds is older than its file (a sync changed it), else DONE; op 3: the caller has loaded it again (DONE).
+// An older runtime treats ops 2 to 4 as a poll: never AVAILABLE or RELOAD. *step: the Connecting bar's step (0..18) to show; note: a short text for the player (UTF-8,
+// NUL-ended, cut to cap), for KEPT and RESTART.
 int runtime_level_sync_game(int game, int op, uint32_t *step, char *note, uint32_t cap);
 // the U3 helper's entry (host table): runtime_level_sync_game(3, ...)
 int runtime_level_sync(int op, uint32_t *step, char *note, uint32_t cap);
@@ -78,8 +91,10 @@ enum class Read { PerUse, Registry, Held };
 Read read_kind(const std::string &rel);
 // The final result for a finished Progress: DONE, KEPT or RESTART. `opened`: was this changed file read by the game?
 // `taken`: a level registry among them whose change the game's updater takes (none: it counts as held).
+// `reloaded`: a changed file the caller loads again (the net script module after op 2): as a file read per use.
 int outcome(const Progress &p, int exit_code, const std::function<bool(const std::string &)> &opened, std::string &note,
-            const std::function<bool(const std::string &)> &taken = {});
+            const std::function<bool(const std::string &)> &taken = {},
+            const std::function<bool(const std::string &)> &reloaded = {});
 
 // A level registry as the game's level table loader reads it: an entry starts at each line that begins with
 // "level-name"; its name is the first word after that key, its body the lines after that line up to the next entry
@@ -109,6 +124,8 @@ void set_registry_updater(int game, RegistryUpdater fn, const std::string &why_n
 // follow is true) a changed module file the game loads later could overrun its block, so it asks for a restart even
 // when the game has not read it yet. Uncharted 2 needs nothing (follow stays true).
 bool script_module(const std::string &rel);
+// The net script module's file (dc<n>/ps4/net.bin): the one module the U3 helper loads again (op 2).
+bool net_module(const std::string &rel);
 void set_module_sizes_follow(int game, bool follow);
 
 // Uncharted 2 (runtime_level_table_u2.cpp): the updater when the image holds every byte it relies on, else null.

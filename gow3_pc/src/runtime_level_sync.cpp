@@ -231,6 +231,14 @@ Read read_kind(const std::string &rel) {
     return Read::Held;
 }
 
+bool net_module(const std::string &rel) {
+    if (!script_module(rel)) return false;
+    const size_t slash = rel.find_last_of("/\\");
+    std::string name = rel.substr(slash + 1);
+    for (char &c : name) c = (char)std::tolower((unsigned char)c);
+    return name == "net.bin";
+}
+
 bool script_module(const std::string &rel) {
     std::string k = rel;
     for (char &c : k) c = c == '\\' ? '/' : (char)std::tolower((unsigned char)c);
@@ -245,7 +253,8 @@ bool script_module(const std::string &rel) {
 }
 
 int outcome(const Progress &p, int exit_code, const std::function<bool(const std::string &)> &opened, std::string &note,
-            const std::function<bool(const std::string &)> &taken) {
+            const std::function<bool(const std::string &)> &taken,
+            const std::function<bool(const std::string &)> &reloaded) {
     if (exit_code < 0) {
         note = "The level data converter could not be started.";
         return LEVEL_SYNC_KEPT;
@@ -262,7 +271,7 @@ int outcome(const Progress &p, int exit_code, const std::function<bool(const std
     for (const std::string &f : p.changed) {
         if (!opened(f)) continue;
         const Read k = read_kind(f);
-        if (k == Read::PerUse || (k == Read::Registry && taken && taken(f))) continue;
+        if (k == Read::PerUse || (k == Read::Registry && taken && taken(f)) || (reloaded && reloaded(f))) continue;
         note = RESTART_NOTE;
         return LEVEL_SYNC_RESTART;
     }
@@ -550,6 +559,9 @@ std::map<std::string, Registry> g_registry;
 RegistryUpdater g_updater[2] = {};   // Uncharted 2, 3
 std::string g_updater_none[2];       // why there is none
 bool g_modules_follow[2] = {true, true};   // Uncharted 2, 3: a script module's memory follows its file's size
+bool g_net_reloads[2] = {};   // Uncharted 2, 3: the caller loads the net script module again (op 2)
+bool g_net_stale[2] = {};     // Uncharted 2, 3: a sync changed the net script module the game holds (op 4), until the
+                              // caller has loaded it again (op 3)
 struct Take {
     std::string key, text;   // the registry and its new text
     RegistryChange change;
@@ -637,28 +649,37 @@ void work() {
         else
             take.push_back(Take{k, std::move(now), std::move(ch)});
     }
-    std::string note;
-    int result = outcome(p, code, opened, note, [&](const std::string &rel) { return regs.count(path_key(c.dir + "/" + rel)) != 0; });
-    // every changed file the game had already read, and what it means
-    if (result != LEVEL_SYNC_KEPT)
-        for (const std::string &f : p.changed) {
-            if (!opened(f)) continue;
-            const Read k = read_kind(f);
-            const bool tracked = regs.count(path_key(c.dir + "/" + f)) != 0;
-            const char *what = k == Read::PerUse                ? "read again when the game loads it"
-                               : k == Read::Registry && tracked ? "level registry: its changes can go into the game's level table"
-                                                                : "kept in memory by the game: a restart reads it";
-            std::printf("Runtime: level sync: changed after the game read it: %s (%s)\n", f.c_str(), what);
-            append_log(c.log, "changed after the game read it: " + f + " (" + what + ")\n");
-        }
-    bool updater = false, modules_follow = true;
+    bool updater = false, modules_follow = true, net_reloads = false;
     std::string updater_none;
     {
         std::lock_guard<std::mutex> l(g_lock);
         updater = g_updater[game_index(g_game)] != nullptr;
         updater_none = g_updater_none[game_index(g_game)];
         modules_follow = g_modules_follow[game_index(g_game)];
+        net_reloads = g_net_reloads[game_index(g_game)];
     }
+    // the net script module the caller loads again (op 2): only when the game reserves module memory for the file's
+    // current size, else the new, bigger file would overrun the block the boot list gave it
+    auto reloaded = [&](const std::string &rel) { return net_reloads && modules_follow && net_module(rel); };
+    std::string note;
+    int result = outcome(p, code, opened, note, [&](const std::string &rel) { return regs.count(path_key(c.dir + "/" + rel)) != 0; },
+                         reloaded);
+    // every changed file the game had already read, and what it means
+    bool net_changed = false;
+    if (result != LEVEL_SYNC_KEPT)
+        for (const std::string &f : p.changed) {
+            if (!opened(f)) continue;
+            const Read k = read_kind(f);
+            const bool tracked = regs.count(path_key(c.dir + "/" + f)) != 0;
+            const bool again = k != Read::PerUse && !(k == Read::Registry && tracked) && reloaded(f);
+            net_changed = net_changed || again;
+            const char *what = k == Read::PerUse                ? "read again when the game loads it"
+                               : k == Read::Registry && tracked ? "level registry: its changes can go into the game's level table"
+                               : again ? "the net script module: loaded again from the new file before the game goes online"
+                                       : "kept in memory by the game: a restart reads it";
+            std::printf("Runtime: level sync: changed after the game read it: %s (%s)\n", f.c_str(), what);
+            append_log(c.log, "changed after the game read it: " + f + " (" + what + ")\n");
+        }
     // a file the game read and keeps in memory changed: that stays so for the rest of the run (every later sync says so
     // too). A level registry is compared by its content at each sync instead: one not taken now is found again later.
     // So does a script module file that changed while the game's module memory does not follow file sizes: it is not
@@ -694,12 +715,14 @@ void work() {
         }
     }
     if (result == LEVEL_SYNC_DONE && !take.empty()) result = LEVEL_SYNC_TAKE;
-    std::printf("Runtime: level sync: %s (converter exit %d, %zu files changed)%s%s\n",
+    net_changed = net_changed && (result == LEVEL_SYNC_DONE || result == LEVEL_SYNC_TAKE);
+    std::printf("Runtime: level sync: %s%s (converter exit %d, %zu files changed)%s%s\n",
                 result == LEVEL_SYNC_DONE     ? "in place"
                 : result == LEVEL_SYNC_TAKE   ? "in place, the level registry's changes go into the game's level table"
                 : result == LEVEL_SYNC_RESTART ? "in place, restart needed"
                                               : "kept the files the game has",
-                code, p.changed.size(), note.empty() ? "" : ": ", note.c_str());
+                net_changed ? ", the net script module is loaded again before the game goes online" : "", code, p.changed.size(),
+                note.empty() ? "" : ": ", note.c_str());
     std::fflush(stdout);
     append_log(c.log, "==== the game's sync: " +
                           std::string(result == LEVEL_SYNC_DONE     ? "done"
@@ -709,6 +732,7 @@ void work() {
                           (note.empty() ? "" : ": " + note) + "\n");
     std::lock_guard<std::mutex> l(g_lock);
     g_take = result == LEVEL_SYNC_TAKE ? std::move(take) : std::vector<Take>();
+    if (net_changed) g_net_stale[game_index(g_game)] = true;
     g_note = note;
     g_result = result;
     g_running = false;
@@ -771,6 +795,16 @@ extern "C" int runtime_level_sync_game(int game, int op, uint32_t *step, char *n
     if (note && cap) note[0] = 0;
     game = game == 2 ? 2 : 3;
     std::unique_lock<std::mutex> l(g_lock);
+    if (op == 2) {   // the caller loads the net script module again (switch UNCHARTED_U3_NET_RELOAD=0: not taken)
+        static const bool off = env_utf8("UNCHARTED_U3_NET_RELOAD") == "0";
+        if (!off) g_net_reloads[game_index(game)] = true;
+        return config(game).argv.empty() ? LEVEL_SYNC_NONE : LEVEL_SYNC_AVAILABLE;
+    }
+    if (op == 3) {   // the caller has loaded the net script module again
+        g_net_stale[game_index(game)] = false;
+        return LEVEL_SYNC_DONE;
+    }
+    if (op == 4) return g_net_stale[game_index(game)] ? LEVEL_SYNC_RELOAD : LEVEL_SYNC_DONE;
     if (op == 0) {
         if (g_running || g_taking) return g_game == game ? LEVEL_SYNC_RUNNING : LEVEL_SYNC_NONE;
         if (config(game).argv.empty()) return LEVEL_SYNC_NONE;

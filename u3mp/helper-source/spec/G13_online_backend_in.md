@@ -406,6 +406,25 @@ one u32 (the random state).
 6. If `u3h_k01_play_online(base, s)` answers non-zero: the function ends.
 7. If the state object's show-page function (s + 648) is not null: `u3h_show(base, s, 0x4608c1ad, 0)`.
 
+**v7.312.** Item 4 becomes: P = online matchmaking on and (C non-zero or `u3h_smn_up()` is 1 or
+`u3h_rc_signing_in()` non-zero). When P is false, matchmaking is on and `u3x_sync_first()` (G39) answers non-zero,
+P becomes true and the press's check is asked for after the sync (`u3x_signin_recheck(1)`); otherwise
+`u3x_signin_recheck(0)`. P true: `u3h_set_onb_mode(1)`. P false: offline as before, or the note: matchmaking off:
+"Play Online stopped (No connection found): online play is switched off"; otherwise N1 is now "Play Online stopped (No
+connection found): not signed in and no sign-in running (RPCN: " + `u3h_rc_state_name()` (at most 20 characters) +
+"; sign-in settings from the launcher)" / "; sign-in settings from u3-rpcn.cfg)" / "; no sign-in settings)" for
+`u3h_rp_settings()` 1 / 2 / 0.
+When the launcher refused its session (`u3x_lso_active()`, its sign-out notice 0x7f01), the note is instead "Play
+Online stopped (No connection found): the launcher is not signed in: " + `u3x_lso_why()` (the notice's text, or "no reason
+given"). The RPCN thread keeps that text (`u3x_lso_take`, printable characters, at most 63), logs "RPCN: the launcher is
+not signed in: <reason>" when it changes, and the RPCN status shows "launcher: <reason>" instead of "disconnected".
+
+`int u3x_signin_possible(base, s)` (v7.312, the check after the sync): 1 when C, `u3h_smn_up()` == 1 or
+`u3h_rc_signing_in()`; else with `u3h_offline_ok()`: eb[150] = 7, `u3h_go_offline()`, 1; else the N1 note, eb[150] =
+3, startup phase 0, back page (s + 648 not null), `u3x_online_failed(base, s)`, 0.
+
+4.3 item 5 (v7.312): the step-0 write is skipped once `u3x_bar_moved()` answers non-zero (the bar never goes back).
+
 ### 4.2 `u3x_lan_chosen()`
 
 `u3h_set_onb_mode(0)`, then `u3h_k01_lan()`.

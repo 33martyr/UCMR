@@ -549,6 +549,36 @@ unchanged (7, 43, 44). G13 4.3 item 5 writes step 0 instead of 8 + E / 900 (swit
 26. `u3h_k43_step(base, 44)`.
 27. Startup phase = 2.
 
+**v7.312 (the server data first, on every Play Online, never for LAN).** PS3 1.19 releases the disc net script module
+at each online multiplayer start (one reference less, unloaded at none, waiting until it is gone) and NetInit loads the
+downloaded net data as the net module; a LAN start keeps the disc module and downloads nothing. Before item 1, the
+stage "sign-in" does, per frame:
+- Online (the LAN flag is 0) with the work steps on (eb[3] bit 9 clear), once per startup (a flag cleared by 6.1):
+  `u3h_level_sync(2)` (the helper loads the net script module again), then `u3h_level_sync(0)`; when that answers
+  RUNNING (0), the stage becomes "sync" and the step ends. The sync stage polls `u3h_level_sync(1, &step, note)` each
+  frame and shows the step (never below what the bar showed); RUNNING: ends; RESTART (3): toast the note, startup
+  phase 0, back page (s + 648 not null), the stage stays; KEPT (2) with a note: toast; then the stage is "sign-in"
+  again.
+- Otherwise (LAN, or the switch): when `u3h_level_sync(1)` answers RUNNING (a Play Online sync the player left still
+  writes files), the step ends.
+- When the press asked for it (G13 4.1, v7.312), the press's sign-in check runs once (online only): G13
+  `u3x_signin_possible`; 0: the step ends (the startup has ended).
+- Then item 1.
+
+At item 3 (the net script module), online and while no earlier startup of the run found the module held: when
+`u3h_level_sync(4)` answers RELOAD (4) and the module is there, the module loader's reference count of module
+0x4240ef2e is read (list at image offset 0x1b3aea0 + 8: next pointer at +0, id at +0x10, s32 count at +0x24). Count 1:
+log note "the sync changed dc1/ps4/net.bin after the game had loaded it (a LAN game): the net script module is loaded
+again", then the release function (image offset 0x11f8740) with (0x4240ef2e, 1). When the module is still there
+afterwards: the "held" flag is set for the run and the note "... the old net script module stays (references: <count>):
+restart needed" is logged. With the held flag (online): toast "New level data from the server is in place: start the
+game again to play online.", startup phase 0, back page, end. Then item 3 as written (the load when missing), and after
+it, when RELOAD was answered: `u3h_level_sync(3)`.
+
+New entry points: `int u3x_sync_first()` = work steps on and `u3h_level_sync(2)` answers AVAILABLE (16);
+`void u3x_signin_recheck(int on)` sets or clears the press's check; `int u3x_bar_moved()` = the bar has shown a step
+above 0 this startup.
+
 ### 6.4 The network allocator step
 
 The PS4 game never registers its two network allocators; they are made to share a general one. T = the allocator

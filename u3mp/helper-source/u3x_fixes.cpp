@@ -2657,6 +2657,8 @@ U3H_IMPORT char *u3h_cin_buffer(int which);
 extern "C" {
 U3H_IMPORT int u3h_onb_shell_route(uintptr_t base);
 U3H_IMPORT int u3h_online_config(void *s);
+U3H_IMPORT int u3h_rp_settings(void);             // v7.312
+U3H_IMPORT const char *u3h_rc_state_name(void);   // v7.312
 U3H_IMPORT int32_t u3h_online_status(void);
 U3H_IMPORT int u3h_smn_up(void);
 U3H_IMPORT int u3h_rc_signing_in(void);
@@ -31363,6 +31365,7 @@ void u3h_k43_step(uintptr_t base, uint32_t v);
 int u3h_k43_gate(uintptr_t base, void *s);
 int u3h_onb_signin_wait(uintptr_t base, void *s);
 int u3h_onb_lan_flag(void);
+int u3x_signin_possible(uintptr_t base, void *s);   // G13 part 1 (v7.312)
 void u3h_ngm_init(uintptr_t base);
 void u3h_onp_name_apply(uintptr_t base);
 void u3h_cin_netinit(uintptr_t base, void *s);
@@ -31541,12 +31544,42 @@ U3X_FN void stop_with_error(void *s, uint32_t error) {
 // changed a file the game had already read (a table loaded at boot, a net script of an earlier session) ends the
 // startup with a note to start the game again. A runtime without the sync (or a launcher that hands no command): as
 // before.
+//
+// v7.312, the sync at the moment Play Online is chosen, and never for LAN (owner, 11 Dec 2026), the way PS3 1.19 does
+// it: its multiplayer start loads the disc's net script module, and when the start is online it releases that module
+// again (0x9d1f2c(net, wait): one reference less, unloaded at none, waiting until it is gone); NetInit then downloads
+// net18.bin (0x2bb774) and loads it as the net module (0x2bb5f0 -> 0x9d1994, load from a path, the bar's steps 1 -> 3).
+// A LAN start keeps the disc's module and downloads nothing. Here:
+//   - online: the sync runs first, before the sign-in and whatever its state (the downloads need no account); a press
+//     whose sign-in is not ready goes on to the Connecting page when there is a sync, and the press's sign-in check
+//     runs after it (u3x_signin_possible: the failure note and dialog, or the offline lobby, as at the press before);
+//   - every Play Online syncs again (the runtime downloads only new or changed files);
+//   - LAN never syncs; it only waits for a sync a Play Online started and the player left, which still writes files;
+//   - a sync that changed the net script module after the game had loaded it (a LAN game before) is no restart (the
+//     helper says it handles that: op 2); the runtime answers RELOAD (op 4) until the module is loaded again (op 3):
+//     online, before anything of the network is set up, the module is released and loaded again from the new file
+//     (PS4's release 0x11f8740(id, wait), the counterpart of PS3's 0x9d1f2c, then the loader). The release takes one
+//     reference and, at none left, waits until the module is gone; so it is only called when this startup's load is
+//     the module's one reference. Held more than once (or still there after the release), the startup ends with the
+//     restart note, from then on for every Play Online of this run, and a log line names the file and the count.
 constexpr uint8_t NI_SIGNIN = 0, NI_MODULE = 1, NI_LEVELS = 2, NI_ACTORS = 3, NI_MAIN = 4, NI_SYNC = 5;
 constexpr int LEVEL_SYNC_RUNNING = 0, LEVEL_SYNC_KEPT = 2, LEVEL_SYNC_RESTART = 3;   // runtime_level_sync.h
+constexpr int LEVEL_SYNC_RELOAD = 4, LEVEL_SYNC_AVAILABLE = 16;                       // runtime_level_sync.h (v7.312)
+constexpr uintptr_t G_MODULE_RELEASE = 0x11f8740;   // (u32 module id, bool wait): one reference less (v7.312)
+constexpr uintptr_t G_MODULE_MANAGER = 0x1b3aea0;   // +8: its list of loaded modules: next +0, id +0x10, references +0x24
 constexpr uint32_t SYM_LIVE_LEVELS = 0x4e45f19f, SYM_LIVE_ACTORS = 0x5a4731d2;
 U3X_BSS uint8_t ni_stage;     // NI_*: where this startup's NetInit is
 U3X_BSS uint32_t ni_index;    // the next entry of the live-data list being walked
 U3X_BSS uint32_t ni_shown;    // v7.310: the highest live step shown this startup
+U3X_BSS uint8_t ni_synced;    // v7.312: this startup's sync is done (or there was none)
+U3X_BSS uint8_t ni_recheck;   // v7.312: the press's sign-in check runs after the sync
+U3X_BSS uint8_t net_held;     // v7.312: it could not be released: a restart reads it (for the rest of the run)
+U3X_RO const char note_net_held[] =
+    "the sync changed dc1/ps4/net.bin after the game had loaded it; the old net script module stays (references: ";
+U3X_RO const char note_net_held_end[] = "): restart needed";
+U3X_RO const char note_net_again[] =
+    "the sync changed dc1/ps4/net.bin after the game had loaded it (a LAN game): the net script module is loaded again";
+U3X_RO const char note_restart[] = "New level data from the server is in place: start the game again to play online.";
 [[gnu::always_inline]] inline bool work_steps_on() { return (ext_eb()[3] & 0x200u) == 0; }
 // a live step on the bar, never one below what it showed (v7.310)
 U3X_FN void ni_show(uintptr_t base, uint32_t step) {
@@ -31564,19 +31597,46 @@ U3X_FN uint32_t live_list_count(void *s, uint32_t sym) {
     return rd<uint32_t>(*slot, 0);
 }
 
+// v7.312: how many references the module loader counts for a loaded module (0: not in its list)
+U3X_FN int32_t module_refs(uintptr_t base, uint32_t id) {
+    const uintptr_t head = *reinterpret_cast<const uintptr_t *>(base + G_MODULE_MANAGER + 8);
+    if (!head) return 0;
+    for (uintptr_t n = *reinterpret_cast<const uintptr_t *>(head); n && n != head; n = *reinterpret_cast<const uintptr_t *>(n))
+        if (*reinterpret_cast<const uint32_t *>(n + 0x10) == id) return *reinterpret_cast<const int32_t *>(n + 0x24);
+    return 0;
+}
+
+// the startup ends before NetInit (nothing of the network is set): back to the page it came from
+U3X_FN void startup_stop(uintptr_t base, void *s) {
+    field<uint32_t>(s, S_PHASE) = PHASE_IDLE;
+    if (field<uintptr_t>(s, S_SHOW_PAGE)) u3h_show(base, s, u3h_k01_back_page(), 1);
+}
+
 // 6.3: NetInit, one attempt per menu frame while the startup phase is 1
 U3X_FN void netinit_step(uintptr_t base, void *s) {
+    const bool lan = u3h_onb_lan_flag() != 0;
     if (ni_stage == NI_SIGNIN) {
+        if (work_steps_on() && !lan) {
+            // v7.312: online, the server's live data first, downloaded and converted by the game, on every Play Online
+            if (!ni_synced) {
+                ni_synced = 1;
+                u3h_level_sync(2, nullptr, nullptr, 0);   // this helper loads the net script module again (RELOAD)
+                if (u3h_level_sync(0, nullptr, nullptr, 0) == LEVEL_SYNC_RUNNING) {
+                    ni_stage = NI_SYNC;
+                    return;
+                }
+            }
+        } else if (u3h_level_sync(1, nullptr, nullptr, 0) == LEVEL_SYNC_RUNNING) {
+            return;   // v7.312: LAN syncs nothing, but waits for a sync a Play Online started (it writes the files LAN reads)
+        }
+        if (ni_recheck) {   // v7.312: the press's sign-in check, after the sync (online only)
+            ni_recheck = 0;
+            if (!lan && !u3x_signin_possible(base, s)) return;   // it has ended the startup (the failure note and dialog)
+        }
         if (u3h_onb_signin_wait(base, s)) return;   // still waiting (step 0 holds), or it has ended the startup
         ni_stage = NI_MODULE;   // signed in: NetInit starts in this frame, as before
-        // v7.310: the server's live data first, downloaded and converted by the game; on LAN too, so the net script the
-        // LAN game loads is already the server's one and a later Play Online needs no restart
-        if (work_steps_on() && u3h_level_sync(0, nullptr, nullptr, 0) == LEVEL_SYNC_RUNNING) {
-            ni_stage = NI_SYNC;
-            return;
-        }
     }
-    const bool live = work_steps_on() && !u3h_onb_lan_flag();   // v7.270: online, PS3's steps 1..30
+    const bool live = work_steps_on() && !lan;   // v7.270: online, PS3's steps 1..30
     if (ni_stage == NI_SYNC) {
         uint32_t step = 0;
         char note[160];
@@ -31584,27 +31644,46 @@ U3X_FN void netinit_step(uintptr_t base, void *s) {
         const int r = u3h_level_sync(1, &step, note, sizeof note);
         ni_show(base, step);
         if (r == LEVEL_SYNC_RUNNING) return;
-        if (r == LEVEL_SYNC_RESTART && !u3h_onb_lan_flag()) {
+        if (r == LEVEL_SYNC_RESTART) {
             // a file the game had already read changed: this run cannot use the new data online
             u3h_toast(note);
-            field<uint32_t>(s, S_PHASE) = PHASE_IDLE;
-            if (field<uintptr_t>(s, S_SHOW_PAGE)) u3h_show(base, s, u3h_k01_back_page(), 1);
+            startup_stop(base, s);
             return;
         }
-        // goes on with the files it has (LAN: quietly, a LAN game needs nothing from the server)
-        if ((r == LEVEL_SYNC_KEPT || r == LEVEL_SYNC_RESTART) && note[0] && !u3h_onb_lan_flag()) u3h_toast(note);
-        ni_stage = NI_MODULE;
+        // goes on with the files it has
+        if (r == LEVEL_SYNC_KEPT && note[0]) u3h_toast(note);
+        ni_stage = NI_SIGNIN;   // v7.312: then the sign-in
         return;
     }
 
     if (ni_stage == NI_MODULE) {
         // the net script module (PS3 steps 1 -> 3 online)
         if (live) ni_show(base, 1);
+        // v7.312: online, a net script module the sync changed after the game had loaded it is released and loaded again
+        // from the new file (PS3 releases its disc module at each online start and loads the downloaded one)
+        const bool stale = !lan && !net_held && u3h_level_sync(4, nullptr, nullptr, 0) == LEVEL_SYNC_RELOAD;
+        if (stale && net_script_present(s)) {
+            const int32_t refs = module_refs(base, SID_NET);
+            if (refs == 1) {   // only this startup's load holds it: released, waiting until it is gone
+                u3h_so_note(note_net_again, nullptr, -1, nullptr);
+                game_call<void>(base + G_MODULE_RELEASE, SID_NET, uint32_t{1});
+            }
+            if (net_script_present(s)) {
+                net_held = 1;
+                u3h_so_note(note_net_held, nullptr, refs, note_net_held_end);
+            }
+        }
+        if (!lan && net_held) {
+            u3h_toast(note_restart);
+            startup_stop(base, s);
+            return;
+        }
         if (!net_script_present(s)) {
             uint32_t tag = NET_LOAD_TAG;
             game_call<void>(field<uintptr_t>(s, S_MODULE_LOADER), SID_NET, &tag);
             if (!net_script_present(s)) { stop_with_error(s, ERR_NO_NET_MODULE); return; }
         }
+        if (stale) u3h_level_sync(3, nullptr, nullptr, 0);   // v7.312: loaded from the new file
         ni_index = 0;
         if (!live) {
             ni_stage = NI_MAIN;   // LAN / switch off: the rest in this frame
@@ -31721,6 +31800,7 @@ extern "C" U3X_FN void u3x_begin_startup(uintptr_t base, void *s) {
     ni_stage = NI_SIGNIN;   // v7.270: NetInit's stages start over
     ni_index = 0;
     ni_shown = 0;
+    ni_synced = 0;   // v7.312: every Play Online syncs again
     if (!u3h_show(base, s, PAGE_CONNECTING, 0)) {
         field<uint32_t>(s, S_PHASE) = PHASE_IDLE;
         field<uint32_t>(s, S_ERROR) = ERR_NO_CONNECTING_PAGE;
@@ -31749,6 +31829,17 @@ extern "C" U3X_FN void u3x_startup_tick(uintptr_t base, void *s) {
         field<uint32_t>(s, S_PHASE) = PHASE_ERROR;
     }
 }
+
+// v7.312: the Play Online press: 1 when the game has a sync (its startup then syncs before the sign-in); with it the
+// runtime is told that this helper loads the net script module again
+extern "C" U3X_FN int u3x_sync_first(void) {
+    using namespace g39p3;
+    return work_steps_on() && u3h_level_sync(2, nullptr, nullptr, 0) == LEVEL_SYNC_AVAILABLE;
+}
+// v7.312: 1 = the press went on without a sign-in under way: its check runs after the sync; 0 = it does not
+extern "C" U3X_FN void u3x_signin_recheck(int on) { g39p3::ni_recheck = on ? 1 : 0; }
+// v7.312: the startup's bar has gone past step 0 (the sync showed its steps): the sign-in wait does not take it back
+extern "C" U3X_FN int u3x_bar_moved(void) { return g39p3::ni_shown != 0; }
 
 // 6.6: friends, leaderboards, invites
 extern "C" U3X_FN void u3x_netinit_services(uintptr_t base, void *s) {
@@ -44449,6 +44540,13 @@ int32_t u3h_online_status(void);
 int u3h_smn_up(void);
 int u3h_rc_signing_in(void);
 int32_t u3h_rc_state(void);
+const char *u3h_rc_state_name(void);   // v7.312
+int u3h_rp_settings(void);             // v7.312
+int u3x_sync_first(void);              // v7.312: G39 part 3
+void u3x_signin_recheck(int on);       // v7.312: G39 part 3
+int u3x_bar_moved(void);               // v7.312: G39 part 3
+int u3x_lso_active(void);              // the launcher has the account signed out (end of the file)
+const char *u3x_lso_why(void);         // v7.312: its reason
 int u3h_rc_server_ready(void);
 int u3h_srv_retry_pending(void);
 uint32_t u3h_profile_state(int *has_memory);
@@ -44513,8 +44611,15 @@ constexpr uintptr_t S_PROFILE_COUNT = 128, S_PROFILE_SELECTED = 132, S_PROFILE_N
 // eb[] words
 constexpr int EB_OBJECT = 128, EB_SETUPS = 129, EB_INIT_RESULT = 130, EB_STARTUP = 150, EB_WAIT_CALLS = 151;
 
-U3X_RO static const char NOTE_NO_SETTINGS[] =
-    "Play Online stopped (No connection found): no sign-in settings and no sign-in running";
+// v7.312: the note names the state the sign-in was in (it said "no sign-in settings" while the launcher's were there)
+U3X_RO static const char NOTE_NOT_SIGNED_IN[] =
+    "Play Online stopped (No connection found): not signed in and no sign-in running (RPCN: ";
+U3X_RO static const char NOTE_FROM_LAUNCHER[] = "; sign-in settings from the launcher)";
+U3X_RO static const char NOTE_FROM_FILE[] = "; sign-in settings from u3-rpcn.cfg)";
+U3X_RO static const char NOTE_NO_ACCOUNT[] = "; no sign-in settings)";
+U3X_RO static const char NOTE_LAUNCHER_OUT[] =
+    "Play Online stopped (No connection found): the launcher is not signed in: ";
+U3X_RO static const char NOTE_NO_MATCHMAKING[] = "Play Online stopped (No connection found): online play is switched off";
 U3X_RO static const char NOTE_PROFILE_RETRY[] =
     "Play Online: the profile download failed earlier; Play Online pressed again: one new download (as PS3)";
 U3X_RO static const char NOTE_TIMED_OUT[] =
@@ -44537,6 +44642,23 @@ U3X_BSS static uint32_t pool_random;  // state of the pool pick's generator
 // entry `index` of the backend object's function table
 [[gnu::always_inline]] inline uintptr_t backend_entry(const void *be, int index) {
     return rd<uintptr_t>(rd<const void *>(be, 0), static_cast<uintptr_t>(index) * 8);
+}
+
+// v7.312: why Play Online cannot sign in, for the log (no values)
+U3X_FN static void note_not_signed_in() {
+    // the launcher refused its session (its sign-out notice): its reason
+    if (u3x_lso_active()) {
+        u3h_so_note(NOTE_LAUNCHER_OUT, nullptr, -1, u3x_lso_why());
+        return;
+    }
+    const int from = u3h_rp_settings();
+    u3h_so_note(NOTE_NOT_SIGNED_IN, u3h_rc_state_name(), -1,
+                from == 1 ? NOTE_FROM_LAUNCHER : from == 2 ? NOTE_FROM_FILE : NOTE_NO_ACCOUNT);
+}
+
+// the press's sign-in check: settings of the old server table, the RPCN session up, or a sign-in under way
+U3X_FN static bool signin_coming(void *s) {
+    return u3h_online_config(s) || u3h_smn_up() == 1 || u3h_rc_signing_in();
 }
 
 U3X_FN static void copy_bytes(uint8_t *to, const uint8_t *from, uint32_t count) {
@@ -44583,14 +44705,19 @@ U3X_FN void u3x_play_online(uintptr_t base, void *s) {
     if (startup == 1 || startup == 2) return;
     if (u3h_onb_shell_route(base)) return;
 
-    const int settings = u3h_online_config(s);
-    const bool not_possible = (!settings && u3h_smn_up() != 1 && !u3h_rc_signing_in()) || !matchmaking_on();
-    if (!not_possible) {
+    bool possible = matchmaking_on() && signin_coming(s);
+    // v7.312: with a sync, the server's data comes first, whatever the sign-in is doing: the startup syncs, then runs
+    // this same check (u3x_signin_possible)
+    const bool sync_first = !possible && matchmaking_on() && u3x_sync_first();
+    u3x_signin_recheck(sync_first);
+    if (sync_first) possible = true;
+    if (possible) {
         u3h_set_onb_mode(1);
     } else if (u3h_offline_ok()) {
         u3h_go_offline();
     } else {
-        u3h_so_note(NOTE_NO_SETTINGS, nullptr, -1, nullptr);
+        if (!matchmaking_on()) u3h_so_note(NOTE_NO_MATCHMAKING, nullptr, -1, nullptr);
+        else note_not_signed_in();
         u3x_online_failed(base, s);
         return;
     }
@@ -44598,6 +44725,24 @@ U3X_FN void u3x_play_online(uintptr_t base, void *s) {
     at<uint8_t>(base + SPLIT_COOP) = 0;
     if (u3h_k01_play_online(base, s)) return;     // the shortcut started the startup itself
     if (rd<const void *>(s, S_SHOW_PAGE)) u3h_show(base, s, PAGE_CHOOSE_PROFILE, 0);
+}
+
+// v7.312: the press's sign-in check after the startup's sync: 1 = go on (signed in or signing in, or the offline lobby),
+// 0 = the startup has ended with the failure note and dialog, as the press would have
+U3X_FN int u3x_signin_possible(uintptr_t base, void *s) {
+    using namespace g13_p1;
+    if (signin_coming(s)) return 1;
+    if (u3h_offline_ok()) {
+        ext_eb()[EB_STARTUP] = 7;
+        u3h_go_offline();
+        return 1;
+    }
+    note_not_signed_in();
+    ext_eb()[EB_STARTUP] = 3;
+    *reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(s) + S_STARTUP_PHASE) = 0;
+    if (rd<const void *>(s, S_SHOW_PAGE)) u3h_show(base, s, u3h_k01_back_page(), 1);
+    u3x_online_failed(base, s);
+    return 0;
 }
 
 // 4.2 the player chose LAN play
@@ -44653,7 +44798,8 @@ U3X_FN int u3x_signin_wait(uintptr_t base, void *s) {
         // "Connecting..."); steps 8..18 ("Syncing Level Data...") now stand for the live-data level list only (G39
         // netinit_step). U3MP_CONNECT_WORK=0 (eb[3] bit 9): 8 + one step per 3 s as before.
         const uint32_t steps = static_cast<uint32_t>(waited) / 900;
-        u3h_k43_step(base, (ext_eb()[3] & 0x200u) ? 8 + (steps < 10 ? steps : 10) : 0);
+        // v7.312: not back to step 0 after the sync's steps (the bar never goes back)
+        if ((ext_eb()[3] & 0x200u) || !u3x_bar_moved()) u3h_k43_step(base, (ext_eb()[3] & 0x200u) ? 8 + (steps < 10 ? steps : 10) : 0);
         return 1;
     }
 
@@ -47364,6 +47510,36 @@ extern "C" U3X_FN [[clang::minsize]] int u3x_lso_note(uint32_t type) {
 
 // 1 while the launcher has the account signed out
 extern "C" U3X_FN [[clang::minsize]] int u3x_lso_active(void) { return __atomic_load_n(&lso::signed_out, __ATOMIC_ACQUIRE) != 0; }
+
+// v7.312: the launcher's reason (the text its relay sends with the sign-out notice, e.g. a wrong password or another
+// game's online session still running): kept for the status and the Play Online note, logged when it changes
+namespace lso {
+U3X_BSS char why[64];      // the reason as sent (printable characters only), "" when none came
+U3X_BSS char status[64];   // "launcher: <reason>" for the RPCN status line
+U3X_RO const char note_why[] = "RPCN: the launcher is not signed in: ";
+U3X_RO const char no_reason[] = "no reason given";
+U3X_RO const char status_head[] = "launcher: ";
+U3X_RO const char status_none[] = "launcher signed out";
+}  // namespace lso
+// RPCN thread, the sign-out notice's body (p, n bytes, NUL-terminated text)
+extern "C" U3X_FN void u3x_lso_take(const uint8_t *p, uint32_t n) {
+    char t[sizeof lso::why];
+    uint32_t k = 0;
+    for (; k < n && k < sizeof t - 1 && p[k]; ++k) t[k] = (p[k] < 32 || p[k] > 126) ? '?' : static_cast<char>(p[k]);
+    t[k] = 0;
+    uint32_t same = 1;
+    for (uint32_t i = 0; i <= k; ++i) same &= lso::why[i] == t[i];
+    if (same && (k || lso::status[0])) return;   // the same reason again (the retry every 10 s): logged once
+    for (uint32_t i = 0; i <= k; ++i) lso::why[i] = t[i];
+    uint32_t s = 0;
+    for (const char *q = lso::status_head; *q;) lso::status[s++] = *q++;
+    for (const char *q = k ? lso::why : lso::no_reason; *q && s < sizeof lso::status - 1;) lso::status[s++] = *q++;
+    lso::status[s] = 0;
+    u3h_so_note(lso::note_why, nullptr, -1, k ? lso::why : lso::no_reason);
+}
+// the reason ("no reason given" when the launcher sent none) and the status text
+extern "C" U3X_FN const char *u3x_lso_why(void) { return lso::why[0] ? lso::why : lso::no_reason; }
+extern "C" U3X_FN const char *u3x_lso_status(void) { return lso::status[0] ? lso::status : lso::status_none; }
 
 // game thread, while no RPCN thread runs: 1 = try a new link now (every 10 s, 300 clock ticks a second, while signed out)
 extern "C" U3X_FN [[clang::minsize]] int u3x_lso_retry(uintptr_t base) {
