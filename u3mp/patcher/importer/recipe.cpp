@@ -601,9 +601,11 @@ std::vector<std::string> full_import_problems(Inputs &inp) {
                       "RPCS3 with update 1.19 and go online once, so the game writes it, then add dev_hdd0/game.");
         return out;
     }
+    // net18.bin is all a server's game data needs: whatever else it lists and does not have (actor-parts-7.psarc, the
+    // Lab packs, map packs) is left out, as the import does without server data (DATA2_OPTIONAL)
     const fs::path d2 = it->second;
     std::vector<std::string> missing;
-    for (const char *r : {"net18.bin", "build/main/actor-parts-7.psarc"})
+    for (const char *r : {"net18.bin"})
         if (!present(d2 / P(r))) missing.push_back(r);
     if (!missing.empty()) {
         std::string l;
@@ -984,6 +986,8 @@ std::string data2_part(const fs::path &usrdir, const std::vector<std::string> &p
         std::error_code e2;
         if (!e->is_regular_file(e2)) continue;
         const std::string rel = rel_of(e->path(), usrdir);
+        // http-cache/toc1: the EULA pages' index with the time each was stored (the pages themselves count)
+        if (rel == "http-cache/toc1") continue;
         for (const auto &p : pats)
             if (fnmatch(rel, p)) {
                 files.push_back({rel, e->path()});

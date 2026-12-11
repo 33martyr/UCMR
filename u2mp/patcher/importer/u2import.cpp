@@ -1477,21 +1477,16 @@ namespace {
 const char *DATA2_ID = "NPUA80698DATA2";   // <out>/servers/<id>/data2/NPUA80698DATA2/USRDIR
 
 // a game-data USRDIR the net steps can use: net-patch9.bin and at least one spawn package
-bool data2_usable(const fs::path &usrdir) {
-    if (!isfile(usrdir / "net-patch9.bin")) return false;
-    const fs::path pak = usrdir / "build" / "main" / "pak22";
-    if (!isdir(pak)) return false;
-    for (const std::string &f : listdir_sorted(pak))
-        if (ends(f, "-pak-ingame10.pak")) return true;
-    return false;
-}
+// a server's game data: its net-patch9.bin (what it lists and does not have is left out: the server has no such file)
+bool data2_usable(const fs::path &usrdir) { return isfile(usrdir / "net-patch9.bin"); }
 }  // namespace
 
 // The online library's game-data download (online/u3_online.dll: `--fetch-game-data-u2 <dns> <target> <EBOOT.elf>
 // [--same-as <USRDIR>]`) writes <target>/USRDIR/... as Uncharted 2 would when it goes online (net-patch9.bin and what
 // its lists name: level packages, pak diffs, skins, the networking text; where the files come from is the online
 // library's business). Its progress lines: start, get <path> <got> <total>, file <path> <bytes>, keep <path> (the
-// --same-as copy is the server's current file: copied, not downloaded), note <path> <text>, fail <path> <text>, error
+// --same-as copy is the server's current file: copied, not downloaded), note <path> <text>, fail <path> <text>, missing
+// <path> (a listed file the server does not have: it does not exist there, left out), error
 // <text>, same net-patch9.bin (the --same-as copy is the server's current game data: nothing written), done <files>
 // <bytes> <failed>; exit 0 = complete. Returns
 // "" or what went wrong (no addresses: the program prints none, and the DNS value is not logged).
@@ -1503,7 +1498,7 @@ std::string Importer::fetch_data2(const std::string &elf, const fs::path &target
         cmd.push_back("--same-as");
         cmd.push_back(S(same_as));
     }
-    long long files = 0, done = 0, kept = 0;
+    long long files = 0, done = 0, kept = 0, missing = 0;
     int rc;
     std::string why;
     try {
@@ -1535,6 +1530,9 @@ std::string Importer::fetch_data2(const std::string &elf, const fs::path &target
                 same = true;
             } else if (kind == "keep") {
                 kept++;
+            } else if (kind == "missing") {
+                missing++;
+                lg("game data: the server does not have " + rest + ": left out");
             } else if (kind == "note" || kind == "start" || kind == "done") {
                 lg("game data: " + line);
             }
@@ -1543,6 +1541,7 @@ std::string Importer::fetch_data2(const std::string &elf, const fs::path &target
         return std::string("the game-data download failed (") + e.what() + ")";
     }
     if (kept) lg(fmt("game data: %lld files unchanged on the server (the earlier copy kept)", kept));
+    if (missing) lg(fmt("game data: %lld listed files are not on this server (left out, what needs them too)", missing));
     if (rc == 0) return "";
     if (rc < 0) return why;
     const std::string f = u3imp::explain_fetch_fails(fails);
@@ -1563,19 +1562,23 @@ void Importer::ensure_data2(const std::string &elf) {
     const std::string dns = strip(a.dns), id = set_id();
     const fs::path own = servers::folder(out, id) / "data2" / DATA2_ID, usrdir = own / "USRDIR";
     std::error_code ec;
+    // an earlier launcher's single folder: which server it came from is not known, so the download checks every file of
+    // it against this server (--same-as) before it counts as this server's
+    bool migrated = false;
     if (const fs::path old = out / "ps3-data2" / DATA2_ID; isdir(old) && !isdir(own)) {
         fs::create_directories(own.parent_path(), ec);
         fs::rename(old, own, ec);
         if (!ec) {
+            migrated = true;
             fs::remove(out / "ps3-data2", ec);   // only when empty
-            lg("game data: the game data of this import is now server " + id + "'s (" + S(own) + ")");
+            lg("game data: the earlier game data of this import is checked against server " + id + " (" + S(own) + ")");
         }
         ec.clear();
     }
     const bool own_ok = data2_usable(usrdir);
     if (own_ok) data2 = own;
     // an import of an earlier launcher has no set yet: its files are the set of the game data it was made from
-    if (a.server_only && servers::active(out).id.empty() && (own_ok || strip(a.dns).empty())) {
+    if (a.server_only && servers::active(out).id.empty() && ((own_ok && !migrated) || strip(a.dns).empty())) {
         keep_server_set();
         save();
     }
@@ -1633,7 +1636,7 @@ void Importer::ensure_data2(const std::string &elf) {
         failed = "the download could not replace " + S(own) + (ec ? " (" + ec.message() + ")" : "");
         data2 = data2_usable(usrdir) ? own : fs::path();
     } else if (failed.empty()) {
-        failed = "the download has no net-patch9.bin or no spawn packages";
+        failed = "the download has no net-patch9.bin";
     }
     data2_fail = failed;
     fs::remove_all(fresh, ec);
