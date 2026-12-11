@@ -17,12 +17,18 @@ bool is_file(const fs::path &p) {
 
 fs::path set_dir(const fs::path &data, const std::string &id) { return folder(data, id) / "out"; }
 
-// a file written beside its place and renamed over it (a reader sees the old file or the new one, never half of one)
-void replace_file(const fs::path &dst, const Bytes &b) {
+// a copy of src at dst with src's modification time, written beside dst and renamed over it (a reader sees the old file
+// or the new one, never half of one). A file put back as it was keeps the time it had, so the recipe's hash cache
+// (_recipe/hashes.tsv: size and time) still knows it and the next recipe run does not read it again. dst is a file of
+// its own, not a hard link: U2's steps write some of these files in place, which would change the set's copy too.
+void place_copy(const fs::path &src, const fs::path &dst) {
     std::error_code ec;
     fs::create_directories(dst.parent_path(), ec);
     const fs::path tmp = P(S(dst) + ".srv-tmp");
-    write_bytes(tmp, b);
+    fs::remove(tmp, ec);
+    fs::copy_file(src, tmp);
+    fs::permissions(tmp, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::add);   // never read-only (later renames over it)
+    fs::last_write_time(tmp, fs::last_write_time(src));
     fs::rename(tmp, dst);
 }
 
@@ -44,17 +50,17 @@ void save(const fs::path &dir, const Set &s) {
     fs::rename(dir / "set.json.tmp", dir / "set.json");
 }
 
-// a copy of root/rel into the set folder: its entry
+// a copy of root/rel into the set folder: its entry (the hash from the recipe's hash cache when it knows the file: the
+// run that made it has just hashed it)
 Entry copy_in(const fs::path &dir, const fs::path &root, const std::string &rel) {
     Entry e;
     e.rel = rel;
     const fs::path src = root / P(rel);
     if (!is_file(src)) return e;
-    const Bytes b = read_bytes(src);
     e.present = true;
-    e.size = b.size();
-    e.sha256 = sha256_hex(b);
-    replace_file(dir / "files" / P(rel), b);
+    e.sha256 = sha256_cached(src);
+    e.size = fs::file_size(src);
+    place_copy(src, dir / "files" / P(rel));
     return e;
 }
 
@@ -170,11 +176,14 @@ void put_files(const fs::path &data, const Set &s, const fs::path &root) {
             fs::remove(dst, ec);
             return;
         }
-        const Bytes b = read_bytes(set_dir(data, from.id) / "files" / P(e.rel));
-        if (b.size() != e.size || sha256_hex(b) != e.sha256) throw u3::Stop("the server set " + from.id + " is damaged: " + e.rel);
-        // unchanged files stay as they are (their times too: the recipe's hash cache keeps them)
+        // unchanged files stay as they are (their times too: the recipe's hash cache keeps them); the set's copy is not
+        // read for them
         if (is_file(dst) && sha256_cached(dst) == e.sha256) return;
-        replace_file(dst, b);
+        const fs::path src = set_dir(data, from.id) / "files" / P(e.rel);
+        std::error_code ec;
+        if (!is_file(src) || fs::file_size(src, ec) != e.size || sha256_file(src) != e.sha256)
+            throw u3::Stop("the server set " + from.id + " is damaged: " + e.rel);
+        place_copy(src, dst);
         sha256_remember(dst, e.sha256);
     };
     for (const Entry &e : s.files) put(s, e);
