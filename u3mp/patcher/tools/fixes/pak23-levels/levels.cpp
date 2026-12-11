@@ -615,12 +615,17 @@ std::map<std::pair<std::string, std::string>, std::string> reference_shas() {
     const char *f = std::getenv("RECIPE_MANIFEST");
     if (!f || !*f || !fs::exists(upath(f))) return out;
     const std::string pre = "u3data/build/main/pak23/ps4/";
-    std::string t = text_file(upath(f));
+    // read as it is, each line's "\r" before its "\n" dropped below (text_file's CRLF -> LF one at a time from the start took
+    // 6-8 s on the 2.5 MB, 15 500-line manifest, in every run of each level family)
+    const Bytes raw = read_file(upath(f));
+    const std::string t(raw.begin(), raw.end());
     size_t a = 0;
     for (size_t k = 0; k <= t.size(); k++) {
         if (k < t.size() && t[k] != '\n') continue;
         std::string l = t.substr(a, k - a);
         a = k + 1;
+        if (k < t.size())
+            while (!l.empty() && l.back() == '\r') l.pop_back();
         std::vector<std::string> x;
         size_t b = 0;
         for (size_t j; (j = l.find('\t', b)) != std::string::npos; b = j + 1) x.push_back(l.substr(b, j - b));

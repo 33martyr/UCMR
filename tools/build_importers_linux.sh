@@ -79,7 +79,7 @@ build u3fix "-std=c++20 -O2 $EXACT -I$dc -Ilauncher-qt/native" \
     "$fx/audio-defs/audio_defs.cpp" "$fx/music-streams/copy_music.cpp" "$fx/actor33/actors_hk.cpp" "$fx/coop-vo/apply_vo.cpp" \
     "$fx/coop-voice2/apply_coop_vox.cpp" "$dc/net_edits.cpp" "$fx/eula-batch/make_eula.cpp" "$fx/wall-emblem/make_emblem.cpp" \
     "$dc/lab_reg.cpp" "$fx/world-levels/world_levels.cpp" "$dc/normal_blend.cpp" || fail=1
-build u3import "-std=c++20 -O2 $EXACT -I$im -I$dc -Ilauncher-qt/native" \
+build u3import "-std=c++20 -O2 $EXACT -DJSON_KEY_INDEX -I$im -I$dc -Ilauncher-qt/native" \
     "$im/u3import.cpp" "$im/recipe.cpp" "$im/mpimage.cpp" "$im/ps3keep.cpp" "$im/ps3values.cpp" "$im/common.cpp" "$im/servers.cpp" \
     "$dc/psarc.cpp" "$dc/serverdata.cpp" "$dc/dc.cpp" "$dc/fixlib.cpp" launcher-qt/native/prepare.cpp launcher-qt/native/link.cpp launcher-qt/native/system.cpp || fail=1
 (( fail == 0 )) || exit 1

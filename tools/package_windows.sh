@@ -232,7 +232,7 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
     # u3import.exe: the import the launcher runs (u3mp/patcher/importer: the image, the recipe driver, staged updates);
     # it links the launcher's own prepare / module link code for the base image
     local im=u3mp/patcher/importer
-    flags=(-std=c++20 -O2 -municode "${EXACT[@]}" -I"$im" -I"$fx/dctools" -Ilauncher-qt/native)
+    flags=(-std=c++20 -O2 -municode "${EXACT[@]}" -DJSON_KEY_INDEX -I"$im" -I"$fx/dctools" -Ilauncher-qt/native)   # JSON_KEY_INDEX: launcher-qt/native/json.h
     dir=$obj/u3import
     objs=()
     mkdir -p "$dir"

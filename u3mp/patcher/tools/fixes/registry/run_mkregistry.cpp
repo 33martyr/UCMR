@@ -21,6 +21,24 @@ namespace {
 
 std::string latin1_text(const Bytes &b) { return std::string(b.begin(), b.end()); }
 
+// every "\r\n" replaced by "\n" until none is left, in one pass: a run of "\r" right before a "\n" goes with it (the
+// repeated find-and-replace this stands for removed one such "\r" per round), any other "\r" stays
+void crlf_to_lf(std::string &s) {
+    std::string o;
+    o.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        if (s[i] != '\r') {
+            o += s[i++];
+            continue;
+        }
+        size_t j = i;
+        while (j < s.size() && s[j] == '\r') j++;
+        if (j == s.size() || s[j] != '\n') o.append(s, i, j - i);
+        i = j;
+    }
+    s.swap(o);
+}
+
 struct Defs {
     std::map<std::string, std::vector<std::string>> defs;
     std::vector<std::string> order;   // every level-name line, repeats included
@@ -49,11 +67,11 @@ int mkregistry(const std::string &ps4, const std::string &ps3txt, const std::str
     std::string src = ovl + "\\pak23_ps4.txt";
     if (!fs::exists(upath(src))) src = ps4 + "\\pak23_ps4.txt";
     std::string base = latin1_text(read_file(upath(src)));
-    for (size_t k; (k = base.find("\r\n")) != std::string::npos;) base.replace(k, 2, "\n");
+    crlf_to_lf(base);
     out += "base " + src + "\n";
     const Defs d4 = parse_defs(base);
     std::string t3 = latin1_text(read_file(upath(ps3txt)));   // text mode: \r\n and \r read as \n
-    for (size_t k; (k = t3.find("\r\n")) != std::string::npos;) t3.replace(k, 2, "\n");
+    crlf_to_lf(t3);
     for (char &c : t3)
         if (c == '\r') c = '\n';
     const Defs d3 = parse_defs(t3);
@@ -182,7 +200,7 @@ int registry_levels(const std::vector<std::string> &argv) {
         std::vector<std::string> levels;
         {
             std::string t = latin1_text(read_file(upath(job + "/lists/levels-" + ov + ".txt")));
-            for (size_t k; (k = t.find("\r\n")) != std::string::npos;) t.replace(k, 2, "\n");   // read as text: lines end at \n
+            crlf_to_lf(t);   // read as text: lines end at \n
             for (char &c : t)
                 if (c == '\r') c = '\n';
             size_t a0 = 0;

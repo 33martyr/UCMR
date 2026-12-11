@@ -723,7 +723,41 @@ void dxt5(const std::vector<uint8_t> &raw, int w, int h, Bytes &out) {
         }
 }
 
-Bytes build_page(const Bytes &jpg, const std::string &ff) {
+// ffmpeg: every mip size of one page (1024 .. 1) from one run: the page decoded once, each size its own output with
+// its own lanczos scale to rgb24 (the same filter and input as one run per size, so the same bytes; one start of ffmpeg
+// per page instead of eleven). The sizes go to files in tmp (several outputs cannot share stdout).
+std::vector<std::vector<uint8_t>> ffmpeg_mips(const std::string &ff, const Bytes &jpg, const fs::path &tmp) {
+    std::vector<int> sizes;
+    for (int w = 1024;; w /= 2) {
+        sizes.push_back(w);
+        if (w == 1) break;
+    }
+    fs::create_directories(tmp);
+    std::vector<std::string> cmd = {ff, "-v", "error", "-y", "-f", "jpeg_pipe", "-i", "-"};
+    std::vector<fs::path> files;
+    for (size_t k = 0; k < sizes.size(); k++) {
+        files.push_back(tmp / ("mip" + std::to_string(sizes[k]) + ".rgb"));
+        const std::string sz = std::to_string(sizes[k]);
+        for (const std::string &x : {std::string("-map"), std::string("0:v"), std::string("-vf"), "scale=" + sz + ":" + sz + ":flags=lanczos", std::string("-f"),
+                                     std::string("rawvideo"), std::string("-pix_fmt"), std::string("rgb24"), utf8(files.back())})
+            cmd.push_back(x);
+    }
+    Bytes o;
+    std::string err;
+    const int rc = run_pipe(cmd, jpg, o, err);
+    if (rc) throw Stop("ffmpeg failed (exit " + std::to_string(rc) + "): " + err);
+    std::vector<std::vector<uint8_t>> mips;
+    for (size_t k = 0; k < sizes.size(); k++) {
+        const Bytes b = read_file(files[k]);
+        if (b.size() != size_t(sizes[k]) * size_t(sizes[k]) * 3) throw Stop("ffmpeg: unexpected output size");
+        mips.emplace_back(b.begin(), b.end());
+        std::error_code ec;
+        fs::remove(files[k], ec);
+    }
+    return mips;
+}
+
+Bytes build_page(const Bytes &jpg, const std::string &ff, const fs::path &tmp) {
     Image im = Decoder(jpg).decode();
     const size_t row = size_t(im.w) * 3;
     for (int y = 0; y < im.h / 2; y++) std::swap_ranges(&im.rgb[size_t(y) * row], &im.rgb[size_t(y) * row] + row, &im.rgb[size_t(im.h - 1 - y) * row]);
@@ -739,19 +773,10 @@ Bytes build_page(const Bytes &jpg, const std::string &ff) {
     out[76] = 32, out[80] = 4;
     std::memcpy(&out[84], "DXT5", 4);
     out[108] = 0x08, out[109] = 0x10, out[110] = 0x40;
-    for (int w = S;; w /= 2) {
-        std::vector<uint8_t> raw;
-        if (!ff.empty()) {
-            const std::string sz = std::to_string(w);
-            Bytes o;
-            std::string err;
-            const int rc = run_pipe({ff, "-v", "error", "-f", "jpeg_pipe", "-i", "-", "-vf", "scale=" + sz + ":" + sz + ":flags=lanczos", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"},
-                                    flipped, o, err);
-            if (rc) throw Stop("ffmpeg failed (exit " + std::to_string(rc) + "): " + err);
-            if (o.size() != size_t(w) * size_t(w) * 3) throw Stop("ffmpeg: unexpected output size");
-            raw.assign(o.begin(), o.end());
-        } else
-            raw = resize_lanczos(back.rgb, back.w, back.h, w, w);
+    const std::vector<std::vector<uint8_t>> mips = ff.empty() ? std::vector<std::vector<uint8_t>>() : ffmpeg_mips(ff, flipped, tmp);
+    size_t k = 0;
+    for (int w = S;; w /= 2, k++) {
+        const std::vector<uint8_t> raw = ff.empty() ? resize_lanczos(back.rgb, back.w, back.h, w, w) : mips[k];
         dxt5(raw, w, w, out);
         if (w == 1) break;
     }
@@ -805,7 +830,7 @@ int eula_pages(const std::vector<std::string> &argv) {
     }
     int ident = 0;
     for (int i = 0; i < 7; i++) {
-        const Bytes data = build_page(read_file(src[size_t(i)]), ff);
+        const Bytes data = build_page(read_file(src[size_t(i)]), ff, upath(P) / "scratch" / "eula-mips");
         const bool same = sha256_hex(data) == EXPECT[i];
         ident += same;
         std::printf("p%d.dds %s%s\n", i + 1, same ? "identical to the reference" : "differs from the reference", a.has("--apply") ? "" : " (dry run)");
@@ -819,6 +844,10 @@ int eula_pages(const std::vector<std::string> &argv) {
             }
             write_file_replace(upath(dst[size_t(i)]), data);
         }
+    }
+    {
+        std::error_code ec;
+        fs::remove(upath(P) / "scratch" / "eula-mips", ec);   // empty by now
     }
     std::printf("%s 7 pages, %d byte-identical to the reference\n", a.has("--apply") ? "wrote" : "would write", ident);
     return 0;

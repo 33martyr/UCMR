@@ -1712,6 +1712,7 @@ Value step_script(const Value &s, const Inputs &inp, const fs::path &out, const 
 
 // ------------------------------------------------------------------------------------------------ the recipe
 int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::string &)> &print) {
+    const auto t_start = std::chrono::steady_clock::now();
     const std::vector<Value> steps = load_steps(print);
     if (a.ps4.empty() || a.ps3_u3.empty() || a.out.empty()) throw u3::Stop("--ps4, --ps3-u3 and --out are required");
     Inputs inp;
@@ -2032,6 +2033,7 @@ int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::st
     bool jobs_added = false;   // records made before they listed their job folders: added
     double copy_secs = 0;      // the copy-ps3-* steps: PS3 files copied as they are (speech and sound streams, textures)
     const auto t_all = std::chrono::steady_clock::now();
+    if (!a.dry_run) lg(fmt("timing: recipe checks %.1f s", std::chrono::duration<double>(t_all - t_start).count()));
     for (size_t i = 0; i < steps.size(); i++) {
         const Value &s = steps[i];
         const std::string sid = val_s(s, "id"), kind = val_s(s, "kind");
