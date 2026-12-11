@@ -59,9 +59,23 @@ static std::pair<u32, u32> SanitizeCopyLayers(const VideoCore::ImageInfo& src_in
     // If the image type is equal, layer count must match. Take the minimum of both.
     if (vk_src_type == vk_dst_type) {
         if (src_layers != dst_layers) {
-            LOG_WARNING(Render_Vulkan,
-                        "Coercing copy source layers {} and destination layers {} to minimum.",
-                        src_layers, dst_layers);
+            // gow3 11 Dec 2026: a fewer-layer source is the normal copy into an image made again
+            // with more layers (TextureCache::ExpandImage, ResolveDepthOverlap): every source layer
+            // is copied. A Mac U3 match printed it 6,620 times in 30 min (a depth array growing
+            // 1 -> 16 layers about every 2 s), so that case is shown 8 times, then every 1000th
+            // with the total. A copy that drops source layers is shown every time.
+            static std::atomic<u64> grow_copies{0};
+            const u64 grow = src_layers < dst_layers
+                                 ? grow_copies.fetch_add(1, std::memory_order_relaxed) + 1
+                                 : 0;
+            if (grow == 0 || grow <= 8 || grow % 1000 == 0) {
+                LOG_WARNING(Render_Vulkan,
+                            "Coercing copy source layers {} and destination layers {} to "
+                            "minimum{}.",
+                            src_layers, dst_layers,
+                            grow > 8 ? fmt::format(" ({} copies into a grown image so far)", grow)
+                                     : std::string{});
+            }
             src_layers = dst_layers = std::min(src_layers, dst_layers);
         }
     } else {
