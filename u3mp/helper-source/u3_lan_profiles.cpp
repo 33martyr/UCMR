@@ -829,6 +829,7 @@ __attribute__((visibility("hidden"))) void u3x_retag_treasure_list(uint8_t *page
 __attribute__((visibility("hidden"))) void u3x_retag_cinema_page(uint8_t *page);   /* S03 */
 __attribute__((visibility("hidden"))) int u3x_native_gate_closed(uintptr_t base,int32_t *event);   /* S03 */
 __attribute__((visibility("hidden"))) void u3x_ctc_r2(uintptr_t base,void *s,int32_t op,int32_t before);   /* custom-team-change */
+__attribute__((visibility("hidden"))) void u3x_ctr_text(uintptr_t base,void *s,const int32_t *event,int ran);   /* custom-team-r2 */
 __attribute__((visibility("hidden"))) int u3x_rpm_source(uintptr_t base,int32_t *event,void *s,uint8_t *eu_row);   /* S03 */
 __attribute__((visibility("hidden"))) int u3x_k04_blank(uintptr_t base,uint8_t *row);   /* S03 */
 __attribute__((visibility("hidden"))) int u3x_register_lobby_click(uintptr_t base);   /* S03 */
@@ -2478,13 +2479,13 @@ EXT static int r2_team_source(uintptr_t base,int32_t *event,ProfileState *s){
   * empty NetMenuHost (0x7503c0), whose net game table lookup (0x3b9a067d) is still null -> fault at 0x7503fb. Run the native only
   * in custom-game mode (0x17d603c == 2) with the net game table loaded; otherwise answer what the native answers outside
   * that mode (value 0, empty text) without touching the NetMenuHost. X.r2[1] high half counts these early calls. */
- if(*(uint32_t*)(base+0x17d603c)!=2||!sym_table(s,0x3b9a067d)){event[1]=0;set_text(event,"");X.r2[1]+=0x10000;return 1;}
+ if(*(uint32_t*)(base+0x17d603c)!=2||!sym_table(s,0x3b9a067d)){event[1]=0;set_text(event,"");X.r2[1]+=0x10000;u3x_ctr_text(base,s,event,0);return 1;}   /* custom-team-r2 */
  int16_t *ngi=(int16_t*)(base+0x17cb060+0x661c);int16_t keep=*ngi,sel=*(int16_t*)(base+0x17d167c);
  int sub=keep<0&&sel>=0;X.r2[0]++;X.r2[2]=(uint32_t)event[0];
  if(sub){*ngi=sel;X.r2[1]++;}X.r2[3]=(uint32_t)(int32_t)*ngi;
  {uint8_t *pf=*(uint8_t**)(base+0x17dd610u);int32_t op=event[0],before=pf?*(int32_t*)(pf+0x77c):0;   /* custom-team-change: the choice before */
  ((void(*)(int32_t*))(base+0x754d30u))(event);
- u3x_ctc_r2(base,s,op,before);}   /* custom-team-change: a boot.log line when the choice or its state changes */
+ u3x_ctc_r2(base,s,op,before);u3x_ctr_text(base,s,event,1);}   /* custom-team-change / custom-team-r2: boot.log lines when the choice, its state or the label text changes */
  if(sub)*ngi=keep;
  (void)s;return 1;}
 /* OnButton 0xea1f40c5 (take the selected mission): PS3 Menu::OnButton -> f_34d328, then save.

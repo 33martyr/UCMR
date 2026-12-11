@@ -31130,6 +31130,7 @@ constexpr uintptr_t STAGE_NAME = 0x17d2518;    // text, empty = none named
 constexpr uintptr_t LAN_FLAG = 0x17d5c60;
 constexpr uintptr_t MP_ACTIVE = 0x17d5c61;
 constexpr uintptr_t LEVEL_MANAGER = 0x1afcf10;
+constexpr uintptr_t NET_STATE = 0x1b68810;     // u32, the net state machine's state (0 = not in multiplayer)
 
 // the helper's state object
 constexpr uintptr_t S_PHASE = 680;             // startup phase
@@ -31319,6 +31320,9 @@ extern "C" U3X_FN void u3x_net_shutdown_do(uintptr_t base, void *s) {
     u3x_net_shutdown_parts(base, s);
     at<uint8_t>(base + MP_ACTIVE) = 0;
     at<uint8_t>(base + LAN_FLAG) = 0;
+    // mp-campaign-reset: PS3's NetShutdown ends with the net state back at 0, as a fresh start has it (PS4 kept the
+    // lobby's 0x13 CHOOSE_HOST_JOIN after Leave Multiplayer)
+    at<uint32_t>(base + NET_STATE) = 0;
     field<uint32_t>(s, S_PHASE) = 0;
     field<uint32_t>(s, S_SHUTDOWNS)++;
     u3x_stage_tick(base, s);
@@ -31565,8 +31569,9 @@ U3X_FN void netinit_step(uintptr_t base, void *s) {
     if (ni_stage == NI_SIGNIN) {
         if (u3h_onb_signin_wait(base, s)) return;   // still waiting (step 0 holds), or it has ended the startup
         ni_stage = NI_MODULE;   // signed in: NetInit starts in this frame, as before
-        // v7.310: online, the server's live data first, downloaded and converted by the game
-        if (work_steps_on() && !u3h_onb_lan_flag() && u3h_level_sync(0, nullptr, nullptr, 0) == LEVEL_SYNC_RUNNING) {
+        // v7.310: the server's live data first, downloaded and converted by the game; on LAN too, so the net script the
+        // LAN game loads is already the server's one and a later Play Online needs no restart
+        if (work_steps_on() && u3h_level_sync(0, nullptr, nullptr, 0) == LEVEL_SYNC_RUNNING) {
             ni_stage = NI_SYNC;
             return;
         }
@@ -31579,14 +31584,15 @@ U3X_FN void netinit_step(uintptr_t base, void *s) {
         const int r = u3h_level_sync(1, &step, note, sizeof note);
         ni_show(base, step);
         if (r == LEVEL_SYNC_RUNNING) return;
-        if (r == LEVEL_SYNC_RESTART) {
-            // a file the game had already read changed: this run cannot use the new data
+        if (r == LEVEL_SYNC_RESTART && !u3h_onb_lan_flag()) {
+            // a file the game had already read changed: this run cannot use the new data online
             u3h_toast(note);
             field<uint32_t>(s, S_PHASE) = PHASE_IDLE;
             if (field<uintptr_t>(s, S_SHOW_PAGE)) u3h_show(base, s, u3h_k01_back_page(), 1);
             return;
         }
-        if (r == LEVEL_SYNC_KEPT && note[0]) u3h_toast(note);   // goes on with the files it has
+        // goes on with the files it has (LAN: quietly, a LAN game needs nothing from the server)
+        if ((r == LEVEL_SYNC_KEPT || r == LEVEL_SYNC_RESTART) && note[0] && !u3h_onb_lan_flag()) u3h_toast(note);
         ni_stage = NI_MODULE;
         return;
     }
@@ -31812,11 +31818,37 @@ U3X_BSS uint32_t ma_x[8];
 U3X_BSS uint32_t ma_sid[64];
 U3X_BSS uint32_t ma_n;
 U3X_BSS uint32_t ml_d[4];
+// mp-campaign-reset: per actor of the list (bit i), what the first look of this multiplayer session found:
+//  seen     looked at in this session;
+//  held     the game wanted it already, keep bit set (start-up wants with flags 3: dummy-camera-object, pistol-base,
+//           rifle-base, baseball-grenade): its entries are left exactly as the game set them;
+//  borrowed the game wanted it already without the keep bit: the helper adds the bit for the session and only takes
+//           the bit away again at NetShutdown.
+// The rest the helper wanted itself and drops at NetShutdown. PS3's NetShutdown likewise drops only its own levels.
+U3X_BSS uint64_t ma_seen;
+U3X_BSS uint64_t ma_held;
+U3X_BSS uint64_t ma_borrowed;
 
 [[gnu::always_inline]] inline uint32_t switches() { return ext_eb()[1]; }
 [[gnu::always_inline]] inline uint32_t &sw_word(uint32_t off) { return *reinterpret_cast<uint32_t *>(u3h_ext() + off); }
 [[gnu::always_inline]] inline uintptr_t native(void *s, uint32_t k) { return rd<uintptr_t>(s, 768 + 8 * k); }
 [[gnu::always_inline]] inline uint8_t &flags_of(uint8_t *e) { return e[0xe]; }
+
+// mp-campaign-reset: the actor want entries with this sid that carry all bits of `need`: counted, or with `clear`
+// given, those bits taken away from them
+U3X_FN uint32_t want_entries(uintptr_t base, uint32_t sid, uint8_t need, uint8_t clear = 0) {
+    const uint32_t count = at<uint32_t>(base + ACTOR_COUNT);
+    uint8_t *list = at<uint8_t *>(base + ACTOR_LIST);
+    if (!ptr_ok(list) || count > LIST_MAX) return 0;
+    uint32_t found = 0;
+    for (uint32_t j = 0; j < count; j++) {
+        uint8_t *x = list + ENTRY_SIZE * j;
+        if (rd<uint32_t>(x, 8) != sid || (flags_of(x) & need) != need) continue;
+        flags_of(x) &= static_cast<uint8_t>(~clear);
+        found++;
+    }
+    return found;
+}
 
 }  // namespace s02
 
@@ -31895,6 +31927,20 @@ extern "C" U3X_FN void u3x_multi_all_actors_keep(uintptr_t base, void *s) {
     for (uint32_t i = 0; i < n; i++) {
         const uint32_t sid = ma_sid[i];
         uint8_t *e = u3x_actor_want_entry(base, sid);
+        // mp-campaign-reset: the first look in this session, before anything below changes an entry, tells whether the
+        // game wants the actor itself; once its entries are gone the actor is the helper's like the others
+        const uint64_t bit = uint64_t{1} << i;
+        if (!(ma_seen & bit)) {
+            ma_seen |= bit;
+            const uint32_t keep_entries = want_entries(base, sid, KEEP);
+            if (keep_entries) ma_held |= bit;
+            else if (e) ma_borrowed |= bit;
+        }
+        if (!e) {
+            ma_held &= ~bit;
+            ma_borrowed &= ~bit;
+        }
+        const bool held = (ma_held & bit) != 0;
         if (!e && !u3x_level_want_entry(base, sid)) {
             // past the list's end (bit 26 with a short list, spec open question 3) the old code passed an empty name
             const char *name = u3h_multi_all_actor(i);
@@ -31905,10 +31951,10 @@ extern "C" U3X_FN void u3x_multi_all_actors_keep(uintptr_t base, void *s) {
         }
         if (e && !(flags_of(e) & KEEP)) ma_d[1]++;
 
-        // keep bit on every entry of this sid, duplicates included
+        // keep bit on every entry of this sid, duplicates included (a held actor's entries stay as the game set them)
         const uint32_t count = at<uint32_t>(base + ACTOR_COUNT);
         uint8_t *list = at<uint8_t *>(base + ACTOR_LIST);
-        if (ptr_ok(list) && count <= LIST_MAX) {
+        if (!held && ptr_ok(list) && count <= LIST_MAX) {
             for (uint32_t j = 0; j < count; j++) {
                 uint8_t *x = list + ENTRY_SIZE * j;
                 if (rd<uint32_t>(x, 8) == sid) flags_of(x) |= KEEP;
@@ -31944,11 +31990,22 @@ extern "C" U3X_FN void u3x_multi_all_actors_keep(uintptr_t base, void *s) {
     ma_x[6] = proto ? flags_of(proto) : 0xffu;
 }
 
-// 4.6: remove the remembered multi-all actors that still carry the keep bit
+// 4.6: remove the remembered multi-all actors that still carry the keep bit; the ones the game held before the
+// session (mp-campaign-reset) stay wanted, keep bit and all: the campaign's player camera needs dummy-camera-object
 extern "C" U3X_FN void u3x_multi_all_actors_drop(uintptr_t base) {
     using namespace s02;
     if (switches() & SW_MULTI_ALL_OFF) return;
+    const uint64_t seen = ma_seen, held = ma_held, borrowed = ma_borrowed;
+    ma_seen = 0;   // the next session looks again
+    ma_held = 0;
+    ma_borrowed = 0;
     for (uint32_t i = 0; i < ma_n; i++) {
+        const uint64_t bit = uint64_t{1} << i;
+        if (!(seen & bit) || (held & bit)) continue;   // not touched in this session / the game's as it was
+        if (borrowed & bit) {                          // the game's entries, back without the keep bit
+            want_entries(base, ma_sid[i], KEEP, KEEP);
+            continue;
+        }
         uint8_t *e = u3x_actor_want_entry(base, ma_sid[i]);
         if (e && (flags_of(e) & KEEP)) {
             flags_of(e) &= static_cast<uint8_t>(~KEEP);
@@ -49748,7 +49805,7 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
     if (sub == 22 && !st.peer) return u3x_v52_made(base, r);   // v7.252: a PC player's events (LoadLevel rules)
     if (sub == 41) return glass_local(base, r);   // v7.287: the co-op Monastery window glass on the sending machine
     if (st.peer && (sub == 39 || sub == 40)) return anim16(base, r, sub == 39);   // v7.274: type 16 (builder subs 39 / 40)
-    if (!st.peer && sub >= 13 && sub <= 15) return u3x_ffa_grenade(base, r, sub);   // ffa-grenade diagnostic (PC peers)
+    if (!st.peer && sub >= 12 && sub <= 15) return u3x_ffa_grenade(base, r, sub);   // ffa-grenade diagnostic (PC peers)
     if (!st.peer || sub < 10 || sub > 25) return 0;
     if (sub == 24 || sub == 25) {   // Message (58), at the end of its Write / Read: r10 = the stream, r9 = the event
         Bits *t = reinterpret_cast<Bits *>(r[1]);
@@ -50054,8 +50111,7 @@ U3X_FN [[clang::minsize]] void u3x_a0_tick(uintptr_t base, Log log) {   // regio
         st.total++;
         l.n = 0;
         if (head(l, t_link)) {
-            l.d(i).s(xp::xt_sp);
-            xp::name16(l, xp::entry_name(e));
+            l.d(i);   // the connection entry number only: no player name in boot.log
             l.s(xp::xt_colon).s(nth(t_links, st.link[i])).s(t_arrow).s(nth(t_links, v));
             put(l);
         }
@@ -59099,28 +59155,33 @@ CTC_FN void u3x_ctc_start(uintptr_t base, const uint8_t *rec, int made) {
 //    is not found, a remote grenade is made for the id and told to explode, and the id is kept in the eight slots at
 //    0x17d1abc so that a later 8 for it is skipped. Damage comes from the hit lists (counts +0x90, +0x10c);
 //  * an 8 that arrives (0x6f9a20) makes the remote grenade, unless its id is in those slots (the slot is cleared).
-// boot.log lines "U3MP ffa-grenade: " (at most 3000 per run of the game, about 100 a match):
-//  "9 out id <id> hits <a> <b> grenade <0|1> def <name> <0|1> boom <0|1>": once per id, before its first Write
-//    (grenade = found by id; def = the definition found; boom = the explosion would be shown);
+// boot.log lines "U3MP ffa-grenade: " (at most 3000 per run of the game, about 150 a match):
+//  "8 out id <id> weapon <n> grenade <0|1> def <name> <0|1> boom <0|1>": once per own grenade id, before its first
+//    Write (weapon = the event's weapon number, +0x44; grenade = found by id; def = its definition found; boom = the
+//    explosion would be shown). The thrower's grenade is checked here because it is gone by the time its 9 is written
+//    (the fuse end marks it dead, 0xd666d0, and the 9 is a queued event), so "9 out" always says "grenade 0";
+//  "9 out id <id> hits <a> <b> grenade <0|1> [def ...] had 8 <0|1> ticks <t>": once per id, before its first Write
+//    (had 8 = an "8 out" was seen for the id; ticks = 1/300 s since it);
 //  "9 in id ..." the same after a PC player's 9 is read, before the game handles it (its turn can come later: an 8
-//    in the same packet or a waiting queue may not have made the copy yet, so "grenade 0" alone is no proof);
-//  "8 in id <id> late list <n> skip <0|1>" when the slots hold the id or 6 or more of them are taken;
+//    in the same packet or a waiting queue may not have made the copy yet, so "grenade 0" alone is no proof); here
+//    grenade/def/boom are the receiver's copy, so a different def than the thrower's "8 out" shows a weapon mismatch;
+//  "8 in id <id> weapon <n> late list <n> skip <0|1>" for every 8 read from a PC player;
 //  "id <id>: 8 in, no 9 after 15 s, grenade <0|1>" (checked at each grenade event): grenade 0 = the copy is gone
 //    (a throw-back accept kills it, a re-throw gives it a new id), grenade 1 = a live grenade that never got its 9.
 // The process lookup is the one the v7.307 netgo lines already make while a packet is read (0x11a30a0 on 0x1b37610).
 // Nothing in the game changes: a Write runs as before (0 returned); a Read is called here (the same function and
 // arguments, its result returned as the function's) so its fields can be read after it. A PS3 player's events keep the
-// u3x_xp_hook path (subs 12..15).
+// u3x_xp_hook path (subs 12..15); a PC player's come here (12 EmitGrenade Write, 13 its Read, 14 / 15 GrenadeExplode).
 #define FG_FN [[gnu::section(".text.d"), gnu::noinline, clang::minsize]]   // region D
 #define FG_RO [[gnu::section(".rodata.d")]]
 namespace ffa_grenade {
 constexpr uintptr_t FIND_PROCESS = 0x11a30a0, PROCESS_TABLE = 0x1b37610, FIND_DEF = 0x11f2e30, LATE_IDS = 0x17d1abc;
 constexpr uintptr_t CLOCK = 0x17b4ba4;   // u32, 300 Hz
-constexpr uintptr_t EV_ID = 0x1c, EV_HITS_A = 0x90, EV_HITS_B = 0x10c, G_DEF = 0x434, DEF_BOOM = 0x54;
+constexpr uintptr_t EV_ID = 0x1c, EV_WEAPON = 0x44, EV_HITS_A = 0x90, EV_HITS_B = 0x10c, G_DEF = 0x434, DEF_BOOM = 0x54;
 constexpr uint32_t MAX_LINES = 3000, RING = 32, WAIT = 15 * 300, LATE_SLOTS = 8;
 struct Seen {
     uint32_t id, t;
-    uint8_t in8, in9, out9, told;
+    uint8_t in8, in9, out9, told, out8;
 };
 struct State {
     Seen ring[RING];
@@ -59128,6 +59189,7 @@ struct State {
 };
 U3X_BSS State st;
 FG_RO const char t_head[] = "U3MP ffa-grenade: ", t_out9[] = "9 out id ", t_in9[] = "9 in id ", t_in8[] = "8 in id ",
+                 t_out8[] = "8 out id ", t_weapon[] = " weapon ", t_had8[] = " had 8 ", t_ticks[] = " ticks ",
                  t_hits[] = " hits ", t_sp[] = " ", t_grenade[] = " grenade ", t_def[] = " def ", t_boom[] = " boom ",
                  t_late[] = " late list ", t_skip[] = " skip ", t_id[] = "id ", t_stale[] = ": 8 in, no 9 after 15 s, grenade ";
 
@@ -59142,7 +59204,7 @@ FG_FN Seen &seen(uintptr_t base, uint32_t id) {
     Seen &s = st.ring[st.next++ % RING];
     s.id = id;
     s.t = at<uint32_t>(base + CLOCK);
-    s.in8 = s.in9 = s.out9 = s.told = 0;
+    s.in8 = s.in9 = s.out9 = s.told = s.out8 = 0;
     return s;
 }
 FG_FN void stale(uintptr_t base) {
@@ -59157,11 +59219,8 @@ FG_FN void stale(uintptr_t base) {
         say(l);
     }
 }
-// "9 out|in id <id> hits <a> <b> grenade <0|1> def <name> <0|1> boom <0|1>"
-FG_FN void explode_line(uintptr_t base, const uint8_t *ev, bool in) {
-    const uint32_t id = rd<uint32_t>(ev, EV_ID);
-    Line l;
-    l.s(t_head).s(in ? t_in9 : t_out9).x(id, 8).s(t_hits).d(rd<uint32_t>(ev, EV_HITS_A)).s(t_sp).d(rd<uint32_t>(ev, EV_HITS_B));
+// " grenade <0|1>", and when found " def <name> <0|1> boom <0|1>" (the same check as the fuse end, 0xd65eb5)
+FG_FN void grenade_fields(Line &l, uintptr_t base, uint32_t id) {
     const uint8_t *g = game_call<const uint8_t *>(base + FIND_PROCESS, reinterpret_cast<void *>(base + PROCESS_TABLE), id);
     l.s(t_grenade).d(ptr_ok(g) ? 1u : 0u);
     if (ptr_ok(g)) {
@@ -59169,8 +59228,30 @@ FG_FN void explode_line(uintptr_t base, const uint8_t *ev, bool in) {
         const uint8_t *def = game_call<const uint8_t *>(base + FIND_DEF, name);
         l.s(t_def).x(name, 8).s(t_sp).d(ptr_ok(def) ? 1u : 0u).s(t_boom).d(ptr_ok(def) && rd<uint32_t>(def, DEF_BOOM) != 0 ? 1u : 0u);
     }
+}
+// "9 out|in id <id> hits <a> <b> grenade <0|1> [def <name> <0|1> boom <0|1>] had 8 <0|1> ticks <t>"
+FG_FN void explode_line(uintptr_t base, const uint8_t *ev, bool in, const Seen &s) {
+    const uint32_t id = rd<uint32_t>(ev, EV_ID);
+    Line l;
+    l.s(t_head).s(in ? t_in9 : t_out9).x(id, 8).s(t_hits).d(rd<uint32_t>(ev, EV_HITS_A)).s(t_sp).d(rd<uint32_t>(ev, EV_HITS_B));
+    grenade_fields(l, base, id);
+    const bool had8 = in ? s.in8 : s.out8;
+    l.s(t_had8).d(had8 ? 1u : 0u).s(t_ticks).d(had8 ? at<uint32_t>(base + CLOCK) - s.t : 0u);
     say(l);
 }
+// "8 out id <id> weapon <n> grenade <0|1> [def <name> <0|1> boom <0|1>]": the thrower's grenade while it is alive
+FG_FN void emit_out(uintptr_t base, const uint8_t *ev) {
+    const uint32_t id = rd<uint32_t>(ev, EV_ID);
+    Seen &s = seen(base, id);
+    if (s.out8) return;   // written once per connection: one line per id
+    s.out8 = 1;
+    s.t = at<uint32_t>(base + CLOCK);
+    Line l;
+    l.s(t_head).s(t_out8).x(id, 8).s(t_weapon).d(rd<uint32_t>(ev, EV_WEAPON));
+    grenade_fields(l, base, id);
+    say(l);
+}
+// "8 in id <id> weapon <n> late list <n> skip <0|1>"
 FG_FN void emit_in(uintptr_t base, const uint8_t *ev) {
     const uint32_t id = rd<uint32_t>(ev, EV_ID);
     Seen &s = seen(base, id);
@@ -59183,24 +59264,28 @@ FG_FN void emit_in(uintptr_t base, const uint8_t *ev) {
         taken += v != 0;
         listed |= v == id;
     }
-    if (!listed && taken < 6) return;
     Line l;
-    l.s(t_head).s(t_in8).x(id, 8).s(t_late).d(taken).s(t_skip).d(listed ? 1u : 0u);
+    l.s(t_head).s(t_in8).x(id, 8).s(t_weapon).d(rd<uint32_t>(ev, EV_WEAPON)).s(t_late).d(taken).s(t_skip).d(listed ? 1u : 0u);
     say(l);
 }
 }  // namespace ffa_grenade
 
-// u3x_xp_hook subs 13 (EmitGrenade Read), 14 (GrenadeExplode Write), 15 (GrenadeExplode Read) for a PC player's
-// connection: r[4] the event, r[5] the stream. 1 = the Read ran here (r[8] its result), 0 = the function runs as it is.
+// u3x_xp_hook subs 12 (EmitGrenade Write), 13 (its Read), 14 (GrenadeExplode Write), 15 (GrenadeExplode Read) for a PC
+// player's connection: r[4] the event, r[5] the stream. 1 = the Read ran here (r[8] its result), 0 = the function runs
+// as it is (always for a Write).
 extern "C" FG_FN int u3x_ffa_grenade(uintptr_t base, uint64_t *r, uint32_t sub) {
     using namespace ffa_grenade;
     const uint8_t *ev = reinterpret_cast<const uint8_t *>(r[4]);
-    if (!ptr_ok(ev) || sub < 13 || sub > 15) return 0;
-    if (sub == 14) {   // written once per connection: one line per id
-        Seen &s = seen(base, rd<uint32_t>(ev, EV_ID));
-        if (!s.out9) {
-            s.out9 = 1;
-            explode_line(base, ev, false);
+    if (!ptr_ok(ev) || sub < 12 || sub > 15) return 0;
+    if (sub == 12 || sub == 14) {   // Writes: logged, then written by the game as before
+        if (sub == 12) {
+            emit_out(base, ev);
+        } else {
+            Seen &s = seen(base, rd<uint32_t>(ev, EV_ID));
+            if (!s.out9) {   // written once per connection: one line per id
+                s.out9 = 1;
+                explode_line(base, ev, false, s);
+            }
         }
         stale(base);
         return 0;
@@ -59211,10 +59296,94 @@ extern "C" FG_FN int u3x_ffa_grenade(uintptr_t base, uint64_t *r, uint32_t sub) 
     if (sub == 13) {
         emit_in(base, ev);
     } else {
-        seen(base, rd<uint32_t>(ev, EV_ID)).in9 = 1;
-        explode_line(base, ev, true);
+        Seen &s = seen(base, rd<uint32_t>(ev, EV_ID));
+        s.in9 = 1;
+        explode_line(base, ev, true, s);
     }
     stale(base);
     return 1;
 }
 // ===== ffa-grenade end =====
+
+// ===== custom-team-r2: what the Change Team (R2) label shows, for boot.log =====
+// Report (2026-12-10): in a Custom Game lobby, after the host picks a co-op type and then a team type again, the
+// "|R2| Change Team" label under the party box is gone until the players leave Custom Games and come back.
+// What is known (PS4 1.00 menu engine, PS3 1.19 for comparison):
+//  - The label (style 0, PS4 class 0x5d8e20) asks its source for the text (op 1) on every frame, both when the page
+//    lays out (measure 0x5dbd00: no text = size 0) and when it draws (0x5da090: no text = nothing drawn). The page lays
+//    out every frame from the draw path (0x628b90 / 0x629090 -> 0x624500) and draws every control. Neither keeps the
+//    answer, so the label shows again as soon as the source answers a text.
+//  - The source is the Change Team widget (PS4 0x754d30, PS3 0x341140): text 0x6a136d85 only while the menu mode is 2
+//    (0x17d603c) and the team count of the net game's type (rules 0xf985c7b6 +0xc, through the NetMenuHost slot of that
+//    type, else slot 0) is above 1. The helper runs it from r2_team_source and answers "" without running it outside
+//    mode 2. The lines of the custom-team-change block are written only when the widget ran its input (op 9), so they
+//    cannot show the mode-2 gate or the answer the label got.
+// This block writes one line whenever the label's answer changes: text given or not, the widget ran or the helper's
+// gate answered, menu mode, game type and its team count, and the label control on the lobby page (found by its
+// source) with its laid-out rect (+0x90: x, y, width, height), flags (+0xa8) and alpha (+0xac). No behaviour change.
+// At most 100 lines per run.
+#define CTR_FN [[gnu::section(".text.d"), gnu::noinline, clang::minsize]]   // region D
+#define CTR_RO [[gnu::section(".rodata.d")]]
+namespace ctr {
+constexpr uintptr_t MENU_MODE = 0x17d603c, P_ID = 0x10, P_COUNT = 0xac, P_LIST = 0xb0, C_SOURCE = 0x18, C_RECT = 0x90,
+                    C_FLAGS = 0xa8, C_ALPHA = 0xac, EV_TEXT = 0x40, EV_SOURCE = 0x98;
+constexpr uint32_t PAGE_LOBBY = 0xb99a3235u, MAX_CONTROLS = 32, KEYS = 6, MAX_LINES = 100;
+struct State {
+    uint32_t key[KEYS];
+    uint32_t lines;
+    uint8_t seen;
+};
+U3X_BSS State st;
+CTR_RO const char t_head[] = "U3MP team change: R2 text ", t_ran[] = ", widget ran ", t_mode[] = ", mode ",
+    t_type[] = ", type ", t_teams[] = ", teams ", t_ctl[] = ", label",
+    t_at[] = " at ", t_comma[] = ",", t_size[] = " size ", t_by[] = "x", t_flags[] = ", flags ", t_alpha[] = ", alpha ";
+
+// the control of the active lobby page whose source is `source`, null elsewhere
+CTR_FN const uint8_t *label_of(uintptr_t base, const void *source) {
+    const uint8_t *page = u3h_active_page_object(base);
+    if (!page || !source || rd<uint32_t>(page, P_ID) != PAGE_LOBBY) return nullptr;
+    const uint32_t n = rd<uint32_t>(page, P_COUNT);
+    const uint8_t *const *list = rd<const uint8_t *const *>(page, P_LIST);
+    if (!list || n > MAX_CONTROLS) return nullptr;
+    for (uint32_t i = 0; i < n; i++)
+        if (list[i] && rd<const void *>(list[i], C_SOURCE) == source) return list[i];
+    return nullptr;
+}
+}  // namespace ctr
+
+extern "C" {
+// After the Change Team widget answered its text (op 1); ran = 0 when the helper's gate answered "" without running it.
+CTR_FN void u3x_ctr_text(uintptr_t base, void *s, const int32_t *event, int ran) {
+    using namespace ctr;
+    if (!event || event[0] != 1 || st.lines >= MAX_LINES) return;
+    const char *text = rd<const char *>(event, EV_TEXT);
+    const uint32_t given = text && text[0] ? 1u : 0u;
+    const uint8_t *label = label_of(base, rd<const void *>(event, EV_SOURCE));
+    if (!label) return;   // asked outside the lobby page (front end, other pages): nothing to report
+    const uint32_t w = rd<uint32_t>(label, C_RECT + 8), h = rd<uint32_t>(label, C_RECT + 12);
+    const uint32_t zero = ((w << 1) == 0 || (h << 1) == 0) ? 1u : 0u;   // +0.0 or -0.0
+    const uint32_t alpha = rd<uint32_t>(label, C_ALPHA);
+    const uint32_t mode = at<uint32_t>(base + MENU_MODE);
+    const int32_t type = u3x_pm_type(base, s);
+    const uint32_t key[KEYS] = {given, static_cast<uint32_t>(ran != 0), mode, static_cast<uint32_t>(type), zero,
+                                (alpha << 1) == 0 ? 1u : 0u};
+    bool same = st.seen != 0;
+    for (uint32_t k = 0; k < KEYS; k++) {
+        if (st.key[k] != key[k]) same = false;
+        st.key[k] = key[k];
+    }
+    st.seen = 1;
+    if (same) return;
+    st.lines++;
+    Line l;
+    l.s(t_head).d(given).s(t_ran).d(key[1]).s(t_mode).d(mode).s(t_type);
+    ctc::num(l, type).s(t_teams);
+    ctc::num(l, ctc::type_teams(s, type)).s(t_ctl).s(t_at);
+    ctc::num(l, f_to_int(rd<uint32_t>(label, C_RECT))).s(t_comma);
+    ctc::num(l, f_to_int(rd<uint32_t>(label, C_RECT + 4))).s(t_size);
+    ctc::num(l, f_to_int(w)).s(t_by);
+    ctc::num(l, f_to_int(h)).s(t_flags).x(rd<uint32_t>(label, C_FLAGS), 8).s(t_alpha).x(alpha, 8);
+    u3h_boot_line(base, l.z());
+}
+}  // extern "C"
+// ===== custom-team-r2 end =====
