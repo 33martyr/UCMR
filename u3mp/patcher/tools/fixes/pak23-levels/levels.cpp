@@ -927,9 +927,11 @@ int levels(const std::vector<std::string> &argv) {
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
     };
     // One pool of workers for all batches: a worker takes the next row as soon as its batch's reads are in the cache,
-    // so the last long rows of a batch no longer hold the others up. Batch b is written (row order) once
-    // all its rows are built; then its cache generation goes and batch b + 2 is read. Batches b and b + 1 are in memory
-    // at most, as before.
+    // so the last long rows of a batch no longer hold the others up. Batch b is written (row order) once all its rows
+    // are built; then its cache generation goes. The reads run ahead on a thread of their own: batch c is read as soon
+    // as batch c - 3 is written, so three batches (each within a quarter of the read cache) are in memory at most.
+    // (Batch b + 2 used to be read only after batch b was written: while b's last long row was still building, the
+    // workers ran out of rows. r3 on 12 workers: busy 62-66%.)
     std::vector<Bytes> out(todo.size());
     std::vector<std::string> hashes(todo.size());
     std::vector<size_t> left(nbatches);   // rows of a batch not built yet
@@ -939,18 +941,23 @@ int levels(const std::vector<std::string> &argv) {
     std::condition_variable cv;
     size_t ready = cache_mb ? bstart[std::min<size_t>(1, nbatches)] : todo.size();   // rows [0, ready) may be built
     size_t next = 0;
-    std::thread pf;   // the reads of the batch after the one being built
-    const auto read_batch = [&](size_t b) {
-        if (!cache_mb || b >= nbatches) return;
-        pf = std::thread([&, b] {
-            const uint64_t g = prefetch_rows(b);
-            std::lock_guard<std::mutex> l(m);
-            gen[b] = g;
-            ready = bstart[b + 1];
-            cv.notify_all();
+    size_t written = 0, read_upto = cache_mb ? std::min<size_t>(1, nbatches) : nbatches;   // batches written; [0, read_upto) read
+    std::thread reader;
+    if (cache_mb && nbatches > 1)
+        reader = std::thread([&] {
+            for (size_t c = 1; c < nbatches; c++) {
+                {
+                    std::unique_lock<std::mutex> l(m);
+                    cv.wait(l, [&] { return c < written + 3; });
+                }
+                const uint64_t g = prefetch_rows(c);
+                std::lock_guard<std::mutex> l(m);
+                gen[c] = g;
+                ready = bstart[c + 1];
+                read_upto = c + 1;
+                cv.notify_all();
+            }
         });
-    };
-    read_batch(1);
     const auto tb = std::chrono::steady_clock::now();
     std::vector<std::thread> pool;
     for (int w = 0; w < std::max(1, jobs); w++)
@@ -982,7 +989,10 @@ int levels(const std::vector<std::string> &argv) {
         }
         if (b + 1 == nbatches) batch_secs = secs_since(tb);
         const auto tw = std::chrono::steady_clock::now();
-        if (pf.joinable()) pf.join();   // no reads in flight while this batch is written
+        {   // the next batch's reads done: its generation is known (the ones after it may still be reading)
+            std::unique_lock<std::mutex> l(m);
+            cv.wait(l, [&] { return read_upto >= std::min(b + 2, nbatches); });
+        }
         pf_wait += secs_since(tw);
         const auto tx = std::chrono::steady_clock::now();
         for (size_t i = start; i < end; i++) {   // writes only, in row order
@@ -1046,14 +1056,20 @@ int levels(const std::vector<std::string> &argv) {
         }
         for (size_t i = start; i < end; i++) Bytes().swap(out[i]);
         if (cache_mb) {
-            if (b + 1 < nbatches) {
-                read_cache_discard_before(gen[b + 1]);
-                read_batch(b + 2);
-            } else
+            if (b + 1 < nbatches) read_cache_discard_before(gen[b + 1]);
+            else {
+                if (reader.joinable()) reader.join();
                 clear_read_cache();
+            }
+        }
+        {
+            std::lock_guard<std::mutex> l(m);
+            written = b + 1;
+            cv.notify_all();
         }
         write_secs += secs_since(tx);
     }
+    if (reader.joinable()) reader.join();
     for (auto &t : pool) t.join();
     if (nbatches)
         std::printf("%s: %zu batches: workers busy %.0f%% of %.0f s, reads waited for %.0f s, writes %.0f s\n", family.c_str(), nbatches,
