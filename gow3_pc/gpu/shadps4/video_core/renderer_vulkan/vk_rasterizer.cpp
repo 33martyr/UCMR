@@ -2484,7 +2484,9 @@ void Rasterizer::PrintPipeStats() {
                             static_cast<unsigned long long>(waits), ns / 1e6);
             }
         }
-        const u64 submits = Gow3Stats::queue_submits.exchange(0, std::memory_order_relaxed);
+        // A running total (the performance log's "Perf frames" line reads it too).
+        static u64 last_submits = 0;
+        const u64 submits = Gow3Stats::Since(Gow3Stats::queue_submits, last_submits);
         std::printf(" queue submits %.1f per frame\n",
                     frames_now > stat_frames ? double(submits) / double(frames_now - stat_frames)
                                              : 0.0);

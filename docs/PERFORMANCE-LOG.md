@@ -33,8 +33,8 @@ folder, and environment values that could hold such data show `<set>`.
 | Line | What it tells you |
 |---|---|
 | `Perf frames (5 s)` | FPS, average frame time, 1% and 0.1% low FPS, the longest frame, and counts of frames over 33, 50 and 100 ms. Per frame: draws, dispatches, guest submissions, queue submits, images created. |
-| `Perf threads (5 s, % of one core)` | Processor time of every named thread: game threads (`main`, `NdJobWorkerThread x6`, ...), the GPU command thread (`GpuCommandProcessor`), the draw recording thread (`DrawRec`), the Vulkan recorder (`VkRecorder`), draw preparation (`DrawScan`), copy threads, the swap thread. It also gives the GPU command thread's µs per draw, now on macOS too. |
-| `Perf system (5 s)` | The game's processor time against the whole system's. "Other programs" is processor time the game did not use: a browser, an emulator, a recorder. Also page faults (from disk on macOS and Linux), thermal state (macOS) and memory. |
+| `Perf threads (5 s, % of one core)` | Processor time of every named thread: game threads (`main`, `NdJobWorkerThread x6`, ...), the GPU command thread (`GpuCommandProcessor`), the draw recording thread (`DrawRec`), the Vulkan recorder (`VkRecorder`), draw preparation (`DrawScan`), copy threads, the swap thread. It also gives the GPU command thread's µs per draw, now on macOS too. That is processor time, so it counts the time the thread waits for the draw recording thread (`stage A waited` in `Draw pipe`) when that wait spins instead of sleeping: the wait sleeps on macOS by default, elsewhere with `GOW3_PIPE_DRAIN_SLEEP=1` (`=0` turns the macOS sleep off). |
+| `Perf system (5 s)` | The game's processor time against the whole system's. "Other programs" is processor time the game did not use: a browser, an emulator, a recorder. Also page faults (from disk on macOS and Linux), thermal state (macOS) and memory (system free memory on macOS = free + inactive pages, as in the header). |
 | `Frame stats` | FPS, worst frame, compiles, GPU command thread idle share, and blocked shares (recorder, host copies, copy threads, GPU ticks = waiting for the GPU; of that, the frames-ahead wait and the part on the draw recording thread). |
 | `Frame pacing` | Median, spread and p99 of frame times. |
 | `Stall:` (plus indented lines) | Breakdown of each frame over 40 ms. |
@@ -48,7 +48,8 @@ folder, and environment values that could hold such data show `<set>`.
 - **The game's own threads are the limit**: `Frame stats` shows the GPU command thread idle a lot ("waiting for the
   game"), while a game thread is near 100 in `Perf threads`. U3's `main` mostly waits on job counters (see `Slow 5 s`).
 - **Our renderer is the limit**: `GpuCommandProcessor` or `DrawRec` near 100 in `Perf threads` and little GPU wait.
-  µs per draw lets you compare builds.
+  µs per draw lets you compare builds. A busy `GpuCommandProcessor` with a high `stage A waited` share in
+  `Draw pipe` is mostly waiting (spinning) for `DrawRec`, not its own work, unless the drain sleeps (above).
 - **The GPU is the limit**: most of the `GPU ticks` share in `Frame stats` is the frames-ahead wait (the command side
   is a frame ahead and waits for the GPU), with the processor threads below 100.
 - **The processor and the GPU take turns**: the `GPU ticks` share is mostly other waits: `Wait profile` lines of

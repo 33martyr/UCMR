@@ -198,9 +198,9 @@ void PrintThreadLine(double window_s, std::uint64_t draws) {
     PrintLine(text);
 }
 
-void PrintSystemLine(double window_s) {
-    static ProcessTimes last_process = QueryProcess();
-    static SystemTimes last_system = QuerySystemTimes();
+// last_process/last_system: the times at the window's start, taken when the log starts (the first
+// line printed "game processor time 0%" when they were first read here), moved on here.
+void PrintSystemLine(double window_s, ProcessTimes& last_process, SystemTimes& last_system) {
     const ProcessTimes process = QueryProcess();
     const SystemTimes system = QuerySystemTimes();
     const unsigned threads = std::max(1u, std::thread::hardware_concurrency());
@@ -288,6 +288,8 @@ void LogThread() {
     std::uint64_t window_compiles = compiles_total.load(), window_compile_ns = compile_ns_total.load();
     std::uint64_t window_draws = Gow3Stats::draws.load();
     std::int64_t window_start = NowNs();
+    ProcessTimes window_process = QueryProcess();
+    SystemTimes window_system = QuerySystemTimes();
     unsigned tick = 0;
     RefreshMemory();
     bool first_frame_reported = false;
@@ -379,7 +381,10 @@ void LogThread() {
         const std::uint64_t draws = Gow3Stats::draws.load();
         if (FiveSecondLines()) {
             PrintThreadLine(window_s, draws - window_draws);
-            PrintSystemLine(window_s);
+            PrintSystemLine(window_s, window_process, window_system);
+        } else {
+            window_process = QueryProcess();
+            window_system = QuerySystemTimes();
         }
         window_draws = draws;
         std::copy(std::begin(cur), std::end(cur), std::begin(window_base));

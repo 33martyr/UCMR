@@ -475,6 +475,10 @@ HostMemory QueryHostMemory() {
         host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &vm_count) ==
             KERN_SUCCESS) {
         m.compressed_mib = mib(static_cast<unsigned long long>(vm.compressor_page_count) * page);
+        // gow3 11 Dec 2026: free for new use = free + inactive pages, as the performance log's
+        // header counts it (was never set: "system -1 MiB free" on every macOS line).
+        m.available_mib =
+            mib((static_cast<unsigned long long>(vm.free_count) + vm.inactive_count) * page);
         m.swapped_out_mib = mib(static_cast<unsigned long long>(vm.swapouts) * page);
     }
     mach_port_deallocate(mach_task_self(), host);

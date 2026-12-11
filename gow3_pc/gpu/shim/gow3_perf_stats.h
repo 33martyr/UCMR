@@ -135,7 +135,7 @@ struct HostMemory {
                                    // Linux anonymous resident memory
     long long resident_mib = -1;   // the game's memory in RAM (working set / resident size)
     long long total_mib = -1;      // the system's RAM
-    long long available_mib = -1;  // RAM free for new use (Windows, Linux)
+    long long available_mib = -1;  // RAM free for new use (Windows, Linux; macOS free + inactive)
     long long compressed_mib = -1; // RAM held compressed by the system (macOS)
     long long swap_used_mib = -1;  // the system's swap in use (macOS, Linux)
     long long swapped_out_mib = -1; // written out to swap since the system started (macOS, Linux)

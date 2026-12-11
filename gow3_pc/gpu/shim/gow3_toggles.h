@@ -211,6 +211,16 @@ inline std::atomic<std::uint64_t> reduced_draws{0}, scene_draws{0};
 /// for host copies before a submission or fence, and for GPU ticks.
 inline std::atomic<std::uint64_t> sync_recording_ns{0}, host_copies_wait_ns{0}, tick_wait_ns{0},
     copy_threads_wait_ns{0}, host_copy_waits{0};
+/// gow3 11 Dec 2026: the counters here are running totals and are never reset: the performance
+/// log (gow3_perf_log.cpp) and the slow-frame reports read them too, and a reset by one report
+/// made the others' differences wrap ("waits: GPU 18446744072608 ms"). A report takes its part as
+/// the growth since its own last look (`last`, the report's own).
+inline std::uint64_t Since(const std::atomic<std::uint64_t>& total, std::uint64_t& last) {
+    const std::uint64_t now = total.load(std::memory_order_relaxed);
+    const std::uint64_t grown = now - last;
+    last = now;
+    return grown;
+}
 struct WaitTimer {
     std::atomic<std::uint64_t>& total;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();

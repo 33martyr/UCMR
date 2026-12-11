@@ -502,8 +502,8 @@ void VideoOutDriver::Flip(const Request& req) {
         const bool stall = primed && frame_ms > 40.0 && stalls_shown < 10;
         stalls_shown += stall;
         primed = true;
-        // Waits and work inside the long frame (window counters are reset every 5 s, so the
-        // previous values are reset with them).
+        // Waits and work inside the long frame (growth of running totals since the last frame;
+        // gow3 11 Dec 2026: the totals are no longer reset every 5 s, see Gow3Stats::Since).
         static u64 last_wait[7];
         const u64 wait_now[7] = {Gow3Stats::t_readback_wait.load(), Gow3Stats::tick_wait_ns.load(),
                                  Gow3Stats::sync_recording_ns.load(), Gow3Stats::host_copies_wait_ns.load(),
@@ -701,6 +701,9 @@ void VideoOutDriver::Flip(const Request& req) {
             const double draws_per_frame = frames ? double(all_draws - window_draws) / frames : 0.0;
             window_draws = all_draws;
             window_gpu_us = gpu_us;
+            static u64 last_idle = 0, last_recorder = 0, last_host_copies = 0, last_copy_waits = 0,
+                       last_copy_threads = 0, last_ticks = 0, last_frames_ahead = 0,
+                       last_ticks_recording = 0, last_reduced = 0, last_scene = 0;
             std::printf("Frame stats: %.1f FPS, worst frame %.1f ms (vblank %u Hz); "
                         "%u shader/pipeline compiles, %.1f ms; async: capture %.1f ms, workers "
                         "%.1f ms, sync wait %.1f ms, snapshots %.1f ms, GPU capture wait %.1f ms, "
@@ -716,16 +719,21 @@ void VideoOutDriver::Flip(const Request& req) {
                         static_cast<unsigned long long>(direct),
                         faults / window, static_cast<long long>(Gow3Stats::hot_pages.load()),
                         us_per_draw, draws_per_frame,
-                        Gow3Stats::gpu_idle_ns.exchange(0) / (window * 1e7),
-                        Gow3Stats::sync_recording_ns.exchange(0) / (window * 1e7),
-                        Gow3Stats::host_copies_wait_ns.exchange(0) / (window * 1e7),
-                        frames ? double(Gow3Stats::host_copy_waits.exchange(0)) / frames : 0.0,
-                        Gow3Stats::copy_threads_wait_ns.exchange(0) / (window * 1e7),
-                        Gow3Stats::tick_wait_ns.exchange(0) / (window * 1e7),
-                        Gow3Stats::tick_wait_frames_ahead_ns.exchange(0) / (window * 1e7),
-                        Gow3Stats::tick_wait_recording_ns.exchange(0) / (window * 1e7),
-                        frames ? double(Gow3Stats::reduced_draws.exchange(0)) / frames : 0.0,
-                        frames ? double(Gow3Stats::scene_draws.exchange(0)) / frames : 0.0);
+                        // Growth since the last line (Gow3Stats::Since: the totals are shared).
+                        Gow3Stats::Since(Gow3Stats::gpu_idle_ns, last_idle) / (window * 1e7),
+                        Gow3Stats::Since(Gow3Stats::sync_recording_ns, last_recorder) / (window * 1e7),
+                        Gow3Stats::Since(Gow3Stats::host_copies_wait_ns, last_host_copies) / (window * 1e7),
+                        frames ? double(Gow3Stats::Since(Gow3Stats::host_copy_waits, last_copy_waits)) / frames
+                               : 0.0,
+                        Gow3Stats::Since(Gow3Stats::copy_threads_wait_ns, last_copy_threads) / (window * 1e7),
+                        Gow3Stats::Since(Gow3Stats::tick_wait_ns, last_ticks) / (window * 1e7),
+                        Gow3Stats::Since(Gow3Stats::tick_wait_frames_ahead_ns, last_frames_ahead) /
+                            (window * 1e7),
+                        Gow3Stats::Since(Gow3Stats::tick_wait_recording_ns, last_ticks_recording) /
+                            (window * 1e7),
+                        frames ? double(Gow3Stats::Since(Gow3Stats::reduced_draws, last_reduced)) / frames
+                               : 0.0,
+                        frames ? double(Gow3Stats::Since(Gow3Stats::scene_draws, last_scene)) / frames : 0.0);
             // gow3 4 Nov 2026: the constant ring (vk_constant_ring.h). Failed allocations bind
             // their constants on the draw recording thread instead; a steady stream of them
             // means the ring is stalled.
