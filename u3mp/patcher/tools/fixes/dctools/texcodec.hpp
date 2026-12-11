@@ -48,6 +48,7 @@ struct Img {   // RGBA, row-major
 Img decode(const Bytes &lin, uint32_t w, uint32_t h, const std::string &kind);   // DXT1/BC1, DXT3/BC2, DXT5/BC3, A8R8G8B8
 Img ps3_deswizzle_argb8(const Bytes &data, uint32_t w, uint32_t h, uint32_t remap = 0xaae4);
 void gcm_remap(const uint8_t argb[4], uint32_t remap, uint8_t rgba[4]);
+Bytes encode_bc1(const Img &img);
 Bytes encode_bc3(const Img &img);
 
 }  // namespace tc
