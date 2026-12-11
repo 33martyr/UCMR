@@ -11,8 +11,6 @@
 #include "visinfo.hpp"
 
 #include <algorithm>
-#include <array>
-#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -57,9 +55,8 @@ uint32_t sidu(const std::string &latin1) { return sid(bg::utf8_of(latin1)); }
 
 // a float32 as Python gives it back after struct.unpack + struct.pack (a signalling NaN comes out quiet)
 uint32_t quiet(uint32_t bits) { return ((bits & 0x7f800000u) == 0x7f800000u && (bits & 0x7fffffu)) ? bits | 0x400000u : bits; }
-// a shader constant name as its parts: 'g_fUvScale_fUv2Scale' -> {g_fUvScale, g_fUv2Scale},
-// 'g_slopeParamIn_slopeParamOut' -> {g_slopeParamIn, g_slopeParamOut} (every part after 'g_' camelCase, one float each);
-// any other name is one part
+// a shader constant name as its parts: 'g_fUvScale_fUv2Scale' -> {g_fUvScale, g_fUv2Scale} (every part after 'g_' a
+// lower-case letter then an upper-case letter or digit, one float each); any other name is one part
 std::vector<std::string> name_parts(const std::string &k) {
     if (k.compare(0, 2, "g_") != 0) return {k};
     std::vector<std::string> parts;
@@ -71,16 +68,8 @@ std::vector<std::string> name_parts(const std::string &k) {
         a = e + 1;
     }
     if (parts.size() < 2) return {k};
-    for (const std::string &s : parts) {
-        if (s.size() < 2 || !std::islower((unsigned char)s[0])) return {k};
-        if (g_u2) {
-            if (!(std::isupper((unsigned char)s[1]) || std::isdigit((unsigned char)s[1]))) return {k};
-            continue;
-        }
-        bool camel = false;
-        for (size_t j = 1; j < s.size(); j++) camel = camel || std::isupper((unsigned char)s[j]) || std::isdigit((unsigned char)s[j]);
-        if (!camel) return {k};
-    }
+    for (const std::string &s : parts)
+        if (s.size() < 2 || !std::islower((unsigned char)s[0]) || !(std::isupper((unsigned char)s[1]) || std::isdigit((unsigned char)s[1]))) return {k};
     for (std::string &s : parts) s = "g_" + s;
     return parts;
 }
@@ -89,7 +78,7 @@ std::map<std::string, double> packed_parts(const bg::Params &ps) {
     std::map<std::string, double> out;
     for (const auto &[k, v] : ps) {
         const std::vector<std::string> pn = name_parts(k);
-        if (pn.size() > 1 && (g_u2 || pn.size() == v.size())) {
+        if (pn.size() > 1) {
             for (size_t j = 0; j < pn.size() && j < v.size(); j++) out.emplace(pn[j], v[j]);
         } else if (v.size() == 1)
             out.emplace(k, v[0]);
@@ -1270,35 +1259,6 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
             }
     for (auto it = noodler_blue.begin(); it != noodler_blue.end();)
         it = (it->second > 0.5 || it->second <= 0.0) ? noodler_blue.erase(it) : std::next(it);
-    // U3: materials whose PS3 program multiplies layer 1 diffuse colour by vertex colour (COLOR_1_APPLY_VERTEX_TINT,
-    // e.g. Oasis' oas-rock-simple-smooth-01-tint with brightness 5 on pow(vcol, 2.2) ~0.13): mean linear vertex tint
-    std::map<std::string, std::array<double, 3>> vcol_tint;
-    if (!g_u2 && opt.fixes) {
-        std::map<std::string, std::pair<std::array<double, 3>, size_t>> acc;
-        std::map<std::string, fp::VertexTint> vt_cache;
-        for (const bg::Proto &c : C)
-            for (size_t k = 0; k < c.blocks.size(); k++) {
-                if (!c.mats[k]) continue;
-                const std::string &mn = *c.mats[k];
-                auto [it, fresh] = vt_cache.try_emplace(mn);
-                if (fresh) it->second = fp::vertex_tint(progs, mn);
-                if (it->second.layer != 1) continue;
-                const Block b = decode_block3(p, c.blocks[k], {}, false);
-                if (const Mat *col = last_attr(b, 0x15); col && col->cols >= 3) {
-                    auto &a = acc[mn];
-                    for (size_t i = 0; i < col->rows; i++) {
-                        for (int ch = 0; ch < 3; ch++) {
-                            double v = std::min(std::max(col->at(i, size_t(ch)), 0.0), 1.0);
-                            if (it->second.gamma) v = std::pow(v, 2.2);
-                            a.first[size_t(ch)] += v;
-                        }
-                        a.second++;
-                    }
-                }
-            }
-        for (const auto &[mn, a] : acc)
-            if (a.second > 0) vcol_tint[mn] = {a.first[0] / double(a.second), a.first[1] / double(a.second), a.first[2] / double(a.second)};
-    }
     std::map<std::string, MatW> matrec;
     for (const std::string &n : names3) {
         const PlanMat *pe = plan.get(n);
@@ -1453,17 +1413,6 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                             if (li->second >= 0) e = texture_for_short(col ? ovp[size_t(li->second)].first : ovp[size_t(li->second)].second);
                             else if (ctl) e = flat_texture(std::string("mask"), b.param);   // black: the overlay is off
                         }
-                }
-                // U3: a vertex-controlled overlay slot (COLOR_<d>_VERTEX_OVERLAY_CONTROL without OverlayControl<d>Map,
-                // e.g. horse-cliff-rock-two-layer-sand-slope-*): takes the next PS3 colour texture (the 3rd rock layer)
-                if (!e && !role && opt.fixes && !g_u2 && !pe->twin) {
-                    std::smatch om;
-                    if (std::regex_match(b.param, om, OVN)) {
-                        const std::string d = om[1].str();
-                        const bool vctl = std::find(rec0.feats.begin(), rec0.feats.end(), "COLOR_" + d + "_VERTEX_OVERLAY_CONTROL") != rec0.feats.end();
-                        const bool has_oc = std::any_of(rec0.binds.begin(), rec0.binds.end(), [&](const MatBind &x) { return x.param == "g_tNdFetchOverlayControl" + d + "Map"; });
-                        if (vctl && !has_oc) role = "color";
-                    }
                 }
                 // a texture twin (stageplan): its bindings already name the PS3 material's own textures (the retail copy
                 // first, else the PS3 one by short path); only the env map follows the role rules (the level's own)
@@ -1637,57 +1586,6 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                     }
                     bd.e = eb_;
                 }
-            // U3: a PS3 layer colour tint / brightness (and lost layer-1 vertex tint) on a fallback template without
-            // COLOR_<d>_APPLY_COLOR_TINT (e.g. sand layer on horse-cliff-rock-two-layer-sand-slope-*): bake the linear
-            // tint into a cached sRGB BC1 copy of Color<d>Map when no colour-map specular mask reads from layer <d>. The copy
-            // has no alpha, so a template with any transparency (cut-out nets, cloth, leaves) keeps its own colour maps
-            const bool transp = std::any_of(feats.begin(), feats.end(), [](const std::string &x) { return starts_with(x, "TRANSPARENCY_"); });
-            if (!g_u2 && opt.fixes && !pe->twin && rec0.shader == "prime-shader.fx" && !transp) {
-                for (int d = 1; d <= 2; d++) {
-                    const std::string ds = std::to_string(d);
-                    if (has_feat(("COLOR_" + ds + "_APPLY_COLOR_TINT").c_str())) continue;
-                    const std::string mpre = "_APPLY_MASK_COLOR_MAP_" + ds + "_";
-                    if (std::any_of(feats.begin(), feats.end(), [&](const std::string &x) { return has(x, mpre.c_str()); })) continue;
-                    const std::vector<double> *t3p = bg::param(pe->ps3params, "g_colorTint" + ds);
-                    const std::vector<double> *b3p = bg::param(pe->ps3params, "g_colorBrightness" + ds);
-                    const bool vt1 = d == 1 && vcol_tint.count(n) && !has_feat("COLOR_1_APPLY_VERTEX_TINT");
-                    if (!t3p && !b3p && !vt1) continue;
-                    const double br = b3p && !b3p->empty() ? (*b3p)[0] : 1.0;
-                    double mR = (t3p && t3p->size() >= 1 ? (*t3p)[0] : 1.0) * br;
-                    double mG = (t3p && t3p->size() >= 2 ? (*t3p)[1] : 1.0) * br;
-                    double mB = (t3p && t3p->size() >= 3 ? (*t3p)[2] : 1.0) * br;
-                    if (vt1) {
-                        const auto &vt = vcol_tint.at(n);
-                        mR *= vt[0];
-                        mG *= vt[1];
-                        mB *= vt[2];
-                    }
-                    if (std::fabs(mR - 1.0) <= 0.02 && std::fabs(mG - 1.0) <= 0.02 && std::fabs(mB - 1.0) <= 0.02) continue;
-                    const std::string cslot = "g_tNdFetchColor" + ds + "Map";
-                    for (auto &bd : mw.binds) {
-                        if (bd.param != cslot || !bd.e) continue;
-                        const std::string s_ = std::regex_replace(short_of(bd.e->full), HT2, "");
-                        if (has(s_, "generated/u3mp/")) continue;
-                        const PakTexture *t3_ = ps3tex_get(s_);
-                        if (!t3_) continue;
-                        std::string stem = s_.substr(s_.rfind('/') == std::string::npos ? 0 : s_.rfind('/') + 1);
-                        if (ends_with(stem, ".tga")) stem = stem.substr(0, stem.size() - 4);
-                        const std::string st_ = u3::fmt("art/generated/u3mp/tint/%s-t%d-%d-%d.tga", stem.c_str(), int(std::nearbyint(mR * 1000.0)),
-                                                        int(std::nearbyint(mG * 1000.0)), int(std::nearbyint(mB * 1000.0)));
-                        const std::string path_ = cook_prefix() + st_ + "/" + u3::fmt("%016llX", (unsigned long long)sidu(st_)) + ".ndb";
-                        TexP et_;
-                        if (auto te = tex_entries.find(path_.substr(0, path_.size() - 4)); te != tex_entries.end()) et_ = te->second;
-                        else {
-                            const auto tv = fp::tint_texels(p, *t3_, mR, mG, mB);
-                            if (!tv) continue;
-                            const auto &[tl_, w_, h_, mp_] = *tv;
-                            const uint32_t hsh_ = sidu(after_prefix(path_));
-                            et_ = add_texture_desc(path_, desc_bytes(hsh_, 1, 0x48, 0x010f0000, mp_, w_, h_, 3), tl_, gtex_bytes(hsh_, 0x400, 4));
-                        }
-                        bd.e = et_;
-                    }
-                }
-            }
             const size_t sl = n.rfind('/');
             if (sl == std::string::npos && !g_u2) throw Stop("IndexError: material name without a directory");
             // U2: the unnamed facility-multi material gets a key of the usual 'dir:variant' form
@@ -1765,88 +1663,23 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 masked = masked || pe->exact;
             }
             const bool spec4 = std::find(feats.begin(), feats.end(), "FINAL_COLOR_ADD_SPECULAR_LIGHT") != feats.end();
-            const bool nospec0 = !g_u2 && opt.fixes && !pe->exact && !pe->twin && rec0.shader == "prime-shader.fx" && fp::no_specular(progs, n);
-            if (nospec0 && spec4) {
-                for (MatParam &mp : mw.rec.params)
-                    if (mp.name == "g_specularBrightness" || mp.name == "g_specularEnvironmentStrength" || mp.name == "g_specularSecondLobeBrightness")
-                        set_first_float(mp.vals, 0.0);
-            }
-            if (!g_u2 && opt.fixes && !pe->exact && !pe->twin && rec0.shader == "prime-shader.fx" && spec4 && !slot && !nospec0) {
-                // U3: calibrate g_specularBrightness when PS3 masks specular by colour-map channels (e.g. R*G) and/or
-                // g_colorTint6, and the PS4 template has a different colour-map mask channel set (0, 1, 2, or 3 channels)
-                // or lacks COLOR_6_APPLY_COLOR_TINT: scale by (M_ps3 * tint6_luma) / M_ps4 to match PS3 1:1
-                auto has_f = [&](const std::string &x) { return std::find(feats.begin(), feats.end(), x) != feats.end(); };
-                auto has_bind = [&](const std::string &bp) {
-                    return std::any_of(mw.binds.begin(), mw.binds.end(), [&](const auto &bd) { return bd.param == bp; });
-                };
-                double tint6_luma = 1.0;
-                if (!has_f("COLOR_6_APPLY_COLOR_TINT")) {
-                    const std::vector<double> *t6 = bg::param(pe->ps3params, "g_colorTint6");
-                    const std::vector<double> *b6 = bg::param(pe->ps3params, "g_colorBrightness6");
-                    if (t6 || b6) {
-                        const double r6 = t6 && t6->size() >= 1 ? (*t6)[0] : 1.0;
-                        const double g6 = t6 && t6->size() >= 2 ? (*t6)[1] : 1.0;
-                        const double bl6 = t6 && t6->size() >= 3 ? (*t6)[2] : 1.0;
-                        const double br6 = b6 && !b6->empty() ? (*b6)[0] : 1.0;
-                        tint6_luma = (0.2126 * r6 + 0.7152 * g6 + 0.0722 * bl6) * br6;
+            if (!g_u2 && opt.fixes && spec4 && !slot && !masked) {
+                // U3: a PS3 program that masks its specular by two channels of a layer's colour map, on a template without
+                // any mask: the specular terms scaled by the mean of that mask (the layers' mean when both have one)
+                double sum = 0;
+                int cnt = 0;
+                for (const fp::ColourSpecMask &cm : fp::colour_spec_mask(progs, n)) {
+                    if (cm.full.empty()) continue;
+                    const double v = fp::colour_mask_mean(p, cm.full, cm.c1, cm.c2, cm.gamma);
+                    if (std::isfinite(v)) {
+                        sum += v;
+                        cnt++;
                     }
                 }
-                const auto cmasks = fp::colour_spec_mask(progs, n);
-                if (!cmasks.empty() && !fp::mask_scale(progs, n)) {
-                    double rsum = 0;
-                    int rcnt = 0;
-                    static const std::regex MCM(R"(^COLOR_([45])_APPLY_MASK_COLOR_MAP_([12])_([RGB])$)");
-                    for (const fp::ColourSpecMask &cm : cmasks) {
-                        if (cm.full.empty()) continue;
-                        std::string c3s;
-                        c3s += cm.c1;
-                        if (cm.c2) c3s += cm.c2;
-                        if (cm.c3) c3s += cm.c3;
-                        const double m3 = fp::colour_mask_mean_channels(p, cm.full, c3s, cm.gamma);
-                        if (!std::isfinite(m3)) continue;
-                        const std::string sp = cm.layer == 1 ? "COLOR_4_" : "COLOR_5_";
-                        if (has_f(sp + "BLACK") || has_bind("g_tNdFetchMask6Map") ||
-                            (cm.layer == 1 ? (has_bind("g_tNdFetchMask4Map") || has_bind("g_tNdFetchColor4Map"))
-                                           : (has_bind("g_tNdFetchMask5Map") || has_bind("g_tNdFetchColor5Map"))))
-                            continue;
-                        std::map<int, std::string> ch4;
-                        for (const std::string &x : feats) {
-                            std::smatch mm;
-                            if (!std::regex_match(x, mm, MCM)) continue;
-                            if ((mm[1].str() == "4" ? 1 : 2) != cm.layer) continue;
-                            const int src_l = std::stoi(mm[2].str());
-                            const char c = mm[3].str()[0];
-                            ch4[src_l] += (c == 'R' ? 'x' : c == 'G' ? 'y' : 'z');
-                        }
-                        double m4 = 1.0;
-                        bool ok4 = true;
-                        for (const auto &[src_l, chs] : ch4) {
-                            const std::string cslot = "g_tNdFetchColor" + std::to_string(src_l) + "Map";
-                            std::string f4;
-                            for (const auto &bd : mw.binds)
-                                if (bd.param == cslot && bd.e) { f4 = bd.e->full; break; }
-                            if (f4.empty()) { ok4 = false; break; }
-                            const double v4 = fp::colour_mask_mean_channels(p, f4, chs, cm.gamma);
-                            if (!std::isfinite(v4) || v4 <= 1e-6) { ok4 = false; break; }
-                            m4 *= v4;
-                        }
-                        if (ok4 && m4 > 1e-6) {
-                            rsum += (m3 * tint6_luma) / m4;
-                            rcnt++;
-                        }
-                    }
-                    if (rcnt > 0) {
-                        const double sc = rsum / double(rcnt);
-                        if (std::isfinite(sc) && sc > 0 && std::fabs(sc - 1.0) > 0.02)
-                            for (MatParam &mp : mw.rec.params)
-                                if (mp.name == "g_specularBrightness" || mp.name == "g_specularEnvironmentStrength" || mp.name == "g_specularSecondLobeBrightness")
-                                    set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) * sc));
-                    }
-                } else if (cmasks.empty() && !masked && !fp::mask_scale(progs, n) && std::fabs(tint6_luma - 1.0) > 0.02 && tint6_luma > 0) {
+                if (cnt && !fp::mask_scale(progs, n))
                     for (MatParam &mp : mw.rec.params)
                         if (mp.name == "g_specularBrightness" || mp.name == "g_specularEnvironmentStrength" || mp.name == "g_specularSecondLobeBrightness")
-                            set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) * tint6_luma));
-                }
+                            set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) * (sum / cnt)));
             }
             if (spec4 && !slot && !masked) {
                 const auto sc = fp::mask_scale(progs, n);
@@ -1924,24 +1757,6 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                             mp.vals = nv;
                         }
                     }
-                // U3: lost COLOR_1_APPLY_VERTEX_TINT on a template with COLOR_1_APPLY_COLOR_TINT (Oasis boulders:
-                // brightness 5 on dark pow(vcol, 2.2) ~0.13): scale g_colorBrightness1 / g_colorTint1 by the mean tint
-                if (!pe->twin && vcol_tint.count(n) && !feat("COLOR_1_APPLY_VERTEX_TINT") && feat("COLOR_1_APPLY_COLOR_TINT")) {
-                    const auto &vt = vcol_tint.at(n);
-                    const double avg = (vt[0] + vt[1] + vt[2]) / 3.0;
-                    if (avg > 1e-4 && std::fabs(avg - 1.0) > 0.02) {
-                        for (MatParam &mp : mw.rec.params) {
-                            if (mp.name == "g_colorBrightness1")
-                                set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) * avg));
-                            if (mp.name == "g_colorTint1") {
-                                Bytes nv;
-                                for (size_t j = 0; j + 4 <= mp.vals.size(); j += 4)
-                                    put32(nv, j / 4 < 3 ? f32b(py_round5(double(as_float(rd32le(mp.vals, j))) * (vt[j / 4] / avg))) : quiet(rd32le(mp.vals, j)));
-                                mp.vals = nv;
-                            }
-                        }
-                    }
-                }
             }
             if (auto so = soft_override.find(n); so != soft_override.end())
                 for (MatParam &mp : mw.rec.params)
@@ -1959,19 +1774,12 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
             // of the same number: Village's dirt colour, on the template's UV 2, took the PS3 g_uvScale2 of 0.03 meant for
             // the large-scale dirt-noise map (f[TEX0].zw) and was drawn 33 times too large (a blurry floor)
             static const std::regex HTU(R"(/[0-9A-F]{16}(\.ndb)?(\.error)?$)");
-            const auto tcoords = fp::texture_coords(progs, n);
-            bool has_t0xy = false, has_t0zw = false;
-            for (const auto &[full, cs] : tcoords) {
-                has_t0xy = has_t0xy || cs.count("TEX0.xy") != 0;
-                has_t0zw = has_t0zw || cs.count("TEX0.zw") != 0;
-            }
-            std::map<std::string, int> slot3;   // PS3 short -> 1 / 2 / 3 (one slot only), 0 unknown
-            for (const auto &[full, cs] : tcoords) {
+            std::map<std::string, int> slot3;   // PS3 short -> 1 / 2 (one slot only), 0 unknown
+            for (const auto &[full, cs] : fp::texture_coords(progs, n)) {
                 const std::string s = std::regex_replace(short_of(full), HTU, "");
                 int k = 0;
                 if (cs.size() == 1 && *cs.begin() == "TEX0.xy") k = 1;
                 else if (cs.size() == 1 && *cs.begin() == "TEX0.zw") k = 2;
-                else if (!g_u2 && has_t0xy && has_t0zw && cs.size() == 1 && *cs.begin() == "TEX6.xy") k = 3;
                 auto [it, fresh] = slot3.emplace(s, k);
                 if (!fresh && it->second != k) it->second = 0;
             }
@@ -3164,11 +2972,11 @@ Bytes paramfix(Bytes d, const Plan &plan) {
     const ORef mr = bg::res(q, pg, b + 0x50);
     auto digit_end = [](const std::string &s, const std::string &pre) { return s.size() == pre.size() + 1 && starts_with(s, pre) && std::isdigit((unsigned char)s.back()); };
     auto rule = [&](const std::string &pn) -> std::optional<float> {
-        if (digit_end(pn, "g_colorTint") || digit_end(pn, "g_colorBrightness") || digit_end(pn, "g_uvScale") || (!g_u2 && digit_end(pn, "g_normalStrength"))) return 1.0f;
+        if (digit_end(pn, "g_colorTint") || digit_end(pn, "g_colorBrightness") || digit_end(pn, "g_uvScale")) return 1.0f;
         if (digit_end(pn, "g_uvOffsetU") || digit_end(pn, "g_uvOffsetV") || digit_end(pn, "g_timeScrollU") || digit_end(pn, "g_timeScrollV")) return 0.0f;
         if (digit_end(pn, "g_distortionIntensity") || pn == "g_distortionStrength") return 0.0f;
         if (digit_end(pn, "g_facingTintIn") || digit_end(pn, "g_facingTintOut") || pn == "g_diffuseColorBorderTint") return 1.0f;
-        if (digit_end(pn, "g_rim") || pn == "g_incandescenceStrength" || (!g_u2 && has(pn, "g_caustics") && ends_with(pn, "Intensity"))) return 0.0f;
+        if (digit_end(pn, "g_rim") || pn == "g_incandescenceStrength") return 0.0f;
         return std::nullopt;
     };
     static const std::regex EMISSIVE("lamp|light|fire|glow|neon|lava|candle|torch|screen|incand|emissive|bulb|sign|flame|ember|sun");
