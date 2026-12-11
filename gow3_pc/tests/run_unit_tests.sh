@@ -46,27 +46,25 @@ args_of() {
     esac
 }
 annotate() { [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::error title=$1::$(tr '\n' ' ' < "$2" | cut -c1-900)"; }
+# GOW3_NOT_RUN: tests this machine cannot run, named by whoever starts the script, with GOW3_NOT_RUN_WHY (the macOS
+# CI's virtual Mac has no Vulkan device with the renderer's features; the Linux CI builds and runs them). They are
+# neither built nor run here (their link-time optimized links cost minutes and check nothing), named as not run, and
+# the summary counts them.
+to_build=()
+for t in "${tests[@]}"; do [[ " ${GOW3_NOT_RUN:-} " == *" $t "* ]] || to_build+=("$t"); done
 # Every test program first, in one parallel build that goes on past a failing one (ninja -k 0); the loop below then
 # finds them built (its own build of each test is only an up-to-date check) and still names, logs and annotates any
 # test that does not build, as before.
-cmake --build "$build" --target "${tests[@]}" -- -k 0 > "$build/tests-build.log" 2>&1 ||
+cmake --build "$build" --target "${to_build[@]}" -- -k 0 > "$build/tests-build.log" 2>&1 ||
     echo "not every test program built (each is named below); the parallel build's log: $build/tests-build.log"
 failed=()
-# GOW3_NOT_RUN: tests this machine cannot run, named by whoever starts the script, with GOW3_NOT_RUN_WHY (the macOS
-# CI's virtual Mac has no Vulkan device with the renderer's features). They are built, named as not run, and the
-# summary counts them.
 not_run=()
 for t in "${tests[@]}"; do
     [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::group::$t"
     log="$build/$t.log"
     if [[ " ${GOW3_NOT_RUN:-} " == *" $t "* ]]; then
-        if ! cmake --build "$build" --target "$t" > "$log" 2>&1; then
-            cat "$log"; [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::endgroup::"
-            grep -m4 'error' "$log" > "$log.short"; annotate "$t (build)" "$log.short"
-            failed+=("$t (build)"); continue
-        fi
-        echo "$t: built, not run here: ${GOW3_NOT_RUN_WHY:-not runnable on this machine}"
-        [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::endgroup::" && echo "::warning title=$t::built, not run here: ${GOW3_NOT_RUN_WHY:-}"
+        echo "$t: not built or run here: ${GOW3_NOT_RUN_WHY:-not runnable on this machine}"
+        [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::endgroup::" && echo "::warning title=$t::not built or run here: ${GOW3_NOT_RUN_WHY:-}"
         not_run+=("$t"); continue
     fi
     if ! cmake --build "$build" --target "$t" > "$log" 2>&1; then
@@ -82,5 +80,5 @@ for t in "${tests[@]}"; do
     fi
     cat "$build/$t.run"; [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::endgroup::"
 done
-echo "${#tests[@]} tests, ${#failed[@]} failed${failed:+: ${failed[*]}}${not_run:+, ${#not_run[@]} built but not run here: ${not_run[*]}}"
+echo "${#tests[@]} tests, ${#failed[@]} failed${failed:+: ${failed[*]}}${not_run:+, ${#not_run[@]} not built or run here: ${not_run[*]}}"
 (( ${#failed[@]} == 0 ))

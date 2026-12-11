@@ -1,0 +1,36 @@
+# A build run whose only red jobs are ones GitHub never gave a runner (scarce arm64 Macs: "The job was not acquired by
+# Runner") gets those jobs re-run, up to the third attempt (tools/ci_rerun_lost_jobs.sh). Any other failure is left as
+# it is. It runs from main's copy of this file for every finished build run, pull requests included.
+name: Re-run jobs no runner took
+
+on:
+  workflow_run:
+    workflows: [Build Windows, Build Linux, Build macOS]
+    types: [completed]
+
+permissions:
+  actions: write   # re-running the jobs
+  checks: read     # the jobs' annotations
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion == 'cancelled' || github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # main's script (never the pull request's code)
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/ci_rerun_lost_jobs.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Re-run them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+        run: bash tools/ci_rerun_lost_jobs.sh
