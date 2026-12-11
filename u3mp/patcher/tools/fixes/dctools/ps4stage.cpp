@@ -1639,8 +1639,10 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 }
             // U3: a PS3 layer colour tint / brightness (and lost layer-1 vertex tint) on a fallback template without
             // COLOR_<d>_APPLY_COLOR_TINT (e.g. sand layer on horse-cliff-rock-two-layer-sand-slope-*): bake the linear
-            // tint into a cached sRGB BC1 copy of Color<d>Map when no colour-map specular mask reads from layer <d>
-            if (!g_u2 && opt.fixes && !pe->twin && rec0.shader == "prime-shader.fx") {
+            // tint into a cached sRGB BC1 copy of Color<d>Map when no colour-map specular mask reads from layer <d>. The copy
+            // has no alpha, so a template with any transparency (cut-out nets, cloth, leaves) keeps its own colour maps
+            const bool transp = std::any_of(feats.begin(), feats.end(), [](const std::string &x) { return starts_with(x, "TRANSPARENCY_"); });
+            if (!g_u2 && opt.fixes && !pe->twin && rec0.shader == "prime-shader.fx" && !transp) {
                 for (int d = 1; d <= 2; d++) {
                     const std::string ds = std::to_string(d);
                     if (has_feat(("COLOR_" + ds + "_APPLY_COLOR_TINT").c_str())) continue;

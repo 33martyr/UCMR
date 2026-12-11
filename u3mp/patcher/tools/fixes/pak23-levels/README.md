@@ -201,5 +201,6 @@ are Uncharted 3 only (`!g_u2`):
 | foreign `CAUSTICS` penalty raised to -30 when PS3 sets no `g_caustics*` constants and `g_caustics*Intensity` zeroed in `paramfix()` | `stageplan.cpp`, `ps4stage.cpp` | non-water caustics 13 -> 0 (Oasis `far-large-01` and 12 Shambhala stone / moss materials) |
 
 Changed rows: 92 of 152 `r3` stage rows (plus 82 `r2` and 34 `port` rows) rehashed in `plan.tsv` (1 325 materials updated,
-0 regressions). Note: `lab-multi-14` (`stage`) and `lab34-stage` (`copy` of `lab-multi-14`) could not be rehashed locally
-without the optional Lab trench pack.
+0 regressions). The tint copy is BC1 without alpha: it is made only from a DXT1 PS3 colour map and never for a
+template with a `TRANSPARENCY_*` feature (cut-out nets, cloth, leaves keep their own colour maps). `lab-multi-14`, `lab34-stage`
+and the r2 `coop-syria-area2` row are rehashed too.

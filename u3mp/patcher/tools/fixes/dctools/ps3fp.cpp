@@ -1764,7 +1764,7 @@ VertexTint vertex_tint(Ps3Programs &P, const std::string &name) {
 
 std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB) {
     const auto f = tc::ps3_format(t);
-    if (!f || !f->compressed || t.type == 2) return std::nullopt;
+    if (!f || f->kind != "DXT1" || t.type == 2) return std::nullopt;   // DXT1 only: the copy is BC1 without alpha
     const uint32_t w = t.width, h = t.height;
     Bytes raw = p.vram_bytes(t.vramOffset, t.vramSize);
     raw.resize(std::min<size_t>(raw.size(), tc::ps3_linear_size(w, h, 1, f->bpb)));
