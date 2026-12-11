@@ -70,6 +70,7 @@ struct State {
     Value overview = Value::object();  // OVERVIEW: saves, the DNS check, mp_setup (core.cpp overview_state)
     Value mp = Value::object();    // the Multiplayer tabs' imports (state, running, progress ...): {"u3", "u2"}
     Value specs = Value::object(); // this PC for Auto setup (core.cpp detect_specs); empty until it was looked at
+    Value measured = Value::object(); // how the game's settings held up in its last run (core.cpp measure_last_run)
 };
 struct Changes {
     Value config = Value::object();   // launcher.json keys
@@ -94,6 +95,7 @@ bool read_state(const char *state_json, State &state) {
     if (const Value *o = v.get("overview")) if (o->is_object()) state.overview = *o;
     if (const Value *o = v.get("online_page")) if (o->kind == Value::Array) state.online_page = *o;
     if (const Value *s = v.get("specs")) if (s->is_object()) state.specs = *s;
+    if (const Value *m = v.get("measured")) if (m->is_object()) state.measured = *m;
     return true;
 }
 
@@ -1217,14 +1219,19 @@ bool act_setup(const State &state, const std::string &id, const std::string &kin
 // renders more. The output may be larger (on a bigger screen): the upscaler fills it.
 const int PS4_RENDER_HEIGHT = 1080;
 // Dedicated cards with 4.5 GB or less (where Lower video memory use's Auto turns on): on a 4 GB card the frame rate
-// followed video memory use, so these render at most 720p.
+// follows video memory use, and DLSS / FSR 3.1 add images and history of their own. These cards from the Medium class
+// up get the Medium preset (the default before Auto setup) instead: native, without an upscaler, at most 1080p. On an
+// RTX 3050 Laptop 4 GB it held a 75 FPS limit in an Uncharted 3 match within 1.2-1.5 GB of video memory, the GPU
+// command thread idle about half the time (11 Dec 2026).
 const long long SMALL_VRAM_MIB = 4608;
-const int SMALL_VRAM_RENDER_HEIGHT = 720;
 
 // One row per kind of graphics (auto_kind below, from Quick Setup's GPU classes in display.cpp). Every row also sets
-// VSync on, Frames queued 1, Lower video memory use Auto (it decides by the card's memory) and Texture filtering 16x.
-// RAM and processor threads are shown and kept in the record, but no rule needs them yet (Waiting game threads' Auto
-// already decides by the thread count); the screen's refresh rate is shown too, as the limit stays at the games' 60.
+// VSync on, Frames queued 1 and Texture filtering 16x; Lower video memory use is left as it is (its Auto, the default,
+// decides by the card's memory; an On or Off the player picked stays). RAM and processor threads are shown and kept in
+// the record, but no rule needs them yet (Waiting game threads' Auto already decides by the thread count).
+// The frame-rate limit is the row's, but a higher one set before stays (60 or less also puts the game on the PS4's
+// 60 Hz vblank; above 60 it runs unlocked, runtime_env.cpp). The game's last run (state["measured"], display.cpp
+// un_perf_measure) decides first: when it shows the current settings holding their limit, Auto setup keeps them.
 struct AutoRule {
     const char *kind;
     const char *upscalers;   // tried in order: the first this install has (DLSS only with its two files)
@@ -1336,6 +1343,41 @@ bool auto_setup(const State &state, Changes &changes) {
     }
     const AutoRule *rule = &AUTO_RULES[0];
     for (const AutoRule &r : AUTO_RULES) if (kind == r.kind) rule = &r;
+    const Value *settings = game_settings(state);
+    std::string found = gpu_text(state);
+    if (!screen_text(state).empty()) found += ", " + screen_text(state);
+
+    // The game's last run with the current settings (same card, same drawn size, same upscaler, same limit), counted
+    // only in 5 s windows where other programs left the processor alone: did it stay at the limit?
+    const std::string current_upscaling = upscaling_of(state);
+    const std::string current_render = sizes_of(settings, current_upscaling).first;
+    const std::string current_fps = ini_text(state, "fps_limit", ini_default("fps_limit"));
+    const int current_limit = has_option(fps_options(), current_fps) ? std::atoi(current_fps.c_str()) : 0;
+    const Value &m = state.measured;
+    auto m_num = [&](const char *key) { const Value *v = m.get(key); return v && v->kind == Value::Int ? v->i : 0LL; };
+    const std::string m_upscaler = str_or(m.get("upscaler"), "");
+    const bool same_upscaler = m_upscaler == "DLSS" ? current_upscaling == "dlss"
+                               : m_upscaler == "FSR 3.1" ? current_upscaling == "fsr3"
+                               : m_upscaler.rfind("FSR 4", 0) == 0 ? current_upscaling == "fsr4"
+                               : (m_upscaler == "off" || m_upscaler == "TAA") && (current_upscaling == "off" || current_upscaling == "fsr1");
+    const bool same_run = !m.fields.empty() && current_limit > 0 && str_or(m.get("gpu"), "") == spec_text(state, "gpu") &&
+                          str_or(m.get("scene"), "") == current_render && m_num("limit") == current_limit && same_upscaler;
+    const long long windows = m_num("windows"), at_limit = m_num("at_limit");
+    const bool measured = same_run && windows >= 6;   // half a minute of play at least
+    if (measured && at_limit * 10 >= windows * 9) {   // 90% of it at the limit: these settings run well here, keep them
+        record.set("result", Value::text("Kept for " + found + ": the current settings held their " +
+                                         std::to_string(current_limit) + " FPS limit in the game's last run (" +
+                                         std::to_string(at_limit) + " of " + std::to_string(windows) +
+                                         " 5-second windows), so nothing was changed."));
+        changes.game.set("preset", Value::text("auto"));
+        changes.config.set("auto_setup", std::move(record));
+        return true;
+    }
+    // 4.5 GB or less on a card from the Medium class up: native, at most 1080p (SMALL_VRAM_MIB above)
+    const long long vram = spec_num(state, "vram_mib");
+    const bool small_vram = (kind == "rtx" || kind == "dedicated") && !spec_on(state, "integrated") && vram > 0 &&
+                            vram <= SMALL_VRAM_MIB;
+    const int output_cap = small_vram ? std::min(rule->output_height, PS4_RENDER_HEIGHT) : rule->output_height;
 
     const long long w = spec_num(state, "screen_w"), h = spec_num(state, "screen_h");
     std::string aspect = "16:9";
@@ -1348,7 +1390,7 @@ bool auto_setup(const State &state, Changes &changes) {
     }
     std::string resolution;
     for (auto &r : display_table("resolutions")) {   // smallest first
-        if (height_of(r.first) > rule->output_height) break;
+        if (height_of(r.first) > output_cap) break;
         const std::string size = native_text([&](char *o, int c) { return un_aspect_resolution(r.first.c_str(), aspect.c_str(), o, c); });
         // without the screen's size: the PS4's 1080p at most
         const bool fits = w > 0 && h > 0 ? width_of(size) <= w && height_of(size) <= h : height_of(r.first) <= PS4_RENDER_HEIGHT;
@@ -1358,37 +1400,43 @@ bool auto_setup(const State &state, Changes &changes) {
 
     const Options offered = upscaling_options(state);
     std::string upscaling = "fsr1";   // every install has FSR 1
-    for (size_t at = 0; at < std::strlen(rule->upscalers);) {
-        const std::string u(rule->upscalers + at, std::strcspn(rule->upscalers + at, " "));
-        at += u.size() + 1;
-        if (has_option(offered, u)) { upscaling = u; break; }
-    }
-    int render_cap = rule->render_height;
-    const long long vram = spec_num(state, "vram_mib");
-    if (!spec_on(state, "integrated") && vram > 0 && vram <= SMALL_VRAM_MIB) render_cap = std::min(render_cap, SMALL_VRAM_RENDER_HEIGHT);
+    if (small_vram)
+        upscaling = "off";
+    else
+        for (size_t at = 0; at < std::strlen(rule->upscalers);) {
+            const std::string u(rule->upscalers + at, std::strcspn(rule->upscalers + at, " "));
+            at += u.size() + 1;
+            if (has_option(offered, u)) { upscaling = u; break; }
+        }
     // full size first, then ever smaller; the heights are compared at 16:9 (the resolution list's own sizes), so a
-    // 16:10 or ultrawide screen gets the same quality step
-    std::string upscale;
-    for (auto &q : display_table("upscale_presets")) {
-        if (q.first == "off" && upscaling == "fsr1") continue;   // FSR 1 has no Native AA
-        const std::string sizes = native_text([&](char *o, int c) {
-            return un_game_sizes(resolution.c_str(), "16:9", q.first.c_str(), upscaling.c_str(), o, c);
-        });
-        upscale = q.first;
-        if (height_of(sizes.substr(0, sizes.find('\t'))) <= render_cap) break;
-    }
+    // 16:10 or ultrawide screen gets the same quality step. Without an upscaler the game draws the output size.
+    std::string upscale = "off";
+    if (upscaling != "off")
+        for (auto &q : display_table("upscale_presets")) {
+            if (q.first == "off" && upscaling == "fsr1") continue;   // FSR 1 has no Native AA
+            const std::string sizes = native_text([&](char *o, int c) {
+                return un_game_sizes(resolution.c_str(), "16:9", q.first.c_str(), upscaling.c_str(), o, c);
+            });
+            upscale = q.first;
+            if (height_of(sizes.substr(0, sizes.find('\t'))) <= rule->render_height) break;
+        }
     std::string render = native_text([&](char *o, int c) {
         return un_game_sizes(resolution.c_str(), aspect.c_str(), upscale.c_str(), upscaling.c_str(), o, c);
     });
     render = render.substr(0, render.find('\t'));
 
+    // The row's limit, but never below the one set before: a higher limit the player picked stays, also when the last
+    // run fell short of it in places (a heavy map); the slowest integrated GPUs keep their 30
+    int fps = rule->fps;
+    if (rule->fps >= 60 && current_limit > fps) fps = current_limit;
+
     // the same keys as the Video tab's Upscaling choice (act_display): FSR 1 turns anti-aliasing off as the iGPU preset
-    // does; the temporal upscalers do their own and keep the stored choice for later
-    const bool temporal = upscaling != "fsr1";
-    const std::string aa = temporal ? anti_aliasing_of(state, game_settings(state)) : "off";
-    changes.ini.set("fsr1", Value::text(temporal ? "0" : "1"));
+    // does; native and the temporal upscalers keep the stored choice
+    const bool temporal = temporal_upscaler(upscaling);
+    const std::string aa = upscaling == "fsr1" ? "off" : anti_aliasing_of(state, settings);
+    changes.ini.set("fsr1", Value::text(upscaling == "fsr1" ? "1" : "0"));
     changes.ini.set("upscaler", Value::text(temporal ? upscaling : aa));
-    changes.ini.set("fps_limit", Value::text(std::to_string(rule->fps)));
+    changes.ini.set("fps_limit", Value::text(std::to_string(fps)));
     changes.ini.set("vsync", Value::text("1"));
     changes.ini.set("frames_queued", Value::text("1"));
     changes.ini.set("rcas", Value::text("1"));
@@ -1398,18 +1446,22 @@ bool auto_setup(const State &state, Changes &changes) {
     changes.game.set("upscale", Value::text(upscale));
     changes.game.set("aa", Value::text(aa));
     changes.game.set("preset", Value::text("auto"));   // no preset card is picked; the settings-file changes made it Custom
-    changes.config.set("low_vram", Value::text("auto"));
     changes.config.set("anisotropy", Value::text("16"));
 
     std::string name = upscaling;
     for (auto &o : offered) if (o.first == upscaling) name = o.second;
     std::string quality = upscale == "off" ? (upscaling == "dlss" ? "DLAA" : "Native AA") : upscale;
     for (auto &q : display_table("upscale_presets")) if (q.first == upscale && upscale != "off") quality = q.second;
+    const std::string how = upscaling == "off" ? std::string("no upscaler") : name + " " + quality;
     const std::string output = native_text([&](char *o, int c) { return un_aspect_resolution(resolution.c_str(), aspect.c_str(), o, c); });
-    std::string found = gpu_text(state);
-    if (!screen_text(state).empty()) found += ", " + screen_text(state);
-    record.set("result", Value::text("Set for " + found + ": " + output + ", " + name + " " + quality + " (renders " +
-                                     render + "), " + std::to_string(rule->fps) + " FPS, VSync on."));
+    std::string result = "Set for " + found + ": " + output + ", " + how + " (renders " + render + "), " +
+                         std::to_string(fps) + " FPS, VSync on.";
+    if (measured)
+        result += " The game's last run stayed below its " + std::to_string(current_limit) + " FPS limit (" +
+                  std::to_string(at_limit) + " of " + std::to_string(windows) + " 5-second windows at it).";
+    else if (same_run && m_num("busy") > 0)
+        result += " The game's last run was not counted: other programs kept the processor busy during it.";
+    record.set("result", Value::text(result));
     changes.config.set("auto_setup", std::move(record));
     return true;
 }
@@ -1424,7 +1476,8 @@ std::vector<Value> auto_setup_rows(const State &state) {
     rows.push_back(row(p + "row:auto_setup", "Auto setup",
                        "Looks at your graphics card and its video memory, your RAM, processor and screen, and picks "
                        "resolution, upscaling, frame rate and picture settings that suit them, for all three games. "
-                       "Nothing changes until you press it (a new install does it once by itself); every setting stays "
+                       "Settings that held their frame rate in a game's last run are kept, and a higher frame rate "
+                       "limit you picked stays. Nothing changes until you press it (a new install does it once by itself); every setting stays "
                        "yours to change afterwards.",
                        box(p + "auto_setup_box", "h", std::move(line))));
     const Value *record = state.config.get("auto_setup");

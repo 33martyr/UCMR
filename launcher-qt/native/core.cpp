@@ -55,6 +55,7 @@ UN_API int un_controls(const char *what, const char *in_json, char *out, int cap
 UN_API int un_gpu_recommendation(const un_path_char *logs, char *out, int cap);
 UN_API int un_gpu_query(const char *what, const char *name, int integrated, char *out, int cap);
 UN_API int un_machine_specs(const un_path_char *logs, char *out, int cap);
+UN_API int un_perf_measure(const un_path_char *log, char *out, int cap);
 UN_API int un_play_env(const char *config_json, const un_path_char *user_dir, char *out, int cap);
 UN_API int un_u3_session_value(const un_path_char *data_dir, const un_path_char *eboots, const un_path_char *image);
 UN_API int un_play_start(const char *request_json, char *out, int cap);
@@ -2239,6 +2240,16 @@ Value detect_specs(const std::string &logs) {
         specs = Value::object();
     return specs;
 }
+// how the game's settings held up in its last run (display.cpp un_perf_measure on its boot.log); {} without a log
+Value measure_last_run(const std::string &game) {
+    const char *folder = game == "u1" ? "uncharted" : game == "u2" ? "big2-ps4_Shipping" : "big3-ps4_Shipping";
+    const std::string log = join(join(join(g.data, "analysis"), folder), "boot.log");
+    Value measured;
+    if (!json::parse(text_call([&](char *o, int c) { return un_perf_measure(port::arg(log).c_str(), o, c); }).second, measured) ||
+        !measured.is_object())
+        measured = Value::object();
+    return measured;
+}
 void add_screen(Value &specs) {
     for (const char *key : {"w", "h", "hz"}) {
         const Value *v = g.screen.get(key);
@@ -2265,6 +2276,7 @@ void auto_setup_all() {
         state.set("ini", game == game_key() ? g.ini : read_ini(game));
         state.set("root", Value::text(g.root));
         state.set("specs", g.specs);
+        state.set("measured", measure_last_run(game));
         const Value changes = page_act("setup", "native:setup:auto_apply", state);
         if (const Value *ini = changes.get("ini"))
             if (!ini->fields.empty()) {

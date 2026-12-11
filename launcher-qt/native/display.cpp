@@ -439,6 +439,69 @@ UN_API int un_machine_specs(const un_path_char *logs, char *out, int cap) {
     return give(json::dump(v, false), out, cap);
 }
 
+// How the settings of a game's last run held up, from its boot.log (the runtime's performance log, on by default), for
+// Auto setup: did the frame rate stay at its limit? As JSON: "gpu" (the "GPU: using" card), "scene" (the size the game
+// drew, GOW3_SCENE_SIZE), "upscaler" (the header's word: off, FSR 3.1, FSR 4, TAA, DLSS), "limit" (the FPS limit),
+// "windows" (5 s windows that count), "at_limit" (those at 95% of the limit or more) and "busy" (windows left out
+// because other programs used a quarter of the processor or more: a scratch build or a copy running beside the game
+// says nothing about the game). Left out as well: the first two windows (the start, the first loading) and windows with
+// fewer than half the draws per frame of the run's busiest one (menus and loading screens hold a limit that play may
+// not). {} when the log has no performance lines.
+UN_API int un_perf_measure(const un_path_char *log, char *out, int cap) {
+    std::vector<uint8_t> bytes;
+    port::read_part(port::path(port::wtext(log, L"")), 0, 16 << 20, bytes);
+    const std::string text(bytes.begin(), bytes.end());
+    std::string gpu, scene, upscaler;
+    long long limit = 0, seen = 0;
+    double other = 0;   // "other programs N%" of the window's Perf system line (printed before its Perf frames line)
+    struct Window { double fps, other; long long draws; };
+    std::vector<Window> list;
+    auto after = [](const std::string &line, const char *key) {   // the text after `key`, "" without it
+        const size_t at = line.find(key);
+        return at == std::string::npos ? std::string() : line.substr(at + std::strlen(key));
+    };
+    for (size_t pos = 0; pos < text.size();) {
+        const size_t end = std::min(text.find('\n', pos), text.size());
+        std::string line = text.substr(pos, end - pos);
+        pos = end + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (gpu.empty() && line.rfind("GPU: using ", 0) == 0) {
+            gpu = line.substr(11);
+        } else if (line.rfind("Perf header: display ", 0) == 0) {
+            const std::string l = after(line, "FPS limit "), u = after(line, "; upscaler ");
+            limit = std::atoll(l.c_str());
+            upscaler = u.substr(0, u.find(" ("));
+        } else if (line.rfind("Perf header: env: ", 0) == 0) {
+            const std::string s = after(line, "GOW3_SCENE_SIZE=");
+            if (!s.empty()) scene = s.substr(0, s.find(' '));
+        } else if (line.rfind("Perf system (", 0) == 0) {
+            other = std::atof(after(line, "other programs ").c_str());
+        } else if (line.rfind("Perf frames (", 0) == 0) {
+            if (++seen <= 2) continue;
+            list.push_back({std::atof(after(line, "): ").c_str()), other, std::atoll(after(line, "per frame: ").c_str())});
+        }
+    }
+    long long most = 0, windows = 0, at_limit = 0, busy = 0;
+    for (const Window &w : list) most = std::max(most, w.draws);
+    for (const Window &w : list) {
+        if (w.draws * 2 < most) continue;
+        if (w.other >= 25) { ++busy; continue; }
+        ++windows;
+        if (limit > 0 && w.fps >= 0.95 * (double)limit) ++at_limit;
+    }
+    json::Value v = json::Value::object();
+    if (limit > 0 && seen > 0) {
+        v.set("gpu", json::Value::text(gpu));
+        v.set("scene", json::Value::text(scene));
+        v.set("upscaler", json::Value::text(upscaler));
+        v.set("limit", json::Value::integer(limit));
+        v.set("windows", json::Value::integer(windows));
+        v.set("at_limit", json::Value::integer(at_limit));
+        v.set("busy", json::Value::integer(busy));
+    }
+    return give(json::dump(v, false), out, cap);
+}
+
 // single GPU lookup selected by `what`: "tier", "recommend", "igpu_class" or "integrated" (`integrated` arg: 1/0/-1)
 UN_API int un_gpu_query(const char *what, const char *name, int integrated, char *out, int cap) {
     std::string w = what ? what : "", n = name ? name : "", r;
