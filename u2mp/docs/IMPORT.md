@@ -334,9 +334,30 @@ Test run (2026-11-07, `--only mp-hero`, 49 skins):
   `*DATA2` folder: `--ps3-data`
   itself when it is one, else the GOTY `NPUA80698DATA2`, and only when that has none another release's (sorted). The
   folder name order never puts BCES/BCUS before the GOTY: net-patch9 sets the skin table order every PC of a match
-  must share. The import log names the folder (`net-patch9: from ...`, `net spawn paks: from ...`). The spawn paks were downloaded from the PS3 server and are byte-identical in BCUS98123DATA2 and
+  must share. The import log names the folder (`net-patch9: from ...`, `net packages: from ...`). The spawn paks were downloaded from the PS3 server and are byte-identical in BCUS98123DATA2 and
   BCES00757DATA2 (version-independent server data); GOTY's own data folder has none because the server is off.
   12 converted, `stage-multi-pak-ingame10` stays PS4.
+* **The server's level packages** (step net-spawn-paks, since 2026-12-11): not only the spawn paks but every entry of
+  net-patch9's package list (DC symbol `0xa76c8a22`, `{level, package}`: the GOTY loads `<package>.pak`, an
+  `-ingame` package as `<package>10.pak`, and registers the level with it) and of its pak diff list (`0x3d2405ac`,
+  `{level, base, diff}`: the game's own `pak22/<base>.pak` patched with the downloaded diff; records `{u32 kind, u32
+  length}`, kind 1 = bytes that follow, kind 0 = bytes of the base from the u32 offset that follows, kind 0 length 0
+  ends it). A community server lists whole maps and their parts this way (2026-12-11: night museum, flooded ruins
+  night, free facility, snow village, a city map, village night, fort storm and others: 68 packages). Each is
+  converted like any PS3 level pak to `pak22/ps4/<package>` (without the `1-` in front) and its level registered with
+  its packages in list order (`state.json` `server_levels`); a pak that cannot be converted, or that the game data
+  lacks, keeps its level out of the registry. A package or diff base the PS4 game ships is the PS4 game's (PS4
+  first): 2026-12-11 `net`, `dig-multi`, `dig-multi-ingame10`, `sniper-towers-multi`, `stage-multi-pak-ingame10`,
+  and the diff bases `the-fort-multi`, `the-fort-multi-ingame10`, `stage-multi`; the server's `the-fort1` /
+  `qp-q002-stage` changes to those maps are therefore not applied. Patched paks are made in `recipe/scratch/server-diffs`
+  (never in the game-data folder, which is the download's record). The diff of `net` gives the server's `net.pak`:
+  step net-images takes its menu images in the server phase (the server's map photos).
+* **The server's networking texts**: no GOTY archive has `text1/<lang>.networking`; the GOTY loads it from the
+  server's game data (map, playlist, skin and message texts: 2026-12-11 the English bank has 228 ids the PS4 bank
+  lacks). Step texts takes the game data's bank first in the server phase. The runtime reads these banks itself (not
+  through the game's file opens), so a changed bank never asks for a restart; a language it already loaded shows the
+  new texts from the next start.
+* A listed package or level the import makes from the PS3 game itself (a map pack level) stays the import's.
 * **DLC Ruins**: map pack 1 ships another `ruins-multi` (78 MB main pak, DLC `-ingame10` with the heli and plank
   bridge) than the PS4 one under the same name; the PS4 `ruins-multi` / `-ingame10` are the base-game version
   (390 KB data pak, no DLC props; the PS4 registry entry nevertheless lists the DLC actors, as the PS3 map pack 1
@@ -347,8 +368,11 @@ Test run (2026-11-07, `--only mp-hero`, 49 skins):
 
 ## The server's data synced by the game (Multiplayer)
 
-PS3 GOTY downloads the server's live data (`net-patch9.bin` and the maps' spawn packages, the `*DATA2` files) when the
-player goes online, before it reads `net-patch9.bin`. The PC game does the same on the "Connecting" page after
+PS3 GOTY downloads the server's live data (`net-patch9.bin` and what its lists name: level packages, pak diffs, the
+skins of the actor list whose download flag is set, `text1/<lang>.networking`; the `*DATA2` files) when the player goes
+online, before it reads `net-patch9.bin`. It asks the server for each file's time (Last-Modified) and keeps a copy whose
+modification time equals it; the online library does the same (each file gets the server's time; `keep <path>` lines),
+so a sync downloads only what is new or changed, and none when net-patch9.bin and every listed file are current. The PC game does the same on the "Connecting" page after
 **Multiplayer**: the runtime (gow3_pc `runtime_level_sync.cpp`, called from `connecting_handler` in
 `src/u2mp/session.cpp`) runs the import's own server phase, `u2import --server-only`, with the arguments the launcher
 hands the game (`UNCHARTED_U2MP_SYNC`, one per line; `UNCHARTED_U2MP_SYNC_DIR` = `recipe/work`, the folder the game lays

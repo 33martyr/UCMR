@@ -180,4 +180,66 @@ Bytes dc_convert(const std::string &schema, const Bytes &ps3, u3::dcconv::Counts
 }
 std::pair<size_t, size_t> dc_check(const Bytes &ps4) { return check_module(ps4); }
 
+// the lists are root symbols whose value is {u32 count, u32 entries}; an entry is a row of string pointers
+bool net_patch_lists(const Bytes &dc, std::vector<ServerPackage> &packages, std::vector<ServerDiff> &diffs) {
+    packages.clear();
+    diffs.clear();
+    if (dc.size() < 0x20 || std::memcmp(dc.data(), "DC00", 4) != 0) return false;
+    auto cstr = [&](uint32_t o, std::string &s) {
+        if (o == 0 || o >= dc.size()) return false;
+        const uint8_t *b = dc.data() + o, *e = static_cast<const uint8_t *>(std::memchr(b, 0, dc.size() - o));
+        if (!e) return false;
+        s.assign(reinterpret_cast<const char *>(b), size_t(e - b));
+        return !s.empty() && s.find_first_of("/\\") == std::string::npos && s.find("..") == std::string::npos;
+    };
+    // rows of `cols` strings of the list `sid` (none when the module lacks it); false on a broken list
+    auto rows = [&](uint32_t sid, uint32_t cols, std::vector<std::vector<std::string>> &out) {
+        const uint32_t root = be32(dc, 0x10);
+        if (size_t(root) + 8 > dc.size()) return false;
+        const uint32_t n = be32(dc, root + 4);
+        for (uint32_t i = 0; i < n && size_t(root) + 16 + size_t(i) * 8 <= dc.size(); i++) {
+            if (be32(dc, root + 8 + i * 8) != sid) continue;
+            const uint32_t v = be32(dc, root + 12 + i * 8);
+            if (size_t(v) + 8 > dc.size()) return false;
+            const uint32_t cnt = be32(dc, v), arr = be32(dc, v + 4);
+            if (cnt > 1000 || size_t(arr) + size_t(cnt) * cols * 4 > dc.size()) return false;
+            for (uint32_t k = 0; k < cnt; k++) {
+                std::vector<std::string> r(cols);
+                for (uint32_t c = 0; c < cols; c++)
+                    if (!cstr(be32(dc, arr + (k * cols + c) * 4), r[c])) return false;
+                out.push_back(r);
+            }
+        }
+        return true;
+    };
+    std::vector<std::vector<std::string>> p, d;
+    if (!rows(0xa76c8a22, 2, p) || !rows(0x3d2405ac, 3, d)) return false;
+    for (const auto &r : p) packages.push_back({r[0], r[1]});
+    for (const auto &r : d) diffs.push_back({r[0], r[1], r[2]});
+    return true;
+}
+
+Bytes apply_pak_diff(const Bytes &base, const Bytes &diff) {
+    Bytes out;
+    size_t o = 0;
+    for (;;) {
+        if (o + 8 > diff.size()) throw std::runtime_error("pak diff: no end record");
+        const uint32_t kind = be32(diff, o), len = be32(diff, o + 4);
+        o += 8;
+        if (kind == 0 && len == 0) return out;
+        if (kind == 1) {
+            if (len > diff.size() - o) throw std::runtime_error("pak diff: bytes past its end");
+            out.insert(out.end(), diff.begin() + std::ptrdiff_t(o), diff.begin() + std::ptrdiff_t(o + len));
+            o += len;
+        } else if (kind == 0) {
+            if (o + 4 > diff.size()) throw std::runtime_error("pak diff: copy record without its offset");
+            const uint32_t from = be32(diff, o);
+            o += 4;
+            if (size_t(from) + len > base.size()) throw std::runtime_error("pak diff: copies past the end of its base pak");
+            out.insert(out.end(), base.begin() + std::ptrdiff_t(from), base.begin() + std::ptrdiff_t(size_t(from) + len));
+        } else
+            throw std::runtime_error(fmt("pak diff: unknown record kind %u", kind));
+    }
+}
+
 }  // namespace u2imp

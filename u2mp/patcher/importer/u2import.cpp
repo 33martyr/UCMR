@@ -749,6 +749,12 @@ private:
     void ps3_record(const std::string &elf);
     Value ps3_keep();
     void net_spawn_paks();
+    // the game data's pak22 folder ("" none); a record of the net packages step; a pak patched with a diff of the game data
+    fs::path server_pak_dir();
+    fs::path server_text_dir();
+    bool server_package(const std::string &key, const Value &it) const;
+    std::optional<fs::path> patched_pak(const std::string &file, const fs::path &diff, std::string &why);
+    std::optional<fs::path> server_net_pak(std::string &label);
     void net_patch();
     void audio_records();
     void net_images();
@@ -943,7 +949,7 @@ int Importer::run() {
     const std::vector<Step> steps = {
         {"import-list", fmt("Files from the PS3 copy: sounds, skins, actors and levels (%zu rows)", rows.size()), [this] { step_items(); }, true},
         {"net-images", "Menu images of the multiplayer maps", [this] { net_images(); }, false},
-        {"net-spawn-paks", "Spawn paks of the multiplayer maps (PS3 game data)", [this] { net_spawn_paks(); }, false},
+        {"net-spawn-paks", "Level packages of the server's game data (spawn paks, maps)", [this] { net_spawn_paks(); }, false},
         {"net-patch", "DC modules: net-patch9 (PS3 server live data), audio.bin (PS3 foley falloff)", [this] {
              net_patch();
              audio_records();
@@ -1033,8 +1039,19 @@ int Importer::run() {
     // plays online), not a partial import
     const Value *n9 = item("dc1/net-patch9.bin");
     const bool n9_later = !a.server_only && n9 && text_of(n9->get("status")) == "missing";
-    const long long bad = counts["failed"] + counts["missing"] - (n9_later ? 1 : 0);
-    return finish(bad || counts["unsupported"] || !failed.empty() ? "partial" : "imported", {{"failed", fa}});
+    // a level package of the server the converter cannot make yet (a community map's parts) keeps its level out of the
+    // registry (logged by step net-spawn-paks), not the import from being complete; the maps' spawn packages still count
+    long long srv_bad = 0, srv_unsupported = 0;
+    for (const auto &[k, it] : items().fields)
+        if (server_package(k, it) && !ends(k, "-pak-ingame10.pak")) {
+            const std::string st = text_of(it.get("status"));
+            srv_bad += st == "failed" || st == "missing";
+            srv_unsupported += st == "unsupported";
+        }
+    if (srv_bad + srv_unsupported)
+        lg(fmt("server packages: %lld not converted (their levels are not registered; see net packages above)", srv_bad + srv_unsupported));
+    const long long bad = counts["failed"] + counts["missing"] - srv_bad - (n9_later ? 1 : 0);
+    return finish(bad || counts["unsupported"] - srv_unsupported || !failed.empty() ? "partial" : "imported", {{"failed", fa}});
 }
 
 // sha256 over the step id, this program, the inputs and options, and (first step) the import list or (later steps) what
@@ -1080,7 +1097,7 @@ std::string Importer::step_fingerprint(const std::string &sid, bool first, Value
         h.update(base_digest.data(), base_digest.size());
         // the game data, for the steps that read it (a download or an RPCS3 folder may change under the same path; the
         // same data in another server's folder changes nothing)
-        const std::string d = sid == "net-spawn-paks" || sid == "net-patch" || sid == "registries" ? data2_digest() : "";
+        const std::string d = sid == "net-images" || sid == "net-spawn-paks" || sid == "net-patch" || sid == "registries" || sid == "texts" ? data2_digest() : "";
         h.update(d.data(), d.size());
         up = base_digest + d;
     }
@@ -1088,8 +1105,8 @@ std::string Importer::step_fingerprint(const std::string &sid, bool first, Value
     return h.hex();
 }
 
-// sha256 over the game-data files the net steps read: net-patch9.bin and the spawn paks (name and SHA-1, through the
-// SHA-1 memo), wherever the folder is
+// sha256 over the game-data files the net steps read: net-patch9.bin, the packages and pak diffs of its pak22 folder
+// and the networking texts of its text1 folder (name and SHA-1, through the SHA-1 memo), wherever the folder is
 std::string Importer::data2_digest() {
     sha1_memo_load(work);
     Value l = Value::object();
@@ -1103,33 +1120,61 @@ std::string Importer::data2_digest() {
         l.items.push_back(obj({{"name", str(S(p.filename()))}, {"sha1", str(sha)}}));
     };
     if (const auto f = ps3_data_file("net-patch9.bin")) add(*f);
-    if (const auto d = ps3_data_pak22())
-        for (const std::string &f : listdir_sorted(*d))
-            if (ends(f, "-pak-ingame10.pak")) add(*d / P(f));
+    if (const fs::path d = server_pak_dir(); !d.empty())
+        for (const std::string &f : listdir_sorted(d))
+            if (isfile(d / P(f))) add(d / P(f));
+    if (const fs::path d = server_text_dir(); !d.empty())
+        for (const std::string &f : listdir_sorted(d))
+            if (ends(f, ".networking") && isfile(d / P(f))) add(d / P(f));
     return sha256_hex(dumps(l, true));
 }
 
+// the pak22 folder next to the game data's net-patch9.bin, else the first game-data folder with spawn packages
+fs::path Importer::server_pak_dir() {
+    if (const auto n9 = ps3_data_file("net-patch9.bin"))
+        if (const fs::path d = n9->parent_path() / "build" / "main" / "pak22"; isdir(d)) return d;
+    return ps3_data_pak22().value_or(fs::path());
+}
+
+// the game data's text1 folder, next to its net-patch9.bin ("" none): the networking texts the server gives
+fs::path Importer::server_text_dir() {
+    if (const auto n9 = ps3_data_file("net-patch9.bin"))
+        if (const fs::path d = n9->parent_path() / "build" / "main" / "text1"; isdir(d)) return d;
+    return {};
+}
+
+// a record of the net packages step (net_spawn_paks): its own source, or a spawn package of an older import
+bool Importer::server_package(const std::string &k, const Value &it) const {
+    if (!starts(k, "pak22/") || k == "pak22/" + std::string(NETIMG_OUT_NAME)) return false;
+    const std::string s = text_of(it.get("src"));
+    return s == "ps3-data" || s == "server diff" || ends(k, "-pak-ingame10.pak");
+}
+
 // ------------------------------------------------------------------------------------------------ server sets
-// The import's server part: the records of net-patch9 and audio.bin (step net-patch) and of the spawn packages (step
-// net-spawn-paks), their files, and the registries (pak22_ps4.txt and banks.txt: step registries names the spawn levels)
+// The import's server part: the records of net-patch9 and audio.bin (step net-patch), of the menu images (step
+// net-images: the server's pak diff of net.pak adds some) and of the level packages (step net-spawn-paks), their files,
+// and the registries (pak22_ps4.txt and banks.txt: step registries names the server's levels)
 Importer::Part Importer::server_part() {
     Part p;
     for (const auto &[k, it] : items().fields)
-        if (k == "dc1/net-patch9.bin" || k == "dc1/audio.bin" || (starts(k, "pak22/") && ends(k, "-pak-ingame10.pak"))) {
+        if (k == "dc1/net-patch9.bin" || k == "dc1/audio.bin" || k == "pak22/" + std::string(NETIMG_OUT_NAME) || server_package(k, it)) {
             p.keys.push_back(k);
             if (const std::string o = text_of(it.get("out")); !o.empty()) p.files.push_back(o);
         }
     p.files.push_back(OUT_MAIN + "/pak22_ps4.txt");
     p.files.push_back(OUT_MAIN + "/sound1/config/ps4/banks.txt");
+    if (const Value *tx = state.get("text_sources"); tx && tx->is_object())   // step texts: the server's networking texts
+        for (const auto &[rel, c] : tx->fields)
+            if (ends(rel, ".networking")) p.files.push_back(OUT_MAIN + "/" + rel);
     return p;
 }
 Value Importer::server_records(const Part &p) {
     Value its = Value::object(), steps = Value::object();
     for (const std::string &k : p.keys) its.set(k, item(k) ? *item(k) : Value::null());
-    for (const char *s : {"net-spawn-paks", "net-patch", "registries"})
+    for (const char *s : {"net-images", "net-spawn-paks", "net-patch", "registries", "texts"})
         steps.set(s, state.get("steps") && state.get("steps")->get(s) ? *state.get("steps")->get(s) : Value::null());
     Value r = obj({{"items", its}, {"steps", steps}});
-    for (const char *k : {"registry", "banks_txt"}) r.set(k, state.get(k) ? *state.get(k) : Value::null());
+    for (const char *k : {"registry", "banks_txt", "server_levels", "text", "text_sources"}) r.set(k, state.get(k) ? *state.get(k) : Value::null());
     return r;
 }
 void Importer::put_server_records(const Value &r) {
@@ -1143,7 +1188,7 @@ void Importer::put_server_records(const Value &r) {
             if (v.kind == Value::Null) state.get("steps")->remove(k);
             else state.get("steps")->set(k, v);
         }
-    for (const char *k : {"registry", "banks_txt"})
+    for (const char *k : {"registry", "banks_txt", "server_levels", "text", "text_sources"})
         if (const Value *v = r.get(k); v && v->kind != Value::Null) state.set(k, *v);
         else state.remove(k);
     save();
@@ -1400,7 +1445,7 @@ void Importer::step_items() {
         std::vector<std::string> gone;
         for (const auto &[k, it] : items().fields) {
             const std::string g = text_of(it.get("group"));
-            const bool net_item = k == "dc1/net-patch9.bin" || k == "pak22/" + std::string(NETIMG_OUT_NAME) || ends(k, "-pak-ingame10.pak");
+            const bool net_item = k == "dc1/net-patch9.bin" || k == "pak22/" + std::string(NETIMG_OUT_NAME) || server_package(k, it);
             if (!listed.count(k) && !net_item && !g.empty() && run_groups.count(g[0])) gone.push_back(k);
         }
         for (const std::string &k : gone) {
@@ -1437,10 +1482,12 @@ bool data2_usable(const fs::path &usrdir) {
 }  // namespace
 
 // The online library's game-data download (online/u3_online.dll: `--fetch-game-data-u2 <dns> <target> <EBOOT.elf>
-// [--same-as <USRDIR>]`) writes <target>/USRDIR/... as Uncharted 2 would when it goes online (net-patch9.bin and the
-// maps' spawn packages; where the files come from is the online library's business). Its progress lines: start, get
-// <path> <got> <total>, file <path> <bytes>, note <path> <text>, fail <path> <text>, error <text>, same net-patch9.bin
-// (the --same-as copy is the server's: nothing else fetched), done <files> <bytes> <failed>; exit 0 = complete. Returns
+// [--same-as <USRDIR>]`) writes <target>/USRDIR/... as Uncharted 2 would when it goes online (net-patch9.bin and what
+// its lists name: level packages, pak diffs, skins, the networking text; where the files come from is the online
+// library's business). Its progress lines: start, get <path> <got> <total>, file <path> <bytes>, keep <path> (the
+// --same-as copy is the server's current file: copied, not downloaded), note <path> <text>, fail <path> <text>, error
+// <text>, same net-patch9.bin (the --same-as copy is the server's current game data: nothing written), done <files>
+// <bytes> <failed>; exit 0 = complete. Returns
 // "" or what went wrong (no addresses: the program prints none, and the DNS value is not logged).
 std::string Importer::fetch_data2(const std::string &elf, const fs::path &target, const fs::path &same_as, bool &same) {
     const fs::path lib = launcher_root() / "u3mp" / "patcher" / "online" / port::library_name("u3_online");
@@ -1450,7 +1497,7 @@ std::string Importer::fetch_data2(const std::string &elf, const fs::path &target
         cmd.push_back("--same-as");
         cmd.push_back(S(same_as));
     }
-    long long files = 0, done = 0;
+    long long files = 0, done = 0, kept = 0;
     int rc;
     std::string why;
     try {
@@ -1480,6 +1527,8 @@ std::string Importer::fetch_data2(const std::string &elf, const fs::path &target
                 lg("game data: " + line);
             } else if (kind == "same") {
                 same = true;
+            } else if (kind == "keep") {
+                kept++;
             } else if (kind == "note" || kind == "start" || kind == "done") {
                 lg("game data: " + line);
             }
@@ -1487,6 +1536,7 @@ std::string Importer::fetch_data2(const std::string &elf, const fs::path &target
     } catch (const std::exception &e) {
         return std::string("the game-data download failed (") + e.what() + ")";
     }
+    if (kept) lg(fmt("game data: %lld files unchanged on the server (the earlier copy kept)", kept));
     if (rc == 0) return "";
     if (rc < 0) return why;
     const std::string f = u3imp::explain_fetch_fails(fails);
@@ -1676,71 +1726,181 @@ std::optional<fs::path> Importer::ps3_data_file(const std::string &name, bool ow
     return std::nullopt;
 }
 
-// pak22/ps4/<map>-pak-ingame10.pak: each multiplayer map's spawners, CTF flags and territories. The game asks for the
-// level '<map>-pak'; PS3 1.10 downloaded these packages as 1-<map>-pak-ingame10.pak (neither disc has them, PS4 ships only
-// stage-multi-pak-ingame10). Converted like any -ingame10 data pak, registered as level '<map>-pak'.
+// The level packages of the server's game data, as Uncharted 2 GOTY loads them when it goes online. net-patch9.bin
+// lists them (net_patch_lists): {level, package} pairs, each package loaded from the game data's pak22 (an '-ingame'
+// package as <package>10.pak) and its level registered with it, then {level, base, diff} pak diffs: the game's own
+// pak22/<base>.pak patched with the downloaded diff and registered the same way (after the packages: a patched pak
+// replaces a package of the same name). PS3 1.10's list held each map's spawn package (1-<map>-pak-ingame10.pak:
+// spawners, CTF flags, territories); a server can list whole maps and their parts too. Each package is converted like
+// any PS3 level pak (convert_level) to pak22/ps4/<package>, named without the '<digits>-' in front; its level is
+// registered with its packages in list order (registries: a level the PS4 registry defines keeps the PS4 entry, and
+// one whose package was not converted or is missing gets none). A package the PS4 game ships is the PS4 game's.
+// Game data without the lists (older downloads): its spawn packages, as before.
 void Importer::net_spawn_paks() {
     sha1_memo_load(work);
-    const auto d = ps3_data_pak22();
-    std::vector<std::string> found;
-    if (d)
-        for (const std::string &f : listdir_sorted(*d))
-            if (ends(f, "-pak-ingame10.pak")) found.push_back(f);
-    std::set<std::string> now;   // the records of the spawn packages this game data has
-    if (d) lg("net spawn paks: from " + S(*d) + ", " + data2_source(*d / "pak"));
-    else lg(a.server_only ? "net spawn paks: no PS3 game-data folder with <map>-pak-ingame10.pak: multiplayer maps have no player spawners"
-                          : "net spawn paks: none in the import (the server's game data: the game downloads and converts them when you "
-                            "play online, u2import --server-only); until then multiplayer maps have no player spawners");
-    for (const std::string &f : found) {
-        // optional "<digits>-" in front, then "<level>-pak-ingame10.pak"
-        std::string n = f;
+    const fs::path dir = server_pak_dir();
+    std::vector<ServerPackage> pkgs;
+    std::vector<ServerDiff> diffs;
+    const auto n9 = ps3_data_file("net-patch9.bin");
+    const bool listed = n9 && net_patch_lists(read_bytes(*n9), pkgs, diffs) && !pkgs.empty();
+    auto ps4_name = [](std::string p) {   // without the "<digits>-" in front
         size_t i = 0;
-        while (i < n.size() && isdigit(uint8_t(n[i]))) i++;
-        if (i > 0 && i < n.size() && n[i] == '-') n = n.substr(i + 1);
-        const std::string level = n.substr(0, n.size() - std::string("-ingame10.pak").size());
-        if (level.size() <= 4) continue;
-        const std::string key = "pak22/" + level + "-ingame10.pak", rel = "pak22/ps4/" + level + "-ingame10.pak";
-        now.insert(key);
-        if (ps4->has(key)) {   // stage-multi-pak: PS4 ships it
-            level_txt[level] = "level-id " + level + "\npackage " + level + "-ingame\n";
-            set_item(key, "ps4", "A", {{"note", str("PS4 has it")}});
+        while (i < p.size() && isdigit(uint8_t(p[i]))) i++;
+        if (i > 0 && i < p.size() && p[i] == '-') p = p.substr(i + 1);
+        return p;
+    };
+    struct Src {
+        fs::path path;
+        std::string from, why;   // from: "ps3-data" or "server diff"; why: why there is no path
+    };
+    std::vector<std::string> files;          // the PS4 file names, first use first
+    std::map<std::string, Src> src;          // file -> where it comes from (a diff replaces a package)
+    std::map<std::string, std::string> lv;   // level -> its registry text
+    auto use = [&](const std::string &level, const std::string &file, const Src &s) {
+        if (!src.count(file)) files.push_back(file);
+        src[file] = s;
+        std::string pkg = file.substr(0, file.size() - 4);
+        if (ends(pkg, "-ingame10")) pkg.resize(pkg.size() - 2);
+        std::string &t = lv[level];
+        if (t.empty()) t = "level-id " + level + "\n";
+        if (t.find("\npackage " + pkg + "\n") == std::string::npos) t += "package " + pkg + "\n";
+    };
+    if (listed) {
+        for (const ServerPackage &p : pkgs) {
+            const std::string f = p.package + (p.package.find("ingame") != std::string::npos ? "10.pak" : ".pak");
+            use(p.level, ps4_name(f), {dir / P(f), "ps3-data", ""});
+        }
+        for (const ServerDiff &d : diffs) {
+            const std::string f = d.base + ".pak";
+            if (ps4->has("pak22/" + f)) {   // the PS4 game's (PS4 first): the server's changes stay out
+                use(d.level, f, {fs::path(), "ps3-data", ""});
+                lg("net packages: pak diff " + d.diff + " for " + f + ": the PS4 game ships " + f + ", which is kept" +
+                   (d.base == "net" ? " (its menu images: step net-images)" : ""));
+                continue;
+            }
+            std::string why;
+            const auto p = isfile(dir / P(d.diff)) ? patched_pak(f, dir / P(d.diff), why) : std::nullopt;
+            use(d.level, f, {p.value_or(fs::path()), "server diff", p ? "" : why.empty() ? "the game data has no " + d.diff : why});
+        }
+    } else if (!dir.empty())
+        for (const std::string &f : listdir_sorted(dir))
+            if (ends(f, "-pak-ingame10.pak") && ps4_name(f).size() > 13 + 4)
+                use(ps4_name(f).substr(0, ps4_name(f).size() - 13), ps4_name(f), {dir / P(f), "ps3-data", ""});
+    if (!dir.empty()) lg("net packages: from " + S(dir) + ", " + data2_source(dir / "pak") + (listed ? "" : " (no package list: its spawn packages)"));
+    else lg(a.server_only ? "net packages: no PS3 game-data folder with the server's packages: multiplayer maps have no player spawners"
+                          : "net packages: none in the import (the server's game data: the game downloads and converts them when you "
+                            "play online, u2import --server-only); until then multiplayer maps have no player spawners");
+    std::set<std::string> now;
+    size_t converted = 0, shipped = 0, bad = 0;
+    for (const std::string &f : files) {
+        const Src &s = src[f];
+        const std::string key = "pak22/" + f, rel = "pak22/ps4/" + f;
+        if (const Value *it = item(key); it && !server_package(key, *it)) {   // the import list's (a map pack level)
+            lg("net packages: " + key + " is the import's own (" + text_of(it->get("src")) + "): the server's is not used");
             continue;
         }
-        const fs::path src = *d / P(f);
+        now.insert(key);
+        if (ps4->has(key)) {
+            set_item(key, "ps4", "A", {{"src", str(s.from)}, {"note", str("PS4 has it")}});
+            shipped++;
+            continue;
+        }
+        if (s.path.empty() || !isfile(s.path)) {
+            set_item(key, "missing", "A", {{"src", str(s.from)}, {"note", str(s.why.empty() ? "not in the game data" : cut(s.why, 300))}});
+            lg("MISSING " + key + ": " + (s.why.empty() ? "not in the game data" : cut(s.why, 300)));
+            bad++;
+            continue;
+        }
         std::string src_sha;
-        if (!sha1_memo_get(src, src_sha)) {
-            src_sha = sha1_hex(read_bytes(src));
-            sha1_memo_put(src, src_sha);
+        if (!sha1_memo_get(s.path, src_sha)) {
+            src_sha = sha1_hex(read_bytes(s.path));
+            sha1_memo_put(s.path, src_sha);
         }
         if (!done_before(key, src_sha)) {
             const auto t = std::chrono::steady_clock::now();
             std::vector<std::string> notes;
             try {
-                notes = convert_level(ctx, src, out_path(rel));
+                notes = convert_level(ctx, s.path, out_path(rel));
+            } catch (const Unsupported &e) {
+                set_item(key, "unsupported", "A", {{"src", str(s.from)}, {"src_sha1", str(src_sha)}, {"note", str(cut(e.what(), 400))}});
+                lg("UNSUPPORTED " + key + ": " + cut(e.what(), 300));
+                bad++;
+                continue;
             } catch (const std::exception &e) {
-                set_item(key, "failed", "A", {{"src", str("ps3-data")}, {"note", str(cut(e.what(), 400))}});
+                set_item(key, "failed", "A", {{"src", str(s.from)}, {"note", str(cut(e.what(), 400))}});
                 lg("FAILED " + key + ": " + cut(e.what(), 300));
+                bad++;
                 continue;
             }
-            record(key, "A", rel, {{"src", str("ps3-data")}, {"src_sha1", str(src_sha)}, {"note", str(cut(join_notes(notes), 400))}});
-            lg(fmt("ok      %s <- ps3-data %s (%.1fs) %s", key.c_str(), f.c_str(), seconds_since(t), notes.empty() ? "" : notes[0].c_str()));
+            record(key, "A", rel, {{"src", str(s.from)}, {"src_sha1", str(src_sha)}, {"note", str(cut(join_notes(notes), 400))}});
+            lg(fmt("ok      %s <- %s %s (%.1fs) %s", key.c_str(), s.from.c_str(), S(s.path.filename()).c_str(), seconds_since(t),
+                   notes.empty() ? "" : notes[0].c_str()));
+        } else if (text_of(item(key)->get("status")) != "ok") {
+            bad++;
+            continue;
         }
-        if (isfile(out_path(rel))) level_txt[level] = "level-id " + level + "\npackage " + level + "-ingame\n";
+        converted++;
     }
-    // a spawn package the game data no longer has (another server's, or one the server dropped) goes with its record,
-    // as an import made from this game data never had it
+    // a package the game data no longer has (another server's, or one the server dropped) goes with its record, as an
+    // import made from this game data never had it
     std::vector<std::string> gone;
     for (const auto &[k, it] : items().fields)
-        if (starts(k, "pak22/") && ends(k, "-pak-ingame10.pak") && !now.count(k) && text_of(it.get("src")) == "ps3-data") gone.push_back(k);
+        if (server_package(k, it) && !now.count(k)) gone.push_back(k);
     for (const std::string &k : gone) {
         set_item(k, "missing", "A", {{"note", str("not in the game data any more")}});   // deletes its converted file
         items().remove(k);
-        lg("net spawn paks: " + k + " is not in the game data any more: removed");
+        lg("net packages: " + k + " is not in the game data any more: removed");
     }
-    size_t maps = 0;
-    for (const auto &[k, v] : level_txt) maps += ends(k, "-pak");
-    lg(fmt("net spawn paks: %zu maps", maps));
+    Value levels = Value::object();
+    for (const auto &[k, v] : lv) {
+        if (level_txt.count(k)) {   // a level the import made from the PS3 game (its own .txt) stays as it is
+            lg("net packages: level " + k + " is the import's own: its entry is kept");
+            continue;
+        }
+        level_txt[k] = v;
+        levels.set(k, str(latin1_utf8(v)));
+    }
+    state.set("server_levels", levels);
+    lg(fmt("net packages: %zu levels, %zu packages converted, %zu the PS4 game ships, %zu not converted", lv.size(), converted,
+           shipped, bad));
     save();
+}
+
+// <work>/server-diffs/<file>: the PS3 game's own pak22/<file> (GOTY's first) patched with a pak diff of the game data,
+// made again only when either changes. Never in the game-data folder: that one is the download's record.
+std::optional<fs::path> Importer::patched_pak(const std::string &file, const fs::path &diff, std::string &why) {
+    auto c = ps3->candidates("pak22/" + file);
+    std::stable_sort(c.begin(), c.end(), [](const Entry *x, const Entry *y) { return goty(x->source) > goty(y->source); });
+    if (c.empty()) {
+        why = "the PS3 game has no pak22/" + file + " for the diff " + S(diff.filename());
+        return std::nullopt;
+    }
+    std::string bs, ds;
+    if (!sha1_memo_get(*c[0], bs)) {
+        bs = sha1_hex(c[0]->read());
+        sha1_memo_put(*c[0], bs);
+    }
+    if (!sha1_memo_get(diff, ds)) {
+        ds = sha1_hex(read_bytes(diff));
+        sha1_memo_put(diff, ds);
+    }
+    const fs::path o = work / "server-diffs" / P(file), from = S(o) + ".from";
+    const std::string want = bs + "+" + ds;
+    if (isfile(o) && isfile(from) && read_text(from) == want) return o;
+    try {
+        const Bytes p = apply_pak_diff(c[0]->read(), read_bytes(diff));
+        std::error_code ec;
+        fs::create_directories(o.parent_path(), ec);
+        write_bytes(S(o) + ".tmp", p);
+        fs::rename(S(o) + ".tmp", o, ec);
+        if (ec) throw std::runtime_error("cannot write " + S(o) + ": " + ec.message());
+        write_text(from, want);
+        lg(fmt("net packages: %s patched with %s (%zu bytes)", file.c_str(), S(diff.filename()).c_str(), p.size()));
+    } catch (const std::exception &e) {
+        why = std::string("pak diff ") + S(diff.filename()) + ": " + e.what();
+        return std::nullopt;
+    }
+    return o;
 }
 
 // dc1/ps4/net-patch9.bin: the PS3 server live-data DC module (weapon sets the PS4 net.bin names but does not define,
@@ -1814,6 +1974,26 @@ void Importer::audio_records() {
     save();
 }
 
+// The server's net.pak in the server phase: the game's own patched with the game data's pak diff of level 'net', as
+// the PS3 game patches it when it goes online (a server adds the menu images of its maps that way). None: the game's own.
+std::optional<fs::path> Importer::server_net_pak(std::string &label) {
+    const auto n9 = ps3_data_file("net-patch9.bin");
+    const fs::path dir = server_pak_dir();
+    std::vector<ServerPackage> pk;
+    std::vector<ServerDiff> df;
+    if (!n9 || dir.empty() || !net_patch_lists(read_bytes(*n9), pk, df)) return std::nullopt;
+    for (const ServerDiff &d : df)
+        if (d.base == "net" && isfile(dir / P(d.diff))) {
+            std::string why;
+            if (auto p = patched_pak("net.pak", dir / P(d.diff), why)) {
+                label = "server diff " + d.diff;
+                return p;
+            }
+            lg("net images: " + why + ": the game's own net.pak is used");
+        }
+    return std::nullopt;
+}
+
 // pak22/ps4/net-u2mp.pak: the PS3 net.pak menu images the PS4 net.pak lacks, registered as its own level / package
 void Importer::net_images() {
     sha1_memo_load(work);
@@ -1826,37 +2006,41 @@ void Importer::net_images() {
         set_item(key, "missing", "A", {{"note", str("no PS3 or PS4 net.pak")}});
         return;
     }
+    std::string label;
+    const auto sv = server_net_pak(label);   // the server's (server phase), else the game's own
+    const std::string source = sv ? label : c[0]->source;
     std::string src_sha;
-    const bool memo = sha1_memo_get(*c[0], src_sha);
+    const bool memo = sv ? sha1_memo_get(*sv, src_sha) : sha1_memo_get(*c[0], src_sha);
     const fs::path o = out_path("pak22/ps4/" + out_name);
     auto needs_conversion = [&] {
         const Value *ni = item(key) ? item(key)->get("netimg") : nullptr;
         return !done_before(key, src_sha) || !ni || ni->kind != Value::Int || ni->i != NETIMG_VERSION;
     };
     if (!memo || needs_conversion()) {
-        const Bytes data = c[0]->read();
+        const Bytes data = sv ? read_bytes(*sv) : c[0]->read();
         src_sha = sha1_hex(data);
-        sha1_memo_put(*c[0], src_sha);
+        if (sv) sha1_memo_put(*sv, src_sha);
+        else sha1_memo_put(*c[0], src_sha);
         if (needs_conversion()) {
-            const fs::path src = work / "ps3-net.pak";
+            const fs::path src = sv ? *sv : work / "ps3-net.pak";
             std::error_code ec;
             fs::create_directories(work, ec);
-            write_bytes(src, data);
+            if (!sv) write_bytes(src, data);
             const auto t = std::chrono::steady_clock::now();
             std::vector<std::string> names;
             try {
                 names = convert_net_images(src, ps4_net, o);
             } catch (const std::exception &e) {
-                fs::remove(src, ec);
-                set_item(key, "failed", "A", {{"src", str(c[0]->source)}, {"note", str(cut(e.what(), 400))}});
+                if (!sv) fs::remove(src, ec);
+                set_item(key, "failed", "A", {{"src", str(source)}, {"note", str(cut(e.what(), 400))}});
                 lg("FAILED " + key + ": " + cut(e.what(), 300));
                 return;
             }
-            fs::remove(src, ec);
+            if (!sv) fs::remove(src, ec);
             if (names.empty()) return;
             record(key, "A", "pak22/ps4/" + out_name,
-                   {{"src", str(c[0]->source)}, {"src_sha1", str(src_sha)}, {"note", str(fmt("%zu menu images", names.size()))}, {"netimg", num(NETIMG_VERSION)}});
-            lg(fmt("ok      %s <- %s (%.1fs) %zu menu images", key.c_str(), c[0]->source.c_str(), seconds_since(t), names.size()));
+                   {{"src", str(source)}, {"src_sha1", str(src_sha)}, {"note", str(fmt("%zu menu images", names.size()))}, {"netimg", num(NETIMG_VERSION)}});
+            lg(fmt("ok      %s <- %s (%.1fs) %zu menu images", key.c_str(), source.c_str(), seconds_since(t), names.size()));
         }
     }
     if (isfile(o)) {
@@ -1868,10 +2052,14 @@ void Importer::net_images() {
 // pak22_ps4.txt and banks.txt of the overlay (from the PS4 files + what was converted)
 void Importer::registries() {
     // the levels of the net-images / net-spawn-paks steps: a resumed import skips those steps when nothing changed, so
-    // they come back from the item records here
+    // they come back from the state (the server's levels) and the item records here
     std::map<std::string, std::string> lt = level_txt;
-    for (const auto &[k, it] : items().fields) {
-        if (!starts(k, "pak22/") || !ends(k, "-pak-ingame10.pak")) continue;
+    const Value *sl = state.get("server_levels");
+    const bool listed = sl && sl->is_object();
+    if (listed)
+        for (const auto &[k, v] : sl->fields) lt.emplace(k, utf8_latin1(v.s));
+    for (const auto &[k, it] : items().fields) {   // an import before the server's level lists: its spawn packages
+        if (listed || !starts(k, "pak22/") || !ends(k, "-pak-ingame10.pak")) continue;
         const std::string level = k.substr(6, k.size() - 6 - std::string("-ingame10.pak").size());
         const std::string st = text_of(it.get("status"));
         if ((st == "ok" || st == "ps4") && (st == "ps4" || isfile(files / P(text_of(it.get("out"))))))
@@ -1955,7 +2143,9 @@ void Importer::registries() {
 }
 
 // text1/ps4/<lang>.<category> (common, networking) for every PS4 language: the PS4 bank completed with the GOTY texts
-// it lacks (texts.cpp); the game reads its banks from core.psarc and the runtime answers misses from these files
+// it lacks (texts.cpp); the game reads its banks from core.psarc and the runtime answers misses from these files. No
+// GOTY archive has networking texts: the GOTY loads text1/<lang>.networking from the server's game data when it goes
+// online (its map, playlist, skin and message texts), so the server phase takes those first.
 void Importer::texts() {
     const fs::path core = ps4->main / "core.psarc";
     if (!isfile(core)) return;
@@ -1981,8 +2171,10 @@ void Importer::texts() {
     std::vector<std::string> left;
     for (const auto &[category, ps4b] : banks) {
         std::map<int, std::vector<Bytes>> gb;
+        const fs::path sd = category == "networking" ? server_text_dir() : fs::path();
         for (const auto &[lang, _] : ps4b) {
             auto &list = gb[lang];
+            if (const fs::path f = sd / (std::to_string(lang) + "." + category); !sd.empty() && isfile(f)) list.push_back(read_bytes(f));
             for (const Entry *e : ps3->candidates("text1/" + std::to_string(lang) + "." + category))
                 if (goty(e->source)) list.push_back(e->read());
         }

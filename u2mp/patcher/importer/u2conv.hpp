@@ -37,6 +37,19 @@ std::vector<std::string> convert_net_images(const fs::path &ps3_net, const fs::p
 // dc1/ps4/net-patch9.bin from the PS3 server module: the converted module and its note
 extern const char *NETPATCH_VERSION;
 Bytes convert_net_patch(const Context &c, const Bytes &data, std::string &note);
+// The lists net-patch9.bin gives the game (netpatch.cpp): the level packages it loads from the game data ({level,
+// package}: the file is <package>.pak, '-ingame' packages <package>10.pak) and the pak diffs ({level, base, diff file}:
+// the game's own pak22/<base>.pak patched with the downloaded pak22/<diff>). False: not a module with those lists.
+struct ServerPackage {
+    std::string level, package;
+};
+struct ServerDiff {
+    std::string level, base, diff;
+};
+bool net_patch_lists(const Bytes &dc, std::vector<ServerPackage> &packages, std::vector<ServerDiff> &diffs);
+// a pak patched with a pak diff (records {u32 kind, u32 length}: kind 1 = length bytes that follow, kind 0 = length
+// bytes of the base from the u32 offset that follows; kind 0 length 0 ends it). Throws std::runtime_error on a bad diff.
+Bytes apply_pak_diff(const Bytes &base, const Bytes &diff);
 // dc1/ps4/audio.bin: the PS4 module (`ps4`) with the PS3 module's (`ps3`) falloff end of the multiplayer characters'
 // foley (sound.cpp); throws std::invalid_argument for a module that is not a U2 DC module
 extern const char *AUDIO_VERSION;
