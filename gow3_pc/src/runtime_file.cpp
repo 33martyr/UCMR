@@ -810,6 +810,12 @@ int64_t runtime_file_stat(const char *p,void *s) { return do_stat(p,(GuestStat *
 int64_t runtime_file_fstat(int fd,void *s) { return do_fstat(fd,(GuestStat *)s); }
 int64_t runtime_file_getdents(int fd,char *b,uint64_t n,int64_t *base) { return do_getdents(fd,b,n,base); }
 int runtime_file_translate(const char *guest,char *out,size_t size) { return translate(guest,out,size); }
+/* the size a stat of the guest path gives the game now (the overlays as indexed), -1 when there is no such file */
+int64_t runtime_file_size(const char *guest) {
+    char path[1024]; HostStat s;
+    if (!guest || translate(guest,path,sizeof(path)) || host_stat(path,&s)) return -1;
+    return (int64_t)s.st_size;
+}
 void runtime_file_report(void) {
     printf("Runtime: files opened=%zu, reads=%zu (%llu bytes), writes=%zu, not found=%zu\n",
            opens,reads,(unsigned long long)bytes_read,writes,missing);

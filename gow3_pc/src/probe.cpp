@@ -1483,12 +1483,15 @@ static int probe_main(int argc, char **argv) {
     printf("Runtime: low heap: %llu frees of other zones' blocks passed on so far\n",
            (unsigned long long)host_macos_foreign_frees());
 #endif
+    u3fix::set_guest_file_size(runtime_file_size);   /* module_size.cpp: a script module reserves its file's size */
     u3fix_install(image, size);   /* src/u3fix (C++): Uncharted 3 fixes found by their bytes */
     /* the multiplayer entry's sync: the server level registry's changes into the running game (none: a restart reads
      * them); Uncharted 3's updater with its fixes, Uncharted 2's in src/runtime_level_table_u2.cpp */
     u3fix::set_guest_tcb(runtime_thread_guest_tcb);
-    level_sync::set_registry_updater(3, u3fix::level_table_updater());
-    level_sync::set_registry_updater(2, level_sync::u2_level_table(image, size));
+    level_sync::set_registry_updater(3, u3fix::level_table_updater(), u3fix::level_table_unavailable());
+    level_sync::set_module_sizes_follow(3, u3fix::module_sizes_follow_files());
+    level_sync::set_registry_updater(2, level_sync::u2_level_table(image, size),
+                                     "not the Uncharted 2 image the updater was written for, or UNCHARTED_U2_LEVEL_TABLE_UPDATE=0");
     debug_menus_install(image, size);   /* src/debug_menus.cpp (C++): U1/U2/U3 debug mode menu combos */
     sid_names_install(image, size);   /* src/sid_names.cpp (C++): U1/U2/U3 names for ids from the game data files */
     runtime_gamesettings_set_image(image, size);

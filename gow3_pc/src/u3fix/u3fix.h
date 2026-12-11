@@ -24,6 +24,15 @@ namespace u3fix {
  * u3fix_install found its bytes, else null */
 using LevelTableUpdater = bool (*)(int game, const level_sync::RegistryChange &change, std::string &why);
 LevelTableUpdater level_table_updater();
+/* why level_table_updater() is null (the level sync's log line names it); "" when there is one */
+const char *level_table_unavailable();
+/* the size of a guest file as the game's own stat sees it (overlays included), -1 when there is none
+ * (runtime_file_size): the script module loader's reservation follows it (module_size.cpp) */
+using GuestFileSize = int64_t (*)(const char *guest_path);
+void set_guest_file_size(GuestFileSize size);
+/* true once u3fix_install placed the script module loader's reservation hook (module_size.cpp): a module file the level
+ * sync makes bigger is then loaded whole; without it such a change needs a restart */
+bool module_sizes_follow_files();
 /* the calling thread's guest TCB (runtime_thread_guest_tcb): the updater checks it runs on a game thread */
 using GuestTcb = uint64_t *(*)();
 void set_guest_tcb(GuestTcb tcb);

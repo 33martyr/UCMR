@@ -115,6 +115,15 @@ static void outcomes() {
     assert(level_sync::read_kind("work/overlay-r3/u3data/build/main/dc1/ps4/net.bin") == Read::Held);
     assert(level_sync::read_kind("work/overlay-r3/u3data/build/main/modules.bin") == Read::Held);
     assert(level_sync::read_kind("work/pakx_ps4.txt") == Read::Held && level_sync::read_kind("work/pak_ps4.txt") == Read::Held);
+    // script modules: dc<n>/ps4/<name>.bin
+    assert(level_sync::script_module("work/overlay-r3/u3data/build/main/dc1/ps4/net.bin"));
+    assert(level_sync::script_module("work\\overlay-r3\\u3data\\build\\main\\DC1\\PS4\\NET.BIN"));
+    assert(level_sync::script_module("work/overlay-r3/u3data/build/main/dc12/ps4/modules.bin"));
+    assert(!level_sync::script_module("work/overlay-r3/u3data/build/main/dc/ps4/net.bin"));
+    assert(!level_sync::script_module("work/overlay-r3/u3data/build/main/dc1/net.bin"));
+    assert(!level_sync::script_module("work/overlay-r3/u3data/build/main/dc1/ps4/net.dci"));
+    assert(!level_sync::script_module("work/overlay-r3/u3data/build/main/xdc1/ps4/net.bin"));
+    assert(!level_sync::script_module("dc1/ps4/net.bin") && !level_sync::script_module("/ps4/.bin"));
     level_sync::Progress lab;
     lab.feed("@U3MP {\"phase\": \"server\", \"changed\": [\"r/pak23_ps4.txt\", \"r/pak23/ps4/a.pak\", \"r/vtex1/b.dds\"]}");
     lab.feed("@U3MP {\"phase\": \"server\", \"status\": \"ok\", \"note\": \"made\"}");
@@ -350,18 +359,38 @@ static void whole_sync() {
     for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     assert(r == LEVEL_SYNC_DONE && updates == 1);
-    // the updater cannot take a change: a restart, and the later syncs of this run say so too
-    update_ok = false;
+    // no updater (the log line names why): a restart, but not one kept for the run: the registry is compared by its
+    // content at the next sync, which takes the change once there is an updater
+    std::remove("level-sync-test-u2.log");
+    level_sync::set_registry_updater(2, nullptr, "the test has none");
     set_env("LEVEL_SYNC_TEST_REGISTRY_TEXT", "c");
     assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
     for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    assert(r == LEVEL_SYNC_RESTART && note[0] && updates == 2 && updated_changed == 1 && updated_added == 0);
+    assert(r == LEVEL_SYNC_RESTART && note[0] && updates == 1);
+    f = std::fopen("level-sync-test-u2.log", "rb");
+    assert(f);
+    const size_t n4 = std::fread(buf, 1, sizeof buf - 1, f);
+    std::fclose(f);
+    buf[n4] = 0;
+    assert(std::strstr(buf, "the game's level table cannot be updated in this run (the test has none)"));
+    level_sync::set_registry_updater(2, test_updater);
+    assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+    for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    assert(r == LEVEL_SYNC_DONE && !note[0] && updates == 2 && updated_changed == 1 && updated_added == 0);
+    // the updater cannot take a change: a restart, and the later syncs of this run say so too
+    update_ok = false;
+    set_env("LEVEL_SYNC_TEST_REGISTRY_TEXT", "b");
+    assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+    for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    assert(r == LEVEL_SYNC_RESTART && note[0] && updates == 3 && updated_changed == 1 && updated_added == 0);
     update_ok = true;
     assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
     for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    assert(r == LEVEL_SYNC_RESTART && updates == 2);   // not tried again: the restart stands
+    assert(r == LEVEL_SYNC_RESTART && updates == 3);   // not tried again: the restart stands
     set_env("LEVEL_SYNC_TEST_REGISTRY", "");
     std::remove(reg.c_str());
 

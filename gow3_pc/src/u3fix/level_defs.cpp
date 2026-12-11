@@ -2,8 +2,9 @@
 // goes on into multiplayer after the first sync of the server's data, as PS3 does, instead of asking for a restart.
 //
 // The game reads its level registry (pak23_ps4.txt) once at boot into the level manager's table of level entries
-// (level manager 0x1afcf10: entry count u32 at +0x170, the 0x320 entries of 0xd0 bytes at +0x178, the entries'
-// pointers sorted by name hash at +0x180). PS3 1.19 adds the level texts of the server's packs when it mounts them
+// (level manager 0x1afcf10: entry count u32 at +0x170, the entries of 0xd0 bytes at +0x178 (0x320 in the 1.02 image,
+// 0x44c in the multiplayer image the helper links, read from the loader), the entries' pointers sorted by name hash at
+// +0x180). PS3 1.19 adds the level texts of the server's packs when it mounts them
 // after the download; on PC the in-game sync (runtime_level_sync.cpp) converts the server's data into the registry
 // file instead, and the first sync after an import without server data changes it (a Lab map's actor list). The
 // runtime compares the registry the game read with the new one and, on the game's thread that asks for the sync's
@@ -43,7 +44,11 @@ namespace {
 constexpr uint64_t kLevelManager = 0x1afcf10;
 constexpr uint64_t kEntryCount = 0x170, kEntries = 0x178, kSorted = 0x180;   // level manager fields
 constexpr uint64_t kEntrySize = 0xd0;
-constexpr uint32_t kMaxEntries = 0x320;
+// the table's capacity: 0x320 entries in the 1.02 image, more where the multiplayer image raises it (the helper's image
+// holds 0x44c); read from the boot loader's pointer fill, which must agree with its "table full" check and with the
+// sizes of the two arrays it allocates (entries: capacity * 0xd0; sorted pointers: at least capacity * 8)
+constexpr uint32_t kBaseEntries = 0x320, kMostEntries = 0x2000;
+constexpr uint64_t kFillCapacity = 0x10e9d41, kFullCapacity = 0x10ea0b4, kEntriesBytes = 0x10eb00c, kSortedBytes = 0x10eb090;
 constexpr size_t kMaxNameLength = 0x40;   // a level name is shorter (the entry set-up checks it)
 constexpr uint64_t kReadEntry = 0x1294bb0;   // (entry, text, unused, allocator) -> bytes read
 constexpr uint64_t kHeapSetUp = 0xd9abf0;    // (heap object, 0)
@@ -79,10 +84,22 @@ struct Site {
     const unsigned char *bytes;
     size_t length;
 };
-// the pointer fill: [+0x180][i] = [+0x178] + i * 0xd0, for i < 0x320
+// the pointer fill: [+0x180][i] = [+0x178] + i * 0xd0, for i below the capacity (cmp rcx, capacity at 0x10e9d41)
 constexpr unsigned char kFill[] = {0x49, 0x8b, 0x97, 0x80, 0x01, 0x00, 0x00, 0x49, 0x8b, 0xb7, 0x78, 0x01, 0x00, 0x00,
                                    0x48, 0x01, 0xc6, 0x48, 0x89, 0x34, 0xca, 0x48, 0xff, 0xc1, 0x48, 0x05, 0xd0, 0x00,
-                                   0x00, 0x00, 0x48, 0x81, 0xf9, 0x20, 0x03, 0x00, 0x00, 0x75, 0xd9};
+                                   0x00, 0x00, 0x48, 0x81, 0xf9};
+constexpr unsigned char kFillLoop[] = {0x75, 0xd9};
+// the entry reader's "table full" check: eax = [+0x170]; cmp eax, capacity (at 0x10ea0b4)
+constexpr unsigned char kFull[] = {0x41, 0x8b, 0x87, 0x70, 0x01, 0x00, 0x00, 0x48, 0x89, 0x4c, 0x24, 0x28, 0x3d};
+// the two arrays' allocations: mov esi, bytes (entries at 0x10eb00c, sorted pointers at 0x10eb090); mov edx, 4
+constexpr unsigned char kEntriesAlloc[] = {0x48, 0x8d, 0x0d, 0xb0, 0x26, 0x39, 0x00, 0xbe};
+constexpr unsigned char kSortedAlloc[] = {0x48, 0x8d, 0x0d, 0x2c, 0x26, 0x39, 0x00, 0xbe};
+constexpr unsigned char kAllocAlign[] = {0xba, 0x04, 0x00, 0x00, 0x00};
+// the four numbers as the 1.02 image holds them (the stand-in image test writes these; the capacity is read, not checked)
+constexpr unsigned char kBaseFillCapacity[] = {0x20, 0x03, 0x00, 0x00};
+constexpr unsigned char kBaseFullCapacity[] = {0x20, 0x03, 0x00, 0x00};
+constexpr unsigned char kBaseEntriesBytes[] = {0x00, 0x8a, 0x02, 0x00};
+constexpr unsigned char kBaseSortedBytes[] = {0x20, 0x50, 0x00, 0x00};
 // the count: n = [+0x170]; [+0x170] = n + 1
 constexpr unsigned char kCount[] = {0x41, 0x8b, 0x8f, 0x70, 0x01, 0x00, 0x00, 0x8d, 0x41, 0x01, 0x41, 0x89, 0x87, 0x70, 0x01, 0x00, 0x00};
 // the entry set-up: name into the cache, its hash at +8 (name hash (0, name, 1))
@@ -123,6 +140,12 @@ constexpr unsigned char kCacheNameStart[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57,
                                              0x53, 0x48, 0x83, 0xec, 0x18, 0x49, 0x89, 0xfe, 0x4c, 0x8d, 0x25, 0x5d};
 const Site kSites[] = {
     {0x10e9d20, kFill, sizeof kFill},
+    {0x10e9d45, kFillLoop, sizeof kFillLoop},
+    {0x10ea0a7, kFull, sizeof kFull},
+    {0x10eb004, kEntriesAlloc, sizeof kEntriesAlloc},
+    {0x10eb010, kAllocAlign, sizeof kAllocAlign},
+    {0x10eb088, kSortedAlloc, sizeof kSortedAlloc},
+    {0x10eb094, kAllocAlign, sizeof kAllocAlign},
     {0x10e9f7e, kCount, sizeof kCount},
     {0x10e9fb6, kSetUpName, sizeof kSetUpName},
     {0x10e9fd7, kSetUpFields, sizeof kSetUpFields},
@@ -140,7 +163,17 @@ const Site kSites[] = {
     {kCacheName, kCacheNameStart, sizeof kCacheNameStart},
 };
 
+// the numbers read from the image, with their 1.02 values (for the stand-in image test)
+const Site kNumbers[] = {
+    {kFillCapacity, kBaseFillCapacity, sizeof kBaseFillCapacity},
+    {kFullCapacity, kBaseFullCapacity, sizeof kBaseFullCapacity},
+    {kEntriesBytes, kBaseEntriesBytes, sizeof kBaseEntriesBytes},
+    {kSortedBytes, kBaseSortedBytes, sizeof kBaseSortedBytes},
+};
+
 unsigned char *g_image = nullptr;
+uint32_t g_capacity = 0;
+std::string g_unavailable = "not installed";   // why there is no updater (for the level sync's log line)
 GuestTcb g_tcb = nullptr;
 
 template <typename T> T &at(uint64_t offset) { return *reinterpret_cast<T *>(g_image + offset); }
@@ -161,7 +194,7 @@ uint32_t level_id(const std::string &name) {
 unsigned char *find_entry(unsigned char *manager, const std::string &name) {
     const uint32_t count = *reinterpret_cast<uint32_t *>(manager + kEntryCount);
     unsigned char *entries = *reinterpret_cast<unsigned char **>(manager + kEntries);
-    if (!entries || count > kMaxEntries) return nullptr;
+    if (!entries || count > g_capacity) return nullptr;
     for (uint32_t i = 0; i < count; ++i) {
         unsigned char *e = entries + uint64_t(i) * kEntrySize;
         const char *n = *reinterpret_cast<const char **>(e);
@@ -189,11 +222,11 @@ bool update(int game, const level_sync::RegistryChange &change, std::string &why
     const uint32_t count = *reinterpret_cast<uint32_t *>(manager + kEntryCount);
     unsigned char *entries = *reinterpret_cast<unsigned char **>(manager + kEntries);
     unsigned char **sorted = *reinterpret_cast<unsigned char ***>(manager + kSorted);
-    if (!entries || !sorted || count == 0 || count > kMaxEntries) {
+    if (!entries || !sorted || count == 0 || count > g_capacity) {
         why = "no level table";
         return false;
     }
-    if (count + change.added.size() > kMaxEntries) {
+    if (count + change.added.size() > g_capacity) {
         why = "the level table is full";
         return false;
     }
@@ -337,20 +370,58 @@ bool update(int game, const level_sync::RegistryChange &change, std::string &why
 
 bool install_level_defs(unsigned char *image, uint64_t size) {
     g_image = nullptr;
-    for (const Site &s : kSites)
-        if (s.at + s.length > size || std::memcmp(image + s.at, s.bytes, s.length) != 0) return false;
-    if (switched_off("UNCHARTED_U3_LEVEL_TABLE_UPDATE")) return false;
+    g_capacity = 0;
+    auto refuse = [](const std::string &why) {
+        g_unavailable = why;
+        std::printf("Uncharted 3: the level sync's level table updater is off: %s\n", why.c_str());
+        std::fflush(stdout);
+        return false;
+    };
+    g_unavailable = "not the Uncharted 3 1.02 image";
+    if (!image || size < kSortedBytes + 4) return false;
+    uint64_t differ = kNotFound;
+    unsigned same = 0;
+    for (const Site &s : kSites) {
+        if (s.at + s.length <= size && std::memcmp(image + s.at, s.bytes, s.length) == 0) ++same;
+        else if (differ == kNotFound) differ = s.at;
+    }
+    if (!same) return false;   // another game's image: no line
+    if (differ != kNotFound) {
+        char at[24];
+        std::snprintf(at, sizeof at, "%#llx", static_cast<unsigned long long>(differ));
+        return refuse(std::string("the game's bytes at ") + at + " differ from the expected ones");
+    }
+    auto u32 = [&](uint64_t at) {
+        uint32_t v;
+        std::memcpy(&v, image + at, 4);
+        return v;
+    };
+    const uint32_t capacity = u32(kFillCapacity);
+    if (capacity < kBaseEntries || capacity > kMostEntries || u32(kFullCapacity) != capacity ||
+        u32(kEntriesBytes) != capacity * kEntrySize || u32(kSortedBytes) < capacity * 8 || u32(kSortedBytes) > kMostEntries * 8) {
+        char text[160];
+        std::snprintf(text, sizeof text, "the level table's sizes do not agree (capacity %#x and %#x, arrays %#x and %#x bytes)",
+                      capacity, u32(kFullCapacity), u32(kEntriesBytes), u32(kSortedBytes));
+        return refuse(text);
+    }
+    if (switched_off("UNCHARTED_U3_LEVEL_TABLE_UPDATE")) return refuse("UNCHARTED_U3_LEVEL_TABLE_UPDATE=0");
     g_image = image;
-    std::printf("Uncharted 3: the server's level registry goes into the running game's level table after Play Online's sync\n");
+    g_capacity = capacity;
+    g_unavailable.clear();
+    std::printf("Uncharted 3: the server's level registry goes into the running game's level table after the multiplayer "
+                "sync (%u entries at most)\n",
+                capacity);
     std::fflush(stdout);
     return true;
 }
 
 LevelTableUpdater level_table_updater() { return g_image ? update : nullptr; }
+const char *level_table_unavailable() { return g_unavailable.c_str(); }
 void set_guest_tcb(GuestTcb tcb) { g_tcb = tcb; }
 
 void level_defs_sites(void (*each)(uint64_t at, const unsigned char *bytes, size_t length)) {
     for (const Site &site : kSites) each(site.at, site.bytes, site.length);
+    for (const Site &site : kNumbers) each(site.at, site.bytes, site.length);
 }
 
 }  // namespace u3fix

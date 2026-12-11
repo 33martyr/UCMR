@@ -231,6 +231,19 @@ Read read_kind(const std::string &rel) {
     return Read::Held;
 }
 
+bool script_module(const std::string &rel) {
+    std::string k = rel;
+    for (char &c : k) c = c == '\\' ? '/' : (char)std::tolower((unsigned char)c);
+    // .../dc<digits>/ps4/<name>.bin
+    const size_t slash = k.find_last_of('/');
+    if (slash == std::string::npos || k.size() < slash + 5 || k.compare(k.size() - 4, 4, ".bin") != 0) return false;
+    if (slash < 4 || k.compare(slash - 4, 4, "/ps4") != 0) return false;
+    size_t d = slash - 4;   // the '/' before ps4
+    size_t digits = 0;
+    while (d > 0 && std::isdigit((unsigned char)k[d - 1])) --d, ++digits;
+    return digits > 0 && d >= 3 && k.compare(d - 3, 3, "/dc") == 0;
+}
+
 int outcome(const Progress &p, int exit_code, const std::function<bool(const std::string &)> &opened, std::string &note,
             const std::function<bool(const std::string &)> &taken) {
     if (exit_code < 0) {
@@ -535,6 +548,8 @@ struct Registry {
 };
 std::map<std::string, Registry> g_registry;
 RegistryUpdater g_updater[2] = {};   // Uncharted 2, 3
+std::string g_updater_none[2];       // why there is none
+bool g_modules_follow[2] = {true, true};   // Uncharted 2, 3: a script module's memory follows its file's size
 struct Take {
     std::string key, text;   // the registry and its new text
     RegistryChange change;
@@ -571,7 +586,17 @@ void work() {
         stamp = b;
     }
     append_log(c.log, "\n==== " + stamp + " " + c.title + ": server data sync (the game runs the converter)\n");
-    std::printf("Runtime: level sync: the server's data is checked and converted\n");
+    size_t read_so_far = 0, registries = 0;   // what the restart decision can rely on (files below the import's folder)
+    {
+        std::lock_guard<std::mutex> l(g_lock);
+        for (const std::string &k : g_opened)
+            if (!c.dir.empty() && k.size() > c.dir.size() && k.compare(0, c.dir.size(), c.dir) == 0 && k[c.dir.size()] == '/') ++read_so_far;
+        for (const auto &[k, r] : g_registry) registries += r.game == g_game;
+    }
+    const std::string counts = std::to_string(read_so_far) + " files of the import read by the game so far, " +
+                               std::to_string(registries) + " level registries kept";
+    append_log(c.log, counts + "\n");
+    std::printf("Runtime: level sync: the server's data is checked and converted (%s)\n", counts.c_str());
     std::fflush(stdout);
     const int code = run_lines(c.argv, [&](const std::string &line) {
         append_log(c.log, line + "\n");
@@ -626,22 +651,42 @@ void work() {
             std::printf("Runtime: level sync: changed after the game read it: %s (%s)\n", f.c_str(), what);
             append_log(c.log, "changed after the game read it: " + f + " (" + what + ")\n");
         }
-    bool updater = false;
+    bool updater = false, modules_follow = true;
+    std::string updater_none;
     {
         std::lock_guard<std::mutex> l(g_lock);
         updater = g_updater[game_index(g_game)] != nullptr;
+        updater_none = g_updater_none[game_index(g_game)];
+        modules_follow = g_modules_follow[game_index(g_game)];
     }
+    // a file the game read and keeps in memory changed: that stays so for the rest of the run (every later sync says so
+    // too). A level registry is compared by its content at each sync instead: one not taken now is found again later.
+    // So does a script module file that changed while the game's module memory does not follow file sizes: it is not
+    // changed again by a later sync, but still too big for what the game reserves.
+    bool held_changed = result == LEVEL_SYNC_RESTART;
+    if (result == LEVEL_SYNC_DONE && !modules_follow)
+        for (const std::string &f : p.changed)
+            if (script_module(f) && !opened(f)) {
+                const std::string why = "script module " + f + " changed and the game reserves module memory from the list it read at boot";
+                std::printf("Runtime: level sync: %s\n", why.c_str());
+                append_log(c.log, why + "\n");
+                result = LEVEL_SYNC_RESTART;
+                note = RESTART_NOTE;
+                held_changed = true;
+                break;
+            }
     if (result == LEVEL_SYNC_DONE && (!held_why.empty() || (!take.empty() && !updater))) {
-        if (held_why.empty()) held_why = "the game's level table cannot be updated in this run";
+        if (held_why.empty())
+            held_why = "the game's level table cannot be updated in this run (" + (updater_none.empty() ? std::string("no updater") : updater_none) + ")";
         std::printf("Runtime: level sync: %s\n", held_why.c_str());
         append_log(c.log, "level registry: " + held_why + "\n");
         result = LEVEL_SYNC_RESTART;
         note = RESTART_NOTE;
     }
-    {   // what the game read before a sync that needs a restart stays loaded: every later sync of this run says so too
+    {
         std::lock_guard<std::mutex> l(g_lock);
         bool &stale = g_restart[game_index(g_game)];
-        if (result == LEVEL_SYNC_RESTART) {
+        if (held_changed) {
             stale = true;
         } else if (stale) {
             result = LEVEL_SYNC_RESTART;
@@ -759,9 +804,14 @@ extern "C" int runtime_level_sync(int op, uint32_t *step, char *note, uint32_t c
 }
 
 namespace level_sync {
-void set_registry_updater(int game, RegistryUpdater fn) {
+void set_registry_updater(int game, RegistryUpdater fn, const std::string &why_none) {
     std::lock_guard<std::mutex> l(g_lock);
     g_updater[game_index(game == 2 ? 2 : 3)] = fn;
+    g_updater_none[game_index(game == 2 ? 2 : 3)] = fn ? std::string() : why_none;
+}
+void set_module_sizes_follow(int game, bool follow) {
+    std::lock_guard<std::mutex> l(g_lock);
+    g_modules_follow[game_index(game == 2 ? 2 : 3)] = follow;
 }
 }  // namespace level_sync
 

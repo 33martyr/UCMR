@@ -63,8 +63,15 @@ bool install_tie_team(unsigned char *image, uint64_t size);
 bool install_aim_assist(unsigned char *image, uint64_t size);
 // the level sync takes the server level registry's changes into the running game's level table (level_defs.cpp)
 bool install_level_defs(unsigned char *image, uint64_t size);
-// the bytes install_level_defs checks, each address with its bytes (for the stand-in image test)
+// the bytes install_level_defs checks, each address with its bytes, then the four numbers it reads with their 1.02
+// values (capacity at 0x10e9d41 and 0x10ea0b4, array sizes at 0x10eb00c and 0x10eb090) (for the stand-in image test)
 void level_defs_sites(void (*each)(uint64_t at, const unsigned char *bytes, size_t length));
+// a script module's reservation follows the size of its file (module_size.cpp)
+bool install_module_size(unsigned char *image, uint64_t size);
+void module_size_sites(void (*each)(uint64_t at, const unsigned char *bytes, size_t length));
+// the hook itself: queued module (+0x18 own path, +0x28 size, +0x2d root flag), request (+0x10 name, +0x20 size), module
+// object (+0x420 cached file size)
+extern "C" __attribute__((sysv_abi)) void u3fix_module_size(unsigned char *queued, unsigned char *request, unsigned char *module);
 // the reticle query object: the kept sample count (below 0: none kept, the reader asks the GPU) and its frame
 constexpr unsigned kReticleCount = 0x28, kReticleFrame = 0x30;
 // polls in a row without a finished query that keep the last answer

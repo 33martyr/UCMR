@@ -18,6 +18,9 @@
 //   anything else (a script module such as net.bin read before the sync, kept in memory)
 //                                                    needs a restart of the game; the result says so, and so does a
 //                                                    registry the updater could not take.
+// A script module the game has not loaded yet is read from the new file when it is loaded; Uncharted 3 reserves its
+// memory for the file's current size (u3fix module_size.cpp), else (that hook not in place) a changed one also needs a
+// restart.
 //
 // The U3 helper calls it through its host table (uncharted_host.h, level_sync); Uncharted 2's Multiplayer entry
 // (src/u2mp/session.cpp) calls runtime_level_sync_game(2, ...). Implementation: runtime_level_sync.cpp.
@@ -99,7 +102,14 @@ RegistryChange registry_change(const std::string &before, const std::string &aft
 // reads it. Registered once the game's image is checked (Uncharted 3: u3fix level_defs.cpp; Uncharted 2:
 // runtime_level_table_u2.cpp); none: a restart.
 using RegistryUpdater = bool (*)(int game, const RegistryChange &change, std::string &why);
-void set_registry_updater(int game, RegistryUpdater fn);
+// why_none: when fn is null, why there is none (the log line that asks for a restart names it)
+void set_registry_updater(int game, RegistryUpdater fn, const std::string &why_none = std::string());
+// A script module file (Uncharted 3: dc1/ps4/<name>.bin, by its name relative to the import's folder). Its memory is
+// reserved from the module list the game read at boot: without the game's reservation hook (u3fix module_size.cpp, then
+// follow is true) a changed module file the game loads later could overrun its block, so it asks for a restart even
+// when the game has not read it yet. Uncharted 2 needs nothing (follow stays true).
+bool script_module(const std::string &rel);
+void set_module_sizes_follow(int game, bool follow);
 
 // Uncharted 2 (runtime_level_table_u2.cpp): the updater when the image holds every byte it relies on, else null.
 RegistryUpdater u2_level_table(unsigned char *image, uint64_t size);

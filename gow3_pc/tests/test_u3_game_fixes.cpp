@@ -28,7 +28,7 @@
 
 namespace {
 
-constexpr uint64_t kSize = 0x1800000;
+constexpr uint64_t kSize = 0x1e00000;   // past the script module loader's settings pointer 0x1da6958 (module_size.cpp)
 unsigned char *g_img = nullptr;
 std::vector<unsigned char> g_before;
 
@@ -832,8 +832,146 @@ void level_defs_runs() {
     build_level(SIZE_MAX);
     set_switch("UNCHARTED_U3_LEVEL_TABLE_UPDATE", "0");
     assert(!u3fix::install_level_defs(g_img, kSize) && u3fix::level_table_updater() == nullptr);
+    assert(std::string(u3fix::level_table_unavailable()).find("UNCHARTED_U3_LEVEL_TABLE_UPDATE") != std::string::npos);
     set_switch("UNCHARTED_U3_LEVEL_TABLE_UPDATE", nullptr);
+    // the multiplayer image the helper links holds a bigger table (0x44c entries): the capacity is read from the loader
+    auto u32 = [](uint64_t at, uint32_t v) { std::memcpy(g_img + at, &v, 4); };
+    auto capacity = [&](uint32_t fill, uint32_t full, uint32_t entries, uint32_t sorted) {
+        build_level(SIZE_MAX);
+        u32(0x10e9d41, fill);
+        u32(0x10ea0b4, full);
+        u32(0x10eb00c, entries);
+        u32(0x10eb090, sorted);
+        const bool ok = u3fix::install_level_defs(g_img, kSize);
+        assert(ok == (u3fix::level_table_updater() != nullptr));
+        assert(ok == (*u3fix::level_table_unavailable() == 0));
+        return ok;
+    };
+    assert(capacity(0x320, 0x320, 0x320 * 0xd0, 0x5020));
+    assert(capacity(0x44c, 0x44c, 0x44c * 0xd0, 0x5020));
+    assert(!capacity(0x44c, 0x320, 0x44c * 0xd0, 0x5020));    // the "table full" check says otherwise
+    assert(!capacity(0x44c, 0x44c, 0x320 * 0xd0, 0x5020));    // the entries array is the old size
+    assert(!capacity(0xa10, 0xa10, 0xa10 * 0xd0, 0x5020));    // the sorted pointers have no room for them all
+    assert(!capacity(0x100, 0x100, 0x100 * 0xd0, 0x5020));    // smaller than the 1.02 table
+    // a site that differs: the reason names its address
+    build_level(0);
+    assert(!u3fix::install_level_defs(g_img, kSize));
+    assert(std::string(u3fix::level_table_unavailable()).find("0x10e9d20") != std::string::npos);
+    // another game's image: no updater, no line
+    std::memset(g_img, 0xcc, kSize);
+    assert(!u3fix::install_level_defs(g_img, kSize));
     std::puts("level table updater: ok");
+}
+
+// the script module reservation (module_size.cpp): offered only with all its bytes; its hook raises the queued size to
+// the file's, never lowers it, and drops a cached file size that is not the file's
+struct ModuleFile {
+    std::string path;
+    int64_t size;
+};
+std::vector<ModuleFile> g_module_files;
+std::vector<std::string> g_module_asked;
+int64_t module_file_size(const char *guest) {
+    g_module_asked.push_back(guest);
+    for (const ModuleFile &f : g_module_files)
+        if (f.path == guest) return f.size;
+    return -1;
+}
+void module_size_runs() {
+    std::vector<LevelSite> sites;
+    static std::vector<LevelSite> *collect;
+    collect = &sites;
+    u3fix::module_size_sites([](uint64_t at, const unsigned char *b, size_t n) { collect->push_back({at, std::vector<unsigned char>(b, b + n)}); });
+    assert(sites.size() == 6);
+    auto build = [&](size_t skip) {
+        std::memset(g_img, 0xcc, kSize);
+        for (size_t i = 0; i < sites.size(); i++)
+            if (i != skip) std::memcpy(g_img + sites[i].at, sites[i].bytes.data(), sites[i].bytes.size());
+    };
+    for (size_t skip = 0; skip < sites.size(); skip++) {
+        build(skip);
+        assert(!u3fix::install_module_size(g_img, kSize) && !u3fix::module_sizes_follow_files());
+    }
+    build(SIZE_MAX);
+    set_switch("UNCHARTED_U3_MODULE_SIZE", "0");
+    assert(!u3fix::install_module_size(g_img, kSize) && !u3fix::module_sizes_follow_files());
+    set_switch("UNCHARTED_U3_MODULE_SIZE", nullptr);
+    build(SIZE_MAX);
+    std::vector<unsigned char> before(g_img, g_img + kSize);
+    assert(u3fix::install_module_size(g_img, kSize) && u3fix::module_sizes_follow_files());
+    // the hook: a jump at the size choice, its 10 bytes taken into the stub; nothing else changed
+    assert(g_img[0x11fe471] == 0xe9);
+    for (uint64_t i = 0; i < kSize; i++)
+        if (i < 0x11fe471 || i >= 0x11fe471 + 10) assert(g_img[i] == before[i]);
+    for (uint64_t i = 0x11fe471 + 5; i < 0x11fe471 + 10; i++) assert(g_img[i] == 0x90);
+
+    // the loader's settings: roots at +0x408 (flag 0) and +0x8 (flag set)
+    static unsigned char settings[0x500];
+    std::memset(settings, 0, sizeof settings);
+    std::strcpy(reinterpret_cast<char *>(settings + 0x408), "/app0/u3data");
+    std::strcpy(reinterpret_cast<char *>(settings + 0x8), "/hostapp/u3data");
+    unsigned char *settings_at = settings;
+    std::memcpy(g_img + 0x1da6958, &settings_at, 8);
+    unsigned char queued[0x40], request[0x30], module[0x4b0];
+    const char *name = "net";
+    auto reset = [&](int32_t queued_size, int64_t request_size, uint64_t cached, const char *own, unsigned char flag) {
+        std::memset(queued, 0, sizeof queued);
+        std::memset(request, 0, sizeof request);
+        std::memset(module, 0, sizeof module);
+        std::memcpy(queued + 0x18, &own, 8);
+        std::memcpy(queued + 0x28, &queued_size, 4);
+        queued[0x2d] = flag;
+        std::memcpy(request + 0x10, &name, 8);
+        std::memcpy(request + 0x20, &request_size, 8);
+        std::memcpy(module + 0x420, &cached, 8);
+        g_module_asked.clear();
+    };
+    auto queued_size = [&] {
+        int32_t v;
+        std::memcpy(&v, queued + 0x28, 4);
+        return v;
+    };
+    auto cached = [&] {
+        uint64_t v;
+        std::memcpy(&v, module + 0x420, 8);
+        return v;
+    };
+    // no file size function yet: nothing changes
+    u3fix::set_guest_file_size(nullptr);
+    reset(327751, 0, 0, nullptr, 0);
+    u3fix::u3fix_module_size(queued, request, module);
+    assert(queued_size() == 327751);
+    u3fix::set_guest_file_size(module_file_size);
+    g_module_files = {{"/app0/u3data/build/main/dc1/ps4/net.bin", 939596}, {"/hostapp/u3data/build/main/dc1/ps4/net.bin", 5000},
+                      {"/app0/other/net.bin", 400000}};
+    // the server's bigger net.bin: the reservation follows it; a cached old size is dropped
+    reset(327751, 0, 327751, nullptr, 0);
+    u3fix::u3fix_module_size(queued, request, module);
+    assert(g_module_asked.size() == 1 && g_module_asked[0] == "/app0/u3data/build/main/dc1/ps4/net.bin");
+    assert(queued_size() == 939596 && cached() == 0);
+    // the file's size cached: kept
+    reset(327751, 0, 939596, nullptr, 0);
+    u3fix::u3fix_module_size(queued, request, module);
+    assert(queued_size() == 939596 && cached() == 939596);
+    // the other root (flag +0x2d): a smaller file never lowers the reservation
+    reset(327751, 0, 0, nullptr, 1);
+    u3fix::u3fix_module_size(queued, request, module);
+    assert(g_module_asked[0] == "/hostapp/u3data/build/main/dc1/ps4/net.bin" && queued_size() == 327751);
+    // the request's size already covers it
+    reset(1000, 1000000, 0, nullptr, 0);
+    u3fix::u3fix_module_size(queued, request, module);
+    assert(queued_size() == 1000);
+    // the queued module's own path
+    reset(1000, 0, 0, "/app0/other/net.bin", 0);
+    u3fix::u3fix_module_size(queued, request, module);
+    assert(g_module_asked[0] == "/app0/other/net.bin" && queued_size() == 400000);
+    // no such file: nothing changes
+    g_module_files.clear();
+    reset(1000, 0, 77, nullptr, 0);
+    u3fix::u3fix_module_size(queued, request, module);
+    assert(queued_size() == 1000 && cached() == 77);
+    u3fix::set_guest_file_size(nullptr);
+    std::puts("script module reservation: ok");
 }
 
 }  // namespace
@@ -862,6 +1000,7 @@ int main() {
     recoil_runs();
     aim_assist_runs();
     level_defs_runs();
+    module_size_runs();
     std::puts("u3 game fixes: ok");
     return 0;
 }
