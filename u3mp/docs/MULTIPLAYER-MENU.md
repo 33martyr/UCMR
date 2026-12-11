@@ -107,5 +107,12 @@ New files join the game's file index at once (`runtime_file_reindex_overlays`); 
 game opens it. The converter reports which files changed (`{"phase": "server", "changed": [...]}`): when one of them
 was already read by this run of the game (a table loaded at boot, the net script of an earlier Play Online), the
 startup ends with "New level data from the server is in place: start the game again to play online." at the top
-right. A sync that cannot be made (no server answer, an update of the import due) keeps the files the game has, with
-the reason at the top right. LAN: no sync. A runtime or launcher without it: as before.
+right. A sync that cannot be made (no server answer, an update of the import due) leaves this server's earlier set in
+place, else the import's own files (never another server's), with the reason at the top right. LAN: no sync. A runtime
+or launcher without it: as before.
+
+Servers: a server is the DNS the player picked (any number, typed in or from the list). Each has its own game-data
+folder and set; a sync reads only that server's own game data (never another server's or RPCS3's), and going back to
+a server downloads only the files it changed since (none: nothing converted). Before the game starts, PLAY puts the
+set of the DNS set now in place (`u3import --server-only --no-fetch`: no server asked, nothing converted), else the
+import's own files, so no game, LAN included, runs with another server's files.

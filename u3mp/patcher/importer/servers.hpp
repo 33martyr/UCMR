@@ -15,7 +15,13 @@
 //                                                    folder holds; "switching" while files are being replaced
 //
 // <id> = "s" + the first 10 hex digits of the SHA-256 of the DNS text (no address is ever written), "local" for game
-// data from the player's own RPCS3 folder (no DNS). The set's files are copies (steps edit files in place).
+// data from the player's own RPCS3 folder (no DNS), "base" for the import's own files (no server's data). The set's
+// files are copies (steps edit files in place).
+//
+// A server is the DNS the player picked, any number of them: each has its own set and game-data folder, never another
+// server's (two servers that serve the same bytes still get one set each), and a server phase run with one DNS reads
+// no other server's or RPCS3's game data. Every set names the same files (capture, build_begin, build_end; put_files
+// for sets made before a later server was first used), so putting one in place leaves no file of another server.
 #pragma once
 #include "importer.hpp"
 
@@ -24,6 +30,7 @@
 namespace u3imp::servers {
 
 std::string id_of(const std::string &dns);                    // "" -> "local"
+inline const char *const BASE = "base";                       // the import's own set (u3import / u2import, no server)
 fs::path folder(const fs::path &data, const std::string &id);   // <data>/servers/<id>
 
 struct Entry {
@@ -60,6 +67,9 @@ void set_active(const fs::path &data, const std::string &id, const std::string &
 // The set an import (no server contact, no DNS) keeps and whose game data copy already on this PC it reads: the one in
 // place, else "local"
 std::string import_id(const fs::path &data);
+// The set to have in place for the server id without asking the server (the launcher before the game starts, and a
+// server phase that failed): that server's own set made for this recipe, else "base" made for it, else "" (none fits).
+std::string fallback_id(const fs::path &data, const std::string &id, const std::string &recipe);
 
 // A set into the import: active.json says "switching" while its files (put_files) and records (put_records, each
 // game's own) replace the import's, then "active": a run cut off part-way leaves no doubt that no complete set is in place.
@@ -71,7 +81,8 @@ void activate(const fs::path &data, const fs::path &root, const Set &s, const st
 //   build_end    the new set (`files` and the previous set's files, as the import now holds them); the previous set
 //                gets the files it lacks as absent, or is dropped when one of them was changed before it was kept
 struct Build {
-    std::string prev;               // the set that was in place ("" none)
+    std::string prev;               // the set that was in place when it is another server's ("" none)
+    std::string in_place;           // the set that was in place, this server's own older set included ("" none)
     std::set<std::string> before;   // the files below scan before the run
 };
 Build build_begin(const fs::path &data, const fs::path &root, const fs::path &scan, const std::string &id, const std::vector<std::string> &part);

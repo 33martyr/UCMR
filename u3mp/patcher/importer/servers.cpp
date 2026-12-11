@@ -58,6 +58,18 @@ Entry copy_in(const fs::path &dir, const fs::path &root, const std::string &rel)
     return e;
 }
 
+// the ids of the sets kept in this data folder (every server used so far, any number of them, and "base")
+std::vector<std::string> set_ids(const fs::path &data) {
+    std::vector<std::string> v;
+    std::error_code ec;
+    for (const auto &e : fs::directory_iterator(data / "servers", ec)) {
+        std::error_code e2;
+        if (e.is_directory(e2) && is_file(e.path() / "out" / "set.json")) v.push_back(S(e.path().filename()));
+    }
+    std::sort(v.begin(), v.end());
+    return v;
+}
+
 }  // namespace
 
 std::string id_of(const std::string &dns) {
@@ -151,20 +163,44 @@ void drop(const fs::path &data, const std::string &id) {
 }
 
 void put_files(const fs::path &data, const Set &s, const fs::path &root) {
-    const fs::path dir = set_dir(data, s.id);
-    for (const Entry &e : s.files) {
+    auto put = [&](const Set &from, const Entry &e) {
         const fs::path dst = root / P(e.rel);
         if (!e.present) {
             std::error_code ec;
             fs::remove(dst, ec);
-            continue;
+            return;
         }
-        const Bytes b = read_bytes(dir / "files" / P(e.rel));
-        if (b.size() != e.size || sha256_hex(b) != e.sha256) throw u3::Stop("the server set " + s.id + " is damaged: " + e.rel);
+        const Bytes b = read_bytes(set_dir(data, from.id) / "files" / P(e.rel));
+        if (b.size() != e.size || sha256_hex(b) != e.sha256) throw u3::Stop("the server set " + from.id + " is damaged: " + e.rel);
         // unchanged files stay as they are (their times too: the recipe's hash cache keeps them)
-        if (is_file(dst) && sha256_cached(dst) == e.sha256) continue;
+        if (is_file(dst) && sha256_cached(dst) == e.sha256) return;
         replace_file(dst, b);
         sha256_remember(dst, e.sha256);
+    };
+    for (const Entry &e : s.files) put(s, e);
+    // A file another server's set names and this set does not (a set made before that server was first used): it is
+    // never left as that server made it. It is the import's own ("base" names every such file as it was before any
+    // server changed it, build_begin), else it is not there for this server.
+    std::set<std::string> mine;
+    for (const Entry &e : s.files) mine.insert(e.rel);
+    const std::optional<Set> base = s.id == BASE ? std::nullopt : load(data, BASE);
+    std::set<std::string> done;
+    for (const std::string &id : set_ids(data)) {
+        if (id == s.id) continue;
+        const std::optional<Set> other = load(data, id);
+        if (!other) continue;
+        for (const Entry &e : other->files) {
+            if (mine.count(e.rel) || !done.insert(e.rel).second) continue;
+            const Entry *b = nullptr;
+            if (base)
+                for (const Entry &x : base->files)
+                    if (x.rel == e.rel) b = &x;
+            if (b) put(*base, *b);
+            else {
+                std::error_code ec;
+                fs::remove(root / P(e.rel), ec);
+            }
+        }
     }
 }
 
@@ -180,6 +216,12 @@ Active active(const fs::path &data) {
 std::string import_id(const fs::path &data) {
     const std::string id = active(data).id;
     return id.empty() ? id_of("") : id;
+}
+
+std::string fallback_id(const fs::path &data, const std::string &id, const std::string &recipe) {
+    for (const std::string &x : {id, std::string(BASE)})
+        if (const auto s = load(data, x); s && s->recipe == recipe) return x;
+    return "";
 }
 
 void set_active(const fs::path &data, const std::string &id, const std::string &state) {
@@ -204,9 +246,23 @@ void activate(const fs::path &data, const fs::path &root, const Set &s, const st
 Build build_begin(const fs::path &data, const fs::path &root, const fs::path &scan, const std::string &id, const std::vector<std::string> &part) {
     Build b;
     const Active act = active(data);
-    if (act.state == "active" && act.id != id && load(data, act.id)) {
-        extend(data, act.id, root, part);
-        b.prev = act.id;
+    if (act.state == "active" && load(data, act.id)) {
+        b.in_place = act.id;
+        if (act.id != id) b.prev = act.id;
+    }
+    // Every other set learns the files of the part it does not name yet, as they are now: the set in place is the import
+    // as it is (its own files), and for any other set a file the set in place does not name either is the import's own
+    // too (no server changed it). So every set, "base" included, names every file any server phase can change, and
+    // putting any of them in place replaces all of them (with any number of servers).
+    if (act.state == "active") {
+        const std::optional<Set> in_place = load(data, act.id);
+        for (const std::string &x : set_ids(data)) {
+            if (x == id) continue;
+            std::vector<std::string> learn;
+            for (const std::string &rel : part)
+                if (x == act.id || !in_place || !in_place->has(rel)) learn.push_back(rel);
+            if (!learn.empty()) extend(data, x, root, learn);
+        }
     }
     std::error_code ec;
     for (auto e = fs::recursive_directory_iterator(scan, ec); !ec && e != fs::recursive_directory_iterator(); e.increment(ec)) {
@@ -223,6 +279,7 @@ Build build_begin(const fs::path &data, const fs::path &root, const fs::path &sc
 Set build_end(const fs::path &data, const fs::path &root, const std::string &id, const Build &b, std::vector<std::string> files,
               const std::string &recipe, const std::string &data_digest, const Value &records) {
     const std::optional<Set> prev = b.prev.empty() ? std::nullopt : load(data, b.prev);
+    const std::optional<Set> was = b.in_place.empty() ? std::nullopt : load(data, b.in_place);   // before capture replaces it
     if (prev)
         for (const Entry &e : prev->files) files.push_back(e.rel);
     std::sort(files.begin(), files.end());
@@ -230,19 +287,25 @@ Set build_end(const fs::path &data, const fs::path &root, const std::string &id,
     const Set made = capture(data, id, root, files, recipe, data_digest, records);
     set_active(data, id, "active");
     log(fmt("server set %s kept: %zu files", id.c_str(), made.files.size()));
-    if (prev) {
+    // the files this run added: not there for every other set (the previous one, and those that, like it, do not name
+    // them); a file that was there before the run and that a set lacks cannot be put back for it, so that set is made
+    // again when it is used ("base" stays: putting it in place then leaves the file as it is)
+    for (const std::string &x : set_ids(data)) {
+        if (x == id) continue;
+        const std::optional<Set> other = load(data, x);
+        if (!other) continue;
         std::vector<std::string> absent;
         bool lost = false;
         for (const Entry &e : made.files)
-            if (!prev->has(e.rel)) {
+            if (!other->has(e.rel) && (x == b.prev || !was || !was->has(e.rel))) {
                 if (b.before.count(e.rel)) lost = true;
                 else absent.push_back(e.rel);
             }
-        if (lost) {
-            log("server set " + prev->id + " is dropped: a file it needs changed before it was kept (it is made again when used)");
-            drop(data, prev->id);
+        if (lost && x != BASE) {
+            log("server set " + x + " is dropped: a file it needs changed before it was kept (it is made again when used)");
+            drop(data, x);
         } else if (!absent.empty())
-            extend(data, prev->id, root, {}, absent);
+            extend(data, x, root, {}, absent);
     }
     return made;
 }

@@ -380,14 +380,20 @@ over /app0; `UNCHARTED_U2MP_SYNC_LOG` = `launcher-run.log`, which gets its outpu
 (the check and download, then the conversion); then the start-up runs as before.
 
 * The server's files are kept per server (`servers/<id>`, `u3mp/patcher/importer/servers.hpp`): a set that is in place
-  costs a check, a known server's set is only put back, a new one is downloaded and converted.
+  costs a check, a known server's set is only put back, a new one is downloaded and converted. A server is the DNS the
+  player picked (any number of them, typed in or from the list); each has its own game-data folder and set, and a
+  server phase reads only that server's own game data (never another server's or RPCS3's). Going back to a server
+  downloads only the files that server changed since (none: nothing converted).
+* PLAY puts the set of the DNS set now in place before the game starts (`u2import --server-only --no-fetch`: no
+  server asked, nothing converted), else the import's own files ("base"), so no game, LAN included, runs with the
+  files of another server. Every set names the same files: putting one in place removes what any other server added.
 * The phase reports which files changed (`{"phase": "server", "changed": [...]}`). When the game has already read one
   of them (for example the level registry `pak22_ps4.txt`, when the game read it at boot), Multiplayer is not entered: "New level data from the
   server is in place: start the game again to play online." shows at the top right. `net-patch9.bin` is read after the
   sync, so a change to it alone needs no restart.
-* A sync that cannot be made (no server answer, an import update due) keeps the files the game has, with the reason at
-  the top right; LAN-only installs and older launchers have no sync. The launcher no longer runs the server phase
-  itself (no background check, PLAY never waits for it).
+* A sync that cannot be made (no server answer, an import update due) leaves this server's earlier set in place, else
+  the import's own files (never another server's), with the reason at the top right; LAN-only installs and older
+  launchers have no sync. The launcher never downloads or converts server data itself.
 
 ## Validation (reference pairs, 2026-11-07, `--validate`)
 

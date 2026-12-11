@@ -1294,7 +1294,9 @@ std::string u2_dns() { return strip(text(g.config, "u2mp_dns")); }
 // u3mp/patcher/importer/servers.hpp), so switching the DNS back and forth downloads nothing and imports nothing. The
 // games put the set of the server the DNS names in place themselves (--server-only; a set that is missing is made then):
 // Uncharted 3 when the player picks Play Online, Uncharted 2 when the player picks Multiplayer, as PS3 downloads the
-// server's live data there (u3_env / u2_env hand them the command; gow3_pc runtime_level_sync.cpp). The id is the
+// server's live data there (u3_env / u2_env hand them the command; gow3_pc runtime_level_sync.cpp). Before the game
+// starts, PLAY puts the set of the DNS set now in place, else the import's own (server_place_commands): no game runs with
+// another server's files, whatever number of servers the player switches between. The id is the
 // importer's ("s" + 10 hex digits of the SHA-256 of the DNS text, "local" without a DNS); no address is written
 // anywhere.
 // the Multiplayer tab's line: whose set the import holds
@@ -2582,6 +2584,34 @@ std::string build_u2_overlay(const std::string &game, const std::string &update)
 
 void finished_game(long long code, bool known);
 
+// Before the game starts, each game's import holds the files of the server its DNS names now (its set, kept from an
+// earlier Play Online / Multiplayer), else the import's own: a DNS switched here is never played with the previous
+// server's files, LAN play included, which never syncs (u3import / u2import --server-only --no-fetch: no server asked,
+// nothing converted, nothing done when the right set is in place). The commands are made here (they read the settings);
+// place_server_sets runs them in the background.
+std::vector<std::pair<std::vector<std::string>, std::string>> server_place_commands() {
+    std::vector<std::pair<std::vector<std::string>, std::string>> v;
+    if (u3_on() && update_ok() && !u3_running() && u3_ready(u3_state()).first)
+        if (std::vector<std::string> c = u3_server_command(); !c.empty()) {
+            c.push_back("--no-fetch");
+            v.push_back({c, join(u3_data(), "import.log")});
+        }
+    if (u2_usable() && update_ok())
+        if (std::vector<std::string> c = u2_server_command(); !c.empty()) {
+            c.push_back("--no-fetch");
+            v.push_back({c, ""});   // u2import writes its own import.log
+        }
+    return v;
+}
+void place_server_sets(const std::vector<std::pair<std::vector<std::string>, std::string>> &cmds) {
+    for (const auto &[cmd, log] : cmds) {
+        const auto r = run(cmd, 600000);
+        if (log.empty()) continue;
+        std::ofstream f(port::path_utf8(log), std::ios::binary | std::ios::app);
+        f << r.second;
+    }
+}
+
 void start_game(std::function<void(bool)> done, const std::string &overlay) {
     const Value *entry = game_entry(game_key());
     const std::string starter = join(join(join(g.root, "launcher"), "native"), port::program_name("game_starter.exe"));
@@ -2678,13 +2708,18 @@ void play(std::function<void(bool)> done = nullptr) {
             for (auto &f : g.ini_defaults.fields) all.set(f.first, g.ini.get(f.first) ? *g.ini.get(f.first) : f.second);
             save_ini(all);
             write_config();
-            if (!u2_usable() || !update_ok()) { start_game(done, ""); return; }   // its multiplayer needs update 1.02
-            // Uncharted 2's menu overlay can take a moment: made in the background, then the game starts
-            set_status("Preparing " + game_name() + "...", "Building the Uncharted 2 multiplayer menu.");
+            // each game's server files first (server_place_commands), then Uncharted 2's menu overlay (its multiplayer
+            // needs update 1.02); both can take a moment: made in the background, then the game starts
+            const bool u2mp = u2_usable() && update_ok();
+            const auto place = server_place_commands();
+            if (!u2mp && place.empty()) { start_game(done, ""); return; }
+            set_status("Preparing " + game_name() + "...", u2mp ? "Building the Uncharted 2 multiplayer menu." : "Putting the server's game files in place.");
             auto overlay = std::make_shared<std::string>();
             const std::string game = game_dir(), update = chosen_update();
-            background([overlay, game, update]() { *overlay = build_u2_overlay(game, update); },
-                       [overlay, done]() { start_game(done, *overlay); });
+            background([overlay, game, update, place, u2mp]() {
+                place_server_sets(place);
+                if (u2mp) *overlay = build_u2_overlay(game, update);
+            }, [overlay, done]() { start_game(done, *overlay); });
         };
         (*next)(0);
     };

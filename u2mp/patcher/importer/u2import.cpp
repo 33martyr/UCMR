@@ -224,7 +224,7 @@ Value sorted_keys(const Value &v) {
 struct Args {
     std::string ps4, ps3, ps3_dlc, ps3_data, out, groups = "A,B,C,D,E", speech_langs, list, only, ffmpeg, ps3_elf, objdump, dns, jobs;   // jobs: conversion threads (default up to 8)
     bool dlc_ruins = false, no_dlc_ruins = false, drop_navmesh = false, no_verify = false, update = false, force = false, validate = false;
-    bool server_only = false, no_check = false;   // --server-only: the server phase (servers.hpp); --no-check: checked since the launcher started
+    bool server_only = false, no_check = false, no_fetch = false;   // --no-fetch (with --server-only): Importer::place   // --server-only: the server phase (servers.hpp); --no-check: checked since the launcher started
     std::string server_data;                      // --server-data-from <folder> (tests): a local game-data folder instead of the download
     bool keep_ps3 = false, keep_ps3_only = false, keep_ps3_off = false;   // the kept PS3 files (<out>/ps3-kept)
 };
@@ -774,6 +774,8 @@ private:
     Part part_before;
     std::optional<servers::Set> set_before;   // a server phase: the set in place when it started (none: no set yet)
     servers::Set keep_server_set();
+    int place();                // --server-only --no-fetch
+    void settle(bool force);    // a server phase that failed: this server's set or the import's own goes in place
     void tell_changed(const servers::Set &now);
 };
 
@@ -804,7 +806,9 @@ int Importer::run() {
 #else
     logf = std::fopen((out / "import.log").c_str(), fresh_log ? "wb" : "ab");
 #endif
-    lg("=== u2mp import " + now_text() + (a.server_only ? " (server phase)" : "") + " (converter " + CONV_VERSION + ")");
+    lg("=== u2mp import " + now_text() + (a.server_only ? (a.no_fetch ? " (server set before the game starts)" : " (server phase)") : "") +
+       " (converter " + CONV_VERSION + ")");
+    if (a.server_only && a.no_fetch) return place();
     // a server phase leaves the import's status as it is (cut off part-way, the import stays "imported"; finish() puts
     // the previous set back when it fails)
     if (!a.server_only) state.set("status", str("running"));
@@ -869,6 +873,8 @@ int Importer::run() {
     // (the server phase, --server-only, gow3_pc runtime_level_sync.cpp)
     if (a.server_only) ensure_data2(elf);
     else lg("game data: none from the server (the game downloads it when you play online)");
+    if (a.server_only && !strip(a.dns).empty() && data2.empty())
+        return finish("failed", {{"error", str("no game data of this server on this PC" + (data2_fail.empty() ? std::string() : " (" + cut(data2_fail, 700) + ")"))}});
     if (a.server_only) {
         // the server's set in place when it fits; else it is made by the steps below, on top of the import (only the steps
         // that read the server's game data run again), and kept at the end (keep_server_set)
@@ -1569,7 +1575,7 @@ void Importer::ensure_data2(const std::string &elf) {
     const bool own_ok = data2_usable(usrdir);
     if (own_ok) data2 = own;
     // an import of an earlier launcher has no set yet: its files are the set of the game data it was made from
-    if (a.server_only && servers::active(out).id.empty()) {
+    if (a.server_only && servers::active(out).id.empty() && (own_ok || strip(a.dns).empty())) {
         keep_server_set();
         save();
     }
@@ -1583,9 +1589,9 @@ void Importer::ensure_data2(const std::string &elf) {
        "Uncharted 2 does when it goes online");
     event(obj({{"phase", str("data2")}, {"status", str("running")}, {"note", str("Downloading the game data...")}}));
     // the copy the import would read without a download: kept as it is when the server's net-patch9.bin is the same
-    fs::path have = own_ok ? usrdir : fs::path();
-    if (have.empty())
-        if (const auto f = ps3_data_file("net-patch9.bin"); f && data2_usable(f->parent_path())) have = f->parent_path();
+    // this server's own earlier download only: never another server's or the player's RPCS3 copy (a file there with the
+    // same time is not proof of the same bytes, and that folder may hold files this server does not list)
+    const fs::path have = own_ok ? usrdir : fs::path();
     const fs::path fresh = servers::folder(out, id) / "data2-new";
     fs::remove_all(fresh, ec);
     bool same = false;
@@ -1632,7 +1638,7 @@ void Importer::ensure_data2(const std::string &elf) {
     data2_fail = failed;
     fs::remove_all(fresh, ec);
     event(obj({{"phase", str("data2")}, {"status", str("failed")}, {"note", str(cut(failed, 300))}}));
-    lg("game data: the download gave no usable folder (" + cut(failed, 700) + "); using what is on this PC");
+    lg("game data: the download gave no usable folder (" + cut(failed, 700) + "); " + (data2.empty() ? "this server has no game data on this PC yet" : "using this server's earlier copy"));
 }
 
 // The DATA2 folders in `base`: the GOTY's NPUA80698DATA2 first, then every other title's (other regions) sorted.
@@ -1669,6 +1675,9 @@ std::vector<fs::path> Importer::ps3_data_candidates(bool own) {
     std::vector<fs::path> cands;
     if (!a.server_only) return cands;   // the import reads no game data the server gave (the server phase does)
     if (!data2.empty() && !own) cands.push_back(data2);
+    // a server phase with a DNS reads that server's own game data only (servers.hpp: one server's content is never used
+    // for another); the player's RPCS3 folders and the kept copy are "local" game data (no DNS)
+    if (!strip(a.dns).empty()) return cands;
     for (const fs::path &r : ps3_data_roots()) cands.push_back(r);
     for (const std::string &root : {a.ps3_dlc, a.ps3}) {
         if (root.empty()) continue;
@@ -2576,6 +2585,49 @@ int Importer::keep_command() {
     return st.get("complete") && st.get("complete")->truthy() ? 0 : 1;
 }
 
+void Importer::settle(bool force) {
+    const std::string id = servers::id_of(a.dns);
+    const servers::Active now = servers::active(out);
+    if (!force && now.state == "active" && (now.id == id || now.id == servers::BASE)) return;
+    const std::string to = servers::fallback_id(out, id, shipped_id_text());
+    const std::optional<servers::Set> s = to.empty() ? std::nullopt : servers::load(out, to);
+    if (!s) {
+        lg("server phase: no set of this server or of the import to put in place");
+        return;
+    }
+    try {
+        servers::activate(out, files, *s, [&](const Value &r) { put_server_records(r); });
+        tell_changed(*s);
+    } catch (const std::exception &e) {
+        lg("server phase: set " + to + " could not be put in place: " + e.what());
+    }
+}
+
+// u2import --server-only --no-fetch: run by the launcher before the game starts, so the game never starts with the files
+// of a server other than the one its DNS names (as u3import place_main). That server's set when this PC has it, else
+// the import's own ("base"); a set still missing is made when the player picks Multiplayer. Asks no server, converts
+// nothing. Exit 0: in place; 1: no set fits (the import is not changed).
+int Importer::place() {
+    const std::string id = servers::id_of(a.dns), to = servers::fallback_id(out, id, shipped_id_text());
+    const servers::Active act = servers::active(out);
+    if (to.empty()) {
+        lg("server sets: none of server " + id + " or of the import to put in place");
+        return 1;
+    }
+    if (act.state == "active" && act.id == to) {
+        lg("server sets: " + to + " is in place" + (to == id ? "" : " (server " + id + " has no set yet: made at Multiplayer)"));
+        return 0;
+    }
+    try {
+        servers::activate(out, files, *servers::load(out, to), [&](const Value &r) { put_server_records(r); });
+    } catch (const std::exception &e) {
+        lg("server sets: " + to + " could not be put in place: " + e.what());
+        return 1;
+    }
+    lg("server sets: " + to + " put in place for server " + id + " (was " + (act.id.empty() ? std::string("none") : act.id) + ")");
+    return 0;
+}
+
 int Importer::finish(const std::string &status_in, std::vector<std::pair<std::string, Value>> kw) {
     std::string status = status_in;
     if (a.server_only) {
@@ -2585,14 +2637,9 @@ int Importer::finish(const std::string &status_in, std::vector<std::pair<std::st
             if (k == "error") state.set("server_note", v);
         if (!ok) {
             kw.clear();
-            if (build && !build->prev.empty())
-                if (const auto prev = servers::load(out, build->prev)) {
-                    try {
-                        servers::activate(out, files, *prev, [&](const Value &r) { put_server_records(r); });
-                    } catch (const std::exception &e) {
-                        lg(std::string("server set: the previous set could not be put back: ") + e.what());
-                    }
-                }
+            // never another server's files: this server's earlier set, else the import's own (also over a set this run
+            // left half made)
+            settle(bool(build));
             build.reset();
             event(obj({{"phase", str("server")}, {"status", str("failed")}, {"note", str(text_of(state.get("server_note")))}}));
             status = prev_status;
@@ -2759,7 +2806,8 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
         const std::map<std::string, bool *> flags = {{"--dlc-ruins", &a.dlc_ruins}, {"--no-dlc-ruins", &a.no_dlc_ruins}, {"--drop-navmesh", &a.drop_navmesh},
                                                      {"--no-verify", &a.no_verify}, {"--update", &a.update},             {"--force", &a.force},
                                                      {"--validate", &a.validate},   {"--keep-ps3", &a.keep_ps3},           {"--keep-ps3-only", &a.keep_ps3_only},
-                                                     {"--keep-ps3-off", &a.keep_ps3_off}, {"--server-only", &a.server_only}, {"--no-check", &a.no_check}};
+                                                     {"--keep-ps3-off", &a.keep_ps3_off}, {"--server-only", &a.server_only}, {"--no-check", &a.no_check},
+                                                     {"--no-fetch", &a.no_fetch}};
         for (size_t i = 0; i < v.size(); i++) {
             if (flags.count(v[i])) *flags.at(v[i]) = true;
             else if (vals.count(v[i]) && i + 1 < v.size()) {
