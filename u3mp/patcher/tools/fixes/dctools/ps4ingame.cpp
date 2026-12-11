@@ -1042,7 +1042,7 @@ Bytes ps4ingame_convert(const fs::path &src, const std::set<std::string> &anim_a
 }
 
 Bytes ps4ingame_convert(const Pak &p, const std::set<std::string> &anim_arts, const std::vector<ExtraSpawner> &extra, bool drop_nav,
-                        const std::set<std::string> &marker_arts) {
+                        const std::set<std::string> &marker_arts, bool data_only) {
     if (!p.ps3) throw Stop("AssertionError: not a PS3 pak");
     Conv c(p, anim_arts, extra);
     c.marker_arts = marker_arts;
@@ -1111,8 +1111,9 @@ Bytes ps4ingame_convert(const Pak &p, const std::set<std::string> &anim_arts, co
         m.root->pad(4, 0xaa);
         made.push_back(page.item(t, m.root, utf8_of(m.it.name)));
     }
-    // other item types are left out (U3, as its recipe converter did); the Uncharted 2 import stops on them instead
-    if (g_u2) {
+    // other item types are left out (U3, as its recipe converter did); the Uncharted 2 import stops on them instead,
+    // except for a pak whose stage the stage converter takes (data_only)
+    if (g_u2 && !data_only) {
         std::vector<std::string> others;
         for (const PakItem &it : p.items)
             if (std::find(order.begin(), order.end(), it.type) == order.end() && it.type != "PAK_LOGIN_TABLE" && it.type != "VRAM_DESC_TABLE")

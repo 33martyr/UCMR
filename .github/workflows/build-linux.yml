@@ -1151,6 +1151,7 @@ jobs:
       - name: Build the runtime
         run: |
           export PKG_CONFIG_PATH="$HOME/sdl3/lib/pkgconfig:$HOME/sdl3/lib64/pkgconfig:$PWD/downloads/ffmpeg-8.1.1-min-linux/lib/pkgconfig"
+          ccache -z > /dev/null
           if ! bash gow3_pc/build.sh > build.log 2>&1; then
             cat build.log
             grep -E 'error|undefined reference|CMake Error' gow3_pc/out/gpu-build.log build.log 2>/dev/null | head -20 |
@@ -1166,6 +1167,7 @@ jobs:
           cat build.log
           grep -c 'warning:' gow3_pc/out/gpu-build.log | xargs echo "compiler warnings:"
           ls -l gow3_pc/out
+          ccache -s
 
       - name: Start the runtime (no game)
         run: |
@@ -1185,7 +1187,9 @@ jobs:
           ! grep -q 'arena buffers.*FAIL' vulkan.log || { echo "::error title=gow3-probe::arena buffer check failed"; exit 1; }
 
       - name: Unit tests
-        run: bash gow3_pc/tests/run_unit_tests.sh out/gpu   # the build folder relative to gow3_pc (the script works from there)
+        run: |
+          bash gow3_pc/tests/run_unit_tests.sh out/gpu   # the build folder relative to gow3_pc (the script works from there)
+          ccache -s
 
       - name: Stage the runtime for the package
         run: |

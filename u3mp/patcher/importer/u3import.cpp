@@ -1043,6 +1043,7 @@ int server_main(Args a) {
     if (!strip(a.dns).empty() && !starts(S(usrdir.lexically_normal()), S((servers::folder(data, id) / "data2").lexically_normal())))
         return done("failed", "no game data of this server on this PC");
     const std::string digest = server_data_digest(usrdir);
+    log(fmt("timing: server data digest %.1f s", secs_since(t0)));
     const ServerPart part = server_part(out, known_actor_parts(data, usrdir));
     log(fmt("timing: server part %.1f s", secs_since(t0)));
     const std::optional<servers::Set> have = servers::load(data, id);
@@ -1064,7 +1065,9 @@ int server_main(Args a) {
            {"note", str("Server data " + id + ": converting...")}}));
     // the recipe on the import itself: only the steps whose inputs differ run again
     const servers::Build b = servers::build_begin(data, out, out / "work", id, part.files);
+    log(fmt("timing: server set begin %.1f s", secs_since(t0)));
     const RecipeResult r = run_recipe(a, data, data / "tools" / "u3_ps4.elf", ps3_elf, std::nullopt);
+    log(fmt("timing: server recipe %.1f s", secs_since(t0)));
     std::vector<std::string> failed;
     for (const auto &[sid, s] : r.steps)
         if (s.status == "failed") failed.push_back(sid);
@@ -1082,6 +1085,7 @@ int server_main(Args a) {
     for (const auto &s : part.steps)
         if (std::find(steps.begin(), steps.end(), s) == steps.end()) steps.push_back(s);
     tell_changed(before, servers::build_end(data, out, id, b, files, recipe_id, digest, step_records(out, steps)));
+    log(fmt("timing: server set end %.1f s", secs_since(t0)));
     state.set("failed", strings(failed));
     return done("ok", fmt("server set %s made in %.1f s%s", id.c_str(), secs_since(t0), failed.empty() ? "" : " (some steps failed)"));
 }

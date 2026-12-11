@@ -176,7 +176,14 @@ int main(int argc, char **argv) {
             const char *what, *specs;
             bool dlss_files;
             const char *upscaling, *resolution, *aspect, *upscale, *fps, *render;   // upscaling: the ini's upscaler, or fsr1
+            const char *ini = "{}";        // the game's settings file before
+            const char *measured = "{}";   // its last run (un_perf_measure)
         };
+        // the last run of an RTX 3070 at native 1080p with a 120 limit, in 20 counted 5 s windows, 3 of them at 120
+        static const char SHORT_RUN[] = R"({"gpu": "NVIDIA GeForce RTX 3070", "scene": "1920x1080", "upscaler": "off", )"
+                                        R"("limit": 120, "windows": 20, "at_limit": 3, "busy": 0})";
+        static const char BUSY_RUN[] = R"({"gpu": "NVIDIA GeForce RTX 3070", "scene": "1920x1080", "upscaler": "off", )"
+                                       R"("limit": 120, "windows": 2, "at_limit": 0, "busy": 18})";
         const Case cases[] = {
             {"RTX 3070, 1440p screen, no DLSS files", R"("gpu": "NVIDIA GeForce RTX 3070", "vram_mib": 8192, "screen_w": 2560, "screen_h": 1440, "screen_hz": 144)",
              false, "fsr3", "2560x1440", "16:9", "quality", "60", "1712x960"},
@@ -185,7 +192,13 @@ int main(int argc, char **argv) {
             {"RTX 4090, 4K screen", R"("gpu": "NVIDIA GeForce RTX 4090", "vram_mib": 24564, "screen_w": 3840, "screen_h": 2160, "screen_hz": 120)",
              true, "dlss", "3840x2160", "16:9", "performance", "60", "1920x1080"},
             {"RTX 3050 Laptop 4 GB, 1080p screen", R"("gpu": "NVIDIA GeForce RTX 3050 Laptop GPU", "vram_mib": 4096, "screen_w": 1920, "screen_h": 1080, "screen_hz": 144)",
-             false, "fsr3", "1920x1080", "16:9", "quality", "60", "1280x720"},
+             true, "off", "1920x1080", "16:9", "off", "60", "1920x1080"},
+            {"RTX 3050 Laptop 4 GB keeps its 75 FPS limit", R"("gpu": "NVIDIA GeForce RTX 3050 Laptop GPU", "vram_mib": 4096, "screen_w": 1920, "screen_h": 1080, "screen_hz": 144)",
+             true, "off", "1920x1080", "16:9", "off", "75", "1920x1080", R"({"fps_limit": "75"})"},
+            {"RTX 3070 whose last run fell short of 120: new settings, 120 stays", R"("gpu": "NVIDIA GeForce RTX 3070", "vram_mib": 8192, "screen_w": 2560, "screen_h": 1440, "screen_hz": 144)",
+             false, "fsr3", "2560x1440", "16:9", "quality", "120", "1712x960", R"({"fps_limit": "120"})", SHORT_RUN},
+            {"RTX 3070 whose last run was busy: 120 stays", R"("gpu": "NVIDIA GeForce RTX 3070", "vram_mib": 8192, "screen_w": 2560, "screen_h": 1440, "screen_hz": 144)",
+             false, "fsr3", "2560x1440", "16:9", "quality", "120", "1712x960", R"({"fps_limit": "120"})", BUSY_RUN},
             {"RX 6800 XT, 1080p screen", R"("gpu": "AMD Radeon RX 6800 XT", "vram_mib": 16368, "screen_w": 1920, "screen_h": 1080, "screen_hz": 60)",
              true, "fsr3", "1920x1080", "16:9", "off", "60", "1920x1080"},
             {"RX 7900 XTX, ultrawide 1440p screen", R"("gpu": "AMD Radeon RX 7900 XTX", "vram_mib": 24560, "screen_w": 3440, "screen_h": 1440, "screen_hz": 165)",
@@ -203,7 +216,8 @@ int main(int argc, char **argv) {
         for (const Case &k : cases) {
             const std::string root_json = json::dump(json::Value::text(k.dlss_files ? port::utf8(dlss_root) : std::string(argv[2])));
             const std::string st = std::string("{\"config\": {\"game\": \"u3\", \"games\": {\"u3\": {\"resolution\": \"1920x1080\"}}}, "
-                                               "\"ini\": {}, \"root\": ") + root_json + ", \"specs\": {" + k.specs + "}}";
+                                               "\"ini\": ") + k.ini + ", \"root\": " + root_json + ", \"specs\": {" + k.specs +
+                                   "}, \"measured\": " + k.measured + "}";
             const std::string r = text([&](char *o, int c) {
                 return page_act("setup", "native:setup:auto_apply", "click", "null", st.c_str(), o, c);
             }, status);
@@ -220,10 +234,56 @@ int main(int argc, char **argv) {
             const bool ok = parsed && upscaling == k.upscaling && field("game", "resolution") == k.resolution &&
                             field("game", "aspect") == k.aspect && field("game", "upscale") == k.upscale &&
                             field("ini", "fps_limit") == k.fps && field("ini", "vsync") == "1" &&
-                            field("ini", "frames_queued") == "1" && field("config", "low_vram") == "auto" &&
+                            field("ini", "frames_queued") == "1" && field("config", "low_vram") == "(none)" &&
                             field("config", "anisotropy") == "16" && field("game", "preset") == "auto" &&
                             result.find(std::string("renders ") + k.render + ")") != std::string::npos;
             check(ok, (std::string("auto setup: ") + k.what).c_str(), ok ? "" : r.substr(0, 700));
+        }
+        {   // the last run with the current settings held their limit: Auto setup keeps them (only the record changes)
+            const std::string st = std::string("{\"config\": {\"game\": \"u3\", \"low_vram\": \"on\", \"games\": {\"u3\": "
+                                               "{\"resolution\": \"1920x1080\"}}}, \"ini\": {\"fps_limit\": \"75\"}, \"root\": ") +
+                                   json::dump(json::Value::text(argv[2])) +
+                                   R"(, "specs": {"gpu": "NVIDIA GeForce RTX 3050 Laptop GPU", "vram_mib": 4096, "screen_w": 1920, )"
+                                   R"("screen_h": 1080}, "measured": {"gpu": "NVIDIA GeForce RTX 3050 Laptop GPU", "scene": )"
+                                   R"("1920x1080", "upscaler": "off", "limit": 75, "windows": 12, "at_limit": 12, "busy": 3}})";
+            const std::string r = text([&](char *o, int c) {
+                return page_act("setup", "native:setup:auto_apply", "click", "null", st.c_str(), o, c);
+            }, status);
+            json::Value v;
+            const bool ok = status == 0 && json::parse(r, v) && v.get("ini") && v.get("ini")->fields.empty() &&
+                            v.get("game") && v.get("game")->fields.size() == 1 && v.get("game")->get("preset") &&
+                            v.get("config") && !v.get("config")->get("low_vram") &&
+                            r.find("held their 75 FPS limit") != std::string::npos;
+            check(ok, "auto setup: settings that held their limit in the last run are kept", ok ? "" : r.substr(0, 700));
+        }
+        {   // un_perf_measure: a made-up boot.log; the first two windows, a busy one and a menu one do not count
+            auto measure = (int (*)(const un_path_char *, char *, int))port::symbol(lib, "un_perf_measure");
+            const std::filesystem::path log = dlss_root / "boot.log";
+            std::string body = "GPU: using NVIDIA GeForce RTX 3050 Laptop GPU\n"
+                               "Perf header: display 144.00 Hz, window 0x0 (fullscreen), image 0x0, render 1920x1080; vblank "
+                               "480 Hz; VSync on, FPS limit 75, frames queued 1, engine FPS 120; upscaler off (native AA); "
+                               "async shaders on\n"
+                               "Perf header: env: GOW3_CONFIG=<path>/probe-u3.ini GOW3_SCENE_SIZE=1920x1080 GOW3_USER_ID=<set>\n";
+            auto window = [&](int other, double fps, int draws = 1000) {
+                body += "Perf system (5 s): game processor time 200% of one core, whole system 30% busy, other programs " +
+                        std::to_string(other) + "%; video memory 1200 of 3367 MiB\r\n";
+                body += "Perf frames (5 s): " + std::to_string(fps) + " FPS, avg 13.3 ms; per frame: " + std::to_string(draws) + " draws\r\n";
+            };
+            window(3, 20.0);
+            window(3, 30.0);
+            for (int i = 0; i < 8; ++i) window(5, 75.0);
+            window(80, 30.0);
+            window(2, 75.0, 300);   // a menu: fewer than half the draws of play
+            window(4, 60.0);
+            port::write(log, body.data(), body.size());
+            const port::arg_string log_arg = port::arg(port::utf8(log));
+            const std::string got = measure ? text([&](char *o, int c) { return measure(log_arg.c_str(), o, c); }, status) : "";
+            json::Value v;
+            auto num = [&](const char *k) { const json::Value *f = v.get(k); return f ? f->i : -1LL; };
+            const bool ok = json::parse(got, v) && num("limit") == 75 && num("windows") == 9 && num("at_limit") == 8 &&
+                            num("busy") == 1 && v.get("scene") && v.get("scene")->s == "1920x1080" && v.get("upscaler") &&
+                            v.get("upscaler")->s == "off" && v.get("gpu") && v.get("gpu")->s == "NVIDIA GeForce RTX 3050 Laptop GPU";
+            check(ok, "un_perf_measure", got);
         }
         // the Setup tab on its Quality level step (the game step good): where Auto setup sits
         static const char QUALITY_STEP[] = "{\"tools\": {\"steps\": {\"game_check\": {\"state\": \"ok\"}}}, "

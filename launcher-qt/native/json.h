@@ -10,6 +10,9 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#ifdef JSON_KEY_INDEX
+#include <unordered_map>
+#endif
 #include <utility>
 #include <vector>
 
@@ -187,6 +190,13 @@ private:
             out = Value::object();
             ws();
             if (p_ < t_.size() && t_[p_] == '}') { ++p_; return true; }
+#ifdef JSON_KEY_INDEX
+            // u3import's builds: an object of many keys (the recipe's _recipe/state.json, ~50 000 file names in one) finds
+            // a repeated key through an index instead of set() looking through every key before it (seconds per read).
+            // Only there: every other program builds this parser as before, so u3fix's code ids (the compiled bytes
+            // of each recipe step) stay the same.
+            std::unordered_map<std::string, size_t> at;
+#endif
             for (;;) {
                 ws();
                 std::string key;
@@ -195,6 +205,15 @@ private:
                 if (p_ >= t_.size() || t_[p_++] != ':') return false;
                 Value v;
                 if (!value(v)) return false;
+#ifdef JSON_KEY_INDEX
+                if (out.fields.size() >= 64) {
+                    if (at.empty())
+                        for (size_t k = 0; k < out.fields.size(); ++k) at.emplace(out.fields[k].first, k);
+                    const auto [it, fresh] = at.emplace(key, out.fields.size());
+                    if (fresh) out.fields.push_back({key, std::move(v)});
+                    else out.fields[it->second].second = std::move(v);   // as set() below
+                } else
+#endif
                 out.set(key, std::move(v));   // a repeated key: the last value, in the first place (as Python)
                 ws();
                 if (p_ < t_.size() && t_[p_] == ',') { ++p_; continue; }

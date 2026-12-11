@@ -61,7 +61,12 @@ void Pak::parse() {
             fixups.push_back({u16(fo), u16(fo + 2), u32(fo + 4)});
         }
     }
-    for (const Fixup &f : fixups) ptrmap[{f.src, f.off}] = f.dst;
+    {
+        std::vector<PtrMap::value_type> all;
+        all.reserve(fixups.size());
+        for (const Fixup &f : fixups) all.push_back({{f.src, f.off}, f.dst});
+        ptrmap.assign(std::move(all));
+    }
     vram_base = int64_t(d.size()) - int64_t(h[8]);
     for (uint32_t pi = 0; pi < pages.size(); pi++) {
         const uint64_t po = pages[pi].file;

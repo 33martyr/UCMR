@@ -219,6 +219,34 @@ bool net_patch_lists(const Bytes &dc, std::vector<ServerPackage> &packages, std:
     return true;
 }
 
+// the actor list (root symbol 0x5a4731d2: {u32 count, u32 entries}, 0x24-byte entries, a name pointer at +8): the names
+// whose word at +0x1c is set, the skins the game downloads as actor27/<name>.pak; nullopt when the list is not readable
+std::optional<std::vector<std::string>> net_patch_skins(const Bytes &dc) {
+    if (dc.size() < 0x20 || std::memcmp(dc.data(), "DC00", 4) != 0) return std::nullopt;
+    std::vector<std::string> out;
+    const uint32_t root = be32(dc, 0x10);
+    if (size_t(root) + 8 > dc.size()) return std::nullopt;
+    const uint32_t n = be32(dc, root + 4);
+    for (uint32_t i = 0; i < n && size_t(root) + 16 + size_t(i) * 8 <= dc.size(); i++) {
+        if (be32(dc, root + 8 + i * 8) != 0x5a4731d2) continue;
+        const uint32_t v = be32(dc, root + 12 + i * 8);
+        if (size_t(v) + 8 > dc.size()) return std::nullopt;
+        const uint32_t cnt = be32(dc, v), arr = be32(dc, v + 4);
+        if (cnt > 4096 || size_t(arr) + size_t(cnt) * 0x24 > dc.size()) return std::nullopt;
+        for (uint32_t k = 0; k < cnt; k++) {
+            const uint32_t e = arr + k * 0x24, o = be32(dc, e + 8);
+            if (!be32(dc, e + 0x1c)) continue;
+            if (o == 0 || o >= dc.size()) return std::nullopt;
+            const uint8_t *b = dc.data() + o, *z = static_cast<const uint8_t *>(std::memchr(b, 0, dc.size() - o));
+            if (!z) return std::nullopt;
+            std::string s(reinterpret_cast<const char *>(b), size_t(z - b));
+            if (s.empty() || s.find_first_of("/\\") != std::string::npos || s.find("..") != std::string::npos) return std::nullopt;
+            out.push_back(s);
+        }
+    }
+    return out;
+}
+
 Bytes apply_pak_diff(const Bytes &base, const Bytes &diff) {
     Bytes out;
     size_t o = 0;

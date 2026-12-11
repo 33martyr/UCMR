@@ -352,11 +352,40 @@ Test run (2026-11-07, `--only mp-hero`, 49 skins):
   `qp-q002-stage` changes to those maps are therefore not applied. Patched paks are made in `recipe/scratch/server-diffs`
   (never in the game-data folder, which is the download's record). The diff of `net` gives the server's `net.pak`:
   step net-images takes its menu images in the server phase (the server's map photos).
+  Community-made packages mix what the games keep apart (the games' own level packages hold neither; 2026-12-11:
+  26 of the 68). The converter turns each into the packages the PS4 game reads, registered after it in each of its
+  levels (`state.json` item `packages`):
+  * a stage with level data (spawners, regions, feature db): the stage, and the level data as `<package>-ingame10.pak`
+    (as the games ship `dig-multi` and `dig-multi-ingame10`);
+  * art groups (props, stock weapons, characters, animations): each art group as an `actor27` package its levels
+    load with an `actor` line (the game's own way: retail keeps art groups in actor27, up to 128 per level, and has
+    levels of only actor lines). The PS4 game's package of that name first, then one the import has, else the art
+    group cut out of the package (`slicepak::slice_art_items`: the items its own login table, left from the package it
+    was made from, names) and converted as the import converts actors (`actor27/ps4/<art group>.pak` in the server
+    set, item `actors`/`converted`). One the actor converter has no conversion for becomes a stage package
+    `<package>--<art group>.pak` (static geometry). A package of only art groups has no file of its own (item
+    `own` = `no`): its levels' package line gives way to the actor lines. `NET_ART_ALIAS` is left out.
+  * a mesh whose triangle count is 0 although its index data holds triangles (the tv-room packages): the count is
+    the one that uses exactly the index data's slots (`bg::decode_indices`, Uncharted 2 only).
+  * a collection slot that is empty (the collection such a package logs in for all its art groups) holds nothing.
+  Version `sv3` of these packages (`SERVER_LEVEL_VERSION`) converts them again where an older import kept them out.
+* **The registry's room** (`enforce_limits`, registry.cpp): the game's registry reader stores each level's lines without
+  checking first (16 packages with package-ts, 128 actors, 12 caches, 4 modules, 256 sound banks; names under 128
+  bytes), keeps 511 levels and 0xb400 bytes of distinct names; the runtime raises the last two to 1023 and 0x20000
+  (`runtime_level_table_u2.cpp`). An added level over a limit is left out with the reason (the last added first for
+  the shared room); the importer logs the largest numbers.
 * **The server's networking texts**: no GOTY archive has `text1/<lang>.networking`; the GOTY loads it from the
   server's game data (map, playlist, skin and message texts: 2026-12-11 the English bank has 228 ids the PS4 bank
   lacks). Step texts takes the game data's bank first in the server phase. The runtime reads these banks itself (not
   through the game's file opens), so a changed bank never asks for a restart; a language it already loaded shows the
   new texts from the next start.
+* **The server's skins** (step net-spawn-paks): net-patch9's actor list (DC symbol `0x5a4731d2`, 0x24-byte entries, the
+  name at +8) marks with the word at +0x1c the skins the GOTY downloads as `actor27/<name>.pak` and loads instead of its
+  own. They are part of the game data's digest (a changed skin makes a new set). A skin the PS4 game ships is the PS4
+  game's; one equal to the import's own PS3 copy is that conversion; one the import does not have is converted like the
+  import's skins and belongs to the server's set; a listed one the server does not serve is counted and left out
+  (`net skins:` line). Known limit: a skin whose bytes differ from the import's own PS3 copy keeps the import's
+  conversion and is named in the log (2026-12-11: no server has one; 28 listed, 11 the PS4 game's, 17 the import's own).
 * A listed package or level the import makes from the PS3 game itself (a map pack level) stays the import's.
 * **DLC Ruins**: map pack 1 ships another `ruins-multi` (78 MB main pak, DLC `-ingame10` with the heli and plank
   bridge) than the PS4 one under the same name; the PS4 `ruins-multi` / `-ingame10` are the base-game version

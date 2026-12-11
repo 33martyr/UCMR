@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <mutex>
 #include <regex>
 #include <set>
@@ -2035,9 +2036,70 @@ std::string plan_json(const Plan &pl) {
 // ------------------------------------------------------------------------------------------------ fxextract
 namespace {
 
-struct XPak {
-    std::unique_ptr<Pak> q;
+// A retail pak the bundles take materials and textures from, read and parsed once for all the level builds of a run
+// while it stays in the cache: the stage rows of one family ask for the same few hundred retail paks again and again
+// (r3: about 4 500 loads, 92 GB read, for 134 levels). The cache holds up to RECIPE_PAK_CACHE_MB (default 1536) of pak
+// data, the least recently asked for going first; a build still using a pak keeps it alive.
+struct RetailPak {
+    explicit RetailPak(const fs::path &file) : q(file) {
+        for (const PakItem &it : q.items) idx[it.page].push_back(&it);
+        for (auto &[pg, L] : idx) std::stable_sort(L.begin(), L.end(), [](const PakItem *a, const PakItem *b) { return a->off < b->off; });
+    }
+    const Pak q;
     std::map<uint32_t, std::vector<const PakItem *>> idx;   // page -> items by offset
+};
+std::shared_ptr<const RetailPak> retail_pak(const fs::path &file) {
+    using Ptr = std::shared_ptr<const RetailPak>;
+    struct Slot {
+        std::shared_future<Ptr> f;
+        uint64_t bytes = 0, tick = 0;
+    };
+    static std::mutex m;
+    static std::map<std::string, Slot> slots;
+    static uint64_t used = 0, tick = 0;
+    static const uint64_t budget = [] {
+        const char *e = std::getenv("RECIPE_PAK_CACHE_MB");
+        return (e && *e ? std::stoull(e) : 1536ull) << 20;
+    }();
+    const std::string key = utf8(file);
+    std::promise<Ptr> pr;
+    std::shared_future<Ptr> f;
+    bool mine = false;
+    {
+        std::lock_guard<std::mutex> l(m);
+        Slot &s = slots[key];
+        if (!s.f.valid()) s.f = pr.get_future().share(), mine = true;
+        s.tick = ++tick;
+        f = s.f;
+    }
+    if (mine) {
+        try {
+            Ptr p = std::make_shared<const RetailPak>(file);
+            pr.set_value(p);
+            std::lock_guard<std::mutex> l(m);
+            slots[key].bytes = p->q.d.size();
+            used += p->q.d.size();
+            while (used > budget) {   // the least recently asked for loaded pak other than this one
+                auto old = slots.end();
+                for (auto it = slots.begin(); it != slots.end(); ++it)
+                    if (it->first != key && it->second.bytes && (old == slots.end() || it->second.tick < old->second.tick)) old = it;
+                if (old == slots.end()) break;
+                used -= old->second.bytes;
+                slots.erase(old);
+            }
+        } catch (...) {
+            pr.set_exception(std::current_exception());
+            std::lock_guard<std::mutex> l(m);
+            slots.erase(key);   // asked again, it is read again (and fails again the same way)
+        }
+    }
+    return f.get();
+}
+
+struct XPak {
+    std::shared_ptr<const RetailPak> r;
+    const Pak *q = nullptr;
+    const std::map<uint32_t, std::vector<const PakItem *>> *idx = nullptr;   // page -> items by offset
     bool has_tex = false;
     std::map<std::string, PakTexture> tex;
     std::map<std::string, Bytes> gtex;
@@ -2046,8 +2108,8 @@ struct XPak {
 };
 
 const PakItem *container(const XPak &x, uint32_t pg, uint64_t off) {
-    auto it = x.idx.find(pg);
-    if (it == x.idx.end()) return nullptr;
+    auto it = x.idx->find(pg);
+    if (it == x.idx->end()) return nullptr;
     const auto &L = it->second;
     auto u = std::upper_bound(L.begin(), L.end(), off, [](uint64_t o, const PakItem *i) { return o < i->off; });
     if (u == L.begin()) return nullptr;
@@ -2343,9 +2405,9 @@ Bundle extract_req(const fs::path &D, const std::vector<std::pair<std::string, s
         if (!cache.count(fn)) {
             if (cache.size() > 6) cache.clear();
             XPak x;
-            x.q = std::make_unique<Pak>(D / upath(fn));
-            for (const PakItem &it : x.q->items) x.idx[it.page].push_back(&it);
-            for (auto &[pg, L] : x.idx) std::stable_sort(L.begin(), L.end(), [](const PakItem *a, const PakItem *b) { return a->off < b->off; });
+            x.r = retail_pak(D / upath(fn));
+            x.q = &x.r->q;
+            x.idx = &x.r->idx;
             cache.emplace(fn, std::move(x));
         }
         return cache.at(fn);

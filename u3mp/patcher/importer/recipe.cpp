@@ -20,6 +20,7 @@
 #include "ps3titles.h"   // launcher-qt/native/ps3titles.h: the PS3 releases' installs in dev_hdd0/game
 #include "known_builds.h"   // launcher-qt/native/known_builds.h: the game builds by their executables' byte counts
 #include "psarc.hpp"   // dctools
+#include "serverdata.hpp"   // dctools: the server data the PS3 game reads once online
 #include "u3fix.hpp"   // dctools: the PS4 manifest resolver
 
 #ifdef _WIN32
@@ -938,20 +939,26 @@ struct FpEnv {
 // fingerprint (FP_VERSION 3), so the same data in another folder, or another server's data that differs only in files a
 // step does not read, reruns nothing; the server sets (servers.cpp) depend on it. A step listed here gets the term
 // whatever its "needs" say (ps3-values reads net18.bin without needing it); a step that needs ps3_data2 and is not
-// listed keeps the digest of the whole folder (FP_VERSION 2). convert-levels-r3 indexes DATA2's level archives, but no
-// plan.tsv row takes a level from them, except the 'labsrc' rows (recipe 1.35.0): the Lab level paks, from the DATA2
-// files dctools/slicepak.cpp indexes (lab_paks: the two optional Lab packs and actor-parts-7.psarc, which holds most of
-// them). netgame-order-119 follows the same files: a Lab level the level step leaves out keeps its map off.
+// listed keeps the digest of the whole folder (FP_VERSION 2). The 'labsrc' rows of plan.tsv (recipe 1.35.0) are the Lab
+// level paks, from the packs dctools/slicepak.cpp indexes (lab_paks: every pack net18.bin lists, actor-parts-7.psarc
+// holds most of them). netgame-order-119 follows the Lab packs: a Lab level the level step leaves out keeps its map off.
 // registry-final takes the Lab level blocks of overlay-r3's registry from lab-trench-v1-7.psarc (its only DATA2 pieces,
 // pak23-registry/recipes): with that pack present or not, or another one, its registry differs.
+// The level and actor steps (recipe 1.36.0) read every pack the server's net18.bin lists (dctools/serverdata.cpp: the
+// map packs' level paks the PS3 game reads before its own once online, the Lab packs) and the actor paks of its actor
+// list: a row whose PS3 source the server gives with other bytes is built from the server's (levels.cpp,
+// build_actors.cpp). A server's data holds only what it lists.
 const std::vector<std::string> NET18_READS = {"net18.bin"};
 const std::vector<std::string> LAB_SOURCES = {"build/main/actor-parts-7.psarc", "build/main/lab-multi-01-7.psarc",
                                               "build/main/lab-trench-v1-7.psarc"};
+const std::vector<std::string> SERVER_PACKS = {"build/*.psarc"};
 const std::map<std::string, std::vector<std::string>> DATA2_READS = {
     {"copy-ps3-vtex1", {"build/main/lab-trench-v1-7.psarc"}},   // the two Lab map pictures it holds
-    {"convert-levels-r3", LAB_SOURCES},
-    // the 'am' rows' first source and the Lab art groups (actor33/build_actors.cpp)
-    {"convert-actors-r3", LAB_SOURCES},
+    {"convert-levels-port", SERVER_PACKS},
+    {"convert-levels-r2", SERVER_PACKS},
+    {"convert-levels-r3", SERVER_PACKS},
+    // the 'am' rows' first source, the Lab art groups and the server's other actor paks (actor33/build_actors.cpp)
+    {"convert-actors-r3", {SERVER_PACKS[0], "build/main/actor33/*.pak"}},
     {"convert-dc1", NET18_READS},
     // dc-recipes reads nothing from net18.bin, but the steps after it edit its net.bin in place for one server file: a
     // new server file makes dc-recipes write the recipe's net.bin again, and those steps start from it
@@ -1529,44 +1536,61 @@ Value step_copy_list(const Value &s, const Inputs &inp, const fs::path &out, con
     // English stand-in): one file on the drive with a name in each language folder (a hard link), so every language stays
     // complete without storing the same bytes again. The writers of these folders put a new file in place by renaming
     // it over the old name, so a later change to one language's file never reaches another's. Where the drive has no hard
-    // links (FAT, exFAT), or the English file is missing, a copy as before.
-    size_t linked = 0;
-    uint64_t linked_bytes = 0;
-    {
-        Worker w;
-        const size_t per_row = variants.size();
-        for (size_t i = 0; i < tasks.size(); i++) {
-            Task &t = tasks[i];
-            if (!t.link) continue;
-            const Task &en = tasks[i - i % per_row];   // the row's English file
-            const bool have_en = en.what == Task::SET && present(en.dp);
-            std::error_code ec;
-            if (have_en && present(t.dp) && fs::equivalent(t.dp, en.dp, ec)) continue;   // already the same file
-            const fs::path tmp = P(S(t.dp) + ".tmp");
-            fs::create_directories(t.dp.parent_path(), ec);
-            fs::remove(tmp, ec);
-            bool done = false;
-            if (have_en) {
-                ec.clear();
-                fs::create_hard_link(en.dp, tmp, ec);
-                if (!ec) {
-                    done = true;
-                    linked++;
-                    linked_bytes += fs::file_size(en.dp, ec);
-                }
+    // links (FAT, exFAT), or the English file is missing, a copy as before. The same threads make them (each link is a
+    // name of its own; about 28 000 of them took 40 s on one thread).
+    std::atomic<size_t> linked{0};
+    std::atomic<uint64_t> linked_bytes{0};
+    const size_t per_row = variants.size();
+    auto link = [&](Worker &w, size_t i) {
+        Task &t = tasks[i];
+        if (!t.link) return;
+        const Task &en = tasks[i - i % per_row];   // the row's English file
+        const bool have_en = en.what == Task::SET && present(en.dp);
+        std::error_code ec;
+        if (have_en && present(t.dp) && fs::equivalent(t.dp, en.dp, ec)) return;   // already the same file
+        const fs::path tmp = P(S(t.dp) + ".tmp");
+        fs::create_directories(t.dp.parent_path(), ec);
+        fs::remove(tmp, ec);
+        bool done = false;
+        if (have_en) {
+            ec.clear();
+            fs::create_hard_link(en.dp, tmp, ec);
+            if (!ec) {
+                done = true;
+                linked++;
+                linked_bytes += fs::file_size(en.dp, ec);
             }
-            if (!done) {
-                const Bytes data = t.lang == 1 ? read_source(w, *t.r, t.arc, t.ent) : read_source(w, *t.r, t.r->at("archive"), t.r->at("entry"));
-                write_bytes(tmp, data);
-            }
-            fs::rename(tmp, t.dp);
-            sha256_remember(t.dp, t.h);
-            t.wrote = true;
         }
-    }
+        if (!done) {
+            const Bytes data = t.lang == 1 ? read_source(w, *t.r, t.arc, t.ent) : read_source(w, *t.r, t.r->at("archive"), t.r->at("entry"));
+            write_bytes(tmp, data);
+        }
+        fs::rename(tmp, t.dp);
+        sha256_remember(t.dp, t.h);
+        t.wrote = true;
+    };
+    next = 0;
+    pool.clear();
+    for (unsigned k = 0; k < threads; k++)
+        pool.emplace_back([&] {
+            Worker w;
+            for (size_t c; (c = next.fetch_add(CHUNK)) < tasks.size();)
+                for (size_t i = c; i < std::min(tasks.size(), c + CHUNK); i++) {
+                    try {
+                        link(w, i);
+                    } catch (...) {
+                        std::lock_guard<std::mutex> l(log_m);
+                        if (!failure) failure = std::current_exception();
+                        next = tasks.size();
+                        return;
+                    }
+                }
+        });
+    for (auto &t : pool) t.join();
+    if (failure) std::rethrow_exception(failure);
     if (linked)
-        lg(fmt("        %zu speech files of other languages equal the English file: stored once (hard links, %.0f MB saved)", linked,
-               linked_bytes / 1e6));
+        lg(fmt("        %zu speech files of other languages equal the English file: stored once (hard links, %.0f MB saved)", size_t(linked),
+               double(linked_bytes) / 1e6));
     for (const Task &t : tasks) {
         if (t.lang == 1) lang_counts[t.lv].first++;
         else if (t.lang == 2) lang_counts[t.lv].second++;
@@ -1705,6 +1729,7 @@ Value step_script(const Value &s, const Inputs &inp, const fs::path &out, const 
 
 // ------------------------------------------------------------------------------------------------ the recipe
 int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::string &)> &print) {
+    const auto t_start = std::chrono::steady_clock::now();
     const std::vector<Value> steps = load_steps(print);
     if (a.ps4.empty() || a.ps3_u3.empty() || a.out.empty()) throw u3::Stop("--ps4, --ps3-u3 and --out are required");
     Inputs inp;
@@ -2025,6 +2050,7 @@ int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::st
     bool jobs_added = false;   // records made before they listed their job folders: added
     double copy_secs = 0;      // the copy-ps3-* steps: PS3 files copied as they are (speech and sound streams, textures)
     const auto t_all = std::chrono::steady_clock::now();
+    if (!a.dry_run) lg(fmt("timing: recipe checks %.1f s", std::chrono::duration<double>(t_all - t_start).count()));
     for (size_t i = 0; i < steps.size(); i++) {
         const Value &s = steps[i];
         const std::string sid = val_s(s, "id"), kind = val_s(s, "kind");
@@ -2298,14 +2324,17 @@ namespace u3imp {
 // bytes, and none of their files a later step left as it was), never a step whose DATA2 term is empty and never one of
 // the PARTIAL steps, which take only a few of their files from DATA2: those files are in the part (present or not) and
 // the step's record goes with them:
-//   convert-actors-r3  its 'am' paks found in a server's actor-parts-7.psarc (their first source) and its Lab art groups
-//                      (jobs.tsv source 'labsrc'),
-//   convert-levels-r3  its Lab level paks (plan.tsv family r3, archive 'labsrc', and the 'copy' rows made from them),
+//   convert-actors-r3  its paks whose PS3 source (by name) a known server's data gives (actor33 of the packs its net18.bin
+//                      lists, its actor list's paks: the 'am' rows' first source, actor-parts-7.psarc, among them) and
+//                      its Lab art groups (jobs.tsv source 'labsrc'),
+//   convert-levels-*   (port, r2, r3) its level paks whose PS3 source a known server's data gives (the map packs'
+//                      updated level paks), the Lab level paks (archive 'labsrc') and the 'copy' rows made from them,
 //   copy-ps3-vtex1     the files its list takes from a game-data pack (build/main/*-7.psarc: the Lab map pictures).
-// The Lab files come from the server's Lab packs and actor-parts-7.psarc (dctools/slicepak.cpp); a server without the
-// Lab packs has the Lab levels left out, so its set records them as absent. Files: what those steps recorded (relative
-// to `out`), the PARTIAL steps' files above and everything in the steps' backup folders.
-const std::set<std::string> PARTIAL = {"copy-ps3-vtex1", "convert-levels-r3", "convert-actors-r3"};
+// The server's files come from the packs its net18.bin lists (dctools/serverdata.cpp, slicepak.cpp); a server without
+// one has those rows built from the player's own PS3 files or left out (Lab), so its set records them that way. Files:
+// what those steps recorded (relative to `out`), the PARTIAL steps' files above and everything in the steps' backup
+// folders. Known servers: the data of every server set (servers/<id>/data2) and the folders of `actor_parts`.
+const std::set<std::string> PARTIAL = {"copy-ps3-vtex1", "convert-levels-port", "convert-levels-r2", "convert-levels-r3", "convert-actors-r3"};
 
 // a tools/fixes table (plan.tsv, jobs.tsv): the first line that is not a '# ' comment names the columns
 std::vector<Row> read_table(const fs::path &path) {
@@ -2386,37 +2415,54 @@ ServerPart server_part(const fs::path &out, const std::vector<fs::path> &actor_p
     }
     for (const std::string &id : order)
         if (in.count(id)) sp.steps.push_back(id);
-    // the 'am' rows of the actors job whose pak a server's actor-parts-7.psarc holds
-    std::set<std::string> names;
-    for (const fs::path &a : actor_parts)
-        if (is_file(a)) {
-            const u3::Psarc p(a);
-            for (const std::string &n : p.names) names.insert(n.substr(n.find_last_of('/') == std::string::npos ? 0 : n.find_last_of('/') + 1));
+    // the level and actor paks every known server's data gives (by name, without ".pak")
+    std::set<std::string> level_names, actor_names;
+    {
+        std::set<fs::path> usrdirs;
+        for (const fs::path &a : actor_parts) usrdirs.insert(a.parent_path().parent_path().parent_path());   // build/main/x
+        std::error_code ec;
+        for (const auto &s : fs::directory_iterator(out.parent_path() / "servers", ec)) {
+            std::error_code e2;
+            for (const auto &d : fs::directory_iterator(s.path() / "data2", e2))
+                if (is_file(d.path() / "USRDIR" / "net18.bin")) usrdirs.insert(d.path() / "USRDIR");
         }
-    // and the Lab art groups (from the server's Lab packs and actor-parts-7.psarc)
+        for (const fs::path &u : usrdirs) {
+            for (const auto &[n, f] : u3::serverdata::paks(S(u), "build/main/pak23")) level_names.insert(n);
+            for (const auto &[n, f] : u3::serverdata::paks(S(u), "build/main/actor33")) actor_names.insert(n);
+        }
+    }
+    // the actors job's rows built from such a pak (its own name or the one its source names) and the Lab art groups
     bool actors = false;
-    for (const Row &r : read_tsv(tools_dir() / "fixes" / "actor33" / "jobs.tsv"))
-        if ((r.at("method") == "am" && names.count(r.at("name"))) || r.at("source") == "labsrc") {
+    auto stem = [](const std::string &n) { return n.size() > 4 && n.compare(n.size() - 4, 4, ".pak") == 0 ? n.substr(0, n.size() - 4) : n; };
+    for (const Row &r : read_tsv(tools_dir() / "fixes" / "actor33" / "jobs.tsv")) {
+        const std::string &src = r.at("source");
+        const size_t slash = src.find('/');
+        const std::string other = slash == std::string::npos ? r.at("name") : src.substr(slash + 1);
+        if (src == "labsrc" || actor_names.count(stem(r.at("name"))) || actor_names.count(stem(other))) {
             files.insert("work/" + r.at("#overlay") + "/u3data/build/main/actor33/ps4/" + r.at("name"));
             actors = true;
         }
+    }
     if (actors) sp.steps.push_back("convert-actors-r3");
-    // the Lab level paks of convert-levels-r3 (a 'copy' row takes its bytes from the row it names)
+    // the level rows built from such a pak, and the Lab level paks (a 'copy' row takes its bytes from the row it names)
     {
         const std::vector<Row> plan = read_table(tools_dir() / "fixes" / "pak23-levels" / "plan.tsv");
-        auto lab = [&](const Row &r) {
-            if (r.at("method") != "copy") return r.at("archive") == "labsrc";
-            for (const Row &s : plan)
-                if (s.at("overlay") == r.at("overlay") && s.at("name") == r.at("src") && s.at("method") != "copy") return s.at("archive") == "labsrc";
-            return false;
+        auto source_row = [&](const Row &r) -> const Row & {
+            if (r.at("method") == "copy")
+                for (const Row &s : plan)
+                    if (s.at("overlay") == r.at("overlay") && s.at("name") == r.at("src") && s.at("method") != "copy") return s;
+            return r;
         };
-        bool levels = false;
-        for (const Row &r : plan)
-            if (r.at("family") == "r3" && lab(r)) {
+        std::set<std::string> fams;
+        for (const Row &r : plan) {
+            const Row &s = source_row(r);
+            if (s.f.count("archive") && (s.at("archive") == "labsrc" || (s.at("archive") != "-" && level_names.count(s.at("src"))))) {
                 files.insert("work/" + r.at("overlay") + "/u3data/build/main/pak23/ps4/" + r.at("name") + ".pak");
-                levels = true;
+                fams.insert(r.at("family"));
             }
-        if (levels) sp.steps.push_back("convert-levels-r3");
+        }
+        for (const char *f : {"port", "r2", "r3"})
+            if (fams.count(f)) sp.steps.push_back(std::string("convert-levels-") + f);
     }
     // the files copy-ps3-vtex1 takes from a game-data pack (the Lab map pictures)
     {

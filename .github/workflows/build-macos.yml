@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: read
+  actions: read   # the package job waits for the runtime job's parts (tools/ci_wait_job.sh)
 
 env:
   # the oldest macOS the package runs on (13.3: the system C++ library's std::format and floating-point to_chars);
@@ -295,6 +296,7 @@ jobs:
       - name: Build the runtime
         run: |
           export PKG_CONFIG_PATH="$HOME/deps/lib/pkgconfig:$PWD/downloads/ffmpeg-8.1.1-min-macos/lib/pkgconfig"
+          ccache -z > /dev/null
           if ! bash gow3_pc/build.sh > build.log 2>&1; then
             cat build.log
             grep -E 'error|Undefined symbols|CMake Error' gow3_pc/out/gpu-build.log build.log 2>/dev/null | head -20 |
@@ -309,6 +311,7 @@ jobs:
           cat build.log
           grep -c 'warning:' gow3_pc/out/gpu-build.log | xargs echo "compiler warnings:"
           ls -l gow3_pc/out
+          ccache -s -v
 
       - name: Start the runtime (no game)
         run: |
@@ -330,25 +333,8 @@ jobs:
           # the buffer arenas without sparse binding (MoltenVK has none): ordinary buffers with device addresses
           ! grep -q 'arena buffers.*FAIL' vulkan.log || { echo "::error title=gow3-probe::arena buffer check failed on Metal"; exit 1; }
 
-      # The runner is a virtual Mac: its Metal device (paravirtual) stops the process when MoltenVK probes Metal argument
-      # buffers (Metal's newIndirectArgumentEncoderWithLayout aborts); MoltenVK is told not to use them here. Players'
-      # Macs keep MoltenVK's defaults. Without argument buffers MoltenVK has no null descriptors, which the game's renderer
-      # needs: the four tests that start the renderer are built here and run on Linux (lavapipe), not on this machine.
-      - name: Unit tests
-        env:
-          MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS: "0"
-          GOW3_NOT_RUN: camera-motion-test taa-shader-test scene-resolution-test pipeline-binary-initialization-test
-          GOW3_NOT_RUN_WHY: the virtual runner's Metal device has no Vulkan null descriptors (MoltenVK needs argument buffers for them, and this device stops on those); the Linux build runs these tests
-        run: bash gow3_pc/tests/run_unit_tests.sh out/gpu
-
-      # a test that ended with a signal: where (the first Vulkan one, under lldb, with MoltenVK's own log)
-      - name: Where a Vulkan test stopped
-        if: failure()
-        run: |
-          cd gow3_pc/gpu
-          MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 MVK_CONFIG_LOG_LEVEL=4 lldb --batch -o run -o "thread backtrace all" -k "thread backtrace" -k quit \
-            -- ../out/gpu/async-pipeline-cache-test 2>&1 | grep -v '^	VK_' | tail -120
-
+      # kept before the unit tests: the package job takes it from here while they run (it waits for them before its
+      # release step, so a release still needs them passed)
       - name: Stage the runtime for the package
         run: |
           export PKG_CONFIG_PATH="$HOME/deps/lib/pkgconfig:$PWD/downloads/ffmpeg-8.1.1-min-macos/lib/pkgconfig"
@@ -360,6 +346,28 @@ jobs:
         with:
           name: runtime-macos
           path: dist/runtime
+          overwrite: true   # a re-run of this job replaces it
+
+      # The runner is a virtual Mac: its Metal device (paravirtual) stops the process when MoltenVK probes Metal argument
+      # buffers (Metal's newIndirectArgumentEncoderWithLayout aborts); MoltenVK is told not to use them here. Players'
+      # Macs keep MoltenVK's defaults. Without argument buffers MoltenVK has no null descriptors, which the game's renderer
+      # needs: the four tests that start the renderer are built and run on Linux (lavapipe), not on this machine (their link-time optimized links took ~9 minutes here).
+      - name: Unit tests
+        env:
+          MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS: "0"
+          GOW3_NOT_RUN: camera-motion-test taa-shader-test scene-resolution-test pipeline-binary-initialization-test
+          GOW3_NOT_RUN_WHY: the virtual runner's Metal device has no Vulkan null descriptors (MoltenVK needs argument buffers for them, and this device stops on those); the Linux build runs these tests
+        run: |
+          bash gow3_pc/tests/run_unit_tests.sh out/gpu
+          ccache -s -v
+
+      # a test that ended with a signal: where (the first Vulkan one, under lldb, with MoltenVK's own log)
+      - name: Where a Vulkan test stopped
+        if: failure()
+        run: |
+          cd gow3_pc/gpu
+          MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 MVK_CONFIG_LOG_LEVEL=4 lldb --batch -o run -o "thread backtrace all" -k "thread backtrace" -k quit \
+            -- ../out/gpu/async-pipeline-cache-test 2>&1 | grep -v '^	VK_' | tail -120
 
       - name: Save the compiler cache
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -372,13 +380,34 @@ jobs:
   # launcher's update), with Qt from download.qt.io (aqtinstall) and GNU objdump built from binutils. The check starts
   # the launcher without a screen until its core is ready, with a home folder of its own, and runs the importers'
   # checks on the app's files. A pushed tag vX.Y.Z adds the package to that release.
+  # It starts as soon as the runtime is staged (runtime-ready), not after the runtime job's unit tests; it waits for
+  # those before it passes (tools/ci_wait_job.sh), so the arm64 package and a release still need them.
+  # The waiting for the runtime happens on a Linux runner: GitHub runs at most 5 macOS jobs at once (all pull
+  # requests together), and a Mac job waiting there would hold one of them.
+  runtime-ready:
+    name: macOS runtime staged
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/ci_wait_job.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Wait for the runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci_wait_job.sh 'Game runtime and unit tests' runtime-macos
+
   macos-package:
     name: macOS package
-    needs: runtime
+    needs: runtime-ready
     runs-on: macos-15-intel
     timeout-minutes: ${{ startsWith(github.ref, 'refs/tags/v') && 240 || 75 }}
     permissions:
       contents: write   # adding the package to a tag's release
+      actions: read     # waiting for the runtime job
     env:
       QT_VERSION: 6.8.3
       BINUTILS_VERSION: '2.43'
@@ -453,12 +482,6 @@ jobs:
       - name: Small FFmpeg
         run: bash tools/build_ffmpeg.sh
 
-      - name: The runtime (from the runtime job)
-        uses: actions/download-artifact@v4
-        with:
-          name: runtime-macos
-          path: dist/runtime
-
       # The private package files, as in the other builds: a release needs them, other builds go on without them. The
       # online libraries are built from their source here, so they run on macOS; nothing of that source reaches this
       # public log.
@@ -512,6 +535,17 @@ jobs:
             { echo "::error::the console package makers could not be fetched"; exit 1; }
           CXX=clang++${LLVM_VERSION:+-$LLVM_VERSION} bash tools/console_makers.sh "$src"
           rm -rf "$src"
+
+      - name: Wait for the runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci_wait_job.sh 'Game runtime and unit tests' runtime-macos
+
+      - name: The runtime (from the runtime job)
+        uses: actions/download-artifact@v4
+        with:
+          name: runtime-macos
+          path: dist/runtime
 
       - name: Package
         run: |
@@ -568,6 +602,13 @@ jobs:
           path: .ccache
           key: macos-package-ccache-v1-${{ github.sha }}
 
+      # what `needs: runtime` gave before: this job (and so the arm64 package and the release after it) passes only
+      # when the runtime's unit tests passed
+      - name: The unit tests passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci_wait_job.sh 'Game runtime and unit tests'
+
       # A release: the Windows build makes it (build-windows.yml, with the tag's notes); this adds the macOS package
       # once it is there. GitHub records each file's SHA-256, which the launcher's update checks before installing.
       - name: Release
@@ -587,58 +628,6 @@ jobs:
           # they update to 0.10.182 (the bridge: it carries both names, keep it), whose launcher takes the x64 names
           cp dist/UCMR_macos.dmg dist/UCMR_macos_x64.dmg && cp dist/UCMR_macos.zip dist/UCMR_macos_x64.zip
           gh release upload "$TAG" dist/UCMR_macos_x64.dmg dist/UCMR_macos_x64.zip
-
-  # Apple silicon: the same x86-64 app under Rosetta 2 (the runner's arm64 Mac); the launcher must start and the game
-  # runtime must answer, as on the Intel runner.
-  rosetta-check:
-    name: The app on Apple silicon (Rosetta 2)
-    needs: macos-package
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - name: The package
-        uses: actions/download-artifact@v4
-        with:
-          name: UCMR_macos
-
-      - name: Rosetta 2
-        run: |
-          uname -m
-          arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
-
-      - name: Start the launcher
-        run: |
-          ditto -x -k UCMR_macos.zip .
-          app=UCMR.app
-          export HOME=$RUNNER_TEMP/home
-          mkdir -p "$HOME"
-          status=0
-          QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/UCMRLauncher" --self-check > self-check.log 2>&1 || status=$?
-          cat self-check.log
-          [[ $status == 0 ]] && grep -q 'self-check: window and launcher core ready' self-check.log ||
-            { echo "::error title=launcher::the self-check failed under Rosetta 2 ($status)"; exit 1; }
-          res=$app/Contents/Resources/UCMR
-          status=0; "$res/gow3_pc/out/gow3-probe" > usage.log 2>&1 || status=$?
-          cat usage.log
-          [[ $status == 1 ]] && grep -q '^Usage: ' usage.log ||
-            { echo "::error title=gow3-probe::usage check failed under Rosetta 2 ($status)"; exit 1; }
-          # Rosetta 2's x86-64: the PS4's instruction sets it reports must compute right, and a game start must pass
-          # the CPU check (AVX: macOS 15 or newer; the runner is macOS 15)
-          status=0; "$res/gow3_pc/out/gow3-probe" --cpu-check > cpu.log 2>&1 || status=$?
-          cat cpu.log
-          [[ $status == 0 ]] && grep -q '^CPU check: PASS' cpu.log ||
-            { echo "::error title=gow3-probe::CPU check failed under Rosetta 2 ($status)"; exit 1; }
-          # the game window: SDL's video and a window where the runtime makes the game window (Cocoa: the main thread)
-          status=0; perl -e 'alarm 60; exec @ARGV' "$res/gow3_pc/out/gow3-probe" --window-check > window.log 2>&1 || status=$?
-          cat window.log
-          [[ $status == 0 ]] && grep -q '^Window check: PASS' window.log ||
-            { echo "::error title=gow3-probe::the game window does not open under Rosetta 2 ($status)"; exit 1; }
-          status=0; "$res/gow3_pc/out/gow3-probe" --vulkan-only > vulkan.log 2>&1 || status=$?
-          cat vulkan.log
-          grep -q 'readback PASS' vulkan.log && echo "Vulkan on Metal under Rosetta 2: PASS" ||
-            echo "::warning title=gow3-probe::no Vulkan device on this runner ($status)"
-          ! grep -q 'arena buffers.*FAIL' vulkan.log ||
-            { echo "::error title=gow3-probe::arena buffer check failed on Metal under Rosetta 2"; exit 1; }
 
   # Apple silicon natively: the same sources built for arm64 on the runner's arm64 Mac, UCMR_macos_arm64.dmg / .zip. The
   # game runtime runs the PS4's x86-64 code directly, so it stays x86-64 and Rosetta 2 runs it (macOS starts it so); it
@@ -883,3 +872,50 @@ jobs:
         run: |
           gh release view "$TAG" > /dev/null 2>&1 || { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
           gh release upload "$TAG" dist/UCMR_macos_arm64.dmg dist/UCMR_macos_arm64.zip
+
+      # The x64 app under Rosetta 2 (this job's arm64 Mac), after the release step so a release adds the arm64 files
+      # whether or not it passes, as when it was a job of its own: the launcher must start and the game runtime must answer,
+      # as on the Intel runner. Here, not in a job of its own: GitHub's arm64 Macs are scarce (jobs waited 30-50 min and
+      # were cancelled with "not acquired by Runner"), so a run asks for one of them, not two. Its own copy of the app,
+      # so nothing it writes reaches the package.
+      - name: Rosetta 2
+        run: |
+          uname -m
+          arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
+
+      - name: The x64 app under Rosetta 2
+        run: |
+          dir=$RUNNER_TEMP/rosetta
+          mkdir -p "$dir"
+          ditto -x -k dist/x64/UCMR_macos.zip "$dir"
+          cd "$dir"
+          app=UCMR.app
+          export HOME=$RUNNER_TEMP/home
+          mkdir -p "$HOME"
+          status=0
+          QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/UCMRLauncher" --self-check > self-check.log 2>&1 || status=$?
+          cat self-check.log
+          [[ $status == 0 ]] && grep -q 'self-check: window and launcher core ready' self-check.log ||
+            { echo "::error title=launcher::the self-check failed under Rosetta 2 ($status)"; exit 1; }
+          res=$app/Contents/Resources/UCMR
+          status=0; "$res/gow3_pc/out/gow3-probe" > usage.log 2>&1 || status=$?
+          cat usage.log
+          [[ $status == 1 ]] && grep -q '^Usage: ' usage.log ||
+            { echo "::error title=gow3-probe::usage check failed under Rosetta 2 ($status)"; exit 1; }
+          # Rosetta 2's x86-64: the PS4's instruction sets it reports must compute right, and a game start must pass
+          # the CPU check (AVX: macOS 15 or newer; the runner is macOS 15)
+          status=0; "$res/gow3_pc/out/gow3-probe" --cpu-check > cpu.log 2>&1 || status=$?
+          cat cpu.log
+          [[ $status == 0 ]] && grep -q '^CPU check: PASS' cpu.log ||
+            { echo "::error title=gow3-probe::CPU check failed under Rosetta 2 ($status)"; exit 1; }
+          # the game window: SDL's video and a window where the runtime makes the game window (Cocoa: the main thread)
+          status=0; perl -e 'alarm 60; exec @ARGV' "$res/gow3_pc/out/gow3-probe" --window-check > window.log 2>&1 || status=$?
+          cat window.log
+          [[ $status == 0 ]] && grep -q '^Window check: PASS' window.log ||
+            { echo "::error title=gow3-probe::the game window does not open under Rosetta 2 ($status)"; exit 1; }
+          status=0; "$res/gow3_pc/out/gow3-probe" --vulkan-only > vulkan.log 2>&1 || status=$?
+          cat vulkan.log
+          grep -q 'readback PASS' vulkan.log && echo "Vulkan on Metal under Rosetta 2: PASS" ||
+            echo "::warning title=gow3-probe::no Vulkan device on this runner ($status)"
+          ! grep -q 'arena buffers.*FAIL' vulkan.log ||
+            { echo "::error title=gow3-probe::arena buffer check failed on Metal under Rosetta 2"; exit 1; }

@@ -616,13 +616,18 @@ std::optional<std::pair<std::vector<TUnit>, std::vector<std::pair<int64_t, W4>>>
             for (const auto &[w, g] : insts) t.push_back(tr(kd, w.at(size_t(i))));
             sigW[kd].push_back(t);
         }
+    // the states (i, q) the search may reach (|q - i| within the band): one slot each, their best cost and the move that
+    // reached them ('F' a fill: from (i, q - 1), 'D' a dropped word: from (i - 1, q), else a word's kind: from (i - 1, q - 1))
     using St = std::tuple<int64_t, int64_t, int64_t>;
-    std::map<std::pair<int64_t, int64_t>, int64_t> best{{{0, 0}, 0}};
-    std::map<std::pair<int64_t, int64_t>, std::tuple<int64_t, int64_t, char>> back;
+    const int64_t B = band / 4, Wd = 2 * B + 1;
+    auto at = [&](int64_t i, int64_t q) { return size_t(i * Wd + (q - i + B)); };
+    const int64_t INF = int64_t(1) << 60;
+    std::vector<int64_t> best(size_t((n + 1) * Wd), INF);
+    std::vector<char> back(best.size(), 0);
+    best[at(0, 0)] = 0;
     std::priority_queue<St, std::vector<St>, std::greater<St>> pq;
     pq.push({0, 0, 0});
-    const int64_t INF = int64_t(1) << 60;
-    auto bestof = [&](int64_t i, int64_t q) { auto it = best.find({i, q}); return it == best.end() ? INF : it->second; };
+    auto bestof = [&](int64_t i, int64_t q) { return best[at(i, q)]; };
     while (!pq.empty()) {
         const auto [c, i, q] = pq.top();
         pq.pop();
@@ -640,18 +645,19 @@ std::optional<std::pair<std::vector<TUnit>, std::vector<std::pair<int64_t, W4>>>
         for (const auto &[c2, i2, q2, kd] : mv) {
             if (std::llabs(q2 - i2) > band / 4) continue;
             if (c2 < bestof(i2, q2)) {
-                best[{i2, q2}] = c2;
-                back[{i2, q2}] = {i, q, kd};
+                best[at(i2, q2)] = c2;
+                back[at(i2, q2)] = kd;
                 pq.push({c2, i2, q2});
             }
         }
     }
     std::pair<int64_t, int64_t> st{n, Q};
-    if (!back.count(st) && st != std::pair<int64_t, int64_t>{0, 0}) return std::nullopt;
+    if (st != std::pair<int64_t, int64_t>{0, 0} && (std::llabs(Q - n) > B || !back[at(n, Q)])) return std::nullopt;
     std::vector<TUnit> units;
     std::vector<std::pair<int64_t, W4>> fills;
     while (st != std::pair<int64_t, int64_t>{0, 0}) {
-        const auto [i, q, kd] = back.at(st);
+        const char kd = back[at(st.first, st.second)];
+        const int64_t i = st.first - (kd == 'F' ? 0 : 1), q = st.second - (kd == 'D' ? 0 : 1);
         if (kd == 'F') fills.push_back({4 * q, sigG[size_t(q)][0]});
         else if (kd == 'D') units.push_back({i, -1, KD});
         else units.push_back({i, 4 * q, kd == 'W' ? KW : kd == 'H' ? KH : KR});

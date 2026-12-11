@@ -151,10 +151,14 @@ RegistryResult build_registry(const std::string &ps4_text_in, const std::map<std
                               ")";
             continue;
         }
-        std::vector<std::string> pk;
-        for (const Line &l : lines_of(name, txt))
+        std::vector<std::string> pk, ac;
+        for (const Line &l : lines_of(name, txt)) {
             if (l.first == "package") pk.push_back(l.second);
-        if (pk.empty()) pk = {name};   // no package line (the-fort-multi-wide-2): the level's own pak
+            if (l.first == "actor") ac.push_back(l.second);
+        }
+        // no package line (the-fort-multi-wide-2): the level's own pak; a level of only actor lines (retail has them,
+        // museum-anims; a server package of only art groups) needs one of its actor packages
+        if (pk.empty() && ac.empty()) pk = {name};
         std::vector<std::string> bad;
         for (const std::string &v : pk)
             for (const std::string &n : package_file_names(v))
@@ -171,8 +175,12 @@ RegistryResult build_registry(const std::string &ps4_text_in, const std::map<std
             r.skipped[name] = "its package " + joined(bad) + " was not converted";
             continue;
         }
-        if (std::none_of(pk.begin(), pk.end(), have_pak)) {
+        if (!pk.empty() && std::none_of(pk.begin(), pk.end(), have_pak)) {
             r.skipped[name] = "none of its packages (" + joined(pk) + ") was converted or is on PS4";
+            continue;
+        }
+        if (pk.empty() && std::none_of(ac.begin(), ac.end(), have_actor)) {
+            r.skipped[name] = "none of its actor packages (" + joined(ac) + ") was converted or is on PS4";
             continue;
         }
         std::vector<Line> d;
@@ -203,6 +211,121 @@ void add_shipped_levels(RegistryResult &r, const std::string &ps3_pak22_txt, con
         r.added.push_back(name);
         if (!d.empty()) r.dropped[name] = d;
     }
+}
+
+namespace {
+
+// a registry's levels in file order: name, then its lines (key, first word as the reader scans it)
+struct Block {
+    std::string name;
+    std::vector<Line> lines;
+};
+std::vector<Block> blocks(const std::string &text) {
+    std::vector<Block> out;
+    for (const std::string &line : splitlines(text)) {
+        const auto parts = split_ws(pystrip(line), 2);
+        if (parts.size() < 2) continue;
+        if (parts[0] == "level-name") out.push_back({parts[1], {}});
+        else if (!out.empty()) out.back().lines.push_back({parts[0], parts[1]});
+    }
+    return out;
+}
+
+// the name the reader keeps of a line (none: a line whose name it does not keep); package names as it changes them
+bool cached_name(const Line &l, std::string &n) {
+    const std::string &k = l.first;
+    if (k != "package" && k != "package-ts" && k != "actor" && k != "cache" && k != "sound-bank") return false;
+    n = l.second;
+    if (k == "package" || k == "package-ts") {
+        if (n.size() >= 7 && ends(n, "ingame")) n += "10";
+        if (starts(n, "main/pak") && n.size() >= 11) n.erase(0, 11);
+    }
+    return true;
+}
+
+}  // namespace
+
+RegistryCounts registry_counts(const std::string &text) {
+    RegistryCounts c;
+    std::set<std::string> names, levels;
+    for (const Block &b : blocks(text)) {
+        levels.insert(b.name);
+        names.insert(b.name);
+        size_t pk = 0, ac = 0, ca = 0, mo = 0, sb = 0;
+        for (const Line &l : b.lines) {
+            pk += l.first == "package" || l.first == "package-ts";
+            ac += l.first == "actor";
+            ca += l.first == "cache";
+            mo += l.first == "module";
+            sb += l.first == "sound-bank";
+            std::string n;
+            if (cached_name(l, n)) names.insert(n);
+        }
+        c.packages = std::max(c.packages, pk);
+        c.actors = std::max(c.actors, ac);
+        c.caches = std::max(c.caches, ca);
+        c.modules = std::max(c.modules, mo);
+        c.sound_banks = std::max(c.sound_banks, sb);
+    }
+    c.levels = levels.size();
+    c.names = names.size();
+    for (const std::string &n : names) c.name_bytes += n.size() + 1;
+    return c;
+}
+
+void enforce_limits(RegistryResult &r, const RegistryLimits &lim) {
+    const std::set<std::string> added(r.added.begin(), r.added.end());
+    std::set<std::string> out;
+    for (const Block &b : blocks(r.text)) {   // a level over its own limits
+        if (!added.count(b.name)) continue;
+        size_t pk = 0, ac = 0, ca = 0, mo = 0, sb = 0;
+        std::string longest;
+        for (const Line &l : b.lines) {
+            pk += l.first == "package" || l.first == "package-ts";
+            ac += l.first == "actor";
+            ca += l.first == "cache";
+            mo += l.first == "module";
+            sb += l.first == "sound-bank";
+            std::string n;
+            if (cached_name(l, n) && n.size() > longest.size()) longest = n;
+        }
+        std::string why;
+        if (pk > lim.packages) why = fmt("%zu packages (the game reads %zu)", pk, lim.packages);
+        else if (ac > lim.actors) why = fmt("%zu actors (the game reads %zu)", ac, lim.actors);
+        else if (ca > lim.caches) why = fmt("%zu caches (the game reads %zu)", ca, lim.caches);
+        else if (mo > lim.modules) why = fmt("%zu modules (the game reads %zu)", mo, lim.modules);
+        else if (sb > lim.sound_banks) why = fmt("%zu sound banks (the game reads %zu)", sb, lim.sound_banks);
+        else if (longest.size() > lim.name_length || b.name.size() > lim.name_length) why = "a name longer than the game reads";
+        if (!why.empty()) {
+            r.skipped[b.name] = "it has " + why;
+            out.insert(b.name);
+        }
+    }
+    auto text_without = [&](const std::set<std::string> &drop) {
+        std::string t, cur;
+        for (const std::string &line : splitlines(r.text, true)) {
+            const auto parts = split_ws(pystrip(line), 2);
+            if (parts.size() >= 2 && parts[0] == "level-name") cur = parts[1];
+            if (!drop.count(cur) || !added.count(cur)) t += line;
+        }
+        return t;
+    };
+    // the room all levels share: the last added go first
+    for (auto it = r.added.rbegin(); it != r.added.rend(); ++it) {
+        const RegistryCounts c = registry_counts(text_without(out));
+        if (c.levels <= lim.levels && c.names <= lim.names && c.name_bytes <= lim.name_bytes) break;
+        if (out.count(*it)) continue;
+        out.insert(*it);
+        r.skipped[*it] = c.levels > lim.levels ? fmt("no room: more than %zu levels", lim.levels)
+                         : c.names > lim.names ? fmt("no room: more than %zu distinct names", lim.names)
+                                               : fmt("no room: the names take more than %zu bytes", lim.name_bytes);
+    }
+    if (out.empty()) return;
+    r.text = text_without(out);
+    std::vector<std::string> kept;
+    for (const std::string &n : r.added)
+        if (!out.count(n)) kept.push_back(n);
+    r.added = kept;
 }
 
 std::pair<std::string, std::vector<std::string>> build_banks_txt(const std::string &ps4_text, const std::vector<std::string> &new_banks) {

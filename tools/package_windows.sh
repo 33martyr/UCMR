@@ -157,7 +157,7 @@ u2_import() {   # Uncharted 2's importer and its list of what it makes (it reads
         "$fx/sound-banks/convert_banks.cpp" "$fx/dctools/ndpak.cpp" "$fx/dctools/ps4writer.cpp" "$fx/dctools/ps4ingame.cpp" \
         "$fx/dctools/ps4stage.cpp" "$fx/dctools/stageplan.cpp" "$fx/dctools/ps3bg.cpp" "$fx/dctools/visinfo.cpp" "$fx/dctools/collision.cpp" \
         "$fx/dctools/texcodec.cpp" "$fx/dctools/hkconvert.cpp" "$fx/dctools/ps3fp.cpp" "$fx/dctools/ps4mats.cpp" "$fx/dctools/ps4actor.cpp" \
-        "$fx/dctools/anim.cpp" "$fx/dctools/skel.cpp" "$fx/dctools/fgcoll.cpp" "$fx/dctools/dcconv.cpp" "$fx/dctools/normal_blend.cpp"; do
+        "$fx/dctools/anim.cpp" "$fx/dctools/skel.cpp" "$fx/dctools/fgcoll.cpp" "$fx/dctools/dcconv.cpp" "$fx/dctools/normal_blend.cpp" "$fx/dctools/slicepak.cpp" "$fx/dctools/serverdata.cpp"; do
         o=$dir/${s//\//_}.o
         compile_bg "$o" "$s" "${flags[@]}"
         objs+=("$o")
@@ -198,7 +198,7 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
     local dir=$obj/u3fix s o objs=()
     mkdir -p "$dir"
     : > "$dir/objects.txt"
-    for s in "$fx/dctools/u3fix.cpp" "$fx/dctools/fixlib.cpp" "$fx/dctools/backup_folder.cpp" "$fx/dctools/dc.cpp" "$fx/dctools/eula_box.cpp" "$fx/dctools/slicepak.cpp" \
+    for s in "$fx/dctools/u3fix.cpp" "$fx/dctools/fixlib.cpp" "$fx/dctools/backup_folder.cpp" "$fx/dctools/dc.cpp" "$fx/dctools/eula_box.cpp" "$fx/dctools/slicepak.cpp" "$fx/dctools/serverdata.cpp" \
         "$fx/no-rpcn-menu/remove_rpcn_page.cpp" "$fx/netgame-order/netgame_order.cpp" \
         "$fx/enemy-stall/apply_ss_option_defaults.cpp" \
         "$fx/coop-chars/apply_coop_desc_fix.cpp" "$fx/airport-igc3/airport_igc3.cpp" \
@@ -232,11 +232,11 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
     # u3import.exe: the import the launcher runs (u3mp/patcher/importer: the image, the recipe driver, staged updates);
     # it links the launcher's own prepare / module link code for the base image
     local im=u3mp/patcher/importer
-    flags=(-std=c++20 -O2 -municode "${EXACT[@]}" -I"$im" -I"$fx/dctools" -Ilauncher-qt/native)
+    flags=(-std=c++20 -O2 -municode "${EXACT[@]}" -DJSON_KEY_INDEX -I"$im" -I"$fx/dctools" -Ilauncher-qt/native)   # JSON_KEY_INDEX: launcher-qt/native/json.h
     dir=$obj/u3import
     objs=()
     mkdir -p "$dir"
-    for s in "$im/u3import.cpp" "$im/recipe.cpp" "$im/mpimage.cpp" "$im/ps3keep.cpp" "$im/ps3values.cpp" "$im/common.cpp" "$im/servers.cpp" "$fx/dctools/psarc.cpp" "$fx/dctools/dc.cpp" "$fx/dctools/fixlib.cpp" \
+    for s in "$im/u3import.cpp" "$im/recipe.cpp" "$im/mpimage.cpp" "$im/ps3keep.cpp" "$im/ps3values.cpp" "$im/common.cpp" "$im/servers.cpp" "$fx/dctools/psarc.cpp" "$fx/dctools/serverdata.cpp" "$fx/dctools/dc.cpp" "$fx/dctools/fixlib.cpp" \
         launcher-qt/native/prepare.cpp launcher-qt/native/link.cpp launcher-qt/native/system.cpp; do
         o=$dir/${s//\//_}.o
         compile_bg "$o" "$s" "${flags[@]}"

@@ -141,6 +141,20 @@ bool install_script_errors_log(unsigned char *image, uint64_t size);
 bool install_retarget_log(unsigned char *image, uint64_t size);
 // skeleton retargets switch to their multiplayer settings while a net game runs, as on PS3 (retarget_mode.cpp)
 bool install_retarget_mode(unsigned char *image, uint64_t size);
+// what the retarget_mode watcher knows between two looks (one look every 20 ms)
+struct RetargetModeState {
+    static constexpr uint32_t kMaxEntries = 48;   // the game's retarget table has room for 48 entries
+    bool multiplayer = false;                     // the multiplayer settings are in place
+    bool too_many_told = false;
+    uint32_t count = 0;                           // entries switched
+    uint32_t put_back = 0;                        // multiplayer values put back in a net game
+    unsigned char *entry[kMaxEntries] = {};       // the list entry each table entry pointed to at the switch
+    uint32_t saved[kMaxEntries] = {};             // its value before the switch
+    uint32_t applied[kMaxEntries] = {};           // the value it has to have now
+};
+enum : int { kRetargetSwitched = 1, kRetargetListAgain = 2, kRetargetPutBack = 4, kRetargetTooMany = 8 };
+// one look of the watcher at the image (the table, its count and the net-game byte at their 1.02 offsets)
+int retarget_mode_look(unsigned char *image, RetargetModeState &s);
 // every job counter's recent history and the jobs counted on it; reports the moment a count goes wrong (job_trace.cpp)
 bool install_job_trace(unsigned char *image, uint64_t size);
 void counter_story(const void *counter, char *out, size_t size);

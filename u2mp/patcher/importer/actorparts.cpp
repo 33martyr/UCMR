@@ -102,11 +102,19 @@ ArtgroupU2 read_artgroup(const Pak &p) {
     ArtgroupU2 a;
     a.name = it.name;
     const uint32_t n = p.pu32(pg, b);
-    if (p.pu32(pg, b + 4) != 1) throw Unsupported("ARTGROUP_DATA +4 != 1");
+    // +4: the number of name tables at +0xc; every retail art group has one. A community bundle of several art groups
+    // (server level packages) gives its first art group one table per art group of the bundle and appends the other art
+    // groups' foreground collisions ("mesh.collision.<other>") to its targets. Each of those art groups lists its own
+    // collision, and this one never looks those names up: its own targets and its own (first) table are the art group.
+    const bool bundle = p.pu32(pg, b + 4) != 1;
+    if (bundle && p.pu32(pg, b + 4) == 0) throw Unsupported("ARTGROUP_DATA +4 == 0");
     const ORef ents = bg::res(p, pg, b + 8);
     for (uint32_t k = 0; k < n; k++) {
         const ORef r = bg::res(p, bg::need(ents).first, bg::need(ents).second + 8ull * k);
-        a.targets.push_back(r ? std::optional<PakItem>(p.item_at(r->first, uint32_t(r->second))) : std::nullopt);
+        std::optional<PakItem> t = r ? std::optional<PakItem>(p.item_at(r->first, uint32_t(r->second))) : std::nullopt;
+        if (bundle && t && t->type == "COLLISION_DATA_FOREGROUND" && t->name != "mesh.collision." + a.name) continue;
+        if (bundle && !t) throw Unsupported("ARTGROUP_DATA bundle: null target");
+        a.targets.push_back(t);
     }
     const Ref h2 = bg::need(p, pg, b + 0xc);
     const Ref x = bg::need(p, h2.first, h2.second + 0xc);
@@ -637,7 +645,7 @@ void convert_anim_pak(const fs::path &src_path, const fs::path &out) {
     if (!p.ps3) throw std::runtime_error("ValueError: source must be a PS3 pak");
     std::set<std::string> other;
     for (const PakItem &i : p.items)
-        if (!std::set<std::string>{"ANIM_RAWCHANNELS", "MATERIAL_TABLE_1", "VRAM_DESC_TABLE", "PAK_LOGIN_TABLE", "ANIM", "ARTGROUP_DATA", "LEVEL_PATS_1",
+        if (!std::set<std::string>{"ANIM_RAWCHANNELS", "MATERIAL_TABLE_1", "VRAM_DESC_TABLE", "VRAM_DESC", "PAK_LOGIN_TABLE", "ANIM", "ARTGROUP_DATA", "LEVEL_PATS_1",
                                    "PACKAGE_ITEM_LOOKUP", "STREAMING_BUFFER"}
                  .count(i.type))
             other.insert(i.type);

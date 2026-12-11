@@ -250,6 +250,27 @@ static void u2_level_table() {
     assert(!level_sync::u2_level_lines(e, true, p, why));
     e.body = std::string("package ") + std::string(128, 'a') + "\n";
     assert(!level_sync::u2_level_lines(e, true, p, why));   // longer than the reader's buffer
+    // actor lines (art groups): read as they are (no ingame10 / main/pak rules), 128 at most; skipped while the
+    // game's switch pair says the boot reader skips them; still refused without an actor list
+    std::vector<std::string> a;
+    e.body = "package snow-village-props\nactor anim-mp-nitemu\nactor  x-ingame\r\nactor main/pak22/y\npackage-ts t/c\n";
+    assert(level_sync::u2_level_lines(e, true, p, why, &a) && p.size() == 2 && a.size() == 3);
+    assert(a[0] == "anim-mp-nitemu" && a[1] == "x-ingame" && a[2] == "main/pak22/y");
+    assert(level_sync::u2_level_lines(e, true, p, why, &a, false) && p.size() == 2 && a.empty());
+    assert(!level_sync::u2_level_lines(e, true, p, why));
+    e.body = "actor\n";
+    assert(!level_sync::u2_level_lines(e, true, p, why, &a) && !why.empty());
+    e.body = std::string("actor ") + std::string(128, 'a') + "\n";
+    assert(!level_sync::u2_level_lines(e, true, p, why, &a));
+    e.body.clear();
+    for (int i = 0; i < 128; ++i) e.body += "actor a" + std::to_string(i) + "\n";
+    assert(level_sync::u2_level_lines(e, true, p, why, &a) && a.size() == 128 && p.empty());
+    e.body += "actor a128\n";
+    assert(!level_sync::u2_level_lines(e, true, p, why, &a));
+    for (const char *refused : {"cache c\n", "module m\n", "sound-bank s\n"}) {
+        e.body = refused;
+        assert(!level_sync::u2_level_lines(e, true, p, why, &a) && !why.empty());
+    }
 
     struct Site {
         uint64_t at;
@@ -284,6 +305,85 @@ static void u2_level_table() {
     level_sync::RegistryUpdater fn = level_sync::u2_level_table(image.data(), size);
     assert(fn);   // (the stand-in image is smaller than the game's: only the game check runs)
     assert(!fn(3, change, why));
+}
+
+// Uncharted 2's level registry room (u2_level_caps_install) on a stand-in image: raised only with all its bytes, the
+// switch not 0 and a name cache in reach; exactly the bytes it names change; the updater is still offered after it
+static unsigned char *g_names = nullptr;
+static void u2_level_caps() {
+    struct Site {
+        uint64_t at;
+        std::vector<unsigned char> bytes;
+    };
+    static std::vector<Site> sites, table_sites;
+    level_sync::u2_level_caps_sites(
+        [](uint64_t at, const unsigned char *b, size_t n) { sites.push_back({at, std::vector<unsigned char>(b, b + n)}); });
+    level_sync::u2_level_table_sites(
+        [](uint64_t at, const unsigned char *b, size_t n) { table_sites.push_back({at, std::vector<unsigned char>(b, b + n)}); });
+    assert(sites.size() == 6);
+    const uint64_t size = 0x600000;
+    std::vector<unsigned char> image(size);
+    auto build = [&](size_t skip) {
+        std::fill(image.begin(), image.end(), 0xcc);
+        for (const Site &s : table_sites) std::copy(s.bytes.begin(), s.bytes.end(), image.begin() + s.at);
+        for (size_t i = 0; i < sites.size(); ++i)
+            if (i != skip) std::copy(sites[i].bytes.begin(), sites[i].bytes.end(), image.begin() + sites[i].at);
+        if (skip < sites.size())   // (some lie inside the updater's sites)
+            std::fill_n(image.begin() + sites[skip].at, sites[skip].bytes.size(), 0xcc);
+    };
+    g_names = image.data() + 0x5a0000;   // in reach (past every site)
+    auto near = [](size_t bytes) { return bytes <= 0x20000 ? g_names : nullptr; };
+    auto none = [](size_t) -> unsigned char * { return nullptr; };
+    std::string why;
+    for (size_t skip = 0; skip < sites.size(); ++skip) {   // a byte missing: nothing changes
+        build(skip);
+        const std::vector<unsigned char> before = image;
+        const level_sync::U2LevelCaps c = level_sync::u2_level_caps_install(image.data(), size, near, why);
+        assert(c.entries == 0x200 && c.name_bytes == 0xb400 && image == before && !why.empty());
+    }
+    build(SIZE_MAX);
+    std::vector<unsigned char> before = image;
+    assert(level_sync::u2_level_caps_install(image.data(), 0x569000, near, why).entries == 0x200 && image == before);
+    set_env("UNCHARTED_U2_LEVEL_CAPS", "0");
+    assert(level_sync::u2_level_caps_install(image.data(), size, near, why).entries == 0x200 && image == before);
+    set_env("UNCHARTED_U2_LEVEL_CAPS", "");
+    assert(level_sync::u2_level_caps_install(image.data(), size, none, why).entries == 0x200 && image == before);
+    assert(level_sync::u2_level_caps().entries == 0x200 && level_sync::u2_level_caps().name_bytes == 0xb400);
+
+    why.clear();
+    const level_sync::U2LevelCaps c = level_sync::u2_level_caps_install(image.data(), size, near, why);
+    assert(c.entries == 0x400 && c.name_bytes == 0x20000 && why.empty());
+    assert(level_sync::u2_level_caps().entries == 0x400 && level_sync::u2_level_caps().name_bytes == 0x20000);
+    auto u32 = [&](uint64_t at) {
+        uint32_t v;
+        std::memcpy(&v, image.data() + at, 4);
+        return v;
+    };
+    // the table block: mov rax, <own block>; jmp to the store of rax (0x569205); the store kept
+    assert(image[0x5691e3] == 0x48 && image[0x5691e4] == 0xb8 && image[0x5691ed] == 0xeb && 0x5691ef + image[0x5691ee] == 0x569205);
+    uint64_t block;
+    std::memcpy(&block, image.data() + 0x5691e5, 8);
+    assert(block != 0 && reinterpret_cast<const unsigned char *>(block)[0x3ff * 0x120 + 0x11f] == 0);   // zeroed, 0x400 entries
+    assert(image[0x569205] == 0x49 && image[0x569206] == 0x89);
+    assert(u32(0x56923b) == 0x3ff * 0x120 && u32(0x569832) == 0x400 && u32(0x5683fe) == 0x20000);
+    // both leas reach the new cache
+    assert(int64_t(int32_t(u32(0x5683a9))) == g_names - (image.data() + 0x5683ad));
+    assert(int64_t(int32_t(u32(0x5683d3))) == g_names - (image.data() + 0x5683d7));
+    // nothing else changed
+    size_t changed = 0;
+    for (uint64_t i = 0; i < size; ++i)
+        if (image[i] != before[i]) {
+            const bool named = (i >= 0x5691e3 && i < 0x569205) || (i >= 0x56923b && i < 0x56923f) ||
+                               (i >= 0x569832 && i < 0x569836) || (i >= 0x5683a9 && i < 0x5683ad) ||
+                               (i >= 0x5683d3 && i < 0x5683d7) || (i >= 0x5683fe && i < 0x568402) ||
+                               (i >= 0x5a0000 && i < 0x5c0000);   // the cache (zeroed)
+            assert(named);
+            ++changed;
+        }
+    assert(changed > 0);
+    // a second call on the raised image keeps it; the updater still takes the image
+    assert(level_sync::u2_level_caps_install(image.data(), size, near, why).entries == 0x400 && why == "raised already");
+    assert(level_sync::u2_level_table(image.data(), size) != nullptr);
 }
 
 // the text bank reloaders (runtime_text_banks.cpp) on stand-in images: offered only with all their bytes and the switch
@@ -721,6 +821,7 @@ int main(int argc, char **argv) {
     outcomes();
     registry_entries();
     u2_level_table();
+    u2_level_caps();
     lines_of_a_program();
     text_banks();
     whole_sync();

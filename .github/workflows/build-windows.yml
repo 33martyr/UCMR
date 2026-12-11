@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: write   # publishing a tag's release
+  actions: read     # the arm64 job waits for the x64 job's package (tools/ci_wait_job.sh)
 
 # A new commit on a pull request stops that pull request's older run (pushes to main and tags always finish)
 concurrency:
@@ -54,9 +55,11 @@ jobs:
 
       # Compiled objects shared by every C++ program in the package. The key is per commit, so a commit never
       # overwrites another commit's cache; a new commit restores the newest older entry and ccache itself decides,
-      # from the compiler and the preprocessed source, which objects are still valid.
+      # from the compiler and the preprocessed source, which objects are still valid. Only main saves them (as on
+      # Linux and macOS): a pull request's copy (1 GB) could serve no other branch and pushed main's out of the
+      # repository's 10 GB cache space.
       - name: Restore the compiler cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .ccache
           key: windows-clang64-ccache-v1-${{ github.sha }}
@@ -242,10 +245,18 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+          overwrite: true   # a re-run of this job replaces it
 
       - name: Compiler cache after the build
         if: always()
         run: ccache --show-stats || true
+
+      - name: Save the compiler cache
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: windows-clang64-ccache-v1-${{ github.sha }}
 
       # A pull request from the owner or a collaborator (or a run started by hand): the package as a download on the
       # run's page for testing, kept 7 days. Other people's pull requests build but upload nothing. The trigger stays
@@ -297,9 +308,10 @@ jobs:
   # core, the importers, the update installer, u3_online.dll), dist/UCMR_windows_arm64.zip. The game runtime runs
   # the PS4's x86-64 code directly, so it stays x86-64 and Windows runs it with its x64 emulation (Windows 11 24H2 or
   # newer emulates AVX and AVX2); it comes from the x64 job's package, with the FFmpeg and GNU objdump the import uses.
+  # It starts with the x64 job, not after it (no `needs:`): its own setup (MSYS2, the private files, the console package
+  # makers) runs while the x64 job builds, and it waits for the x64 package only where it uses it (tools/ci_wait_job.sh).
   windows-arm64:
     name: Windows on Arm (arm64)
-    needs: windows
     runs-on: windows-11-arm
     timeout-minutes: 90
     defaults:
@@ -328,7 +340,7 @@ jobs:
           key: ${{ secrets.UCMR_MAINTAINER_KEY }}
 
       - name: Restore the compiler cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .ccache
           key: windows-clangarm64-ccache-v1-${{ github.sha }}
@@ -344,20 +356,6 @@ jobs:
           install: git patch curl make unzip
           pacboy: >-
             toolchain:p cmake:p ninja:p ccache:p pkgconf:p vulkan-headers:p qt6-base:p qt6-declarative:p sdl3:p
-
-      - name: The x64 package (from the Windows job)
-        uses: actions/download-artifact@v4
-        with:
-          name: windows-x64-package
-          path: dist/x64
-
-      - name: Unpack it
-        run: |
-          unzip -q dist/x64/UCMR_windows.zip -d dist/x64/unpacked
-          x64=$(dirname "$(find dist/x64/unpacked -path '*gow3_pc/out/gow3-probe.exe' -print -quit)")
-          x64=${x64%/gow3_pc/out}
-          [[ -f $x64/gow3_pc/out/gow3-probe.exe ]] || { echo "::error::no game runtime in the x64 package"; exit 1; }
-          echo "X64_PACKAGE=$PWD/$x64" >> "$GITHUB_ENV"
 
       # As in the x64 job. u3_online.dll, the online library the launcher and the importers load into their own process,
       # is built here from its source for arm64; u2_online.dll stays the x64 one the private files carry, since the x86-64
@@ -407,6 +405,26 @@ jobs:
           bash tools/console_makers.sh "$src"
           rm -rf "$src"
 
+      - name: Wait for the x64 package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci_wait_job.sh windows windows-x64-package
+
+      - name: The x64 package (from the Windows job)
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-x64-package
+          path: dist/x64
+
+      - name: Unpack it
+        run: |
+          unzip -q dist/x64/UCMR_windows.zip -d dist/x64/unpacked
+          x64=$(dirname "$(find dist/x64/unpacked -path '*gow3_pc/out/gow3-probe.exe' -print -quit)")
+          x64=${x64%/gow3_pc/out}
+          [[ -f $x64/gow3_pc/out/gow3-probe.exe ]] || { echo "::error::no game runtime in the x64 package"; exit 1; }
+          echo "X64_PACKAGE=$PWD/$x64" >> "$GITHUB_ENV"
+
       - name: Package
         run: |
           export MSYS2_ROOT=$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')
@@ -442,6 +460,13 @@ jobs:
         if: always()
         run: ccache --show-stats || true
 
+      - name: Save the compiler cache
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: windows-clangarm64-ccache-v1-${{ github.sha }}
+
       - name: Package for testing
         if: >-
           github.event_name == 'workflow_dispatch' ||
@@ -454,7 +479,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # A release: the x64 job made it (with the tag's notes) before this job started; this adds the arm64 zip
+      # what `needs: windows` gave before: this job passes only when the x64 job passed, and a tag's release (made at
+      # the end of the x64 job) is there for the step below
+      - name: The x64 job passed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci_wait_job.sh windows
+
+      # A release: the x64 job made it (with the tag's notes); this adds the arm64 zip
       - name: Release
         if: env.IS_RELEASE == 'true'
         shell: pwsh

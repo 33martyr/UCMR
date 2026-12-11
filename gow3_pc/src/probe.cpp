@@ -1496,6 +1496,13 @@ static int probe_main(int argc, char **argv) {
         level_sync::set_text_reloader(game, fn, why);
     }
     level_sync::set_game_data_dir(std::string(runtime_file_user_dir()) + "/data");   /* u3-ps3-values.bin after a sync */
+    {   /* Uncharted 2's level registry room (a server's many levels); before the updater, which reads it */
+        std::string why;
+        level_sync::u2_level_caps_install(image, size, [](size_t bytes) { return runtime_near_image_alloc(bytes, 0); }, why);
+        /* (another game: no line; the Uncharted 2 image the updater knows with other bytes here: the line) */
+        if (!why.empty() && (why != "not the Uncharted 2 image it was written for" || level_sync::u2_level_table(image, size)))
+            printf("Uncharted 2: level registry room not raised: %s\n", why.c_str());
+    }
     level_sync::set_registry_updater(2, level_sync::u2_level_table(image, size),
                                      "not the Uncharted 2 image the updater was written for, or UNCHARTED_U2_LEVEL_TABLE_UPDATE=0");
     debug_menus_install(image, size);   /* src/debug_menus.cpp (C++): U1/U2/U3 debug mode menu combos */

@@ -18,12 +18,14 @@ std::string run(const std::vector<std::string> &cmd, const Env &env = {}, const 
 int run_pipe(const std::vector<std::string> &cmd, const Bytes &input, Bytes &out, std::string &err);   // stdin fed, exit code
 int run_to_file(const std::vector<std::string> &cmd, const fs::path &out);                             // stdout to a file, exit code
 int run_to_lines(const std::vector<std::string> &cmd, const std::function<void(const std::string &)> &on_line);   // stdout line by line, exit code
+void crlf_to_lf(std::string &s);                                  // text mode: "\r\n" (and "\r\r\n" ...) -> "\n"
 std::string text_file(const fs::path &p);                         // read in text mode (CRLF -> LF)
 void write_text(const fs::path &p, const std::string &s);         // write in text mode (LF -> CRLF)
 std::string sha_file(const fs::path &p);
 // The import's file hashes of earlier runs (<project>/_recipe/hashes.tsv, written by the importer: "size<TAB>time<TAB>
 // sha256<TAB>path below the project"): from then on sha_file gives a file's recorded hash while its size and
-// modification time are still the ones recorded, without reading it. Read only; u3fix's main loads it for --project.
+// modification time are still the ones recorded, without reading it. Read only; u3fix's main names the project
+// (--project), the file is read on the first sha_file call.
 void sha_cache_load(const fs::path &project);
 void dump_compact(std::string &o, const json::Value &v);          // json.dump(v): one line, ', ' / ': '
 std::string env_text(const json::Value &v);                       // an environment value from a JSON file

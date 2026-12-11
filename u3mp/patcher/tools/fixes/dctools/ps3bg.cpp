@@ -184,6 +184,17 @@ std::vector<std::array<uint32_t, 3>> decode_indices(const uint8_t *raw, size_t l
     std::vector<uint32_t> vals(nexp);
     for (uint32_t i = 0; i < nexp; i++) vals[i] = uint32_t(field(uint64_t(i) * bits, bits));
     uint64_t p = align16(uint64_t(nexp) * bits);
+    // A mesh whose header gives no triangle count but whose stream holds indices (community-made Uncharted 2 paks: the
+    // tv-room packages): the count is the stream's own. The first triangle and each config-3 triangle take three
+    // slots, the others one, so the slots used only grow with the count; the count is the one that uses exactly
+    // nslots (the check below then also needs every explicit value used).
+    if (g_u2 && ntris == 0 && nslots > 0)
+        for (uint64_t used = 0, i = 0; used < nslots && p + 2 * i + 2 <= nb; i++) {
+            const uint64_t c = field(p + 2 * i, 2);
+            if (i > 0 && c == 2) break;
+            used += i == 0 || c == 3 ? 3 : 1;
+            if (used == nslots) ntris = uint32_t(i + 1);
+        }
     std::vector<uint32_t> cfg(ntris);
     for (uint32_t i = 0; i < ntris; i++) cfg[i] = uint32_t(field(p + 2ull * i, 2));
     p += align16(uint64_t(ntris) * 2);
@@ -366,6 +377,8 @@ std::vector<Proto> collection(const Pak &p) {
     const uint32_t n = p.pu32(pm.page, pm.data_off());
     std::vector<Proto> out;
     for (uint32_t k = 0; k < n; k++) {
+        // an empty slot (the collection a community-made Uncharted 2 package of several art groups logs in) holds nothing
+        if (g_u2 && !res(p, pm.page, pm.data_off() + 4 + 4 * k)) continue;
         Proto pr;
         pr.entry = need(p, pm.page, pm.data_off() + 4 + 4 * k);
         pr.hdr = need(p, pr.entry.first, pr.entry.second);

@@ -24,7 +24,9 @@ Bytes ps4ingame_convert(const fs::path &src, const std::set<std::string> &anim_a
 std::shared_ptr<class Blob> nav_mesh_u2(const class Pak &p, const struct PakItem &it);
 // drop_nav: NAV_MESH_1 items left out (the U2 import's --drop-navmesh fallback); marker_arts: the spawners of these arts
 // become type-0 markers (nothing spawns; Lab map 34's 'sd-pitch' / 'sd-structure', arts no PS3 file holds)
+// data_only: a PS3 pak that also holds a stage (community-made Uncharted 2 packages): its other items are left to the stage
+// converter instead of stopping the conversion
 Bytes ps4ingame_convert(const class Pak &p, const std::set<std::string> &anim_arts, const std::vector<ExtraSpawner> &extra = {}, bool drop_nav = false,
-                        const std::set<std::string> &marker_arts = {});
+                        const std::set<std::string> &marker_arts = {}, bool data_only = false);
 
 }  // namespace u3

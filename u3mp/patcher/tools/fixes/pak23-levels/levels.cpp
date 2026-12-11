@@ -19,11 +19,17 @@
 // The Lab maps (recipe 1.35.0, the owner's call; they were left out from 1.15.0): archive 'labsrc' = the Lab level paks
 // of dlc-patch13 and the DATA2 Lab packs (lab-multi-01-7, actor-parts-7, lab-trench-v1-7; a later one wins). A player
 // without those packs gets no Lab levels: the rows are left out, as a DLC map pack the import did not find.
+// The community server's data (--ps3-data2, dctools/serverdata.cpp: the packs its net18.bin lists): the PS3 game reads
+// a level pak from them before its own archives once online, so a row whose PS3 source pak the server gives with other
+// bytes than the row's own archive is built from the server's pak (the plan's sha256 is the result for the player's own
+// PS3 files, so such a row is installed whatever its hash, and built again each time the step runs). A server pak equal
+// to the game's own changes nothing. The import's own run (no server data) is the same as before.
 #include "u3fix.hpp"
 #include "proc.hpp"
 #include "psarc.hpp"
 #include "collision.hpp"
 #include "slicepak.hpp"
+#include "serverdata.hpp"
 #include "ps4ingame.hpp"
 #include "vischeat.hpp"
 #include "windoff.hpp"
@@ -55,6 +61,8 @@ using Row = std::map<std::string, std::string>;
 std::vector<Row> g_plan;   // every plan row (a 'copy' row builds its source row)
 fs::path g_tmp;   // <project>/scratch/pak23-levels-work
 std::set<std::string> g_anim;   // animated actor names for the ingame converter (made once, before the workers)
+// (archive, src) of the rows whose PS3 source the server's data replaces -> the server's pak (set before the workers)
+std::map<std::pair<std::string, std::string>, serverdata::File> g_server;
 
 // wall emblems (wall-emblem/wall_emblem.hpp): the stage row of every '<map>-multi' level the game loads (the highest
 // overlay in the whole plan); its PS3 source gives the level's emblem patches, its build gives the actors, and the
@@ -282,6 +290,7 @@ const std::map<std::string, std::pair<std::string, size_t>> &lab_index() { retur
 Bytes ps3_entry(const Row &row, const std::map<std::pair<std::string, std::string>, std::vector<std::string>> &idx) {
     const std::string &arch = row.at("archive"), &src = row.at("src");
     if (arch == "labsrc") return slicepak::lab_pak(g_update, g_data2, src);
+    if (auto s = g_server.find({arch, src}); s != g_server.end()) return s->second.read();
     auto it = idx.find({src, arch});
     if (it == idx.end() && arch.rfind("dlc-map", 0) == 0) it = idx.find({src, "goty-dlc"});   // a GOTY disc without the DLC map packs
     if (it == idx.end()) throw Stop("PS3 source " + src + " not in " + arch);
@@ -289,9 +298,14 @@ Bytes ps3_entry(const Row &row, const std::map<std::pair<std::string, std::strin
     return a.read(size_t(std::stoull(it->second[3])));
 }
 
-fs::path ps3_source(const Row &row, const std::map<std::pair<std::string, std::string>, std::vector<std::string>> &idx) {
+// the scratch / read cache path of a row's PS3 source (a server's pak: its own folder, never the archive's)
+fs::path ps3_path(const Row &row) {
     const std::string &arch = row.at("archive"), &src = row.at("src");
-    const fs::path d = g_tmp / "ps3" / upath(arch), p = d / upath(src + ".pak");
+    return g_tmp / "ps3" / upath(g_server.count({arch, src}) ? "server" : arch) / upath(src + ".pak");
+}
+
+fs::path ps3_source(const Row &row, const std::map<std::pair<std::string, std::string>, std::vector<std::string>> &idx) {
+    const fs::path p = ps3_path(row), d = p.parent_path();
     if (have_read_cache(p)) return p;   // extracted straight into the RAM cache by the prefetcher
     if (!fs::exists(p)) {
         fs::create_directories(d);
@@ -482,8 +496,9 @@ Bytes build(const Row &row, const std::map<std::pair<std::string, std::string>, 
         // the PS3 sky pak: the first extract in archive priority (build_skies.py's order)
         const std::string &lv = row.at("name");
         fs::path sp;
+        if (g_server.count({row.at("archive"), row.at("src")})) sp = ps3_path(row);   // the server's pak comes first
         for (const char *a : {"dlc-patch18", "dlc-patch13", "dlc-map1", "dlc-map2", "dlc-map3", "dlc-map4", "goty-patch", "goty-dlc", "pak23"})
-            if (fs::exists(g_tmp / "ps3" / a / upath(lv + ".pak"))) {
+            if (sp.empty() && fs::exists(g_tmp / "ps3" / a / upath(lv + ".pak"))) {
                 sp = g_tmp / "ps3" / a / upath(lv + ".pak");
                 break;
             }
@@ -600,12 +615,17 @@ std::map<std::pair<std::string, std::string>, std::string> reference_shas() {
     const char *f = std::getenv("RECIPE_MANIFEST");
     if (!f || !*f || !fs::exists(upath(f))) return out;
     const std::string pre = "u3data/build/main/pak23/ps4/";
-    std::string t = text_file(upath(f));
+    // read as it is, each line's "\r" before its "\n" dropped below (text_file's CRLF -> LF one at a time from the start took
+    // 6-8 s on the 2.5 MB, 15 500-line manifest, in every run of each level family)
+    const Bytes raw = read_file(upath(f));
+    const std::string t(raw.begin(), raw.end());
     size_t a = 0;
     for (size_t k = 0; k <= t.size(); k++) {
         if (k < t.size() && t[k] != '\n') continue;
         std::string l = t.substr(a, k - a);
         a = k + 1;
+        if (k < t.size())
+            while (!l.empty() && l.back() == '\r') l.pop_back();
         std::vector<std::string> x;
         size_t b = 0;
         for (size_t j; (j = l.find('\t', b)) != std::string::npos; b = j + 1) x.push_back(l.substr(b, j - b));
@@ -674,11 +694,65 @@ int levels(const std::vector<std::string> &argv) {
     drop_stale_ps3_caches();
     const auto t0 = std::chrono::steady_clock::now();
     const auto ref = reference_shas();
+    // the source row of a 'copy' row (the row itself for any other)
+    auto source_row = [&](const Row &r) -> const Row & {
+        if (r.at("method") == "copy")
+            for (const Row &s : g_plan)
+                if (s.at("overlay") == r.at("overlay") && s.at("name") == r.at("src") && s.at("method") != "copy") return s;
+        return r;
+    };
+    // the server's level paks (its game data, none without it) that differ from the PS3 source the plan names for them
+    const std::map<std::string, serverdata::File> spaks = serverdata::paks(g_data2, "build/main/pak23");
+    std::string server_note;   // printed at the end (the import shows a step's last lines)
+    if (!spaks.empty()) {
+        const auto idx0 = ps3_index();
+        std::set<std::pair<std::string, std::string>> same;
+        std::set<std::string> used;
+        for (const Row &r : g_plan) {
+            auto ai = r.find("archive"), si = r.find("src");
+            if (r.at("method") == "copy" || ai == r.end() || si == r.end() || ai->second == "labsrc" || ai->second == "-") continue;
+            const auto sp = spaks.find(si->second);
+            if (sp == spaks.end()) continue;
+            used.insert(si->second);
+            const std::pair<std::string, std::string> key = {ai->second, si->second};
+            if (g_server.count(key) || same.count(key)) continue;
+            auto it = idx0.find({si->second, ai->second});
+            if (it == idx0.end() && ai->second.rfind("dlc-map", 0) == 0) it = idx0.find({si->second, "goty-dlc"});
+            if (it == idx0.end() && (ai->second.rfind("dlc-map", 0) == 0 || ai->second == "goty-dlc")) continue;   // left out below
+            if (it != idx0.end() && Psarc(upath(it->second[5])).read(size_t(std::stoull(it->second[3]))) == sp->second.read()) {
+                same.insert(key);
+                continue;
+            }
+            g_server[key] = sp->second;
+        }
+        size_t mine = 0, lab = 0, other = 0, equal = 0, none = 0;
+        for (const Row &r : rows)
+            if (g_server.count({source_row(r).at("archive"), source_row(r).at("src")})) mine++;
+        std::set<std::string> other_names;
+        for (const auto &[k, f] : g_server) other_names.insert(k.second);
+        std::string unused;
+        for (const auto &[n, f] : spaks)   // each pak counted once: Lab, other than one of its rows' sources, same, no row
+            if (lab_index().count(n)) lab++;
+            else if (other_names.count(n)) other++;
+            else if (used.count(n)) equal++;
+            else {
+                none++;
+                unused += " " + n;
+            }
+        server_note = fmt("%s: the server's data gives %zu level paks: %zu Lab level paks (the Lab rows), %zu other than a plan row's PS3 "
+                          "source (%zu rows of this family built from them), %zu the same as the game's own, %zu no plan row takes%s%s\n",
+                          family.c_str(), spaks.size(), lab, other, mine, equal, none, unused.empty() ? "" : ":", unused.c_str());
+    }
+    auto from_server = [&](const Row &r) { return g_server.count({source_row(r).at("archive"), source_row(r).at("src")}) != 0; };
     std::vector<Row> todo;
     int done = 0;
     for (Row &r : rows) {
         const fs::path dst = work / upath(r.at("overlay")) / "u3data" / "build" / "main" / "pak23" / "ps4" / upath(r.at("name") + ".pak");
         r["dst"] = utf8(dst);
+        if (from_server(r)) {   // built from the server's pak every time (the plan's hash is the player's own copy's)
+            todo.push_back(r);
+            continue;
+        }
         const bool exists = fs::exists(dst);
         const std::string h = exists ? sha_file(dst) : "";
         if (exists && plan_sha(r, h) && !(rehash && r.at("status") == "identical")) { done++; continue; }
@@ -693,6 +767,7 @@ int levels(const std::vector<std::string> &argv) {
     }
     std::printf("%s: %zu rows, %d already applied, %zu to build (%d workers)\n", family.c_str(), rows.size(), done, todo.size(), std::max(1, jobs));
     if (todo.empty()) {
+        std::fputs(server_note.c_str(), stdout);
         std::printf("already applied\n");
         return 0;
     }
@@ -708,13 +783,6 @@ int levels(const std::vector<std::string> &argv) {
     // left out: the import goes on without them and the game keeps their maps off
     size_t no_dlc = 0;
     std::string left_out;   // scratch/dlc-left-out-<family>.txt: the level names (world-levels reads them)
-    // the source row of a 'copy' row (the row itself for any other)
-    auto source_row = [&](const Row &r) -> const Row & {
-        if (r.at("method") == "copy")
-            for (const Row &s : g_plan)
-                if (s.at("overlay") == r.at("overlay") && s.at("name") == r.at("src") && s.at("method") != "copy") return s;
-        return r;
-    };
     todo.erase(std::remove_if(todo.begin(), todo.end(),
                               [&](const Row &row) {
                                   const Row &r = source_row(row);
@@ -822,7 +890,7 @@ int levels(const std::vector<std::string> &argv) {
             const Row &r = todo[i];
             const std::string &m = r.at("method");
             if (m == "stage" || m == "ingame" || m == "vischeat" || m == "hud") {   // straight from the psarc, no scratch file
-                const fs::path p = g_tmp / "ps3" / upath(r.at("archive")) / upath(r.at("src") + ".pak");
+                const fs::path p = ps3_path(r);
                 // pinned in this batch's generation: the cache never drops it while the batch converts (there is no
                 // scratch copy to fall back to); provided again even when an earlier batch has it, since that one's
                 // generation is discarded before this batch runs. A pak too big for the cache goes to the scratch file.
@@ -839,7 +907,7 @@ int levels(const std::vector<std::string> &argv) {
                 } catch (...) {   // a missing source fails its row in ps3_source, with the reason
                 }
             } else if (m == "sky") {
-                prefetch_read(g_tmp / "ps3" / upath(r.at("archive")) / upath(r.at("src") + ".pak"));
+                prefetch_read(ps3_path(r));
             }
             if (m == "windoff") prefetch_read(pak4 / upath(r.at("src") + ".pak"));
             else if (m == "hud") prefetch_read(pak4 / "hud.pak");
@@ -859,9 +927,11 @@ int levels(const std::vector<std::string> &argv) {
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
     };
     // One pool of workers for all batches: a worker takes the next row as soon as its batch's reads are in the cache,
-    // so the last long rows of a batch no longer hold the others up. Batch b is written (row order) once
-    // all its rows are built; then its cache generation goes and batch b + 2 is read. Batches b and b + 1 are in memory
-    // at most, as before.
+    // so the last long rows of a batch no longer hold the others up. Batch b is written (row order) once all its rows
+    // are built; then its cache generation goes. The reads run ahead on a thread of their own: batch c is read as soon
+    // as batch c - 3 is written, so three batches (each within a quarter of the read cache) are in memory at most.
+    // (Batch b + 2 used to be read only after batch b was written: while b's last long row was still building, the
+    // workers ran out of rows. r3 on 12 workers: busy 62-66%.)
     std::vector<Bytes> out(todo.size());
     std::vector<std::string> hashes(todo.size());
     std::vector<size_t> left(nbatches);   // rows of a batch not built yet
@@ -871,18 +941,23 @@ int levels(const std::vector<std::string> &argv) {
     std::condition_variable cv;
     size_t ready = cache_mb ? bstart[std::min<size_t>(1, nbatches)] : todo.size();   // rows [0, ready) may be built
     size_t next = 0;
-    std::thread pf;   // the reads of the batch after the one being built
-    const auto read_batch = [&](size_t b) {
-        if (!cache_mb || b >= nbatches) return;
-        pf = std::thread([&, b] {
-            const uint64_t g = prefetch_rows(b);
-            std::lock_guard<std::mutex> l(m);
-            gen[b] = g;
-            ready = bstart[b + 1];
-            cv.notify_all();
+    size_t written = 0, read_upto = cache_mb ? std::min<size_t>(1, nbatches) : nbatches;   // batches written; [0, read_upto) read
+    std::thread reader;
+    if (cache_mb && nbatches > 1)
+        reader = std::thread([&] {
+            for (size_t c = 1; c < nbatches; c++) {
+                {
+                    std::unique_lock<std::mutex> l(m);
+                    cv.wait(l, [&] { return c < written + 3; });
+                }
+                const uint64_t g = prefetch_rows(c);
+                std::lock_guard<std::mutex> l(m);
+                gen[c] = g;
+                ready = bstart[c + 1];
+                read_upto = c + 1;
+                cv.notify_all();
+            }
         });
-    };
-    read_batch(1);
     const auto tb = std::chrono::steady_clock::now();
     std::vector<std::thread> pool;
     for (int w = 0; w < std::max(1, jobs); w++)
@@ -914,7 +989,10 @@ int levels(const std::vector<std::string> &argv) {
         }
         if (b + 1 == nbatches) batch_secs = secs_since(tb);
         const auto tw = std::chrono::steady_clock::now();
-        if (pf.joinable()) pf.join();   // no reads in flight while this batch is written
+        {   // the next batch's reads done: its generation is known (the ones after it may still be reading)
+            std::unique_lock<std::mutex> l(m);
+            cv.wait(l, [&] { return read_upto >= std::min(b + 2, nbatches); });
+        }
         pf_wait += secs_since(tw);
         const auto tx = std::chrono::steady_clock::now();
         for (size_t i = start; i < end; i++) {   // writes only, in row order
@@ -932,13 +1010,13 @@ int levels(const std::vector<std::string> &argv) {
                 continue;
             }
             const std::string &h = hashes[i];
-            if (rehash && r.at("status") == "identical") {
+            if (rehash && r.at("status") == "identical" && !from_server(r)) {
                 if (h != r.at("sha256"))
                     std::printf("rehash %s/%s %s -> %s\n", r.at("overlay").c_str(), r.at("name").c_str(), r.at("sha256").substr(0, 12).c_str(), h.substr(0, 12).c_str());
                 new_sha[r.at("overlay") + "\t" + r.at("name")] = h;
             }
-            const bool same = plan_sha(r, h) || (rehash && r.at("status") == "identical");
-            if (!same && r.at("status") == "identical") {
+            const bool same = plan_sha(r, h) || (rehash && r.at("status") == "identical"), server = from_server(r);
+            if (!same && r.at("status") == "identical" && !server) {
                 std::printf("MISMATCH %s/%s: built %s, plan %s (not installed)\n", r.at("overlay").c_str(), r.at("name").c_str(), h.substr(0, 12).c_str(), r.at("sha256").substr(0, 12).c_str());
                 bad++;
                 e.set("result", json::Value::text("mismatch"));
@@ -946,8 +1024,10 @@ int levels(const std::vector<std::string> &argv) {
                 report.items.push_back(e);
                 continue;
             }
-            const std::string tag = same ? "identical" : "equivalent (sha " + h.substr(0, 12) + ", reference " + r.at("sha256").substr(0, 12) + ")";
-            e.set("result", json::Value::text(same ? "identical" : "equivalent"));
+            const std::string tag = server ? "from the server's data (sha " + h.substr(0, 12) + ")"
+                                    : same ? "identical"
+                                           : "equivalent (sha " + h.substr(0, 12) + ", reference " + r.at("sha256").substr(0, 12) + ")";
+            e.set("result", json::Value::text(server ? "server" : same ? "identical" : "equivalent"));
             e.set("sha256", json::Value::text(h));
             report.items.push_back(e);
             if (apply) {
@@ -976,14 +1056,20 @@ int levels(const std::vector<std::string> &argv) {
         }
         for (size_t i = start; i < end; i++) Bytes().swap(out[i]);
         if (cache_mb) {
-            if (b + 1 < nbatches) {
-                read_cache_discard_before(gen[b + 1]);
-                read_batch(b + 2);
-            } else
+            if (b + 1 < nbatches) read_cache_discard_before(gen[b + 1]);
+            else {
+                if (reader.joinable()) reader.join();
                 clear_read_cache();
+            }
+        }
+        {
+            std::lock_guard<std::mutex> l(m);
+            written = b + 1;
+            cv.notify_all();
         }
         write_secs += secs_since(tx);
     }
+    if (reader.joinable()) reader.join();
     for (auto &t : pool) t.join();
     if (nbatches)
         std::printf("%s: %zu batches: workers busy %.0f%% of %.0f s, reads waited for %.0f s, writes %.0f s\n", family.c_str(), nbatches,
@@ -1023,6 +1109,7 @@ int levels(const std::vector<std::string> &argv) {
         std::printf("rehash: %zu row(s) of %s updated\n", n, utf8(pf).c_str());
     }
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::fputs(server_note.c_str(), stdout);
     std::printf("%s: %zu built, %d failed/mismatched, %.0f s\n", family.c_str(), todo.size() - size_t(bad), bad, secs);
     if (!a.has("--keep-work")) {
         std::error_code ec;

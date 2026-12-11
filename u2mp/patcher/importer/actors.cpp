@@ -33,8 +33,11 @@ std::set<std::string> prop_types() {
         s.insert(t);
     return s;
 }
+// VRAM_DESC: an animation art group sliced from a community level package keeps the texture descriptors of the
+// package part its tables came from; nothing of an animation pak draws, and the PS4 animation pak is written with an
+// empty texture table, so they are not converted.
 const std::set<std::string> ANIM_PAK_TYPES = {"ANIM", "ANIM_RAWCHANNELS", "ARTGROUP_DATA", "LEVEL_PATS_1", "PACKAGE_ITEM_LOOKUP", "PAK_LOGIN_TABLE",
-                                              "MATERIAL_TABLE_1", "VRAM_DESC_TABLE"};
+                                              "MATERIAL_TABLE_1", "VRAM_DESC_TABLE", "VRAM_DESC"};
 const std::set<std::string> HAVOK_PAK_TYPES = {"COLLISION_HAVOK_JOINTED", "ARTGROUP_DATA", "LEVEL_PATS_1", "PACKAGE_ITEM_LOOKUP", "PAK_LOGIN_TABLE",
                                                "MATERIAL_TABLE_1", "VRAM_DESC_TABLE"};
 bool subset(const std::set<std::string> &a, const std::set<std::string> &b) {
