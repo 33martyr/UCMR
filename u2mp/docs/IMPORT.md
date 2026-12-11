@@ -357,6 +357,13 @@ Test run (2026-11-07, `--only mp-hero`, 49 skins):
   lacks). Step texts takes the game data's bank first in the server phase. The runtime reads these banks itself (not
   through the game's file opens), so a changed bank never asks for a restart; a language it already loaded shows the
   new texts from the next start.
+* **The server's skins** (step net-spawn-paks): net-patch9's actor list (DC symbol `0x5a4731d2`, 0x24-byte entries, the
+  name at +8) marks with the word at +0x1c the skins the GOTY downloads as `actor27/<name>.pak` and loads instead of its
+  own. They are part of the game data's digest (a changed skin makes a new set). A skin the PS4 game ships is the PS4
+  game's; one equal to the import's own PS3 copy is that conversion; one the import does not have is converted like the
+  import's skins and belongs to the server's set; a listed one the server does not serve is counted and left out
+  (`net skins:` line). Known limit: a skin whose bytes differ from the import's own PS3 copy keeps the import's
+  conversion and is named in the log (2026-12-11: no server has one; 28 listed, 11 the PS4 game's, 17 the import's own).
 * A listed package or level the import makes from the PS3 game itself (a map pack level) stays the import's.
 * **DLC Ruins**: map pack 1 ships another `ruins-multi` (78 MB main pak, DLC `-ingame10` with the heli and plank
   bridge) than the PS4 one under the same name; the PS4 `ruins-multi` / `-ingame10` are the base-game version

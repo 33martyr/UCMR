@@ -749,8 +749,10 @@ private:
     void ps3_record(const std::string &elf);
     Value ps3_keep();
     void net_spawn_paks();
+    void net_skins(const fs::path &dir, std::set<std::string> &now);
     // the game data's pak22 folder ("" none); a record of the net packages step; a pak patched with a diff of the game data
     fs::path server_pak_dir();
+    fs::path server_skin_dir();
     fs::path server_text_dir();
     bool server_package(const std::string &key, const Value &it) const;
     std::optional<fs::path> patched_pak(const std::string &file, const fs::path &diff, std::string &why);
@@ -1132,7 +1134,17 @@ std::string Importer::data2_digest() {
     if (const fs::path d = server_text_dir(); !d.empty())
         for (const std::string &f : listdir_sorted(d))
             if (ends(f, ".networking") && isfile(d / P(f))) add(d / P(f));
+    if (const fs::path d = server_skin_dir(); !d.empty())   // the server's skins (net_skins)
+        for (const std::string &f : listdir_sorted(d))
+            if (isfile(d / P(f))) add(d / P(f));
     return sha256_hex(dumps(l, true));
+}
+
+// the game data's actor27 folder, next to its net-patch9.bin ("" none): the skins the server's actor list marks
+fs::path Importer::server_skin_dir() {
+    if (const auto n9 = ps3_data_file("net-patch9.bin"))
+        if (const fs::path d = n9->parent_path() / "build" / "main" / "actor27"; isdir(d)) return d;
+    return {};
 }
 
 // the pak22 folder next to the game data's net-patch9.bin, else the first game-data folder with spawn packages
@@ -1151,6 +1163,7 @@ fs::path Importer::server_text_dir() {
 
 // a record of the net packages step (net_spawn_paks): its own source, or a spawn package of an older import
 bool Importer::server_package(const std::string &k, const Value &it) const {
+    if (starts(k, "actor27/")) return text_of(it.get("src")) == "ps3-data";   // a skin of the server's (net_skins)
     if (!starts(k, "pak22/") || k == "pak22/" + std::string(NETIMG_OUT_NAME)) return false;
     const std::string s = text_of(it.get("src"));
     return s == "ps3-data" || s == "server diff" || ends(k, "-pak-ingame10.pak");
@@ -1853,8 +1866,9 @@ void Importer::net_spawn_paks() {
         }
         converted++;
     }
-    // a package the game data no longer has (another server's, or one the server dropped) goes with its record, as an
-    // import made from this game data never had it
+    net_skins(server_skin_dir(), now);
+    // a package or skin the game data no longer has (another server's, or one the server dropped) goes with its record,
+    // as an import made from this game data never had it
     std::vector<std::string> gone;
     for (const auto &[k, it] : items().fields)
         if (server_package(k, it) && !now.count(k)) gone.push_back(k);
@@ -1876,6 +1890,89 @@ void Importer::net_spawn_paks() {
     lg(fmt("net packages: %zu levels, %zu packages converted, %zu the PS4 game ships, %zu not converted", lv.size(), converted,
            shipped, bad));
     save();
+}
+
+// The server's skins: the actor list entries of net-patch9.bin the game downloads (actor27/<name>.pak of the game data,
+// fetch_data_u2), which PS3 GOTY loads instead of its own copy once online. A skin the PS4 game ships is the PS4 game's
+// (PS4 first); one the import converted from a PS3 copy with the same bytes is that conversion; one the import does not
+// have is converted like the import's skins (convert_actor) and recorded as the server's (src "ps3-data", so it goes
+// with the server's set). A skin whose bytes differ from the import's own PS3 copy keeps the import's conversion (the
+// server sets keep the import's own records only for the server's keys): reported, none of the known servers has one.
+void Importer::net_skins(const fs::path &dir, std::set<std::string> &now) {
+    if (dir.empty()) return;   // no skins in the game data
+    // the names the actor list marks (the files of the folder when net-patch9.bin's list is not readable)
+    std::vector<std::string> names;
+    const auto n9 = ps3_data_file("net-patch9.bin");
+    const auto marked = n9 ? net_patch_skins(read_bytes(*n9)) : std::nullopt;
+    if (marked)
+        for (const std::string &n : *marked) names.push_back(n + ".pak");
+    else if (!dir.empty() && isdir(dir))
+        for (const std::string &f : listdir_sorted(dir))
+            if (ends(lower(f), ".pak")) names.push_back(f);
+    if (names.empty()) return;
+    size_t absent = 0, shipped = 0, same = 0, converted = 0, kept = 0, bad = 0;
+    for (const std::string &f : names) {
+        if (!isfile(dir / P(f))) {   // listed, not served: the game has no such download either
+            absent++;
+            continue;
+        }
+        const std::string key = "actor27/" + f;
+        if (ps4->has(key)) {
+            shipped++;
+            continue;
+        }
+        const fs::path p = dir / P(f);
+        std::string sha;
+        if (!sha1_memo_get(p, sha)) {
+            sha = sha1_hex(read_bytes(p));
+            sha1_memo_put(p, sha);
+        }
+        const Value *it = item(key);
+        if (it && !server_package(key, *it)) {   // the import's own skin
+            bool eq = text_of(it->get("src_sha1")) == sha;
+            for (const Entry *e : ps3->candidates(key)) {
+                std::string s;
+                if (!sha1_memo_get(*e, s)) {
+                    s = sha1_hex(e->read());
+                    sha1_memo_put(*e, s);
+                }
+                eq = eq || s == sha;
+            }
+            if (eq) same++;
+            else {
+                kept++;
+                lg("net skins: " + key + " differs from the import's own PS3 copy: the import's conversion is kept");
+            }
+            continue;
+        }
+        now.insert(key);
+        if (done_before(key, sha)) {
+            converted++;
+            continue;
+        }
+        Entry e;
+        e.key = key;
+        e.name = f;
+        e.source = "ps3-data";
+        e.path = p;
+        try {
+            const Converted c = convert_actor(ctx, e, p);
+            record(key, "A-skins", c.rel, {{"src", str("ps3-data")}, {"src_sha1", str(sha)}, {"note", str(cut(join_notes(c.notes), 400))}});
+            lg("ok      " + key + " <- ps3-data " + f);
+            converted++;
+        } catch (const Unsupported &x) {
+            set_item(key, "unsupported", "A-skins", {{"src", str("ps3-data")}, {"src_sha1", str(sha)}, {"note", str(cut(x.what(), 400))}});
+            lg("UNSUPPORTED " + key + ": " + cut(x.what(), 300));
+            bad++;
+        } catch (const std::exception &x) {
+            set_item(key, "failed", "A-skins", {{"src", str("ps3-data")}, {"note", str(cut(x.what(), 400))}});
+            lg("FAILED " + key + ": " + cut(x.what(), 300));
+            bad++;
+        }
+    }
+    lg(fmt("net skins: %zu listed%s, %zu not served, %zu the PS4 game ships, %zu the import's own (same bytes), %zu converted from "
+           "the server's, %zu differ from the import's own (kept), %zu not converted", names.size(), marked ? "" : " (the folder's files)",
+           absent, shipped, same, converted, kept, bad));
 }
 
 // <work>/server-diffs/<file>: the PS3 game's own pak22/<file> (GOTY's first) patched with a pak diff of the game data,
