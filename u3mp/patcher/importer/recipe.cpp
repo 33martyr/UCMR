@@ -582,8 +582,12 @@ std::string Inputs::describe() const {
     for (const Kind &k : KINDS) {
         auto it = ps3.find(k.name);
         if (it == ps3.end()) continue;
-        const auto &s = ps3_sfo.at(k.name);
-        o += "\n  PS3 U3 " + pad8(k.name) + " " + S(it->second) + "  [" + s.at("TITLE_ID") + " " + first_line(s.at("TITLE")) + " " + s.at("APP_VER") + "]";
+        o += "\n  PS3 U3 " + pad8(k.name) + " " + S(it->second);
+        // a folder the import added itself (the data2 stand-in that holds only net18.bin) has no PARAM.SFO
+        const auto sf = ps3_sfo.find(k.name);
+        if (sf == ps3_sfo.end()) continue;
+        const auto &s = sf->second;
+        o += "  [" + s.at("TITLE_ID") + " " + first_line(s.at("TITLE")) + " " + s.at("APP_VER") + "]";
     }
     if (u2) o += "\n  PS3 U2 " + pad8("") + " " + S(*u2) + "  [" + u2_sfo.at("TITLE_ID") + " " + first_line(u2_sfo.at("TITLE")) + " " + u2_sfo.at("APP_VER") + "]";
     for (const auto &n : notes) o += "\n  note: " + n;
