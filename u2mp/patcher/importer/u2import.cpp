@@ -1179,7 +1179,7 @@ bool Importer::server_package(const std::string &k, const Value &it) const {
 
 // ------------------------------------------------------------------------------------------------ server sets
 // The import's server part: the records of net-patch9 and audio.bin (step net-patch), of the menu images (step
-// net-images: the server's pak diff of net.pak adds some) and of the level packages (step net-spawn-paks), their files,
+// net-images: the server's own net.pak adds some) and of the level packages (step net-spawn-paks), their files,
 // and the registries (pak22_ps4.txt and banks.txt: step registries names the server's levels)
 Importer::Part Importer::server_part() {
     Part p;
@@ -2171,24 +2171,16 @@ void Importer::audio_records() {
     save();
 }
 
-// The server's net.pak in the server phase: the game's own patched with the game data's pak diff of level 'net', as
-// the PS3 game patches it when it goes online (a server adds the menu images of its maps that way). None: the game's own.
+// The server's net.pak in the server phase: the whole net.pak in the game data's pak22 folder, which the PS3 game loads
+// in place of its own (a server adds the menu images of its maps that way). None: the game's own.
+// The pak diffs of level 'net' a server lists are not used here: their copy records point into a net.pak none of the
+// player's copies is (not the GOTY one, the disc one or the game data's), so a patched copy keeps the menu images'
+// layout but fills them with the wrong bytes (striped carousel pictures, transparency maps worst).
 std::optional<fs::path> Importer::server_net_pak(std::string &label) {
-    const auto n9 = ps3_data_file("net-patch9.bin");
     const fs::path dir = server_pak_dir();
-    std::vector<ServerPackage> pk;
-    std::vector<ServerDiff> df;
-    if (!n9 || dir.empty() || !net_patch_lists(read_bytes(*n9), pk, df)) return std::nullopt;
-    for (const ServerDiff &d : df)
-        if (d.base == "net" && isfile(dir / P(d.diff))) {
-            std::string why;
-            if (auto p = patched_pak("net.pak", dir / P(d.diff), why)) {
-                label = "server diff " + d.diff;
-                return p;
-            }
-            lg("net images: " + why + ": the game's own net.pak is used");
-        }
-    return std::nullopt;
+    if (dir.empty() || !isfile(dir / "net.pak")) return std::nullopt;
+    label = "server net.pak";
+    return dir / "net.pak";
 }
 
 // pak22/ps4/net-u2mp.pak: the PS3 net.pak menu images the PS4 net.pak lacks, registered as its own level / package
