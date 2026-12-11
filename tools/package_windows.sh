@@ -198,7 +198,7 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
     local dir=$obj/u3fix s o objs=()
     mkdir -p "$dir"
     : > "$dir/objects.txt"
-    for s in "$fx/dctools/u3fix.cpp" "$fx/dctools/fixlib.cpp" "$fx/dctools/backup_folder.cpp" "$fx/dctools/dc.cpp" "$fx/dctools/eula_box.cpp" "$fx/dctools/slicepak.cpp" \
+    for s in "$fx/dctools/u3fix.cpp" "$fx/dctools/fixlib.cpp" "$fx/dctools/backup_folder.cpp" "$fx/dctools/dc.cpp" "$fx/dctools/eula_box.cpp" "$fx/dctools/slicepak.cpp" "$fx/dctools/serverdata.cpp" \
         "$fx/no-rpcn-menu/remove_rpcn_page.cpp" "$fx/netgame-order/netgame_order.cpp" \
         "$fx/enemy-stall/apply_ss_option_defaults.cpp" \
         "$fx/coop-chars/apply_coop_desc_fix.cpp" "$fx/airport-igc3/airport_igc3.cpp" \
@@ -236,7 +236,7 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
     dir=$obj/u3import
     objs=()
     mkdir -p "$dir"
-    for s in "$im/u3import.cpp" "$im/recipe.cpp" "$im/mpimage.cpp" "$im/ps3keep.cpp" "$im/ps3values.cpp" "$im/common.cpp" "$im/servers.cpp" "$fx/dctools/psarc.cpp" "$fx/dctools/dc.cpp" "$fx/dctools/fixlib.cpp" \
+    for s in "$im/u3import.cpp" "$im/recipe.cpp" "$im/mpimage.cpp" "$im/ps3keep.cpp" "$im/ps3values.cpp" "$im/common.cpp" "$im/servers.cpp" "$fx/dctools/psarc.cpp" "$fx/dctools/serverdata.cpp" "$fx/dctools/dc.cpp" "$fx/dctools/fixlib.cpp" \
         launcher-qt/native/prepare.cpp launcher-qt/native/link.cpp launcher-qt/native/system.cpp; do
         o=$dir/${s//\//_}.o
         compile_bg "$o" "$s" "${flags[@]}"

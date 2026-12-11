@@ -22,6 +22,7 @@
 #include "ps4actor.hpp"
 #include "ps4mats.hpp"
 #include "ps4stage.hpp"
+#include "serverdata.hpp"
 #include "slicepak.hpp"
 
 #include <algorithm>
@@ -41,6 +42,11 @@ namespace {
 std::string a_here, a_ps4, a_disc, a_update, a_data2;
 fs::path a_tmp;
 std::mutex a_extract_lock;
+// the server's actor paks (its game data: the listed packs' actor33 files and the actor list's paks) whose bytes differ
+// from the game's own pak of that name: the PS3 game reads these instead once online (set before the workers)
+std::map<std::string, serverdata::File> a_server;
+thread_local bool t_from_server = false;   // the build on this thread read a server pak
+std::string a_server_note;                  // what the server gives, printed at the end (the import shows the last lines)
 
 std::string ret() { return a_ps4 + "/u3data/build/main/actor33/ps4"; }
 // the retail texture dictionaries' table: the textures it streams are the only ones that lose top mips to the cap
@@ -79,6 +85,18 @@ std::map<std::string, OpenArchive> a_open;
 fs::path extract(const std::string &src, const std::string &name) {
     std::string sd = src;
     std::replace(sd.begin(), sd.end(), ':', '_');
+    if (src != "labsrc" && name.size() > 4)
+        if (auto s = a_server.find(name.substr(0, name.size() - 4)); s != a_server.end()) {   // the server's pak of that name
+            t_from_server = true;
+            const fs::path f = a_tmp / "ps3" / "server" / upath(name);
+            std::lock_guard<std::mutex> lock(a_extract_lock);
+            if (fs::exists(f)) return f;
+            fs::create_directories(f.parent_path());
+            Bytes b = s->second.read();
+            write_file_replace(f, b);
+            provide_read_cache(f, std::move(b));
+            return f;
+        }
     const fs::path d = a_tmp / "ps3" / upath(sd), f = d / upath(name);
     std::lock_guard<std::mutex> lock(a_extract_lock);
     if (fs::exists(f)) return f;
@@ -128,6 +146,44 @@ fs::path extract(const std::string &src, const std::string &name) {
     write_file_replace(f, b);
     provide_read_cache(f, std::move(b));
     return f;
+}
+
+// a_server: the server's actor paks whose bytes differ from the game's own pak of that name (the newest of the update,
+// then the discs; the server's actor-parts-7.psarc aside, it is the server's). Logs what the server gives.
+void find_server_actors() {
+    const std::map<std::string, serverdata::File> spaks = serverdata::paks(a_data2, "build/main/actor33");
+    if (spaks.empty()) return;
+    const auto arcs = ps3_archives();
+    std::vector<std::pair<std::unique_ptr<Psarc>, std::map<std::string, size_t>>> own;   // newest first
+    for (const char *k : {"dlc-patch18", "dlc-patch13", "goty-patch", "goty-dlc", "disc"}) {
+        auto it = arcs.find(k);
+        if (it == arcs.end()) continue;
+        auto p = std::make_unique<Psarc>(upath(it->second));
+        std::map<std::string, size_t> by;
+        for (size_t i = 0; i < p->names.size(); i++) {
+            const std::string &n = p->names[i];
+            by[n.substr(n.find_last_of('/') == std::string::npos ? 0 : n.find_last_of('/') + 1)] = i + 1;
+        }
+        own.emplace_back(std::move(p), std::move(by));
+    }
+    size_t same = 0, lab = 0;
+    const auto &labs = slicepak::lab_paks(a_update, a_data2);   // the Lab art groups: source 'labsrc' rows
+    for (const auto &[n, f] : spaks) {
+        if (labs.count(n)) {
+            lab++;
+            continue;
+        }
+        bool eq = false;
+        for (auto &[p, by] : own)
+            if (auto e = by.find(n + ".pak"); e != by.end()) {
+                eq = p->read(e->second) == f.read();
+                break;
+            }
+        if (eq) same++;
+        else a_server[n] = f;
+    }
+    a_server_note = fmt("actor33: the server's data gives %zu actor paks: %zu Lab art groups, %zu other than the game's own (built from the "
+                "server's), %zu the same\n", spaks.size(), lab, a_server.size(), same);
 }
 
 fs::path stm_dir() {   // the PS3 disc's animstream4.psarc, extracted
@@ -489,8 +545,24 @@ int actors(const std::vector<std::string> &argv) {
         fs::path dst;
     };
     std::vector<Todo> todo;
+    find_server_actors();
+    // a row whose pak (or the PS3 pak its source names) the server gives: built from it every time, installed whatever its
+    // hash (the recorded hash is the player's own PS3 copy's)
+    auto server_row = [&](const Job &r) {
+        if (a_server.empty() || r.at("source") == "labsrc") return false;
+        const std::string &s = r.at("source"), &n = r.at("name");
+        const size_t slash = s.find('/');
+        const std::string other = slash == std::string::npos ? n : s.substr(slash + 1);
+        for (const std::string &x : {n, other})
+            if (x.size() > 4 && a_server.count(x.substr(0, x.size() - 4))) return true;
+        return false;
+    };
     for (const Job &r : rows) {
         const fs::path dst = work / upath(r.at("overlay")) / "u3data" / "build" / "main" / (r.at("method") == "convert_net" ? "pak23" : "actor33") / "ps4" / upath(r.at("name"));
+        if (server_row(r)) {
+            todo.push_back({r, dst});
+            continue;
+        }
         // (--rehash: every row is built again, a file matching the recorded hash may come from an older converter)
         if (!a.has("--rehash") && fs::exists(dst) && sha_file(dst) == r.at("sha256")) { same++; continue; }
         if (r.at("status") == "base" && fs::exists(dst)) { same++; continue; }   // a later recipe step owns this file now
@@ -503,6 +575,7 @@ int actors(const std::vector<std::string> &argv) {
     }
     std::vector<std::string> err(todo.size());
     std::vector<char> not_imported(todo.size(), 0);   // its DLC source is not part of this import: left out
+    std::vector<char> from_server(todo.size(), 0);    // its build read a server pak
     std::vector<Bytes> early(todo.size());
     std::vector<std::string> early_hash(todo.size());
     // wpnmods / convert_net (their own processes, shared temp files) and the animstream extract first, here
@@ -514,8 +587,10 @@ int actors(const std::vector<std::string> &argv) {
         const std::string &m = todo[i].r.at("method");
         if (m != "wpnmods" && m != "convert_net") continue;
         try {
+            t_from_server = false;
             early[i] = build(todo[i].r);
             early_hash[i] = sha256_hex(early[i]);
+            from_server[i] = t_from_server;
         } catch (const NotImported &e) {
             not_imported[i] = 1;
             err[i] = std::string(e.what()).substr(0, 200);
@@ -543,8 +618,10 @@ int actors(const std::vector<std::string> &argv) {
                     const std::string &m = todo[i].r.at("method");
                     if (m == "wpnmods" || m == "convert_net") continue;
                     try {
+                        t_from_server = false;
                         bout[i - start] = build(todo[i].r);
                         bhash[i - start] = sha256_hex(bout[i - start]);
+                        from_server[i] = t_from_server;
                     } catch (const NotImported &e) {
                         not_imported[i] = 1;
                         err[i] = std::string(e.what()).substr(0, 200);
@@ -569,8 +646,10 @@ int actors(const std::vector<std::string> &argv) {
                 std::printf("FAIL %s %s %s\n", r.at("overlay").c_str(), r.at("name").c_str(), err[i].c_str());
                 continue;
             }
-            rehash[r.at("overlay") + "\t" + r.at("name")] = h;   // --rehash: the hash this build made
-            if (a.has("--rehash") && h != r.at("sha256")) {
+            if (!from_server[i]) rehash[r.at("overlay") + "\t" + r.at("name")] = h;   // --rehash: the hash this build made
+            if (from_server[i]) {
+                std::printf("from the server's data %s %s %s\n", r.at("overlay").c_str(), r.at("name").c_str(), h.substr(0, 16).c_str());
+            } else if (a.has("--rehash") && h != r.at("sha256")) {
                 std::printf("rehash %s %s %s\n", r.at("overlay").c_str(), r.at("name").c_str(), h.c_str());
             } else if (h != r.at("sha256") && (r.at("status") == "identical" || r.at("status") == "base")) {
                 built_diff++;
@@ -589,6 +668,7 @@ int actors(const std::vector<std::string> &argv) {
         std::vector<Bytes>().swap(bout);
     }
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::fputs(a_server_note.c_str(), stdout);
     std::printf("actor33: same %d, installed %d, built_diff %d, fail %d, skipped %d, removed %d, %.0f s%s\n", same, installed, built_diff, fail, skipped, retired, secs,
                 a.has("--apply") ? "" : " (dry run)");
     // The PS3 actor paks, animation streams and template copies this step unpacked (about 850 MB) are only its own

@@ -12,9 +12,9 @@ Bytes slice_art(const Pak &q, const std::string &art);
 // login page); no VRAM data
 Bytes slice_pages(const Pak &q, uint32_t page);
 
-// The Lab maps' PS3 sources: the paks of update 1.03's dlc-patch13.psarc (`update` = the PS3 update's USRDIR) and the
-// DATA2 Lab packs lab-multi-01-7, actor-parts-7 and lab-trench-v1-7 (`data2` = DATA2's USRDIR) whose names start like a
-// Lab level or a piece Lab maps use; a later archive's pak wins. name (without .pak) -> (archive path, entry index).
+// The Lab maps' PS3 sources: the paks of update 1.03's dlc-patch13.psarc (`update` = the PS3 update's USRDIR) and of the
+// packs the server's net18.bin lists (`data2` = DATA2's USRDIR; serverdata.hpp) whose names start like a Lab level or a
+// piece Lab maps use; the server's pak wins. name (without .pak) -> (archive path, entry index; 0 = a plain file).
 // Empty when the player has none of them.
 const std::map<std::string, std::pair<std::string, size_t>> &lab_paks(const std::string &update, const std::string &data2);
 // a Lab pak (lab_paks) read from its archive

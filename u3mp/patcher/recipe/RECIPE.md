@@ -201,6 +201,13 @@ converted pak run once the conversion exists.
    playlists, store notes) into overlay-r3 `text1/ps4/<lang>.networking`: strings the bank lacks are added, "_"
    placeholders replaced, the game's own strings kept. The import has no server text (banks as before); the game's
    sync runs the step again, so the merged banks belong to that server's set.
+   Server packs (recipe 1.36.0): the level steps (`convert-levels-port/-r2/-r3`) and `convert-actors-r3` read every
+   pack the server's net18.bin lists (its level list: `<dir>/<name>-7.psarc`, the files under `<dir>`; its actor list:
+   the flagged `actor33/<name>.pak`; `dctools/serverdata.cpp`). PS3 reads these before its own archives once online,
+   so a plan or jobs row whose PS3 source the server gives with other bytes is built from the server's pak, every time
+   the step runs with that game data; a pak equal to the game's own changes nothing. The Lab rows take their paks from
+   the same list (no fixed pack names). The steps print what the server gives (given / Lab / other / same / no row);
+   the outputs built from it belong to that server's set.
    Since 2026-11-12 these three steps are C++: `u3fix.exe <step>` (sources `tools/fixes/dctools/u3fix.cpp`, `dc.cpp`
    and the `.cpp` in each step's job folder), built into `u3mp/bin` by `tools/package_windows.sh`; the importer puts
    `u3mp/bin` on PATH. Their output is byte-identical to the Python versions they replaced (recipe version unchanged: no player needs a rerun).

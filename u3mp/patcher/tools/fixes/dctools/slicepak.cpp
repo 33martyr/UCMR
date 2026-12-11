@@ -5,6 +5,7 @@
 // actor33/lib/slicepak.py (2026-11-01).
 #include "slicepak.hpp"
 #include "psarc.hpp"
+#include "serverdata.hpp"
 #include "u3fix.hpp"
 
 #include <algorithm>
@@ -152,19 +153,16 @@ const std::map<std::string, std::pair<std::string, size_t>> &lab_paks(const std:
     if (auto it = made.find(key); it != made.end()) return it->second;
     auto &idx = made[key];
     static const std::regex lab_name("^(lab|lt-box|mixer-map|chat-obj|cha-sound|cruise-ship|col-anim|ldn-pub|anim-|block-).*\\.pak$");
-    const std::string d2 = data2 + "/build/main/";
-    for (const std::string &a : {update + "/dlc-patch13.psarc", d2 + "lab-multi-01-7.psarc", d2 + "actor-parts-7.psarc",
-                                 d2 + "lab-trench-v1-7.psarc"}) {
-        if (update.empty() && a == update + "/dlc-patch13.psarc") continue;
-        if (data2.empty() && a != update + "/dlc-patch13.psarc") continue;
-        if (!fs::exists(upath(a))) continue;
+    auto add = [&](const std::string &path, const std::string &archive, size_t entry) {
+        const std::string b = path.substr(path.find_last_of('/') == std::string::npos ? 0 : path.find_last_of('/') + 1);
+        if (std::regex_search(b, lab_name)) idx[b.substr(0, b.size() - 4)] = {archive, entry};
+    };
+    if (const std::string a = update + "/dlc-patch13.psarc"; !update.empty() && fs::exists(upath(a))) {
         Psarc p(upath(a));
-        for (size_t i = 0; i < p.names.size(); i++) {
-            const std::string &n = p.names[i];
-            const std::string b = n.substr(n.find_last_of('/') == std::string::npos ? 0 : n.find_last_of('/') + 1);
-            if (std::regex_search(b, lab_name)) idx[b.substr(0, b.size() - 4)] = {a, i + 1};
-        }
+        for (size_t i = 0; i < p.names.size(); i++) add(p.names[i], a, i + 1);
     }
+    // then whatever the server's data gives (the packs its net18.bin lists, a later pack's file winning)
+    for (const auto &[path, f] : serverdata::files(data2)) add(path, f.archive, f.entry);
     return idx;
 }
 
@@ -172,8 +170,7 @@ Bytes lab_pak(const std::string &update, const std::string &data2, const std::st
     const auto &li = lab_paks(update, data2);
     auto l = li.find(name);
     if (l == li.end()) throw Stop("PS3 source " + name + " not in the Lab packs");
-    Psarc a(upath(l->second.first));
-    return a.read(l->second.second);
+    return serverdata::File{l->second.first, l->second.second}.read();
 }
 
 std::optional<Bytes> lab_art(const std::string &update, const std::string &data2, const std::string &art) {
