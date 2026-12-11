@@ -386,8 +386,16 @@ void freeze_report(Watchdog *w, uint64_t guest_base) {
     struct tm local;
     localtime_s(&local, &now);
     std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &local);
-    std::vector<std::string> lines = {"Hang watchdog: freeze detected at " + std::string(stamp) + ", nothing rendered for " +
-                                      std::to_string(w->seconds) + " s. Per-thread stacks:"};
+    // A process that is already ending (its exit code is set) but not gone yet is not a freeze: Windows only frees it
+    // once every thread has left the kernel, and a thread held in a driver call keeps the dead window on screen.
+    DWORD exit_code = STILL_ACTIVE;
+    const bool ending = GetExitCodeProcess(w->process, &exit_code) && exit_code != STILL_ACTIVE;
+    std::vector<std::string> lines = {
+        ending ? "Hang watchdog: the game is already ending (exit code " + std::to_string(exit_code) + ", seen at " +
+                     std::string(stamp) + ") but has not gone away: no frame for " + std::to_string(w->seconds) +
+                     " s; the threads still held:"
+               : "Hang watchdog: freeze detected at " + std::string(stamp) + ", nothing rendered for " +
+                     std::to_string(w->seconds) + " s. Per-thread stacks:"};
     ULONGLONG started = GetTickCount64();
     std::string text = report_text(GetProcessId(w->process), guest_base);
     for (size_t at = 0; at < text.size();) {   // split at '\n'; a trailing newline does not add an empty line
