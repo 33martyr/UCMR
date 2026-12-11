@@ -65,7 +65,7 @@ build u2import "-std=c++20 -O2 $EXACT -I$u2 -I$im -I$dc -Ilauncher-qt/native" \
     "$dc/proc.cpp" "$dc/fixlib.cpp" "$fx/sound-banks/convert_banks.cpp" "$dc/ndpak.cpp" "$dc/ps4writer.cpp" "$dc/ps4ingame.cpp" \
     "$dc/ps4stage.cpp" "$dc/stageplan.cpp" "$dc/ps3bg.cpp" "$dc/visinfo.cpp" "$dc/collision.cpp" "$dc/texcodec.cpp" \
     "$dc/hkconvert.cpp" "$dc/ps3fp.cpp" "$dc/ps4mats.cpp" "$dc/ps4actor.cpp" "$dc/anim.cpp" "$dc/skel.cpp" "$dc/fgcoll.cpp" \
-    "$dc/dcconv.cpp" "$dc/normal_blend.cpp" || fail=1
+    "$dc/dcconv.cpp" "$dc/normal_blend.cpp" "$dc/slicepak.cpp" "$dc/serverdata.cpp" || fail=1
 build u3fix "-std=c++20 -O2 $EXACT -I$dc -Ilauncher-qt/native" \
     "$dc/u3fix.cpp" "$dc/fixlib.cpp" "$dc/backup_folder.cpp" "$dc/dc.cpp" "$dc/eula_box.cpp" "$dc/slicepak.cpp" "$dc/serverdata.cpp" \
     "$fx/no-rpcn-menu/remove_rpcn_page.cpp" "$fx/netgame-order/netgame_order.cpp" "$fx/enemy-stall/apply_ss_option_defaults.cpp" \

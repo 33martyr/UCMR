@@ -133,6 +133,187 @@ Bytes slice_art(const Pak &q, const std::string &art) {
     return write(q, reach(q, *tail, {}), *tail, lg->off, true, *tail, vt->off, vram, false);
 }
 
+Bytes slice_art_items(const Pak &q, const std::string &art) {
+    if (!q.ps3) throw Stop("AssertionError: not a PS3 pak");
+    std::vector<PakItem> ag;
+    for (const PakItem &i : q.items_of("ARTGROUP_DATA"))
+        if (i.name == art) ag.push_back(i);
+    if (ag.size() != 1) throw Stop("AssertionError: art group " + art);
+    auto at = [&](uint64_t o) { return o + 4 <= q.d.size() ? q.u32(o) : 0u; };
+    // an item header: its last three words are 0x12345
+    auto is_item = [&](uint32_t pg, uint32_t off) {
+        if (pg >= q.pages.size() || uint64_t(off) + 0x20 > q.pages[pg].size) return false;
+        const uint64_t b = q.pbase(pg) + off;
+        return at(b + 0x14) == 0x12345 && at(b + 0x18) == 0x12345 && at(b + 0x1c) == 0x12345;
+    };
+    // The art's own login table, left from the package it was made from (its entries count from that package's start
+    // inside q: page k is q's page base + k, page 0 shifted to the art's offset); every entry of the right one names an
+    // item header. It and the VRAM descriptor table after it on its page become the slice's tables. An item it names
+    // that no page of q lists (its art's own PM_COLLECTION_2: q's login table names a collection of all of q's art
+    // groups instead) kept the header of that package, its name and type pointers not moved with it: the slice lists it,
+    // with them moved.
+    const PakItem *lg = nullptr, *vt = nullptr;
+    std::vector<std::pair<uint32_t, uint32_t>> entries;
+    std::pair<uint32_t, uint32_t> from_pos;   // where that package starts in q
+    const std::vector<PakItem> logins = q.items_of("PAK_LOGIN_TABLE"), vts = q.items_of("VRAM_DESC_TABLE");
+    for (const PakItem &l : logins) {
+        if (l.page == q.h[2] && l.off == q.h[3]) continue;   // q's own
+        const uint64_t b = q.pbase(l.page) + l.data_off();
+        const uint32_t n = q.u32(b);
+        for (uint32_t k = 0; k < n && !lg; k++) {
+            const uint32_t pg = q.u32(b + 8 + 8ull * k), off = q.u32(b + 12 + 8ull * k);
+            if (pg > ag[0].page || (pg == 0 ? off > ag[0].off : off != ag[0].off)) continue;
+            const uint32_t bp = ag[0].page - pg, bo = pg == 0 ? ag[0].off - off : 0;
+            std::vector<std::pair<uint32_t, uint32_t>> e;
+            for (uint32_t j = 0; j < n; j++) {
+                const uint32_t p2 = q.u32(b + 8 + 8ull * j), o2 = q.u32(b + 12 + 8ull * j);
+                e.push_back({bp + p2, p2 == 0 ? o2 + bo : o2});
+                if (!is_item(e.back().first, e.back().second)) break;
+            }
+            if (e.size() == n && is_item(e.back().first, e.back().second)) {
+                lg = &l;
+                entries = e;
+                from_pos = {bp, bo};
+            }
+        }
+        if (lg) break;
+    }
+    // Folded: the package was made from more pages than it fills in q; the page holding the art group moved to the art's
+    // offset, each of its other pages became a whole page of q: an entry there keeps its offset, on the one page of q
+    // that has a listed item header at that offset.
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> shift_of;   // entry -> the offset its header's pointers moved by
+    bool folded = false;
+    auto whole_page = [&](uint32_t o2) -> std::pair<uint32_t, uint32_t> {
+        uint32_t found = 0, hits = 0;
+        for (uint32_t c = 0; c < q.pages.size(); c++)
+            if (is_item(c, o2) && q.item_at(c, o2).listed) found = c, hits++;
+        return {hits == 1 ? found : uint32_t(q.pages.size()), o2};
+    };
+    for (size_t li = 0; li < logins.size() && !lg; li++) {
+        const PakItem &l = logins[li];
+        if (l.page == q.h[2] && l.off == q.h[3]) continue;
+        const uint64_t b = q.pbase(l.page) + l.data_off();
+        const uint32_t n = q.u32(b);
+        for (uint32_t k = 0; k < n && !lg; k++) {
+            const uint32_t pk = q.u32(b + 8 + 8ull * k), ok = q.u32(b + 12 + 8ull * k);
+            if (pk == 0 || ok > ag[0].off) continue;
+            const uint32_t bo = ag[0].off - ok;
+            std::vector<std::pair<uint32_t, uint32_t>> e;
+            std::map<std::pair<uint32_t, uint32_t>, uint32_t> sh;
+            bool all = true;
+            for (uint32_t j = 0; j < n && all; j++) {
+                const uint32_t p2 = q.u32(b + 8 + 8ull * j), o2 = q.u32(b + 12 + 8ull * j);
+                e.push_back(p2 == pk ? std::make_pair(ag[0].page, o2 + bo) : whole_page(o2));
+                sh[e.back()] = p2 == pk ? bo : 0;
+                all = is_item(e.back().first, e.back().second);
+            }
+            if (all && e.size() == n) {
+                lg = &l;
+                entries = e;
+                shift_of = sh;
+                folded = true;
+                from_pos = {ag[0].page, bo};
+            }
+        }
+    }
+    if (!lg) throw Stop("AssertionError: no login table for " + art);
+    auto starts_listed = [&](uint32_t pg, uint32_t off) { return q.item_at(pg, off).listed; };
+    std::vector<PakItem> unlisted;   // those items, their name and type read where the pointers now point
+    for (const auto &[pg, off] : entries) {
+        if (starts_listed(pg, off)) continue;
+        if (pg != from_pos.first) throw Stop("AssertionError: " + art + " logs in an item no page lists");
+        PakItem i = q.item_at(pg, off);
+        const uint64_t hb = q.pbase(pg) + off;
+        const uint32_t d = folded ? shift_of.at({pg, off}) : from_pos.second;
+        i.name = q.pstr(pg, q.u64(hb) + d);
+        i.type = q.pstr(pg, q.u64(hb + 8) + d);
+        shift_of[{pg, off}] = d;
+        unlisted.push_back(i);
+    }
+    for (const PakItem &v : vts)
+        if (v.page == lg->page && v.off > lg->off && (!vt || v.off < vt->off)) vt = &v;
+    if (!vt) throw Stop("AssertionError: no VRAM descriptor table for " + art);
+    // the items the entries and the VRAM table reach through the pointers of their data
+    std::map<uint32_t, std::vector<const PakItem *>> on;   // page -> its items
+    for (const PakItem &i : q.items) on[i.page].push_back(&i);
+    for (const PakItem &i : unlisted) on[i.page].push_back(&i);
+    auto holder = [&](uint32_t pg, uint64_t o) -> const PakItem * {
+        const auto it = on.find(pg);
+        if (it == on.end()) return nullptr;
+        for (const PakItem *i : it->second)
+            if (o >= i->off && o < uint64_t(i->data_off()) + i->size) return i;
+        return nullptr;
+    };
+    std::map<uint32_t, std::vector<const Pak::Fixup *>> from;
+    for (const auto &f : q.fixups) from[f.src].push_back(&f);
+    std::set<std::pair<uint32_t, uint32_t>> keep;
+    std::vector<const PakItem *> todo;
+    auto add = [&](const PakItem *i) {
+        if (i && keep.insert({i->page, i->off}).second) todo.push_back(i);
+    };
+    add(holder(lg->page, lg->off));
+    add(holder(vt->page, vt->off));
+    // every item of that package (from its start to its VRAM descriptor table; its textures are the ones that table
+    // names), then what the entries reach
+    const std::pair<uint32_t, uint32_t> to_pos = {vt->page, vt->data_off() + vt->size};
+    for (const PakItem &i : q.items)
+        if (std::make_pair(i.page, i.off) >= from_pos && std::make_pair(i.page, i.off) < to_pos && i.type != "VRAM_DESC") add(&i);
+    for (const auto &[pg, off] : entries) add(holder(pg, off));
+    while (!todo.empty()) {
+        const PakItem *i = todo.back();
+        todo.pop_back();
+        for (const Pak::Fixup *f : from[i->page])
+            if (f->off >= i->data_off() && f->off < uint64_t(i->data_off()) + i->size)
+                add(holder(f->dst, q.ptr(q.pbase(i->page) + f->off)));
+    }
+    for (const auto &[pg, off] : keep)
+        if (const PakItem *i = holder(pg, off); i->type == "ARTGROUP_DATA" && i->name != art)
+            throw Stop("AssertionError: " + art + " reaches art group " + i->name);
+    // the pages from the first to the last one holding a kept item
+    const uint32_t base = keep.begin()->first, last = keep.rbegin()->first;
+    std::vector<uint32_t> pages;
+    for (uint32_t pg = base; pg <= last; pg++) pages.push_back(pg);
+    const Bytes vram(q.d.begin() + q.vram_base, q.d.end());
+    Bytes out = write(q, pages, lg->page, lg->off, true, vt->page, vt->off, vram, false);
+    const Pak s(out, "slice");
+    {   // the login table: the entries, in the slice's page numbers
+        const uint64_t b = s.pbase(lg->page - base) + lg->data_off();
+        for (size_t k = 0; k < entries.size(); k++) {
+            put32(out, size_t(b + 8 + 8 * k), entries[k].first - base);
+            put32(out, size_t(b + 12 + 8 * k), entries[k].second);
+        }
+    }
+    // each kept page lists only the art's items (the others' bytes stay, unlisted)
+    for (size_t k = 0; k < pages.size(); k++) {
+        const uint64_t eo = s.pages[k].file + s.pagehdr_size;
+        const uint32_t n = s.u16(eo - 2);
+        for (const auto &f : s.fixups)
+            if (f.src == k && f.off >= s.pagehdr_size && f.off < s.pagehdr_size + 16ull * n)
+                throw Stop("AssertionError: a pointer in the item list of page " + std::to_string(pages[k]));
+        uint32_t m = 0;
+        for (uint32_t j = 0; j < n; j++) {
+            const uint32_t io = s.u32(eo + 16ull * j + 8);
+            if (!keep.count({pages[k], io})) continue;
+            if (m != j) std::copy_n(out.begin() + ptrdiff_t(eo + 16ull * j), 16, out.begin() + ptrdiff_t(eo + 16ull * m));
+            m++;
+        }
+        std::fill_n(out.begin() + ptrdiff_t(eo + 16ull * m), 16ull * (n - m), uint8_t(0));
+        for (const PakItem &i : unlisted) {   // listed now, its header's pointers moved
+            if (i.page != pages[k]) continue;
+            if (m == n) throw Stop("AssertionError: no room to list an item of " + art);
+            const uint64_t hb = s.pbase(uint32_t(k)) + i.off;
+            put32(out, size_t(hb + 4), uint32_t(q.u64(q.pbase(i.page) + i.off) + shift_of.at({i.page, i.off})));
+            put32(out, size_t(hb + 12), uint32_t(q.u64(q.pbase(i.page) + i.off + 8) + shift_of.at({i.page, i.off})));
+            const uint64_t e = eo + 16ull * m++;
+            put32(out, size_t(e + 4), uint32_t(q.u64(q.pbase(i.page) + i.off) + shift_of.at({i.page, i.off})));   // the name
+            put32(out, size_t(e + 8), i.off);
+            put32(out, size_t(e + 12), s.u32(eo + 12));
+        }
+        put16(out, size_t(eo - 2), uint16_t(m));
+    }
+    return out;
+}
+
 Bytes slice_pages(const Pak &q, uint32_t page) {
     if (!q.ps3) throw Stop("AssertionError: not a PS3 pak");
     std::set<uint32_t> stop{q.h[2]};

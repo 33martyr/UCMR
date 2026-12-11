@@ -106,6 +106,20 @@ void add_shipped_levels(RegistryResult &r, const std::string &ps3_pak22_txt, con
                         const std::function<bool(const std::string &)> &have_bank);
 std::pair<std::string, std::vector<std::string>> build_banks_txt(const std::string &ps4_text, const std::vector<std::string> &new_banks);
 std::vector<std::string> package_file_names(const std::string &pkg);
+// The room the game's registry reader has (runtime_level_table_u2.cpp raises the game's 511 levels and 0xb400 name
+// bytes): levels, each level's packages (with package-ts), actors, caches, modules and sound banks, the distinct
+// names (the name map has 0x1000 nodes) and their bytes (with their 0 byte), each with room left for the names the
+// game adds later, and a name's length. An added
+// level past one of them is taken out again (skipped, with the reason), the last added first for the shared ones.
+struct RegistryLimits {
+    size_t levels = 1023, packages = 16, actors = 128, caches = 12, modules = 4, sound_banks = 256;
+    size_t names = 0x1000 - 0x400, name_bytes = 0x20000 - 0x2000, name_length = 127;
+};
+struct RegistryCounts {   // the largest per level, and the totals
+    size_t levels = 0, packages = 0, actors = 0, caches = 0, modules = 0, sound_banks = 0, names = 0, name_bytes = 0;
+};
+RegistryCounts registry_counts(const std::string &text);
+void enforce_limits(RegistryResult &r, const RegistryLimits &lim = {});
 
 // ------------------------------------------------------------------------------------------------ texts.cpp
 struct TextCounts {

@@ -157,7 +157,7 @@ u2_import() {   # Uncharted 2's importer and its list of what it makes (it reads
         "$fx/sound-banks/convert_banks.cpp" "$fx/dctools/ndpak.cpp" "$fx/dctools/ps4writer.cpp" "$fx/dctools/ps4ingame.cpp" \
         "$fx/dctools/ps4stage.cpp" "$fx/dctools/stageplan.cpp" "$fx/dctools/ps3bg.cpp" "$fx/dctools/visinfo.cpp" "$fx/dctools/collision.cpp" \
         "$fx/dctools/texcodec.cpp" "$fx/dctools/hkconvert.cpp" "$fx/dctools/ps3fp.cpp" "$fx/dctools/ps4mats.cpp" "$fx/dctools/ps4actor.cpp" \
-        "$fx/dctools/anim.cpp" "$fx/dctools/skel.cpp" "$fx/dctools/fgcoll.cpp" "$fx/dctools/dcconv.cpp" "$fx/dctools/normal_blend.cpp"; do
+        "$fx/dctools/anim.cpp" "$fx/dctools/skel.cpp" "$fx/dctools/fgcoll.cpp" "$fx/dctools/dcconv.cpp" "$fx/dctools/normal_blend.cpp" "$fx/dctools/slicepak.cpp" "$fx/dctools/serverdata.cpp"; do
         o=$dir/${s//\//_}.o
         compile_bg "$o" "$s" "${flags[@]}"
         objs+=("$o")

@@ -8,6 +8,9 @@ namespace u3::slicepak {
 std::vector<std::string> arts(const Pak &q);
 // the PS3 package of one art group of q: the pages its own login / VRAM tables reach, with q's VRAM data
 Bytes slice_art(const Pak &q, const std::string &art);
+// the same for an art group whose pages it shares with others (an Uncharted 2 community-made package): the pages its own
+// login table reaches, each listing only the items that login table and its VRAM descriptor table reach
+Bytes slice_art_items(const Pak &q, const std::string &art);
 // the PS3 sub-package whose login table is on `page` (and the pages it reaches, not past another art group or q's own
 // login page); no VRAM data
 Bytes slice_pages(const Pak &q, uint32_t page);
