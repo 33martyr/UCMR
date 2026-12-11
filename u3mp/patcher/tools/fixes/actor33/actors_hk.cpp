@@ -13,6 +13,7 @@
 // Exit 3 when an executable is missing, 4 when the tables differ from the reference ones (other executables).
 // The tables also go into the job's toolsets that still carry hkconvert.py. Idempotent.
 #include "json.h"
+#include "objdump_parts.hpp"
 #include "proc.hpp"
 #include "u3fix.hpp"
 
@@ -295,7 +296,9 @@ std::vector<Rec> scan_ps4(const Elf &x, const std::vector<std::string> &cmd) {
             if (lines.size() > 400) lines.pop_front();
         }
     };
-    if (run_to_lines(cmd, take)) throw Stop("objdump failed (GNU binutils objdump is needed for the PS4 tables)");
+    // (in parts on all cores, the lines in the order of one run: about 20 s on one core)
+    if (objdump_in_parts(cmd, fs::file_size(upath(cmd.back())), false, run_to_lines, take))
+        throw Stop("objdump failed (GNU binutils objdump is needed for the PS4 tables)");
     return recs;
 }
 

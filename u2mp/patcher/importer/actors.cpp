@@ -10,6 +10,10 @@
 
 #include "texcodec.hpp"
 
+#include <atomic>
+#include <optional>
+#include <thread>
+
 namespace u2imp {
 
 using namespace u3;
@@ -103,9 +107,16 @@ const std::vector<std::pair<std::string, TInfo>> &template_index(const fs::path 
     std::lock_guard<std::mutex> lock(m);
     const auto key = std::make_pair(S(dir), props);
     if (auto it = cache.find(key); it != cache.end()) return it->second;
-    std::vector<std::pair<std::string, TInfo>> out;
-    for (const std::string &f : sorted_paks(dir)) {
-        if (!ends(f, ".pak") || (!props && !starts(f, "mp-hero"))) continue;
+    // (the paks are read on all cores: the prop index reads every retail actor pak, about 30 s on one thread while the
+    // conversions that need it wait; the index keeps the folder order)
+    std::vector<std::string> files;
+    for (const std::string &f : sorted_paks(dir))
+        if (ends(f, ".pak") && (props || starts(f, "mp-hero"))) files.push_back(f);
+    std::vector<std::optional<std::pair<std::string, TInfo>>> found(files.size());
+    std::atomic<size_t> next{0};
+    auto work = [&] {
+        for (size_t i; (i = next++) < files.size();) {
+        const std::string &f = files[i];
         try {
             const Pak q(dir / P(f));
             if (q.items_of("FOREGROUND_SECTION_2").empty()) continue;
@@ -121,10 +132,19 @@ const std::vector<std::pair<std::string, TInfo>> &template_index(const fs::path 
             if (!props) t.skel = skeleton_sid(q);
             t.size = q.d.size();
             t.nmats = t.mats.size();
-            out.push_back({f.substr(0, f.size() - 4), t});
+            found[i] = std::make_pair(f.substr(0, f.size() - 4), std::move(t));
         } catch (const std::exception &) {
         }
-    }
+        }
+    };
+    std::vector<std::thread> pool;
+    const size_t nt = std::min<size_t>(std::max(1u, std::thread::hardware_concurrency()), files.size());
+    for (size_t k = 1; k < nt; k++) pool.emplace_back(work);
+    work();
+    for (std::thread &th : pool) th.join();
+    std::vector<std::pair<std::string, TInfo>> out;
+    for (auto &x : found)
+        if (x) out.push_back(std::move(*x));
     return cache[key] = out;
 }
 

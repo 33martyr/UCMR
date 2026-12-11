@@ -15,6 +15,7 @@
 // The tables are kept in work/u2hkclasses.json. Without them the actors with Havok collision or ragdolls are left out.
 #include "actor.hpp"
 #include "hkconvert.hpp"
+#include "objdump_parts.hpp"
 
 #include <deque>
 #include <mutex>
@@ -451,7 +452,9 @@ std::vector<Rec> scan_ps4(const Elf &x, const std::string &objdump, const fs::pa
             if (l.find(k) != std::string::npos) return true;
         return false;
     };
-    const int rc = run({objdump, "-D", "-b", "binary", "-m", "i386:x86-64", "-M", "intel", S(tmp)}, work, {}, [&](const std::string &ln) {
+    // (in parts on all cores, the lines in the order of one run: about 20 s on one core)
+    const auto run_lines = [&](const std::vector<std::string> &c, const std::function<void(const std::string &)> &on_line) { return run(c, work, {}, on_line); };
+    const int rc = u3::objdump_in_parts({objdump, "-D", "-b", "binary", "-m", "i386:x86-64", "-M", "intel", S(tmp)}, fs::file_size(tmp), true, run_lines, [&](const std::string &ln) {
         std::string target;
         bool call = false;
         if (std::string rest; after_mnem(ln, "call", rest)) {

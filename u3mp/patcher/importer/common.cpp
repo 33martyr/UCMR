@@ -484,6 +484,31 @@ std::wstring quote_arg(const std::wstring &a) {   // the rules CommandLineToArgv
 
 namespace {
 std::wstring env_block(const std::vector<std::pair<std::string, std::string>> &env);
+
+// CreateProcessW passing the child only its standard handles: with every inheritable handle of the process, a child
+// also kept the files other threads had open at that moment (a level written while objdump started could not be
+// renamed into place until objdump ended, "being used by another process")
+BOOL create_process(std::wstring &cmd, std::wstring &block, const std::wstring &cwd, STARTUPINFOW &si0, PROCESS_INFORMATION &pi) {
+    std::vector<HANDLE> h;
+    for (HANDLE x : {si0.hStdInput, si0.hStdOutput, si0.hStdError})
+        if (x && x != INVALID_HANDLE_VALUE && std::find(h.begin(), h.end(), x) == h.end()) h.push_back(x);
+    SIZE_T n = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &n);
+    std::vector<char> buf(n);
+    STARTUPINFOEXW si{};
+    si.StartupInfo = si0;
+    si.StartupInfo.cb = sizeof si;
+    si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buf.data());
+    if (!InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &n)) return FALSE;
+    BOOL ok = UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, h.data(), h.size() * sizeof(HANDLE), nullptr, nullptr);
+    if (ok)
+        ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                            block.data(), cwd.empty() ? nullptr : cwd.c_str(), &si.StartupInfo, &pi);
+    const DWORD e = GetLastError();
+    DeleteProcThreadAttributeList(si.lpAttributeList);
+    SetLastError(e);
+    return ok;
+}
 }
 
 int run_split(const std::vector<std::string> &argv, const fs::path &cwd, const std::vector<std::pair<std::string, std::string>> &env, std::string &out,
@@ -505,8 +530,7 @@ int run_split(const std::vector<std::string> &argv, const fs::path &cwd, const s
     si.hStdError = ewr;
     PROCESS_INFORMATION pi{};
     std::wstring cwdw = cwd.wstring();
-    const BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, block.data(),
-                                   cwdw.empty() ? nullptr : cwdw.c_str(), &si, &pi);
+    const BOOL ok = create_process(cmd, block, cwdw, si, pi);
     const DWORD e = GetLastError();
     CloseHandle(owr);
     CloseHandle(ewr);
@@ -598,8 +622,7 @@ int run(const std::vector<std::string> &argv, const fs::path &cwd, const std::ve
     si.hStdError = wr;
     PROCESS_INFORMATION pi{};
     std::wstring cwdw = cwd.wstring();
-    const BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, block.data(),
-                                   cwdw.empty() ? nullptr : cwdw.c_str(), &si, &pi);
+    const BOOL ok = create_process(cmd, block, cwdw, si, pi);
     const DWORD err = GetLastError();
     CloseHandle(wr);
     CloseHandle(nul);
