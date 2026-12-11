@@ -4,6 +4,8 @@
 // doubled or its switch is 0, and, where the fix has stubs, runs them on small stand-in functions. Also the pure rules:
 // the recoil follow fraction and hold, the UTF-8 cut of the spawn prompt, the net spider pairs and the PhaseSnapshot
 // slots over whole simulated seconds. And the level table updater (level_defs.cpp): offered only with all its bytes.
+// And the skeleton retarget watcher (retarget_mode.cpp): the multiplayer switch at a net game's start and end, kept
+// while the net game runs.
 #include "u3fix/u3fix.h"
 #include "u3fix/u3fix_hook.h"
 #include "../gpu/shim/gow3_aim_device.h"
@@ -974,6 +976,68 @@ void module_size_runs() {
     std::puts("script module reservation: ok");
 }
 
+// retarget_mode.cpp: the multiplayer switch at the net game's start and end, and kept while it runs
+void retarget_mode_runs() {
+    constexpr uint64_t kTable = 0x1c09d00, kCount = 0x1c0a480, kNet = 0x17d5c61;
+    std::memset(g_img, 0, kSize);
+    // three list entries of 0x30 bytes: in use, single player, multiplayer, source, target
+    const uint32_t rows[3][5] = {{1, 1, 0, 0x6a52e4b9, 0x1003d654}, {1, 1, 1, 0xb70b7eaf, 0xd0b04a60}, {0, 1, 0, 1, 2}};
+    std::vector<unsigned char> list(3 * 0x30), list2(3 * 0x30);
+    auto fill = [&](std::vector<unsigned char> &l) {
+        for (int i = 0; i < 3; i++) std::memcpy(&l[0x30 * i], rows[i], sizeof rows[i]);
+    };
+    auto point = [&](std::vector<unsigned char> &l) {
+        for (int i = 0; i < 3; i++) {
+            unsigned char *p = &l[0x30 * i];
+            std::memcpy(g_img + kTable + 0x28 * i, &p, sizeof p);
+        }
+    };
+    auto use = [](const std::vector<unsigned char> &l, int i) { uint32_t v; std::memcpy(&v, &l[0x30 * i], 4); return v; };
+    auto set_use = [](std::vector<unsigned char> &l, int i, uint32_t v) { std::memcpy(&l[0x30 * i], &v, 4); };
+    fill(list);
+    point(list);
+    const uint32_t three = 3;
+    std::memcpy(g_img + kCount, &three, 4);
+    u3fix::RetargetModeState s;
+
+    assert(u3fix::retarget_mode_look(g_img, s) == 0);   // campaign: nothing changes
+    assert(use(list, 0) == 1 && use(list, 1) == 1 && use(list, 2) == 0);
+    g_img[kNet] = 1;
+    assert(u3fix::retarget_mode_look(g_img, s) == u3fix::kRetargetSwitched);
+    assert(use(list, 0) == 0 && use(list, 1) == 1 && use(list, 2) == 0);
+    assert(u3fix::retarget_mode_look(g_img, s) == 0);
+
+    // the game's own 0 is kept; a non-zero value coming back is set to the multiplayer value again
+    set_use(list, 1, 0);
+    assert(u3fix::retarget_mode_look(g_img, s) == 0 && use(list, 1) == 0);
+    set_use(list, 0, 1);
+    set_use(list, 1, 1);
+    assert(u3fix::retarget_mode_look(g_img, s) == u3fix::kRetargetPutBack);
+    assert(use(list, 0) == 0 && use(list, 1) == 0 && s.put_back == 2);
+
+    // the list loaded again elsewhere: its entries take the multiplayer values
+    fill(list2);
+    point(list2);
+    assert(u3fix::retarget_mode_look(g_img, s) == u3fix::kRetargetListAgain);
+    assert(use(list2, 0) == 0 && use(list2, 1) == 1 && use(list2, 2) == 0);
+
+    // the net game ends: the values from before the switch come back
+    g_img[kNet] = 0;
+    assert(u3fix::retarget_mode_look(g_img, s) == u3fix::kRetargetSwitched);
+    assert(use(list2, 0) == 1 && use(list2, 1) == 1 && use(list2, 2) == 0);
+    set_use(list2, 0, 0);   // the campaign is left alone
+    assert(u3fix::retarget_mode_look(g_img, s) == 0 && use(list2, 0) == 0);
+
+    // more entries than the table holds: told once, nothing written
+    const uint32_t many = 60;
+    std::memcpy(g_img + kCount, &many, 4);
+    g_img[kNet] = 1;
+    assert(u3fix::retarget_mode_look(g_img, s) == u3fix::kRetargetTooMany && s.too_many_told);
+    assert(use(list2, 0) == 0 && use(list2, 1) == 1);
+    std::memset(g_img, 0xcc, kSize);
+    std::puts("skeleton retarget mode: ok");
+}
+
 }  // namespace
 
 int main() {
@@ -1001,6 +1065,7 @@ int main() {
     aim_assist_runs();
     level_defs_runs();
     module_size_runs();
+    retarget_mode_runs();
     std::puts("u3 game fixes: ok");
     return 0;
 }
