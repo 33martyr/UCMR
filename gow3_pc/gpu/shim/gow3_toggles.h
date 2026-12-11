@@ -168,6 +168,11 @@ namespace Gow3Stats {
 /// Counted with GOW3_FRAME_STATS, printed and cleared with "Draw pipe" every 5 s.
 inline std::atomic<std::uint64_t> command_waits[6]{}, command_wait_ns[6]{}, commands_run[6]{};
 inline std::atomic<std::uint64_t> queue_submits{0};
+/// Render passes begun (Scheduler::BeginRendering), those of them with the attachments of the pass
+/// before, and the attachment pixels the passes load and store (vk_pass_stats.h). Running totals
+/// for the "Perf frames" line.
+inline std::atomic<std::uint64_t> render_passes{0}, render_passes_resumed{0}, attachment_pixels_loaded{0},
+    attachment_pixels_stored{0};
 /// Guest writes caught by page protection, and pages currently left unprotected as hot.
 inline std::atomic<std::uint64_t> tracker_faults{0};
 inline std::atomic<std::int64_t> hot_pages{0};

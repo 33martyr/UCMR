@@ -23,6 +23,7 @@
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "gow3_toggles.h"
 #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
+#include "video_core/renderer_vulkan/vk_pass_stats.h"
 #include "common/assert.h"
 #include "common/debug.h"
 #include "common/thread.h"
@@ -174,6 +175,12 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
                                                        .pMemoryBarriers = &barrier});
         });
     }
+    // gow3 11 Dec 2026: the pass as a tile-based GPU pays for it (vk_pass_stats.h, "Perf frames").
+    const PassLoad load = MeasurePass(has_render_state ? &render_state : nullptr, new_state);
+    Gow3Stats::render_passes.fetch_add(1, std::memory_order_relaxed);
+    Gow3Stats::render_passes_resumed.fetch_add(load.resumed ? 1 : 0, std::memory_order_relaxed);
+    Gow3Stats::attachment_pixels_loaded.fetch_add(load.loaded_pixels, std::memory_order_relaxed);
+    Gow3Stats::attachment_pixels_stored.fetch_add(load.stored_pixels, std::memory_order_relaxed);
     is_rendering = true;
     has_render_state = true;
     render_state = new_state;

@@ -484,17 +484,28 @@ void ReportFrames(const double* sorted_ms, std::size_t count, double window_s) {
     }
     const FrameSummary f = SummarizeFrames(sorted_ms, count);
     last_fps = window_s > 0 ? double(count) / window_s : 0.0;
-    static std::uint64_t last[5];
-    const std::uint64_t now[5] = {Gow3Stats::draws.load(), Gow3Stats::dispatches.load(),
-                                  Gow3Stats::submissions.load(), Gow3Stats::queue_submits.load(),
-                                  Gow3Stats::images_registered.load()};
+    static std::uint64_t last[9];
+    const std::uint64_t now[9] = {Gow3Stats::draws.load(),
+                                  Gow3Stats::dispatches.load(),
+                                  Gow3Stats::submissions.load(),
+                                  Gow3Stats::queue_submits.load(),
+                                  Gow3Stats::images_registered.load(),
+                                  Gow3Stats::render_passes.load(),
+                                  Gow3Stats::render_passes_resumed.load(),
+                                  Gow3Stats::attachment_pixels_loaded.load(),
+                                  Gow3Stats::attachment_pixels_stored.load()};
     const double frames = count ? double(count) : 1.0;
+    // gow3 11 Dec 2026: the render passes and their attachment megapixels (vk_pass_stats.h), added at the
+    // end: the launcher reads the FPS and the draws from the start of this line (display.cpp).
     std::printf("Perf frames (5 s): %.1f FPS, avg %.1f ms, 1%% low %.1f FPS, 0.1%% low %.1f FPS, max %.1f ms; "
                 "frames over 33 ms %u, over 50 ms %u, over 100 ms %u; per frame: %.0f draws, %.0f dispatches, "
-                "%.1f guest submissions, %.1f queue submits, %.1f images created\n",
+                "%.1f guest submissions, %.1f queue submits, %.1f images created, %.1f render passes (%.1f on "
+                "the attachments of the pass before; attachment megapixels: %.1f loaded, %.1f stored)\n",
                 last_fps.load(), f.avg_ms, f.low1_fps, f.low01_fps, f.max_ms, f.over_33, f.over_50, f.over_100,
                 (now[0] - last[0]) / frames, (now[1] - last[1]) / frames, (now[2] - last[2]) / frames,
-                (now[3] - last[3]) / frames, (now[4] - last[4]) / frames);
+                (now[3] - last[3]) / frames, (now[4] - last[4]) / frames, (now[5] - last[5]) / frames,
+                (now[6] - last[6]) / frames, (now[7] - last[7]) / frames / 1e6,
+                (now[8] - last[8]) / frames / 1e6);
     std::copy(std::begin(now), std::end(now), std::begin(last));
 }
 
