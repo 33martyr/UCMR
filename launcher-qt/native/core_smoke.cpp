@@ -205,7 +205,7 @@ int main(int argc, char **argv) {
             const std::string st = std::string("{\"config\": {\"game\": \"u3\", \"games\": {\"u3\": {\"resolution\": \"1920x1080\"}}}, "
                                                "\"ini\": {}, \"root\": ") + root_json + ", \"specs\": {" + k.specs + "}}";
             const std::string r = text([&](char *o, int c) {
-                return page_act("display", "native:display:auto_apply", "click", "null", st.c_str(), o, c);
+                return page_act("setup", "native:setup:auto_apply", "click", "null", st.c_str(), o, c);
             }, status);
             json::Value v;
             auto field = [&](const char *part, const char *key) {
@@ -225,37 +225,46 @@ int main(int argc, char **argv) {
                             result.find(std::string("renders ") + k.render + ")") != std::string::npos;
             check(ok, (std::string("auto setup: ") + k.what).c_str(), ok ? "" : r.substr(0, 700));
         }
+        // the Setup tab on its Quality level step (the game step good): where Auto setup sits
+        static const char QUALITY_STEP[] = "{\"tools\": {\"steps\": {\"game_check\": {\"state\": \"ok\"}}}, "
+                                           "\"config\": {\"setup_step\": 2, \"game\": \"u3\", ";
         {   // no graphics card found: nothing changes, the line says so
             const std::string st = "{\"config\": {\"game\": \"u3\", \"games\": {\"u3\": {}}}, \"ini\": {}, \"specs\": {\"gpu\": \"\"}}";
             const std::string r = text([&](char *o, int c) {
-                return page_act("display", "native:display:auto_apply", "click", "null", st.c_str(), o, c);
+                return page_act("setup", "native:setup:auto_apply", "click", "null", st.c_str(), o, c);
             }, status);
             json::Value v;
             const bool ok = status == 0 && json::parse(r, v) && v.get("ini") && v.get("ini")->fields.empty() &&
                             v.get("game") && v.get("game")->fields.empty() && r.find("No graphics card") != std::string::npos;
             check(ok, "auto setup: no graphics card changes nothing", ok ? "" : r);
-            const std::string shown = "{\"config\": {\"game\": \"u3\", \"games\": {\"u3\": {\"preset\": \"medium\", \"resolution\": "
+            const std::string shown = std::string(QUALITY_STEP) + "\"games\": {\"u3\": {\"preset\": \"medium\", "
+                                      "\"resolution\": "
                                       "\"1920x1080\"}}, \"auto_setup\": {\"result\": \"No graphics card was found\"}}, \"ini\": {}, "
                                       "\"specs\": {\"gpu\": \"\", \"ram_mib\": 8192}}";
-            const std::string pg = text([&](char *o, int c) { return page("graphics", shown.c_str(), o, c); }, status);
+            const std::string pg = text([&](char *o, int c) { return page("setup", shown.c_str(), o, c); }, status);
             check(status == 0 && pg.find("Found: no graphics card, 8 GB RAM") != std::string::npos &&
                       pg.find("No graphics card was found") != std::string::npos,
-                  "un_page graphics: Auto setup says it found no graphics card");
+                  "un_page setup: Auto setup says it found no graphics card");
         }
-        {   // the Video tab: the button, what was found; the button asks the launcher for its auto_setup action
-            const std::string st = "{\"config\": {\"game\": \"u3\", \"games\": {\"u3\": {\"preset\": \"auto\", \"resolution\": "
+        {   // the Setup tab's Quality level step (not the Video tab): the button, what was found; the button asks for
+            // the auto_setup action
+            const std::string st = std::string(QUALITY_STEP) + "\"games\": {\"u3\": {\"preset\": \"auto\", \"resolution\": "
                                    "\"1920x1080\"}}, \"auto_setup\": "
                                    "{\"result\": \"Set for test\"}}, \"ini\": {}, \"specs\": {\"gpu\": \"AMD Radeon RX 7800 XT\", "
                                    "\"vram_mib\": 16368, \"ram_mib\": 32000, \"threads\": 16, \"screen_w\": 2560, \"screen_h\": 1440, "
                                    "\"screen_hz\": 165}}";
-            const std::string pg = text([&](char *o, int c) { return page("graphics", st.c_str(), o, c); }, status);
-            check(status == 0 && pg.find("native:display:auto_setup") != std::string::npos &&
+            const std::string video = text([&](char *o, int c) { return page("graphics", st.c_str(), o, c); }, status);
+            check(status == 0 && video.find("auto_setup") == std::string::npos && video.find("Found: ") == std::string::npos,
+                  "un_page graphics: no Auto setup on the Video tab");
+            const std::string pg = text([&](char *o, int c) { return page("setup", st.c_str(), o, c); }, status);
+            check(status == 0 && pg.find("native:setup:auto_setup") != std::string::npos &&
+                      pg.find("native:setup:auto_setup") < pg.find("native:setup:preset:") &&   // above the cards
                       pg.find("Found: AMD Radeon RX 7800 XT, 16 GB video memory, 31 GB RAM, 16 processor threads, screen "
                               "2560x1440 at 165 Hz") != std::string::npos &&
                       pg.find("Set for test") != std::string::npos,
-                  "un_page graphics: Auto setup row and lines");
+                  "un_page setup: Auto setup row and lines");
             const std::string r = text([&](char *o, int c) {
-                return page_act("display", "native:display:auto_setup", "button", "null", st.c_str(), o, c);
+                return page_act("setup", "native:setup:auto_setup", "button", "null", st.c_str(), o, c);
             }, status);
             check(status == 0 && r.find("\"auto_setup\"") != std::string::npos && r.find("\"call\"") != std::string::npos,
                   "un_page_act auto_setup button calls the launcher", r);

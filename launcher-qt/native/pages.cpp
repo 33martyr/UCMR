@@ -14,7 +14,7 @@
 // returns {"ui": ...}, the window's new state for the page: which slot waits for an input, the hint line), u3mp and
 // multiplayer (the Uncharted 3 and 2 imports: state["mp"]; their buttons are launcher actions). state also has "root": the launcher's
 // folder (which upscalers it has), and "gpu": {"name", "recommended"}: the graphics card the launcher found and its preset,
-// and "specs": this PC for the Video tab's Auto setup (graphics card, memory, processor, screen).
+// and "specs": this PC for the Setup tab's Auto setup (graphics card, memory, processor, screen).
 
 #include <array>
 #include <set>
@@ -598,7 +598,7 @@ Value page_display(const State &state) {
     const auto sizes = sizes_of(settings, upscaling);
     Value page = array();
 
-    std::vector<Value> res = auto_setup_rows(state);
+    std::vector<Value> res;
     res.push_back(row(p + "row:aspect", "Aspect ratio",
                       "In Borderless or Fullscreen, 21:9 and 32:9 ultrawide screens show extra picture at the left "
                       "and right while keeping the vertical view of 16:9. 16:10 fills the screen too and reveals "
@@ -697,12 +697,6 @@ bool act_display(const State &state, const std::string &id, const std::string &k
     const std::string key = id.substr(p.size()), v = text_of(value);
     const Value *settings = game_settings(state);
     auto in = [](const Options &o, const std::string &x) { return has_option(o, x); };
-    if (key == "auto_setup" && kind == "button") {   // the launcher looks at the PC (if not yet) and sets all three games
-        changes.call = Value::object();
-        changes.call.set("name", Value::text("auto_setup"));
-        return true;
-    }
-    if (key == "auto_apply") return auto_setup(state, changes);   // core.cpp auto_setup_all, one game at a time
     if (kind == "choice") {
         if (key == "aspect" && in(display_table("aspects"), v)) changes.game.set("aspect", Value::text(v));
         else if (key == "resolution") {
@@ -1074,7 +1068,9 @@ Value page_setup(const State &state) {
             if (!text_of(*t).empty()) items.push_back(label(p + "line:game_dir", text_of(*t), DIM, CARD, 9));
         for (auto &v : status_line("game", game_check)) items.push_back(std::move(v));
     };
-    auto quality_step = [&](std::vector<Value> &items) {   // one row of cards, the chosen one's description under it
+    auto quality_step = [&](std::vector<Value> &items) {   // Auto setup, then one row of cards, the chosen one's text
+        for (auto &v : auto_setup_rows(state)) items.push_back(std::move(v));
+        items.push_back(separator());   // the preset cards below: a choice of their own
         if (!recommended.empty()) {
             const Preset *r = preset_named(list, recommended);
             items.push_back(label(p + "intro", "Best match for your " + gpu_name + ": " +
@@ -1102,12 +1098,10 @@ Value page_setup(const State &state) {
             line.items.push_back(std::move(card));
         }
         items.push_back(box(p + "presets", "h", std::move(line)));
-        const Value *record = state.config.get("auto_setup");
-        const std::string auto_result = record ? str_or(record->get("result"), "") : "";
         items.push_back(label(p + "custom_note", !detail.empty() ? detail
-                                                  : current == "auto" && !auto_result.empty()
-                                                      ? "Auto setup picked settings for this PC. " + auto_result +
-                                                            " A card above sets a preset instead."
+                                                  : current == "auto"
+                                                      ? std::string("Auto setup picked the settings for this PC (its result is above). "
+                                                                    "A card sets a preset instead.")
                                                       : game_name(state) + " uses custom settings you changed yourself.",
                               MUTED, CARD, 9));
     };
@@ -1118,7 +1112,6 @@ Value page_setup(const State &state) {
         for (auto &i : items) list_items.items.push_back(std::move(i));
         page.items.push_back(section(p + key, title, std::move(list_items)));
     };
-
 
     // the steps top to bottom: done ones with their check (a click goes back), this one open, the rest dimmed
     std::vector<Value> body;
@@ -1149,6 +1142,12 @@ Value page_setup(const State &state) {
 bool act_setup(const State &state, const std::string &id, const std::string &kind, Changes &changes) {
     // the step-by-step setup's buttons: Back / Next move the step counter (Next only past a good step), Check again
     // and Finish setup are launcher actions (core.cpp: setup_recheck, setup_finish)
+    if (kind == "button" && id == "native:setup:auto_setup") {   // the launcher looks at the PC (if not yet), sets all 3 games
+        changes.call = Value::object();
+        changes.call.set("name", Value::text("auto_setup"));
+        return true;
+    }
+    if (id == "native:setup:auto_apply") return auto_setup(state, changes);   // core.cpp auto_setup_all, one game at a time
     const std::string go = "native:setup:goto:";
     if (kind == "button" && id.compare(0, go.size(), go) == 0) {   // a done step's check: back to that step
         changes.config.set("setup_step", Value::integer(std::max(1, std::atoi(id.c_str() + go.size()))));
@@ -1209,7 +1208,7 @@ bool act_setup(const State &state, const std::string &id, const std::string &kin
 }
 
 // ------------------------------------------------------------------------------------------------ auto setup
-// The Video tab's Auto setup (GitHub #281): what the launcher found on this PC in, the Video settings out.
+// The Setup tab's Auto setup (GitHub #281): what the launcher found on this PC in, the Video settings out.
 // state["specs"] (core.cpp detect_specs; display.cpp un_machine_specs): "gpu" (the card the game will use, "" when none
 // was found), "integrated", "vram_mib", "ram_mib", "threads", "os" (windows / linux / macos), "arm64", and the screen
 // from the window: "screen_w", "screen_h" (pixels), "screen_hz"; 0 where unknown.
@@ -1324,7 +1323,7 @@ int height_of(const std::string &size) {   // "1920x1080" -> 1080
 int width_of(const std::string &size) { return std::atoi(size.c_str()); }
 
 // Auto setup's settings for the selected game (state["config"]["game"]), as a click on the Video tab writes them, plus
-// config "auto_setup": {"detected", "result"} for the Video tab's line. The output resolution follows the screen: its
+// config "auto_setup": {"detected", "result"} for the Setup tab's lines. The output resolution follows the screen: its
 // aspect ratio, and the largest resolution that fits on it, up to the rule's output height.
 bool auto_setup(const State &state, Changes &changes) {
     const std::string kind = auto_kind(state);
@@ -1415,12 +1414,13 @@ bool auto_setup(const State &state, Changes &changes) {
     return true;
 }
 
-// the Video tab's Auto setup row: the button, what was found on this PC, and what the last Auto setup set
+// the Setup tab's Auto setup row (in the Quality level step, above the preset cards): the button, what was found on
+// this PC, and what the last Auto setup set
 std::vector<Value> auto_setup_rows(const State &state) {
-    const std::string p = "native:display:";
+    const std::string p = "native:setup:";
     std::vector<Value> rows;
     Value line = array();
-    line.items.push_back(packed(button(p + "auto_setup", "Auto setup", "secondary"), "left"));
+    line.items.push_back(packed(button(p + "auto_setup", "Auto setup", "primary"), "left"));
     rows.push_back(row(p + "row:auto_setup", "Auto setup",
                        "Looks at your graphics card and its video memory, your RAM, processor and screen, and picks "
                        "resolution, upscaling, frame rate and picture settings that suit them, for all three games. "

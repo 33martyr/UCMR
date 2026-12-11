@@ -2223,7 +2223,7 @@ void apply_preset(const std::string &name) {
 }
 
 // ------------------------------------------------------------------------------------------------ auto setup
-// The Video tab's Auto setup (GitHub #281). This PC as display.cpp un_machine_specs finds it (the card the game will
+// The Setup tab's Auto setup (GitHub #281). This PC as display.cpp un_machine_specs finds it (the card the game will
 // use, video memory, RAM, processor threads, Arm or not) plus the window's screen; slow on some PCs, so start() runs it
 // in the background.
 std::string game_logs() {   // the games' logs, one per line: the newest one naming a graphics card decides
@@ -2265,7 +2265,7 @@ void auto_setup_all() {
         state.set("ini", game == game_key() ? g.ini : read_ini(game));
         state.set("root", Value::text(g.root));
         state.set("specs", g.specs);
-        const Value changes = page_act("display", "native:display:auto_apply", state);
+        const Value changes = page_act("setup", "native:setup:auto_apply", state);
         if (const Value *ini = changes.get("ini"))
             if (!ini->fields.empty()) {
                 if (game == game_key()) {
@@ -3808,7 +3808,7 @@ void call(const std::string &name, const Value *value) {
     }
     else if (name == "check_updates") { Value f = Value::object(); f.set("manual", Value::boolean(true)); update_op("check", f); }
     else if (name == "reset") reset_settings();
-    else if (name == "auto_setup") auto_setup_all();   // the Video tab's Auto setup button
+    else if (name == "auto_setup") auto_setup_all();   // the Setup tab's Auto setup button
     else if (name == "update_mode") { change_config("update_mode", v); update_op("mode"); }
     else if (name == "reset_controls") reset_controls();
     // the step-by-step setup (SETUP, then MULTIPLAYER) and OVERVIEW

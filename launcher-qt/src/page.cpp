@@ -294,8 +294,9 @@ void NodeView::geometryChange(const QRectF &now, const QRectF &before)
     QQuickItem::geometryChange(now, before);
     if (m_item && now.width() != before.width())
         m_item->setWidth(now.width());
-    // a panel in a grid row is stretched to the row's height (its plate follows; its content stays at the top)
-    if (m_item && m_kind == "panel" && now.height() != before.height())
+    // a panel in a grid row is stretched to the row's height, a card to its line's tallest card (its plate follows; its
+    // content stays at the top)
+    if (m_item && (m_kind == "panel" || m_kind == "card") && now.height() != before.height())
         m_item->setHeight(std::max(now.height(), m_item->implicitHeight()));
 }
 
@@ -597,6 +598,15 @@ QQuickItem *NodeView::buildHBox()
         const QString t = textOf(m, "t");
         const bool grows = t == "label", fills = t == "box" || t == "log" || t == "progress";
         const bool shares = t == "card" || m.value("share").toBool();
+        if (t == "card") {   // cards: all on one line while each keeps 150 px (whole words), else even rows (5 -> 3 + 2)
+            constexpr qreal minCard = 150;
+            int each = count;
+            while (each > 1 && (room - spacing * (each - 1)) / each < minCard)
+                --each;
+            const int rows = (count + each - 1) / each;
+            each = (count + rows - 1) / rows;
+            return (room - spacing * (each - 1)) / each;
+        }
         if (shares)
             return (room - spacing * (count - 1)) / count;
         if (fills)
@@ -631,6 +641,24 @@ QQuickItem *NodeView::buildHBox()
         w += std::max<qreal>(0, leftCells.size() - 1) * spacing;
         return w + (rightCells.isEmpty() ? 0 : rightRow->width() + spacing);
     };
+    // cards side by side (the setup's quality levels) all get the tallest one's height, so the line is even whatever
+    // text each card carries (a second line, the RECOMMENDED tag)
+    QList<NodeView *> cards;
+    for (NodeView *cell : leftCells)
+        if (textOf(cell->node(), "t") == "card")
+            cards << cell;
+    if (cards.size() > 1) {
+        auto even = [cards] {
+            qreal tallest = 0;
+            for (NodeView *card : cards)
+                tallest = std::max(tallest, card->implicitHeight());
+            for (NodeView *card : cards)
+                card->setHeight(tallest);
+        };
+        for (NodeView *card : cards)
+            connect(card, &QQuickItem::implicitHeightChanged, hbox, even);
+        even();
+    }
     layout();
     connect(this, &QQuickItem::widthChanged, hbox, layout);
     connect(rightRow, &QQuickItem::widthChanged, hbox, layout);
