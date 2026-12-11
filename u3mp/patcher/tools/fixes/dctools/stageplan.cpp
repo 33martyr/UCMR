@@ -356,6 +356,7 @@ struct SMat {
     // from 0: COLOR_d_OVERLAY_USE_UV2, COLOR_d_OVERLAY_CONTROL_TEXTURE_USE_UV2 and UV_2_USE_SET_1); ovvmask: the
     // overlay mask is scaled by the vertex colour (COLOR_d_VERTEX_OVERLAY_MASK); soft: BLEND_FACTOR_SOFTNESS
     int ovl = 0;
+    int vovl = 0;   // U3: layer (1 or 2) with vertex-controlled overlay (g_tNdFetchOverlay<d>Map, no OverlayControl<d>Map)
     bool ovset2 = false, ovvmask = false, soft = false;
     bool two = false;     // GLOBAL_2SIDED: the template draws both faces
     bool proxy = false;   // GLOBAL_SHADOW_PROXY: the template draws into the shadow maps only
@@ -481,24 +482,26 @@ FeatSet feat_set(const std::vector<std::string> &uniq) {
         {{"EARTH_CURVATURE", "SPHERIZE"}, 20}};
     FeatSet fs;
     fs.feats = uniq;
+    for (const std::string &x : uniq) fs.specular = fs.specular || x == "FINAL_COLOR_ADD_SPECULAR_LIGHT";
     for (const std::string &x : uniq) {
+        const bool dead_blk = !g_u2 && !fs.specular && (x == "COLOR_4_BLACK" || x == "COLOR_5_BLACK");
         int w = 0;
-        for (const auto &[alts, wt] : BAD) {
-            bool hit = false;
-            for (const char *a : alts) hit = hit || (a[0] == '\x01' ? ends_with(x, a + 1) : has(x, a));
-            if (hit) {
-                w = wt;
-                break;
+        if (!dead_blk)
+            for (const auto &[alts, wt] : BAD) {
+                bool hit = false;
+                for (const char *a : alts) hit = hit || (a[0] == '\x01' ? ends_with(x, a + 1) : has(x, a));
+                if (hit) {
+                    w = wt;
+                    break;
+                }
             }
-        }
         fs.bad.push_back(w);
         fs.dist.push_back(has(x, "DISTORTION"));
         fs.incand.push_back(has(x, "INCANDESCENCE"));
         fs.addenv.push_back(has(x, "ADD_ENVIRONMENT"));
-        fs.specular = fs.specular || x == "FINAL_COLOR_ADD_SPECULAR_LIGHT";
         fs.envspec = fs.envspec || x == "SPECULAR_LIGHT_ADD_ENVIRONMENT";
         int d;
-        if (layer_of(x, d)) fs.layers |= 1u << d;
+        if (layer_of(x, d) && !dead_blk) fs.layers |= 1u << d;
         fs.blend12 = fs.blend12 || starts_with(x, "COLOR_1_BLEND_COLOR_2");
         fs.normalmap = fs.normalmap || has(x, "NORMAL_1_USE_NORMAL_MAP") || has(x, "NORMAL_MAP_USE_SHARED");
         fs.anydist = fs.anydist || has(x, "DISTORTION");
@@ -610,18 +613,25 @@ std::shared_ptr<Survey> load_survey(const fs::path &res) {
             int novl = 0;
             for (const std::string &x : fset) novl += int(starts_with(x, "COLOR_") && ends_with(x, "_APPLY_OVERLAY_TEXTURE"));
             for (int d = 1; d <= 3 && novl == 1 && !sm->ovl; d++) {
-                const std::string ov = "g_tNdFetchOverlay" + std::to_string(d) + "Map", oc = "g_tNdFetchOverlayControl" + std::to_string(d) + "Map";
+                const std::string ds = std::to_string(d);
+                const std::string ov = "g_tNdFetchOverlay" + ds + "Map", oc = "g_tNdFetchOverlayControl" + ds + "Map";
                 bool bo = false, bc = false;
                 for (const auto &bd : sm->b) {
                     bo = bo || bd.first == ov;
                     bc = bc || bd.first == oc;
                 }
-                if (!bo || !bc) continue;
+                if (!bo) continue;
+                if (!bc) {
+                    if (!g_u2 && d <= 2 && fset.count("COLOR_" + ds + "_APPLY_OVERLAY_TEXTURE") && fset.count("COLOR_" + ds + "_VERTEX_OVERLAY_CONTROL"))
+                        sm->vovl = d;
+                    continue;
+                }
                 sm->ovl = d;
-                const std::string c = "COLOR_" + std::to_string(d) + "_OVERLAY_";
+                const std::string c = "COLOR_" + ds + "_OVERLAY_";
                 sm->ovset2 = fset.count(c + "USE_UV2") && fset.count(c + "CONTROL_TEXTURE_USE_UV2") && fset.count("UV_2_USE_SET_1");
-                sm->ovvmask = fset.count("COLOR_" + std::to_string(d) + "_VERTEX_OVERLAY_MASK") != 0;
+                sm->ovvmask = fset.count("COLOR_" + ds + "_VERTEX_OVERLAY_MASK") != 0;
             }
+            if (!g_u2 && sm->vovl == 2 && fset.count("UV_3_APPLY_SCALE") && fset.count("COLOR_2_OVERLAY_USE_UV3")) sm->uvs |= 1u << 3;
             sm->soft = fset.count("BLEND_FACTOR_SOFTNESS") != 0;
             std::vector<std::string> uniq(fset.begin(), fset.end());
             auto fi = fset_at.find(uniq);
@@ -800,6 +810,8 @@ struct M3 {
     std::vector<std::string> strong;   // ps3_strong, the keys
     size_t ns3 = 0;                    // PS3 constants minus the generic ones
     bool ov = false;                   // the PS3 material has an overlay layer (overlay_pairs)
+    int vovl = 0;                      // U3: layer (1 or 2) with a vertex-controlled overlay texture (fp::vertex_overlay_layer)
+    bool caustics3 = false;            // U3: the PS3 material sets g_caustics* constants
     bool soft3 = false;                // the PS3 material sets g_blendSoftness_blendOffset_linearBlendOffset
     bool softblend3 = false;           // ... and its program blends the layers softly (see soft_blend_score)
     bool spec3 = false, env3 = false;  // the PS3 program adds specular light (g_specularBrightness > 0); and an env map
@@ -887,11 +899,19 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
     // Train Wreck cliffs drew their sand layer over the rock as glossy pink / gold): 14, as a lost soft blend
     for (const auto &[feat, n] : m.cfeat3) {
         if (!has_feat(feat)) {
-            pen -= (feat == "BLEND_FACTOR_USE_SLOPE" ? 14 : 6) * n;
+            pen -= (feat == "BLEND_FACTOR_USE_SLOPE" ? 60 : 6) * n;
             continue;
         }
         int d;
         if (layer_of(feat, d)) allowed |= 1u << d;
+    }
+    // U3: a 3-texture PS3 material whose layer <vovl> blends a vertex-controlled overlay colour + normal map via
+    // f[COL0].y (horse-cliff-rock-two-layer-sand-slope-*, Oasis canyon cliffs): keep a vertex-controlled overlay template
+    if (m.vovl > 0) {
+        const std::string ds = std::to_string(m.vovl);
+        const bool has_vovl = has_feat("COLOR_" + ds + "_APPLY_OVERLAY_TEXTURE") && has_feat("COLOR_" + ds + "_VERTEX_OVERLAY_CONTROL");
+        if (!has_vovl) pen -= 45;
+        else if (has_feat("NORMAL_" + ds + "_APPLY_OVERLAY_TEXTURE") && has_feat("NORMAL_" + ds + "_VERTEX_OVERLAY_CONTROL")) pen += 10;
     }
     // U3: the features the PS3 program decides. Retail keeps ND's feature set of every twin (one PS3 program, one retail
     // set: 93 % of the program signatures), and on the 20184 PS3 / retail twin materials of 427 levels each of these
@@ -919,12 +939,21 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
         if (f.specular && !any) pen -= 14;
         for (const fp::ColourSpecMask &cm : m.cmask3) {
             const std::string pre = std::string(cm.layer == 1 ? "COLOR_4" : "COLOR_5") + "_APPLY_MASK_COLOR_MAP_" + std::to_string(cm.layer) + "_";
-            bool hit = false;
-            for (const std::string &x : f.feats) hit = hit || starts_with(x, pre);
-            if (hit) pen += 6;
-            for (char c : {cm.c1, cm.c2})
-                if (has_feat(pre + (c == 'x' ? "R" : c == 'y' ? "G" : "B"))) pen += 2;
+            int nch = 0;
+            for (const std::string &x : f.feats) nch += int(starts_with(x, pre));
+            if (nch > 0) {
+                pen += 6;
+                const int need_nch = cm.c3 ? 3 : cm.c2 ? 2 : 1;
+                if (nch == need_nch) pen += 4;
+            }
+            for (char c : {cm.c1, cm.c2, cm.c3})
+                if (c && has_feat(pre + (c == 'x' ? "R" : c == 'y' ? "G" : "B"))) pen += 2;
         }
+    }
+    if (!g_u2 && f.specular && !(m.r3 & (R_SPEC | R_MASK))) {
+        // a spec-mask texture slot (Mask4/5/6) with no PS3 spec/mask texture gets flat-mask.tga (black), killing specular
+        for (int d : {4, 5, 6})
+            if (!(dlayers & (1u << d)) && has_feat("COLOR_" + std::to_string(d) + "_APPLY_MASK_TEXTURE")) pen -= 18;
     }
     pen -= 10 * popc(f.layers & ~allowed);
     if (blend3 && !(f.layers & 4)) pen -= 10;
@@ -937,14 +966,22 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
     if (m.fres3 && (m.c3 & C_BLEND) && (!f.tmap || f.talpha)) pen -= 30;
     for (size_t i = 0; i < f.feats.size(); i++) {
         if (f.bad[i]) {
-            bool skip = (m.dis3 && f.dist[i]) || (m.ov && has(f.feats[i], "OVERLAY"));
+            bool skip = (m.dis3 && f.dist[i]) || (m.ov && has(f.feats[i], "OVERLAY")) || (m.caustics3 && has(f.feats[i], "CAUSTICS"));
+            if (m.vovl > 0) {
+                const std::string ds = std::to_string(m.vovl);
+                skip = skip || f.feats[i] == "COLOR_" + ds + "_APPLY_OVERLAY_TEXTURE" || f.feats[i] == "COLOR_" + ds + "_VERTEX_OVERLAY_CONTROL" ||
+                       f.feats[i] == "NORMAL_" + ds + "_APPLY_OVERLAY_TEXTURE" || f.feats[i] == "NORMAL_" + ds + "_VERTEX_OVERLAY_CONTROL";
+            }
             for (const std::string &need : m.scr3) skip = skip || starts_with(f.feats[i], need);
             for (const auto &cf : m.cfeat3) skip = skip || f.feats[i] == cf.first;
             // (U3: a feature the PS3 program needs, and the colour-map spec masks of a program that has them, are no
             // foreign features)
             for (const fp::FeatureNeed &nd : m.need3) skip = skip || (nd.need && f.feats[i] == nd.feat);
             skip = skip || (!m.cmask3.empty() && has(f.feats[i], "MASK_COLOR_MAP"));
-            if (!skip) pen -= f.bad[i];
+            if (!skip) {
+                pen -= f.bad[i];
+                if (!g_u2 && has(f.feats[i], "CAUSTICS")) pen -= 15;
+            }
         }
         if (f.incand[i] && !m.emissive) pen -= 15;
         // (U3: retail adds an environment reflection exactly where the PS3 material has an env map: 4429 of 4454
@@ -1649,6 +1686,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
             m.inc3 = has(ks, "incand");
             m.fres3 = has(ks, "g_fresnel");
             m.dis3 = has(ks, "distort");
+            m.caustics3 = !g_u2 && has(ks, "g_caustics");
             static const std::regex EMISSIVE("lamp|light|fire|glow|neon|screen|incand|emissive|sky");
             m.emissive = m.inc3 || rx(m.low, EMISSIVE);
             m.nrm3 = (m.r3 & R_NORMAL) != 0;
@@ -1671,7 +1709,13 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                     else it->second++;
                 }
                 m.need3 = fp::program_features(progs3, n);
+                if (fp::no_specular(progs3, n)) m.spec3 = false;
+                if (bg::param(p3, "g_slopeParamIn_slopeParamOut") || bg::param(p3, "g_slopeParamIn")) {
+                    m.softblend3 = false;
+                    m.soft3 = false;
+                }
                 m.cmask3 = fp::colour_spec_mask(progs3, n);
+                m.vovl = fp::vertex_overlay_layer(progs3, n);
                 // a '-detail' map (not a '-detail-normal': that is a normal) is a grime / streak overlay: the PS3 program
                 // reads one channel of it and multiplies the diffuse colour by it (ruins' plaster: the streaks, on
                 // f[TEX0].zw at g_uvScale2 0.2)
@@ -1841,6 +1885,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                     score += 60 + (m.two3 && sm.ovl == 3 ? 30 : 0) + (m.soft3 == sm.soft ? 10 : 0) + (m.attrs3.count(0x15) && sm.ovvmask ? 10 : 0);
                 else if (m.ov)
                     score -= sm.ovl ? 60 : 20;   // without a usable overlay the PS3 layer is lost
+                if (m.vovl > 0 && sm.vovl != m.vovl) score -= 20;
                 const unsigned dl = !g_u2 && m.grime3 ? sm.dmask : 0u;
                 const size_t ck = sm.fsid << 16 | dl;
                 auto ci = m.cache.find(ck);

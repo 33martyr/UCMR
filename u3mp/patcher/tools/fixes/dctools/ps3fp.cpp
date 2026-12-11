@@ -250,6 +250,7 @@ std::optional<int> writer(const std::vector<Op> &P, const std::string &reg, cons
         const Op &o = P[size_t(j)];
         if (o.d.empty()) continue;
         const std::string b = base(o.d), m = o.d.find('.') != std::string::npos ? dot1(o.d) : "xyzw";
+        if (o.op == "MOV" && o.a.size() == 1 && o.a[0] == b) continue;   // NV40 no-op self-move barrier (e.g. MOV R1.w, R1)
         if (b == reg && m.find(c) != std::string::npos) return j;
         if (b.substr(0, 1) == "R" && reg.substr(0, 1) == "H" && isdigits(b.substr(1)) && isdigits(reg.substr(1)) &&
             std::stoll(reg.substr(1)) / 2 == std::stoll(b.substr(1))) {
@@ -1109,6 +1110,35 @@ std::set<std::string> program_tokens(Ps3Programs &P, const std::string &name) {
     return it == P.tokens->end() ? std::set<std::string>() : it->second;
 }
 
+bool no_specular(Ps3Programs &P, const std::string &name) {
+    if (!P.table) build_table(P);
+    auto e = P.table->find(name);
+    if (e == P.table->end()) return false;
+    const auto &[L, nref] = e->second;
+    if (L.empty()) return false;
+    bool has_t14_xyz = false, has_t14_w = false, has_t15 = false, has_env = env_info(L).has_env;
+    for (const std::string &l : L) {
+        if (l.find("TXB") == 0 || l.find("TXL") == 0) has_env = true;
+        if (l.find("tex15") != std::string::npos) has_t15 = true;
+        if (l.find("tex14") != std::string::npos) {
+            const size_t cm = l.find(',');
+            if (cm != std::string::npos && l.substr(0, cm).find(".xyz") != std::string::npos) has_t14_xyz = true;
+            else has_t14_w = true;
+        }
+    }
+    if (!has_t14_xyz || has_t14_w || has_t15 || has_env) return false;
+    // verify the final colour write before MAX H0.xyz is a diffuse MUL (not a specular/reflection MAD or ADD)
+    for (int i = int(L.size()) - 1; i >= 0; i--) {
+        const Op o = parse_op(L[size_t(i)]);
+        if (!o.ok || o.d.empty()) continue;
+        if (o.op == "MAX" && base(o.d) == "H0") continue;
+        if (o.d == "H0.w") continue;
+        if (base(o.d) == "H0" && (o.d == "H0" || (o.d.find('.') != std::string::npos && dot1(o.d) == "xyz")))
+            return o.op == "MUL";
+    }
+    return false;
+}
+
 std::vector<FeatureNeed> program_features(Ps3Programs &P, const std::string &name) {
     // (feature, instruction, need): need = true: the instruction implies the feature; false: without the instruction the
     // feature is absent. Material instances it applies to in the 427 levels / share of them retail agrees with
@@ -1144,10 +1174,80 @@ std::vector<FeatureNeed> program_features(Ps3Programs &P, const std::string &nam
         if (ei.has_env) push("SPECULAR_LIGHT_ADD_ENVIRONMENT", true);
         push("SPECULAR_LIGHT_ENVIRONMENT_AMBIENT_EQUALIZATION", ei.amb_eq);
     }
+    const bool nospec0 = no_specular(P, name);
     for (const Rule &r : R) {
+        if (nospec0 && (std::strcmp(r.feat, "FINAL_COLOR_ADD_SPECULAR_LIGHT") == 0 ||
+                        std::strcmp(r.feat, "SPECULAR_LIGHT_ADD_AMBIENT_SPEC") == 0 ||
+                        std::strcmp(r.feat, "SPECULAR_LIGHT_ADD_RUNTIME_LIGHTS") == 0 ||
+                        std::strcmp(r.feat, "SPECULAR_LIGHT_ADD_SUNLIGHT") == 0))
+            continue;
         const bool t = T.count(r.tok) != 0;
         if (r.need != t) continue;   // the rule does not apply
         push(r.feat, r.need);
+    }
+    if (nospec0) push("FINAL_COLOR_ADD_SPECULAR_LIGHT", false);
+    // U3: a layer-2 specular mask multiplied by (1 - blend) (MAD dst.w, blend, -mask2, mask2) leaves layer 1 specular
+    // black (COLOR_4_BLACK); a layer-1 mask multiplied by blend (MUL dst.w, blend, mask1) leaves layer 2 black (COLOR_5_BLACK)
+    const auto cm = colour_spec_mask(P, name);
+    if (!nospec0 && cm.size() == 1) {
+        if (auto e = P.table->find(name); e != P.table->end()) {
+            std::vector<Op> O;
+            for (const std::string &l : e->second.first) O.push_back(parse_op(l));
+            std::set<int> cu;
+            for (const Op &o : O)
+                if (starts(o.op, "TEX") && !o.d.empty() && o.d.find('.') != std::string::npos && dot1(o.d) == "xyz")
+                    if (auto u = tex_unit(o.l); u && *u < 12) cu.insert(*u);
+            if (cu.size() >= 2 && cm[0].layer == 2) {
+                for (size_t k = 0; k < O.size(); k++) {
+                    const Op &o = O[k];
+                    if (o.op != "MAD" || o.a.size() != 3 || o.d.find('.') == std::string::npos || dot1(o.d) != "w") continue;
+                    const std::string &a1 = o.a[1], &a2 = o.a[2];
+                    if (!starts(a1, "-") || starts(a2, "-") || a1.substr(1) != a2) continue;
+                    const std::string wc = comp(a2, "w");
+                    const auto jm = writer(O, base(a2), wc, int(k));
+                    if (!jm || *jm < 0) continue;
+                    const Op &mw = O[size_t(*jm)];
+                    const bool is_2ch = mw.op == "MUL" && mw.a.size() == 2 && mw.d.find('.') != std::string::npos && dot1(mw.d) == wc;
+                    const bool is_1ch = starts(mw.op, "TEX") && mw.d.find('.') != std::string::npos && dot1(mw.d).find(wc) != std::string::npos;
+                    if (is_2ch || is_1ch) {
+                        push("COLOR_4_BLACK", true);
+                        break;
+                    }
+                }
+            } else if (cu.size() >= 2 && cm[0].layer == 1) {
+                // check final specular MAD H0.xyz, spec, reg.wwww, diff where reg.w = MUL blend, c1.cccc
+                for (int k = int(O.size()) - 1; k >= 0; k--) {
+                    const Op &o = O[size_t(k)];
+                    if (!o.ok || o.op == "MAX" || o.d == "H0.w") continue;
+                    if (base(o.d) != "H0" || o.d.find('.') == std::string::npos || dot1(o.d) != "xyz") continue;
+                    if (o.op == "MAD" && o.a.size() == 3) {
+                        for (int at = 0; at < 2; at++) {
+                            const std::string &op = o.a[size_t(at)];
+                            if (starts(op, "-") || op.find('.') == std::string::npos) continue;
+                            const std::string sw = dot1(op);
+                            if (sw.size() != 4 || sw != std::string(4, sw[0])) continue;
+                            const auto jm = writer(O, base(op), std::string(1, sw[0]), k);
+                            if (!jm || *jm < 0) continue;
+                            const Op &mw = O[size_t(*jm)];
+                            if (mw.op != "MUL" || mw.a.size() != 2) continue;
+                            int col_hit = 0, other_hit = 0;
+                            for (int bi = 0; bi < 2; bi++) {
+                                if (starts(mw.a[size_t(bi)], "-") || !in_HR(base(mw.a[size_t(bi)]))) continue;
+                                const std::string lc = comp(mw.a[size_t(bi)], std::string(1, sw[0]));
+                                const auto jt = writer(O, base(mw.a[size_t(bi)]), lc, *jm);
+                                if (jt && *jt >= 0 && starts(O[size_t(*jt)].op, "TEX")) {
+                                    if (auto u = tex_unit(O[size_t(*jt)].l); u && cu.count(*u) && *u == *cu.begin()) col_hit++;
+                                    else other_hit++;
+                                } else
+                                    other_hit++;
+                            }
+                            if (col_hit == 1 && other_hit == 1) push("COLOR_5_BLACK", true);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
     }
     return out;
 }
@@ -1170,32 +1270,220 @@ std::vector<ColourSpecMask> colour_spec_mask(Ps3Programs &P, const std::string &
         um = unit_map(nref, L);
     } catch (const std::exception &) {
     }
+    auto is_chan_bcast = [](const std::string &s, char &ch) {
+        if (starts(s, "-") || s.find('.') == std::string::npos) return false;
+        const std::string sw = dot1(s);
+        if (sw.size() != 4 || sw.find_first_not_of(sw[0]) != std::string::npos || std::string("xyz").find(sw[0]) == std::string::npos) return false;
+        ch = sw[0];
+        return true;
+    };
+    auto add_mask = [&](int u, char c1, char c2, char c3) {
+        ColourSpecMask m;
+        m.layer = int(std::distance(cu.begin(), cu.find(u))) + 1;
+        m.c1 = c1;
+        m.c2 = c2;
+        m.c3 = c3;
+        if (um)
+            if (auto ui = um->find(u); ui != um->end() && ui->second < nref.size()) {
+                const auto &r = nref[ui->second];
+                m.full = r.full;
+                m.gamma = ((r.fl[2] >> 20) >> xyzw(c1)) & 1;
+            }
+        if (m.layer <= 2 && std::none_of(out.begin(), out.end(), [&](const ColourSpecMask &x) { return x.layer == m.layer; })) out.push_back(m);
+    };
     for (size_t k = 0; k < O.size(); k++) {
         const Op &o = O[k];
-        // c = t.c1 * t.c2 (+ x): a product of two channels of one colour read, into .w
-        if (!((o.op == "MUL" && o.a.size() == 2) || (o.op == "MAD" && o.a.size() == 3)) || o.d.find('.') == std::string::npos || dot1(o.d) != "w") continue;
-        const std::string &a = o.a[0], &b = o.a[1];
-        if (starts(a, "-") || starts(b, "-") || base(a) != base(b) || a.find('.') == std::string::npos || b.find('.') == std::string::npos) continue;
-        const std::string sa = dot1(a), sb = dot1(b);
-        if (sa.size() != 4 || sb.size() != 4 || sa.find_first_not_of(sa[0]) != std::string::npos || sb.find_first_not_of(sb[0]) != std::string::npos ||
-            sa[0] == sb[0] || std::string("xyz").find(sa[0]) == std::string::npos || std::string("xyz").find(sb[0]) == std::string::npos)
-            continue;
-        const auto ja = writer(O, base(a), std::string(1, sa[0]), int(k)), jb = writer(O, base(a), std::string(1, sb[0]), int(k));
+        // c = t.c1 * t.c2 (+ x): a product of two channels of one colour read, into .w (or .xyz on rock+sand slope)
+        if (!((o.op == "MUL" && o.a.size() == 2) || (o.op == "MAD" && o.a.size() == 3)) || o.d.find('.') == std::string::npos) continue;
+        const std::string dm = dot1(o.d);
+        if (dm != "w" && dm != "xyz") continue;
+        char c1 = 0, c2 = 0;
+        if (base(o.a[0]) != base(o.a[1]) || !is_chan_bcast(o.a[0], c1) || !is_chan_bcast(o.a[1], c2) || c1 == c2) continue;
+        const auto ja = writer(O, base(o.a[0]), std::string(1, c1), int(k)), jb = writer(O, base(o.a[0]), std::string(1, c2), int(k));
         if (!ja || !jb || *ja < 0 || *ja != *jb) continue;
         const Op &t = O[size_t(*ja)];
         const auto u = tex_unit(t.l);
-        if (!starts(t.op, "TEX") || !u || !cu.count(*u) || dot1(t.d) != "xyz") continue;
-        ColourSpecMask m;
-        m.layer = int(std::distance(cu.begin(), cu.find(*u))) + 1;
-        m.c1 = sa[0];
-        m.c2 = sb[0];
-        if (um)
-            if (auto ui = um->find(*u); ui != um->end() && ui->second < nref.size()) {
-                const auto &r = nref[ui->second];
-                m.full = r.full;
-                m.gamma = ((r.fl[2] >> 20) >> xyzw(sa[0])) & 1;
+        if (!starts(t.op, "TEX") || !u || !cu.count(*u) || t.d.find('.') == std::string::npos) continue;
+        const std::string td = dot1(t.d);
+        if (td.find_first_not_of("xyz") != std::string::npos || td.find(c1) == std::string::npos || td.find(c2) == std::string::npos) continue;
+        // check optional 3rd channel product: MUL/MAD .w, prod, t.c3 (e.g. cha-jagged-rock-to-vertical-rock: R*G*B)
+        char c3 = 0;
+        if (dm == "w") {
+            const std::string dreg = base(o.d);
+            for (size_t j = k + 1; j < O.size(); j++) {
+                const Op &uop = O[j];
+                if (!((uop.op == "MUL" && uop.a.size() == 2) || (uop.op == "MAD" && uop.a.size() == 3))) {
+                    if (base(uop.d) == dreg && (uop.d.find('.') == std::string::npos || dot1(uop.d).find('w') != std::string::npos)) break;
+                    continue;
+                }
+                if (uop.d.find('.') != std::string::npos && dot1(uop.d) == "w") {
+                    for (int at = 0; at < 2; at++) {
+                        char ch3 = 0;
+                        if (base(uop.a[size_t(at)]) == dreg && !starts(uop.a[size_t(at)], "-") &&
+                            is_chan_bcast(uop.a[size_t(1 - at)], ch3) && ch3 != c1 && ch3 != c2) {
+                            const auto jc = writer(O, base(uop.a[size_t(1 - at)]), std::string(1, ch3), int(j));
+                            if (jc && *jc == *ja) c3 = ch3;
+                        }
+                    }
+                }
+                if (base(uop.d) == dreg && (uop.d.find('.') == std::string::npos || dot1(uop.d).find('w') != std::string::npos)) break;
             }
-        if (m.layer <= 2 && std::none_of(out.begin(), out.end(), [&](const ColourSpecMask &x) { return x.layer == m.layer; })) out.push_back(m);
+        }
+        add_mask(*u, c1, c2, c3);
+    }
+    // sequential 2-op vector specular multiply on single-layer rocks: MUL tmp.xyz, t.c1, spec; MAD out.xyz, tmp, t.c2, diff
+    for (size_t k = 0; k < O.size(); k++) {
+        const Op &o = O[k];
+        if (o.op != "MUL" || o.a.size() != 2 || o.d.find('.') == std::string::npos || dot1(o.d) != "xyz") continue;
+        const std::string dreg = base(o.d);
+        for (int at = 0; at < 2; at++) {
+            char c1 = 0;
+            if (!is_chan_bcast(o.a[size_t(at)], c1)) continue;
+            const std::string treg = base(o.a[size_t(at)]);
+            const auto jt = writer(O, treg, std::string(1, c1), int(k));
+            if (!jt || *jt < 0) continue;
+            const Op &t = O[size_t(*jt)];
+            const auto u = tex_unit(t.l);
+            if (!starts(t.op, "TEX") || !u || !cu.count(*u) || t.d.find('.') == std::string::npos) continue;
+            const std::string td = dot1(t.d);
+            if (td.find_first_not_of("xyz") != std::string::npos) continue;
+            for (size_t j = k + 1; j < O.size(); j++) {
+                const Op &uop = O[j];
+                if ((uop.op == "MUL" && uop.a.size() == 2) || (uop.op == "MAD" && uop.a.size() == 3)) {
+                    if (uop.d.find('.') != std::string::npos && dot1(uop.d) == "xyz")
+                        for (int bt = 0; bt < 2; bt++) {
+                            char c2 = 0;
+                            if (!starts(uop.a[size_t(bt)], "-") && base(uop.a[size_t(bt)]) == dreg &&
+                                is_chan_bcast(uop.a[size_t(1 - bt)], c2) && c2 != c1) {
+                                const auto jt2 = writer(O, base(uop.a[size_t(1 - bt)]), std::string(1, c2), int(j));
+                                if (jt2 && *jt2 == *jt) add_mask(*u, c1, c2, 0);
+                            }
+                        }
+                }
+                if (base(uop.d) == dreg && (uop.d.find('.') == std::string::npos || dot1(uop.d).find('x') != std::string::npos)) break;
+            }
+        }
+    }
+    // 1-channel colour-map specular masks (Shambhala, Village, Gompa, Train Wreck): trace the scalar broadcast operand of
+    // the final specular MAD H0.xyz, spec, reg.cccc, diffuse back to colour-map reads (direct, blended, blend*c1, (1-blend)*c2)
+    if (!no_specular(P, name) && !cu.empty()) {
+        auto is_non_color_ref = [](const std::string &shrt) {
+            return shrt.find("-spec") != std::string::npos || shrt.find("-mask") != std::string::npos ||
+                   shrt.find("-detail") != std::string::npos || shrt.find("-blend") != std::string::npos ||
+                   shrt.find("-height") != std::string::npos || shrt.find("-normal") != std::string::npos;
+        };
+        auto layer_of_unit = [&](int u) -> int {
+            if (cu.count(u)) {
+                if (um)
+                    if (auto ui = um->find(u); ui != um->end() && ui->second < nref.size() && is_non_color_ref(nref[ui->second].shrt))
+                        return 0;
+                const int l = int(std::distance(cu.begin(), cu.find(u))) + 1;
+                return l <= 2 ? l : 0;
+            }
+            if (um) {
+                auto ui = um->find(u);
+                if (ui != um->end() && ui->second < nref.size()) {
+                    const std::string &sh = nref[ui->second].shrt;
+                    if (sh.find("color") == std::string::npos || is_non_color_ref(sh)) return 0;
+                    for (int cu_u : cu) {
+                        auto cui = um->find(cu_u);
+                        if (cui != um->end() && cui->second < nref.size() && nref[cui->second].shrt == sh) {
+                            const int l = int(std::distance(cu.begin(), cu.find(cu_u))) + 1;
+                            return l <= 2 ? l : 0;
+                        }
+                    }
+                }
+            }
+            return 0;
+        };
+        struct Hit1 { int layer; int unit; char ch; };
+        std::function<std::vector<Hit1>(const std::string &, char, int, int)> trace1 =
+            [&](const std::string &reg, char ch, int before, int depth) -> std::vector<Hit1> {
+            if (depth > 6 || !in_HR(reg)) return {};
+            const auto jw = writer(O, reg, std::string(1, ch), before);
+            if (!jw || *jw < 0) return {};
+            const Op &w = O[size_t(*jw)];
+            if (starts(w.op, "TEX")) {
+                const auto u = tex_unit(w.l);
+                if (!u || *u >= 12 || std::string("xyz").find(ch) == std::string::npos) return {};
+                const int l = layer_of_unit(*u);
+                if (l > 0) return {{l, *u, ch}};
+                return {};
+            }
+            if (w.op == "MOV" && w.a.size() == 1 && !starts(w.a[0], "-") && in_HR(base(w.a[0]))) {
+                const char nc = comp(w.a[0], std::string(1, ch))[0];
+                return trace1(base(w.a[0]), nc, *jw, depth + 1);
+            }
+            if (w.op == "MUL" && w.a.size() == 2) {
+                std::vector<Hit1> h0, h1;
+                if (!starts(w.a[0], "-") && in_HR(base(w.a[0]))) h0 = trace1(base(w.a[0]), comp(w.a[0], std::string(1, ch))[0], *jw, depth + 1);
+                if (!starts(w.a[1], "-") && in_HR(base(w.a[1]))) h1 = trace1(base(w.a[1]), comp(w.a[1], std::string(1, ch))[0], *jw, depth + 1);
+                if (!h0.empty() && h1.empty()) return h0;
+                if (!h1.empty() && h0.empty()) return h1;
+                return {};
+            }
+            if (w.op == "MAD" && w.a.size() == 3) {
+                // (1 - blend) * m2: MAD dst, blend, -m2, m2
+                if (starts(w.a[1], "-") && !starts(w.a[2], "-") && w.a[1].substr(1) == w.a[2] && in_HR(base(w.a[2])))
+                    return trace1(base(w.a[2]), comp(w.a[2], std::string(1, ch))[0], *jw, depth + 1);
+                // blend(m1, m2): MAD dst, blend, (m1 - m2), m2
+                if (!starts(w.a[2], "-") && in_HR(base(w.a[2]))) {
+                    const std::string b2 = base(w.a[2]);
+                    const char c2 = comp(w.a[2], std::string(1, ch))[0];
+                    auto h2 = trace1(b2, c2, *jw, depth + 1);
+                    if (!h2.empty()) {
+                        for (int bi = 0; bi < 2; bi++) {
+                            if (starts(w.a[size_t(bi)], "-") || !in_HR(base(w.a[size_t(bi)]))) continue;
+                            const char cd = comp(w.a[size_t(bi)], std::string(1, ch))[0];
+                            const auto jd = writer(O, base(w.a[size_t(bi)]), std::string(1, cd), *jw);
+                            if (!jd || *jd < 0) continue;
+                            const Op &ad = O[size_t(*jd)];
+                            if (ad.op != "ADD" || ad.a.size() != 2) continue;
+                            std::string m1a;
+                            if (starts(ad.a[1], "-") && base(ad.a[1].substr(1)) == b2 && !starts(ad.a[0], "-")) m1a = ad.a[0];
+                            else if (starts(ad.a[0], "-") && base(ad.a[0].substr(1)) == b2 && !starts(ad.a[1], "-")) m1a = ad.a[1];
+                            if (!m1a.empty() && in_HR(base(m1a))) {
+                                auto h1 = trace1(base(m1a), comp(m1a, std::string(1, cd))[0], *jd, depth + 1);
+                                if (!h1.empty()) {
+                                    h1.insert(h1.end(), h2.begin(), h2.end());
+                                    return h1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return {};
+        };
+        for (int k = int(O.size()) - 1; k >= 0; k--) {
+            const Op &o = O[size_t(k)];
+            if (!o.ok || o.op == "MAX" || o.d == "H0.w") continue;
+            if (base(o.d) != "H0" || o.d.find('.') == std::string::npos || dot1(o.d) != "xyz") continue;
+            if (o.op == "MAD" && o.a.size() == 3) {
+                for (int at = 0; at < 2; at++) {
+                    const std::string &op = o.a[size_t(at)];
+                    if (starts(op, "-") || op.find('.') == std::string::npos) continue;
+                    const std::string sw = dot1(op);
+                    if (sw.size() != 4 || sw != std::string(4, sw[0])) continue;
+                    for (const Hit1 &h : trace1(base(op), sw[0], k, 0)) {
+                        ColourSpecMask m;
+                        m.layer = h.layer;
+                        m.c1 = h.ch;
+                        m.c2 = 0;
+                        m.c3 = 0;
+                        if (um)
+                            if (auto ui = um->find(h.unit); ui != um->end() && ui->second < nref.size()) {
+                                const auto &r = nref[ui->second];
+                                m.full = r.full;
+                                m.gamma = ((r.fl[2] >> 20) >> xyzw(h.ch)) & 1;
+                            }
+                        if (m.layer <= 2 && std::none_of(out.begin(), out.end(), [&](const ColourSpecMask &x) { return x.layer == m.layer; }))
+                            out.push_back(m);
+                    }
+                }
+            }
+            break;
+        }
     }
     return out;
 }
@@ -1276,8 +1564,9 @@ std::vector<DetailOnColour> detail_on_colour(Ps3Programs &P, const std::string &
 }
 
 namespace {
-// the mean over the top mip of channel i1 (times channel i2 when i2 >= 0) of a PS3 colour texture
-double texture_mean(const Pak &p, const std::string &full, int i1, int i2, bool gamma) {
+// the mean over the top mip of the product of channels in 'chans' ('x', 'xy', 'yz', 'xyz', ...) of a PS3 colour texture
+double texture_mean_chans(const Pak &p, const std::string &full, const std::string &chans, bool gamma) {
+    if (chans.empty()) return std::nan("");
     const std::string shrt = second_last(full);
     for (const PakTexture &t : p.textures()) {
         if (t.path.find("/" + shrt + "/") == std::string::npos) continue;
@@ -1286,26 +1575,259 @@ double texture_mean(const Pak &p, const std::string &full, int i1, int i2, bool 
         Bytes raw = p.vram_bytes(t.vramOffset, t.vramSize);
         raw.resize(std::min<size_t>(raw.size(), tc::ps3_linear_size(t.width, t.height, 1, f->bpb)));
         const tc::Img img = tc::decode(raw, t.width, t.height, f->kind);
+        std::vector<int> idxs;
+        for (char c : chans) idxs.push_back(xyzw(c));
         std::vector<double> v(size_t(t.width) * t.height);
         for (size_t i = 0; i < v.size(); i++) {
-            double x = double(img.px[i * 4 + size_t(i1)]) / 255.0, y = i2 < 0 ? 1.0 : double(img.px[i * 4 + size_t(i2)]) / 255.0;
-            if (gamma) {
-                x = srgb2lin(x);
-                if (i2 >= 0) y = srgb2lin(y);
+            double prod = 1.0;
+            for (int ci : idxs) {
+                double x = double(img.px[i * 4 + size_t(ci)]) / 255.0;
+                if (gamma) x = srgb2lin(x);
+                prod *= x;
             }
-            v[i] = x * y;
+            v[i] = prod;
         }
         return v.empty() ? std::nan("") : pairwise(v.data(), v.size()) / double(v.size());
     }
     return std::nan("");
 }
+double lin2srgb(double u) {
+    if (u <= 0.0) return 0.0;
+    if (u >= 1.0) return 1.0;
+    return u <= 0.0031308 ? u * 12.92 : 1.055 * std::pow(u, 1.0 / 2.4) - 0.055;
+}
 }  // namespace
 
 double colour_mask_mean(const Pak &p, const std::string &full, char c1, char c2, bool gamma) {
-    return texture_mean(p, full, xyzw(c1), xyzw(c2), gamma);
+    return texture_mean_chans(p, full, std::string(1, c1) + std::string(1, c2), gamma);
 }
 
-double channel_mean(const Pak &p, const std::string &full, char c, bool gamma) { return texture_mean(p, full, xyzw(c), -1, gamma); }
+double colour_mask_mean_channels(const Pak &p, const std::string &full, const std::string &chans, bool gamma) {
+    return texture_mean_chans(p, full, chans, gamma);
+}
+
+double channel_mean(const Pak &p, const std::string &full, char c, bool gamma) {
+    return texture_mean_chans(p, full, std::string(1, c), gamma);
+}
+
+int vertex_overlay_layer(Ps3Programs &P, const std::string &name) {
+    if (!P.table) build_table(P);
+    auto e = P.table->find(name);
+    if (e == P.table->end()) return 0;
+    const auto &[L, nref] = e->second;
+    std::vector<Op> O;
+    for (const std::string &l : L) O.push_back(parse_op(l));
+    std::set<int> cu;
+    for (const Op &o : O)
+        if (starts(o.op, "TEX") && !o.d.empty() && o.d.find('.') != std::string::npos && dot1(o.d) == "xyz")
+            if (auto u = tex_unit(o.l); u && *u < 12) cu.insert(*u);
+    if (cu.size() < 3) return 0;
+    auto is_col0_y = [&](const std::string &op, int before) {
+        if (starts(op, "-") || op.find('.') == std::string::npos) return false;
+        const std::string sw = dot1(op);
+        if (sw.size() != 4 || sw.find_first_not_of(sw[0]) != std::string::npos) return false;
+        if (base(op) == "f[COL0]") return sw[0] == 'y';
+        const auto j = writer(O, base(op), std::string(1, sw[0]), before);
+        if (!j || *j < 0) return false;
+        const Op &m = O[size_t(*j)];
+        if (m.op != "MOV" || m.a.size() != 1 || base(m.a[0]) != "f[COL0]") return false;
+        const std::string msw = m.a[0].find('.') == std::string::npos ? "xyzw" : dot1(m.a[0]);
+        const int lane = xyzw(sw[0]);
+        return lane < int(msw.size()) && msw[size_t(lane)] == 'y';
+    };
+    for (size_t k = 0; k < O.size(); k++) {
+        const Op &o = O[k];
+        if (o.op != "MAD" || o.a.size() != 3 || o.d.find('.') == std::string::npos || dot1(o.d) != "xyz") continue;
+        const std::string &bop = o.a[2];
+        if (starts(bop, "-") || !in_HR(base(bop))) continue;
+        const auto jb = writer(O, base(bop), "x", int(k));
+        if (!jb || *jb < 0) continue;
+        const Op &tb = O[size_t(*jb)];
+        const auto ub = tex_unit(tb.l);
+        if (!starts(tb.op, "TEX") || !ub || !cu.count(*ub)) continue;
+        for (int at = 0; at < 2; at++) {
+            if (!is_col0_y(o.a[size_t(at)], int(k))) continue;
+            const std::string &dop = o.a[size_t(1 - at)];
+            if (starts(dop, "-") || !in_HR(base(dop))) continue;
+            const auto jd = writer(O, base(dop), "x", int(k));
+            if (!jd || *jd < 0) continue;
+            const Op &ad = O[size_t(*jd)];
+            if (ad.op != "ADD" || ad.a.size() != 2) continue;
+            std::string ov;
+            if (starts(ad.a[0], "-") && base(ad.a[0].substr(1)) == base(bop) && !starts(ad.a[1], "-")) ov = ad.a[1];
+            else if (starts(ad.a[1], "-") && base(ad.a[1].substr(1)) == base(bop) && !starts(ad.a[0], "-")) ov = ad.a[0];
+            else continue;
+            const auto jo = writer(O, base(ov), "x", *jd);
+            if (!jo || *jo < 0) continue;
+            const Op &to = O[size_t(*jo)];
+            const auto uo = tex_unit(to.l);
+            if (!starts(to.op, "TEX") || !uo || !cu.count(*uo) || *uo == *ub) continue;
+            const int layer = int(std::distance(cu.begin(), cu.find(*ub))) + 1;
+            if (layer == 1 || layer == 2) return layer;
+        }
+    }
+    return 0;
+}
+
+VertexTint vertex_tint(Ps3Programs &P, const std::string &name) {
+    VertexTint out;
+    if (!P.table) build_table(P);
+    auto e = P.table->find(name);
+    if (e == P.table->end()) return out;
+    const auto &[L, nref] = e->second;
+    std::vector<Op> O;
+    for (const std::string &l : L) O.push_back(parse_op(l));
+    std::set<int> cu;
+    for (const Op &o : O)
+        if (starts(o.op, "TEX") && !o.d.empty() && o.d.find('.') != std::string::npos && dot1(o.d) == "xyz")
+            if (auto u = tex_unit(o.l); u && *u < 12) cu.insert(*u);
+    if (cu.empty()) return out;
+    const int u1 = *cu.begin();
+    // look for MOV r.xyz, f[COL0] feeding a colour-1 multiply (possibly through g_colorTint1 * g_colorBrightness1)
+    bool found = false;
+    for (size_t k = 0; k < O.size() && !found; k++) {
+        const Op &m = O[k];
+        if (m.op != "MOV" || m.a.size() != 1 || m.a[0] != "f[COL0]" || m.d.find('.') == std::string::npos || dot1(m.d) != "xyz") continue;
+        std::set<std::string> tainted = {base(m.d)};
+        for (size_t j = k + 1; j < O.size(); j++) {
+            const Op &o = O[j];
+            if ((o.op == "MUL" && o.a.size() == 2) || (o.op == "MAD" && o.a.size() == 3)) {
+                if (o.d.find('.') != std::string::npos && dot1(o.d) == "xyz") {
+                    for (int at = 0; at < 2; at++) {
+                        if (starts(o.a[size_t(at)], "-") || !tainted.count(base(o.a[size_t(at)]))) continue;
+                        const std::string &other = o.a[size_t(1 - at)];
+                        if (!starts(other, "-") && in_HR(base(other))) {
+                            const auto jt = writer(O, base(other), "x", int(j));
+                            if (jt && *jt >= 0 && starts(O[size_t(*jt)].op, "TEX")) {
+                                if (auto u = tex_unit(O[size_t(*jt)].l); u && *u == u1) {
+                                    found = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (o.op == "MUL") tainted.insert(base(o.d));
+                    }
+                    if (found) break;
+                }
+            }
+        }
+    }
+    if (!found) return out;
+    out.layer = 1;
+    // check whether the main-pass vertex program gamma-decodes v[4].rgb (3+ LG2 of v[4]: pow(vcol, 2.2))
+    if (!P.vctint_gamma) {
+        P.vctint_gamma.emplace();
+        const Pak &p = P.p;
+        const auto mts = p.items_of("MATERIAL_TABLE_1");
+        if (!mts.empty()) {
+            const uint32_t pg = mts[0].page;
+            const uint64_t b = mts[0].data_off();
+            const uint32_t nmat = p.pu32(pg, b + 0xc);
+            const ORef ma = bg::res(p, pg, b + 0x20), sr = bg::res(p, pg, b + 0x1c);
+            for (uint32_t i = 0; i < nmat && ma && sr; i++) {
+                try {
+                    const Ref m = bg::need(p, ma->first, ma->second + 4 * i);
+                    const Ref nmr = bg::need(p, m.first, m.second);
+                    const std::string nm = p.pstr(nmr.first, nmr.second);
+                    const ORef pl = bg::res(p, m.first, m.second + 0x10);
+                    std::optional<Ref> node;
+                    for (uint32_t k = 0; pl && k < 8 && !node; k++) {
+                        const ORef ps = bg::res(p, pl->first, pl->second + 4 * k);
+                        if (!ps || p.pu32(ps->first, ps->second) != 0) continue;
+                        if (const ORef nd = bg::res(p, ps->first, ps->second + 0x10)) node = *nd;
+                    }
+                    if (!node) continue;
+                    const uint32_t pid = bg::be16(p, p.pbase(node->first) + node->second);
+                    const ORef vp = bg::res(p, sr->first, sr->second + 0x10ull * pid + 8);
+                    if (!vp) continue;
+                    const uint64_t V = p.pbase(vp->first) + vp->second;
+                    if (V + 0x20 > p.d.size()) continue;
+                    const uint32_t ninst = be32(p.d, V) >> 16, coff = be32(p.d, V + 16);
+                    int lg2_v4 = 0;
+                    for (uint32_t ni = 0; ni < ninst + 4; ni++) {
+                        const uint64_t a = V + coff + 16ull * ni;
+                        if (a + 16 > p.d.size()) break;
+                        const uint32_t d1 = be32(p.d, a + 4), d2 = be32(p.d, a + 8), d3 = be32(p.d, a + 12);
+                        const uint32_t sop = (d1 >> 27) & 0x1f, vin = (d1 >> 8) & 0xf, s2 = ((d2 & 0x3f) << 11) | (d3 >> 21);
+                        if (sop == 13 && (s2 & 3) == 2 && vin == 4) lg2_v4++;
+                        if (d3 & 1) break;
+                    }
+                    if (lg2_v4 >= 3) P.vctint_gamma->insert(nm);
+                } catch (const std::exception &) {
+                }
+            }
+        }
+    }
+    out.gamma = P.vctint_gamma->count(name) != 0;
+    return out;
+}
+
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB) {
+    const auto f = tc::ps3_format(t);
+    if (!f || !f->compressed || t.type == 2) return std::nullopt;
+    const uint32_t w = t.width, h = t.height;
+    Bytes raw = p.vram_bytes(t.vramOffset, t.vramSize);
+    raw.resize(std::min<size_t>(raw.size(), tc::ps3_linear_size(w, h, 1, f->bpb)));
+    tc::Img img = tc::decode(raw, w, h, f->kind);
+    const uint32_t rm = t.gcmRemapCtl & 0xffff;
+    if (rm != 0xaae4)
+        for (size_t i = 0; i < size_t(w) * h; i++) {
+            uint8_t *px = &img.px[i * 4];
+            const uint8_t argb[4] = {px[3], px[0], px[1], px[2]};
+            tc::gcm_remap(argb, rm, px);
+        }
+    std::vector<double> lv(size_t(w) * h * 3);
+    const double mult[3] = {mR, mG, mB};
+    for (size_t i = 0; i < size_t(w) * h; i++)
+        for (int c = 0; c < 3; c++)
+            lv[i * 3 + c] = std::min(std::max(srgb2lin(double(img.px[i * 4 + c]) / 255.0) * mult[c], 0.0), 1.0);
+    Bytes all;
+    uint32_t lw = w, lh = h, n = 0;
+    while (true) {
+        tc::Img cur;
+        cur.w = lw;
+        cur.h = lh;
+        cur.px.resize(size_t(lw) * lh * 4);
+        for (size_t i = 0; i < size_t(lw) * lh; i++) {
+            for (int c = 0; c < 3; c++) cur.px[i * 4 + c] = uint8_t(std::min(std::max(std::nearbyint(lin2srgb(lv[i * 3 + c]) * 255.0), 0.0), 255.0));
+            cur.px[i * 4 + 3] = 255;
+        }
+        const Bytes b = tc::encode_bc1(cur);
+        all.insert(all.end(), b.begin(), b.end());
+        n++;
+        if (lh == 1 && lw == 1) break;
+        uint32_t nw = lw, nh = lh;
+        std::vector<double> d;
+        if (lh > 1 && lw > 1) {
+            nw = lw / 2;
+            nh = lh / 2;
+            d.resize(size_t(nw) * nh * 3);
+            for (uint32_t y = 0; y < nh; y++)
+                for (uint32_t x = 0; x < nw; x++)
+                    for (int c = 0; c < 3; c++)
+                        d[(size_t(y) * nw + x) * 3 + c] = (lv[(size_t(2 * y) * lw + 2 * x) * 3 + c] + lv[(size_t(2 * y) * lw + 2 * x + 1) * 3 + c] +
+                                                           lv[(size_t(2 * y + 1) * lw + 2 * x) * 3 + c] + lv[(size_t(2 * y + 1) * lw + 2 * x + 1) * 3 + c]) / 4.0;
+        } else if (lh > 1) {
+            nh = lh / 2;
+            d.resize(size_t(nw) * nh * 3);
+            for (uint32_t y = 0; y < nh; y++)
+                for (uint32_t x = 0; x < nw; x++)
+                    for (int c = 0; c < 3; c++)
+                        d[(size_t(y) * nw + x) * 3 + c] = (lv[(size_t(2 * y) * lw + x) * 3 + c] + lv[(size_t(2 * y + 1) * lw + x) * 3 + c]) / 2.0;
+        } else {
+            nw = lw / 2;
+            d.resize(size_t(nw) * nh * 3);
+            for (uint32_t y = 0; y < nh; y++)
+                for (uint32_t x = 0; x < nw; x++)
+                    for (int c = 0; c < 3; c++)
+                        d[(size_t(y) * nw + x) * 3 + c] = (lv[(size_t(y) * lw + 2 * x) * 3 + c] + lv[(size_t(y) * lw + 2 * x + 1) * 3 + c]) / 2.0;
+        }
+        lv.swap(d);
+        lw = nw;
+        lh = nh;
+    }
+    return std::make_tuple(tc::ps3_to_ps4_texels(all, w, h, n, 8), w, h, n);
+}
 
 int texture_gamma(Ps3Programs &P, const std::string &shrt) {
     if (!P.table) build_table(P);

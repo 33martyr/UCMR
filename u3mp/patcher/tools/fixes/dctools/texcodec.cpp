@@ -4,6 +4,7 @@
 #include "ndpak.hpp"
 #include "u3fix.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 #if defined(__clang__)
@@ -245,6 +246,59 @@ Img ps3_deswizzle_argb8(const Bytes &data, uint32_t w, uint32_t h, uint32_t rema
             gcm_remap(&data[idx * 4], remap, img.at(x, y));
         }
     return img;
+}
+
+Bytes encode_bc1(const Img &img) {
+    const uint32_t bw = (img.w + 3) / 4, bh = (img.h + 3) / 4;
+    const float sc[3] = {31.f, 63.f, 31.f};
+    Bytes out(size_t(bw) * bh * 8);
+    for (uint32_t by = 0; by < bh; by++)
+        for (uint32_t bx = 0; bx < bw; bx++) {
+            float f[16][3];
+            for (int i = 0; i < 16; i++) {
+                const uint32_t x = std::min(bx * 4 + (i & 3), img.w - 1), y = std::min(by * 4 + (i >> 2), img.h - 1);
+                for (int k = 0; k < 3; k++) f[i][k] = float(img.at(x, y)[k]);
+            }
+            float mx[3], mn[3], Q0[3], Q1[3], P[4][3];
+            for (int k = 0; k < 3; k++) {
+                mx[k] = mn[k] = f[0][k];
+                for (int i = 1; i < 16; i++) {
+                    mx[k] = std::max(mx[k], f[i][k]);
+                    mn[k] = std::min(mn[k], f[i][k]);
+                }
+                Q0[k] = std::nearbyint(mx[k] * sc[k] / 255.f);
+                Q1[k] = std::nearbyint(mn[k] * sc[k] / 255.f);
+                const float E0 = Q0[k] * 255.f / sc[k], E1 = Q1[k] * 255.f / sc[k];
+                P[0][k] = E0;
+                P[1][k] = E1;
+                P[2][k] = (2.f * E0 + E1) / 3.f;
+                P[3][k] = (E0 + 2.f * E1) / 3.f;
+            }
+            const uint32_t c0 = uint32_t(Q0[0]) << 11 | uint32_t(Q0[1]) << 5 | uint32_t(Q0[2]);
+            const uint32_t c1 = uint32_t(Q1[0]) << 11 | uint32_t(Q1[1]) << 5 | uint32_t(Q1[2]);
+            uint32_t cidx = 0;
+            if (c0 > c1)
+                for (int i = 0; i < 16; i++) {
+                    int best = 0;
+                    float bd = 0;
+                    for (int j = 0; j < 4; j++) {
+                        float d = 0;
+                        for (int k = 0; k < 3; k++) {
+                            const float e = f[i][k] - P[j][k];
+                            d = d + e * e;
+                        }
+                        if (j == 0 || d < bd) { bd = d; best = j; }
+                    }
+                    cidx |= uint32_t(best) << (2 * i);
+                }
+            uint8_t *o = &out[(size_t(by) * bw + bx) * 8];
+            o[0] = uint8_t(c0);
+            o[1] = uint8_t(c0 >> 8);
+            o[2] = uint8_t(c1);
+            o[3] = uint8_t(c1 >> 8);
+            for (int j = 0; j < 4; j++) o[4 + j] = uint8_t(cidx >> (8 * j));
+        }
+    return out;
 }
 
 Bytes encode_bc3(const Img &img) {
