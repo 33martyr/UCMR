@@ -26,6 +26,9 @@ struct Options {
     fs::path res, pak_dir, texdict, plan_dir;
     bool mapbuild = false;                                     // 'mb' rows: paramfix + cubefix
     bool sky = false;                                          // the sky converter's version (paktools-sky)
+    // U2 server levels: a retail level material of any U2 shader that binds exactly the PS3 material's own textures is its
+    // texture twin (retail U2 level materials keep their own shaders; U3 and the retail import: prime-shader ones only)
+    bool u2_any_twin = false;
     bool fixes = false;   // the level fixes of the sky converter for a stage row: PS3 LEVEL_INFO, placeholder lightmap uvs,
                           // degenerate collision triangles, detail / height / glow / tint slots, blend polarity and source, spec maps
     fs::path water_templates;   // with fixes: the retail water.fx templates scored against the PS3 water materials

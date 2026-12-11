@@ -20,6 +20,7 @@ struct Context {
     fs::path main;                  // <out>/u2data/build/main
     std::string ps4_game, ps3_elf, objdump;
     bool drop_navmesh = false;
+    bool server = false;            // converting a server's level packages (its own content: twins by texture too)
 };
 
 struct Converted {

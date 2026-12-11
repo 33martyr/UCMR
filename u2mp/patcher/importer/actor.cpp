@@ -239,6 +239,53 @@ struct SpanTarget {
 
 }  // namespace
 
+// The texture kinds a template material binds (by its sampler names, else by the texture name).
+std::set<std::string> material_kinds(const TMat &m) {
+    std::set<std::string> k;
+    for (const auto &b : m.binds) {
+        std::optional<std::string> v;
+        for (const auto &[suf, ps] : TEX_KINDS)
+            if (std::find(ps.begin(), ps.end(), b.pname) != ps.end()) {
+                v = suf;
+                break;
+            }
+        if (!v) v = tex_kind(b.shrt);
+        if (v) k.insert(*v);
+    }
+    return k;
+}
+std::optional<std::string> texture_kind(const std::string &shrt) { return tex_kind(shrt); }
+// The retail U2 prop shaders name what they draw: colour, + bump (a normal map), specular (a specular mask) or diffuse.
+// A PS3 material is drawn with the one its texture kinds ask for; glass, uber, blend and the other special shaders
+// are never a stand-in (they change how an object looks beyond its textures).
+std::string prop_shader_for(const std::set<std::string> &want) {
+    return std::string("color-") + (want.count("-normal") ? "bump-" : "") + (want.count("-spec-mask") ? "specular" : "diffuse") + ".fx";
+}
+size_t prop_material_cost(const std::set<std::string> &want, const std::string &shader, const std::set<std::string> &have) {
+    static const std::set<std::string> plain = {"color-diffuse.fx", "color-specular.fx", "color-bump-diffuse.fx", "color-bump-specular.fx"};
+    if (!plain.count(shader)) return SIZE_MAX;
+    return kind_cost(want, want.count("-trans") > 0, have) + (shader == prop_shader_for(want) ? 0 : 16);
+}
+// How far a template material is from what a PS3 material draws: each texture kind it uses and the template lacks 8,
+// each kind the template adds 1 (frost / incandescence are optional layers: free); transparency missing 8, added 4.
+size_t kind_cost(const std::set<std::string> &want, bool need_tr, const std::set<std::string> &have) {
+    size_t cost = 0;
+    for (const std::string &k : want)
+        if (k != "-frost" && k != "-incand") cost += have.count(k) ? 0 : 8;
+    for (const std::string &k : have) cost += want.count(k) || k == "-frost" || k == "-incand" ? 0 : 1;
+    if (need_tr && !have.count("-trans")) cost += 8;
+    if (!need_tr && have.count("-trans")) cost += 4;
+    return cost;
+}
+// a texture by its source path: lower case, from art/ to its .tga / .dds (no cook folder, no cook hash)
+std::string tex_path_key(const std::string &path) {
+    std::string s = path;
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    if (const size_t a = s.find("art/"); a != std::string::npos) s = s.substr(a);
+    for (const char *e : {".tga", ".dds"})
+        if (const size_t k = s.find(e); k != std::string::npos) return s.substr(0, k + 4);
+    return s;
+}
 std::vector<std::string> ps3_block_materials(const U2Src &s, const Ref &proto) { return block_materials(s, proto); }
 
 // ------------------------------------------------------------------------------------------------ U2 source view
@@ -306,7 +353,7 @@ uint32_t skeleton_sid(const Pak &p) {
 }
 
 // ------------------------------------------------------------------------------------------------ conversion
-void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, const fs::path &out_path) {
+void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, const fs::path &out_path, bool by_features) {
     const U2Src s(ps3_path);
     const Pak &src = s.p;
     const Pak T(tmpl_path);
@@ -537,6 +584,27 @@ void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, cons
         if (const TMat *m = by_base(material_base(mname)); m && material_base(mname) != base) return *m;
         if (mname.find("shadowblocker") != std::string::npos && !sb_tmpl.empty()) return *sb_tmpl[0];
         if (main_tmpl.empty()) throw Stop("IndexError: the template has no main material");
+        if (!character && by_features) {   // the main material closest in texture kinds (the first of equals)
+            std::set<std::string> want;
+            for (const auto &x : own)
+                if (x->kind) want.insert(*x->kind);
+            if (want.empty())   // the table names none of its textures: the kinds of all of them (as the template was chosen)
+                for (const auto &x : ps3tex)
+                    if (x->kind) want.insert(*x->kind);
+            // PS4 first: the template material that binds most of this material's own textures (its PS4 twin)
+            std::set<std::string> mine;
+            for (const auto &x : own)
+                if (const std::string k = tex_path_key(x->shrt); k.rfind("art/general/", 0) != 0) mine.insert(k);
+            const TMat *best = main_tmpl[0];
+            size_t best_hits = 0, best_cost = SIZE_MAX;
+            for (const TMat *m : main_tmpl) {
+                size_t hits = 0;
+                for (const auto &b : m->binds) hits += mine.count(tex_path_key(b.full));
+                const size_t c = prop_material_cost(want, m->shader, material_kinds(*m));
+                if (hits > best_hits || (hits == best_hits && c < best_cost)) best_hits = hits, best_cost = c, best = m;
+            }
+            return *best;
+        }
         if (!character) return *main_tmpl[0];
         std::set<std::string> want;
         for (const auto &x : own)
@@ -781,7 +849,7 @@ void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, cons
                         break;
                     }
                 if (c) e.lazy = c;
-                else if (character) e.made = flat_texture(want[0]);
+                else if (character || by_features) e.made = flat_texture(want[0]);   // (by kinds: not the template object's own picture)
                 else if (TexP t = tmpl_texture(b.full)) e.made = t;
                 else e.made = flat_texture(want[0]);
             } else

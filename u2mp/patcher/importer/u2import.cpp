@@ -1874,7 +1874,9 @@ void Importer::net_spawn_paks() {
             try {
                 // (not when the server lists a data pak of the split's name itself: then such a package is unsupported)
                 const bool own = src.count(f.substr(0, f.size() - 4) + "-ingame10.pak") != 0;
-                notes = convert_level(ctx, s.path, out_path(rel), own ? nullptr : &parts);
+                Context sctx = ctx;   // a server's own package: its materials may take retail texture twins
+                sctx.server = true;
+                notes = convert_level(sctx, s.path, out_path(rel), own ? nullptr : &parts);
             } catch (const Unsupported &e) {
                 set_item(key, "unsupported", "A", {{"src", str(s.from)}, {"src_sha1", str(src_sha)}, {"note", str(cut(e.what(), 400))}});
                 lg("UNSUPPORTED " + key + ": " + cut(e.what(), 300));

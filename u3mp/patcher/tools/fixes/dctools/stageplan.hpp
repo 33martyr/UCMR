@@ -55,7 +55,7 @@ struct Plan {
 // waterfall sheets and foam) is planned on the retail non-prime material whose constants match it
 Plan make_plan(const fs::path &ps3, const fs::path &res, const fs::path &water_templates = {}, const std::vector<std::string> &also_exclude = {},
                const fs::path &pak_dir = {}, const std::map<std::string, std::string> &pins = {},
-               const std::map<std::string, std::string> &ptwins = {});
+               const std::map<std::string, std::string> &ptwins = {}, bool u2_any_twin = false);
 // pins (pak23-levels/data/overrides/<overlay>/<level>.json 'templates'): PS3 material -> the retail template key the owner
 // approved for it; the planner keeps that key (as texture twin when it is one, else as the fallback choice among its paks)
 // ptwins (U3, pak23-levels/data/program_twins.tsv): PS3 material -> the retail key of its program twin, a retail material

@@ -429,6 +429,7 @@ fs::path stage_res(const Context &c) {
 std::vector<std::string> convert_stage(const Context &c, const Pak &p, const fs::path &src, const fs::path &out) {
     (void)p;
     u3::stage::Options o;
+    o.u2_any_twin = c.server;
     o.res = stage_res(c);
     o.pak_dir = c.ps4->pak_dir;
     o.plan_dir = c.work / "levels";

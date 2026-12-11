@@ -55,7 +55,15 @@ std::vector<std::string> ps3_block_materials(const U2Src &s, const Ref &proto);
 uint32_t skeleton_sid(const Pak &p);
 
 // the PS3 actor converted on a PS4 template -> out_path (cbuffer capacities raised)
-void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, const fs::path &out_path);
+// by_features (server art groups): a PS3 material without a template material of its name gets the template material
+// closest in texture kinds (kind_cost), not the template's first one
+void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, const fs::path &out_path, bool by_features = false);
+std::set<std::string> material_kinds(const u3::actor::TMat &m);
+std::optional<std::string> texture_kind(const std::string &shrt);
+size_t kind_cost(const std::set<std::string> &want, bool need_tr, const std::set<std::string> &have);
+std::string tex_path_key(const std::string &path);   // art/.../<name>.tga|.dds, lower case
+// a template material for a prop material that uses `want`: SIZE_MAX unless a plain colour shader; the shader its kinds ask for first
+size_t prop_material_cost(const std::set<std::string> &want, const std::string &shader, const std::set<std::string> &have);
 size_t fix_cbuffer_capacity(Bytes &pak);   // the number of prototypes raised
 // what the PS4 loader resolves (actors.cpp): every problem found, [] = fine
 std::vector<std::string> ps4check(const Pak &p);
