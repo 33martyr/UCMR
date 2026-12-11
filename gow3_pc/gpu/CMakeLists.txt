@@ -376,11 +376,12 @@ if (WIN32)
 else()
     target_link_libraries(host-api-test PRIVATE -pthread)
 endif()
-# the U3 and U2 multiplayer level sync (src/runtime_level_sync.cpp, src/runtime_level_table_u2.cpp): the converter's events
+# the U3 and U2 multiplayer level sync (src/runtime_level_sync.cpp, src/runtime_level_table_u2.cpp,
+# src/runtime_text_banks.cpp): the converter's events
 # as the Connecting bar, its result, the U2 level table rules,
 # the converter run as a program (the test stands in for it)
 add_executable(level-sync-test EXCLUDE_FROM_ALL ../tests/test_level_sync.cpp ../src/runtime_level_sync.cpp
-               ../src/runtime_level_table_u2.cpp)
+               ../src/runtime_level_table_u2.cpp ../src/runtime_text_banks.cpp)
 target_compile_options(level-sync-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_include_directories(level-sync-test PRIVATE ../src)
 if (NOT WIN32)

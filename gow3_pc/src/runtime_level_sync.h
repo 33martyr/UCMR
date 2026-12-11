@@ -105,11 +105,12 @@ struct LevelEntry {
 // false: an entry without a name, or a name twice (the loader would make two entries: not taken)
 bool registry_entries(const std::string &text, std::vector<LevelEntry> &out);
 // The entries that differ between the registry the game loaded and the one on disk now. `ok` false: not readable as
-// a registry, or entries were taken away (the loader only adds): the change cannot be taken in the running game.
+// a registry (the change cannot be taken in the running game). Entries taken away are only counted (removed): the
+// game's level table keeps them, unused, until the next start.
 struct RegistryChange {
     bool ok = false;
     std::vector<LevelEntry> changed, added;   // changed: same name, other body; added: names the game does not know
-    size_t removed = 0;
+    std::vector<std::string> removed;          // names taken away
 };
 RegistryChange registry_change(const std::string &before, const std::string &after);
 // The game's level table updater: reads the changed entries again and adds the new ones, on the game's thread that
@@ -127,6 +128,22 @@ bool script_module(const std::string &rel);
 // The net script module's file (dc<n>/ps4/net.bin): the one module the U3 helper loads again (op 2).
 bool net_module(const std::string &rel);
 void set_module_sizes_follow(int game, bool follow);
+// A text bank (.../text1/.../<n>.networking, .common or .subtitles): the game keeps the bank of its language in memory.
+// With the game's reloader it is loaded again from the new file on the game's thread that polls (the way the game's
+// language switch loads a bank; Uncharted 3: u3fix text_banks.cpp); without one a restart reads it.
+bool text_bank(const std::string &rel);
+// (game, the file relative to the import's folder, its size now) -> false (why): not loaded, a restart reads it
+using TextReloader = bool (*)(int game, const std::string &rel, uint64_t size, std::string &why);
+void set_text_reloader(int game, TextReloader fn, const std::string &why_none = std::string());
+// The text bank reloader of Uncharted 2 or 3 (runtime_text_banks.cpp) when the image holds every byte it relies on,
+// else null (why_none says why).
+TextReloader text_banks(int game, unsigned char *image, uint64_t size, std::string &why_none);
+// the bytes text_banks checks for that game, each address with its bytes (for the stand-in image test)
+void text_banks_sites(int game, void (*each)(uint64_t at, const unsigned char *bytes, size_t length));
+// The game's /data folder on the host: after a sync, Uncharted 3's u3-ps3-values.bin (the import's recipe step
+// ps3-values, made anew when the net script module changes) is put there when it differs, as the launcher does before
+// the game starts; the U3 helper reads it again after the sync (v7.313).
+void set_game_data_dir(const std::string &dir);
 
 // Uncharted 2 (runtime_level_table_u2.cpp): the updater when the image holds every byte it relies on, else null.
 RegistryUpdater u2_level_table(unsigned char *image, uint64_t size);

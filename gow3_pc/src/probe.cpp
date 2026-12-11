@@ -1490,6 +1490,12 @@ static int probe_main(int argc, char **argv) {
     u3fix::set_guest_tcb(runtime_thread_guest_tcb);
     level_sync::set_registry_updater(3, u3fix::level_table_updater(), u3fix::level_table_unavailable());
     level_sync::set_module_sizes_follow(3, u3fix::module_sizes_follow_files());
+    for (int game : {3, 2}) {   /* a text bank the sync changed: the game's text database loads it again */
+        std::string why;
+        const level_sync::TextReloader fn = level_sync::text_banks(game, image, size, why);
+        level_sync::set_text_reloader(game, fn, why);
+    }
+    level_sync::set_game_data_dir(std::string(runtime_file_user_dir()) + "/data");   /* u3-ps3-values.bin after a sync */
     level_sync::set_registry_updater(2, level_sync::u2_level_table(image, size),
                                      "not the Uncharted 2 image the updater was written for, or UNCHARTED_U2_LEVEL_TABLE_UPDATE=0");
     debug_menus_install(image, size);   /* src/debug_menus.cpp (C++): U1/U2/U3 debug mode menu combos */

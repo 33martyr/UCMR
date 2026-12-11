@@ -31366,6 +31366,8 @@ int u3h_k43_gate(uintptr_t base, void *s);
 int u3h_onb_signin_wait(uintptr_t base, void *s);
 int u3h_onb_lan_flag(void);
 int u3x_signin_possible(uintptr_t base, void *s);   // G13 part 1 (v7.312)
+void u3x_pv_load(void *s);   // v7.313: /data/u3-ps3-values.bin again (room cookies, PS3 net game table)
+void u3x_cg_load(void *s);   // v7.313: the content gates from the same file
 void u3h_ngm_init(uintptr_t base);
 void u3h_onp_name_apply(uintptr_t base);
 void u3h_cin_netinit(uintptr_t base, void *s);
@@ -31562,7 +31564,17 @@ U3X_FN void stop_with_error(void *s, uint32_t error) {
 //     reference and, at none left, waits until the module is gone; so it is only called when this startup's load is
 //     the module's one reference. Held more than once (or still there after the release), the startup ends with the
 //     restart note, from then on for every Play Online of this run, and a log line names the file and the count.
-constexpr uint8_t NI_SIGNIN = 0, NI_MODULE = 1, NI_LEVELS = 2, NI_ACTORS = 3, NI_MAIN = 4, NI_SYNC = 5;
+//
+// v7.313: the release does not wait inside the game's function (PS3 0x9d1f2c and PS4 0x11f8740 with wait spin until
+// the unload is done, with no limit): it is asked without waiting, and the stage "unload" runs the module loader's own
+// step (0x11f7f40, the step the loader spins on) once per frame until the module is gone, at most 600 frames; a module
+// still there then is held (the restart note), so the Connecting page never waits on an unload without a limit (one
+// step can still wait for the loader's own locks, as the game's loads do from here). After every sync the
+// helper reads /data/u3-ps3-values.bin again (the runtime puts the sync's new copy there): the PS3 net game table
+// follows the new net script module.
+constexpr uint8_t NI_SIGNIN = 0, NI_MODULE = 1, NI_LEVELS = 2, NI_ACTORS = 3, NI_MAIN = 4, NI_SYNC = 5, NI_UNLOAD = 6;
+constexpr uint32_t UNLOAD_FRAMES = 600;
+constexpr uintptr_t G_MODULE_STEP = 0x11f7f40;   // (bool): one step of the module loader (loads and unloads) (v7.313)
 constexpr int LEVEL_SYNC_RUNNING = 0, LEVEL_SYNC_KEPT = 2, LEVEL_SYNC_RESTART = 3;   // runtime_level_sync.h
 constexpr int LEVEL_SYNC_RELOAD = 4, LEVEL_SYNC_AVAILABLE = 16;                       // runtime_level_sync.h (v7.312)
 constexpr uintptr_t G_MODULE_RELEASE = 0x11f8740;   // (u32 module id, bool wait): one reference less (v7.312)
@@ -31574,9 +31586,12 @@ U3X_BSS uint32_t ni_shown;    // v7.310: the highest live step shown this startu
 U3X_BSS uint8_t ni_synced;    // v7.312: this startup's sync is done (or there was none)
 U3X_BSS uint8_t ni_recheck;   // v7.312: the press's sign-in check runs after the sync
 U3X_BSS uint8_t net_held;     // v7.312: it could not be released: a restart reads it (for the rest of the run)
+U3X_BSS uint8_t net_released; // v7.313: released by this helper, its unload not seen yet (a startup left in NI_UNLOAD)
 U3X_RO const char note_net_held[] =
     "the sync changed dc1/ps4/net.bin after the game had loaded it; the old net script module stays (references: ";
 U3X_RO const char note_net_held_end[] = "): restart needed";
+U3X_RO const char note_net_slow[] =
+    "the old net script module was released but did not unload within 600 frames: restart needed";
 U3X_RO const char note_net_again[] =
     "the sync changed dc1/ps4/net.bin after the game had loaded it (a LAN game): the net script module is loaded again";
 U3X_RO const char note_restart[] = "New level data from the server is in place: start the game again to play online.";
@@ -31652,26 +31667,54 @@ U3X_FN void netinit_step(uintptr_t base, void *s) {
         }
         // goes on with the files it has
         if (r == LEVEL_SYNC_KEPT && note[0]) u3h_toast(note);
+        u3x_pv_load(s);   // v7.313: the PS3-only values as the sync left them
+        u3x_cg_load(s);
         ni_stage = NI_SIGNIN;   // v7.312: then the sign-in
         return;
+    }
+
+    if (ni_stage == NI_UNLOAD) {   // v7.313: the released net script module goes, one loader step per frame
+        game_call<void>(base + G_MODULE_STEP, uint32_t{1});
+        if (net_script_present(s) && ++ni_index < UNLOAD_FRAMES) return;
+        if (net_script_present(s)) {
+            net_held = 1;
+            net_released = 0;
+            u3h_so_note(note_net_slow, nullptr, -1, nullptr);
+        }
+        ni_index = 0;
+        ni_stage = NI_MODULE;   // loaded from the new file there (or the held stop)
     }
 
     if (ni_stage == NI_MODULE) {
         // the net script module (PS3 steps 1 -> 3 online)
         if (live) ni_show(base, 1);
+        // v7.313: the module this helper released: its unload first (a startup left in NI_UNLOAD: LAN too, so nothing
+        // uses or keeps a module that is about to go); once gone, the load below reads the new file
+        bool fresh = false;
+        if (net_released) {
+            if (net_script_present(s)) {
+                ni_index = 0;
+                ni_stage = NI_UNLOAD;
+                return;
+            }
+            net_released = 0;
+            fresh = true;
+        }
         // v7.312: online, a net script module the sync changed after the game had loaded it is released and loaded again
         // from the new file (PS3 releases its disc module at each online start and loads the downloaded one)
         const bool stale = !lan && !net_held && u3h_level_sync(4, nullptr, nullptr, 0) == LEVEL_SYNC_RELOAD;
         if (stale && net_script_present(s)) {
             const int32_t refs = module_refs(base, SID_NET);
-            if (refs == 1) {   // only this startup's load holds it: released, waiting until it is gone
+            if (refs == 1) {   // only this startup's load holds it: released; NI_UNLOAD waits until it is gone
                 u3h_so_note(note_net_again, nullptr, -1, nullptr);
-                game_call<void>(base + G_MODULE_RELEASE, SID_NET, uint32_t{1});
+                game_call<void>(base + G_MODULE_RELEASE, SID_NET, uint32_t{0});
+                net_released = 1;
+                ni_index = 0;
+                ni_stage = NI_UNLOAD;
+                return;
             }
-            if (net_script_present(s)) {
-                net_held = 1;
-                u3h_so_note(note_net_held, nullptr, refs, note_net_held_end);
-            }
+            net_held = 1;   // held by more than this startup
+            u3h_so_note(note_net_held, nullptr, refs, note_net_held_end);
         }
         if (!lan && net_held) {
             u3h_toast(note_restart);
@@ -31683,7 +31726,7 @@ U3X_FN void netinit_step(uintptr_t base, void *s) {
             game_call<void>(field<uintptr_t>(s, S_MODULE_LOADER), SID_NET, &tag);
             if (!net_script_present(s)) { stop_with_error(s, ERR_NO_NET_MODULE); return; }
         }
-        if (stale) u3h_level_sync(3, nullptr, nullptr, 0);   // v7.312: loaded from the new file
+        if (stale || fresh) u3h_level_sync(3, nullptr, nullptr, 0);   // v7.312: loaded from the new file
         ni_index = 0;
         if (!live) {
             ni_stage = NI_MAIN;   // LAN / switch off: the rest in this frame

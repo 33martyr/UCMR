@@ -228,11 +228,20 @@ Read read_kind(const std::string &rel) {
         return Read::Registry;
     // packages (levels, actors) and pictures are read again each time the game loads them
     if (ends(".pak") || ends(".dds")) return Read::PerUse;
-    // a networking text bank (Uncharted 3 text1/ps4/<lang>.networking: the server's text merged in, u3fix text1-merge): the
-    // game keeps the strings it read, and a string it had not loaded (a new Lab map name) shows from the next start.
-    // Never worth a restart (no player is asked to start the game again for text)
-    if (ends(".networking")) return Read::PerUse;
+    // a text bank (text1/.../<n>.networking: the server's text merged in, u3fix text1-merge) is held: the game's text
+    // database loads it again in place (text_bank, the game's reloader), so a new Lab map name shows this run
     return Read::Held;
+}
+
+bool text_bank(const std::string &rel) {
+    std::string k = rel;
+    for (char &c : k) c = c == '\\' ? '/' : (char)std::tolower((unsigned char)c);
+    if (k.find("/text1/") == std::string::npos && k.compare(0, 6, "text1/") != 0) return false;
+    for (const char *ext : {".networking", ".common", ".subtitles"}) {
+        const size_t n = std::strlen(ext);
+        if (k.size() > n && k.compare(k.size() - n, n, ext) == 0) return true;
+    }
+    return false;
 }
 
 bool net_module(const std::string &rel) {
@@ -328,8 +337,13 @@ RegistryChange registry_change(const std::string &before, const std::string &aft
         ++kept;
         if (it->second->body != e.body) c.changed.push_back(e);
     }
-    c.removed = old_entries.size() - kept;
-    c.ok = c.removed == 0;
+    if (kept < old_entries.size()) {
+        std::set<std::string> now;
+        for (const LevelEntry &e : new_entries) now.insert(e.name);
+        for (const LevelEntry &e : old_entries)
+            if (!now.count(e.name)) c.removed.push_back(e.name);
+    }
+    c.ok = true;   // entries taken away stay in the game's table, unused (work() says so)
     return c;
 }
 
@@ -498,6 +512,16 @@ void append_log(const std::string &path, const std::string &text) {
     std::fwrite(text.data(), 1, text.size(), f);
     std::fclose(f);
 }
+bool write_file(const std::string &path, const std::string &text) {
+#ifdef _WIN32
+    std::FILE *f = _wfopen(wide(path).c_str(), L"wb");
+#else
+    std::FILE *f = std::fopen(path.c_str(), "wb");
+#endif
+    if (!f) return false;
+    const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    return std::fclose(f) == 0 && ok;
+}
 bool read_file(const std::string &path, std::string &out) {
 #ifdef _WIN32
     std::FILE *f = _wfopen(wide(path).c_str(), L"rb");
@@ -558,12 +582,14 @@ std::set<std::string> g_opened;   // path keys of the files below an import's fo
 struct Registry {
     int game;
     std::string text;
+    std::set<std::string> gone;   // entries the game's table has that the registry took away since
 };
 std::map<std::string, Registry> g_registry;
 RegistryUpdater g_updater[2] = {};   // Uncharted 2, 3
 std::string g_updater_none[2];       // why there is none
 bool g_modules_follow[2] = {true, true};   // Uncharted 2, 3: a script module's memory follows its file's size
 bool g_net_reloads[2] = {};   // Uncharted 2, 3: the caller loads the net script module again (op 2)
+std::string g_data_dir;      // the game's /data on the host (Uncharted 3's helper reads u3-ps3-values.bin there)
 bool g_net_stale[2] = {};     // Uncharted 2, 3: a sync changed the net script module the game holds (op 4), until the
                               // caller has loaded it again (op 3)
 struct Take {
@@ -571,6 +597,13 @@ struct Take {
     RegistryChange change;
 };
 std::vector<Take> g_take;   // with LEVEL_SYNC_TAKE: what the next poll takes into the level table
+struct Text {
+    std::string rel;   // the text bank, relative to the import's folder
+    uint64_t size;
+};
+std::vector<Text> g_texts;   // with LEVEL_SYNC_TAKE: the text banks the next poll loads again
+TextReloader g_text_reloader[2] = {};   // Uncharted 2, 3
+std::string g_text_none[2];             // why there is none
 bool g_taking = false;      // a poll is taking it (outside the lock: the updater runs game code)
 
 bool is_registry_key(const std::string &k) { return read_kind(k) == Read::Registry; }
@@ -591,7 +624,7 @@ void work() {
             std::string text;
             if (!read_file(k, text)) continue;
             std::lock_guard<std::mutex> l(g_lock);
-            g_registry.emplace(k, Registry{g_game, std::move(text)});
+            g_registry.emplace(k, Registry{g_game, std::move(text), {}});
         }
     }
     std::string stamp;
@@ -648,23 +681,76 @@ void work() {
         }
         if (now == r.text) continue;
         RegistryChange ch = registry_change(r.text, now);
-        if (!ch.ok)
-            held_why = ch.removed ? "level registry entries were taken away" : "the level registry has an entry twice or without a name";
-        else
-            take.push_back(Take{k, std::move(now), std::move(ch)});
+        if (!ch.ok) {
+            held_why = "the level registry has an entry twice or without a name";
+            continue;
+        }
+        // a name taken away earlier and given again: the game's table still has its entry, so it is read again as a
+        // changed one (both updaters refuse a new entry with a name they know)
+        for (auto it = ch.added.begin(); it != ch.added.end();)
+            if (r.gone.count(it->name)) {
+                ch.changed.push_back(std::move(*it));
+                it = ch.added.erase(it);
+            } else {
+                ++it;
+            }
+        if (!ch.removed.empty()) {
+            // the game's level table is never shortened (its entries are found by name, and a loaded level points
+            // into it): an entry the server took away stays there, unused, as the server's net script names no game on
+            // it any more; the next start reads the registry without it
+            std::string names;
+            for (const std::string &n : ch.removed) names += (names.empty() ? "" : ", ") + n;
+            const std::string line = "level registry: " + std::to_string(ch.removed.size()) +
+                                     " entries the server took away stay in the game's level table, unused, until the next start (" +
+                                     names + ")";
+            std::printf("Runtime: level sync: %s\n", line.c_str());
+            append_log(c.log, line + "\n");
+            std::lock_guard<std::mutex> l(g_lock);
+            g_registry[k].gone.insert(ch.removed.begin(), ch.removed.end());
+        }
+        if (ch.changed.empty() && ch.added.empty()) {
+            std::lock_guard<std::mutex> l(g_lock);   // nothing to take: the registry as it is now is the one compared next
+            g_registry[k].text = now;
+            continue;
+        }
+        take.push_back(Take{k, std::move(now), std::move(ch)});
     }
-    bool updater = false, modules_follow = true, net_reloads = false;
-    std::string updater_none;
+    bool updater = false, modules_follow = true, net_reloads = false, text_reloader = false;
+    std::string updater_none, text_none;
     {
         std::lock_guard<std::mutex> l(g_lock);
         updater = g_updater[game_index(g_game)] != nullptr;
         updater_none = g_updater_none[game_index(g_game)];
         modules_follow = g_modules_follow[game_index(g_game)];
         net_reloads = g_net_reloads[game_index(g_game)];
+        text_reloader = g_text_reloader[game_index(g_game)] != nullptr;
+        text_none = g_text_none[game_index(g_game)];
     }
     // the net script module the caller loads again (op 2): only when the game reserves module memory for the file's
     // current size, else the new, bigger file would overrun the block the boot list gave it
-    auto reloaded = [&](const std::string &rel) { return net_reloads && modules_follow && net_module(rel); };
+    auto net_again = [&](const std::string &rel) { return net_reloads && modules_follow && net_module(rel); };
+    // a text bank: the game's text database loads it again (on the thread that polls)
+    auto text_again = [&](const std::string &rel) { return text_reloader && text_bank(rel); };
+    auto reloaded = [&](const std::string &rel) { return net_again(rel) || text_again(rel); };
+    std::vector<Text> texts;
+    // Uncharted 3: the helper's PS3-only values (the recipe step ps3-values pairs the PS3 net games with the net script
+    // module, so a sync can make them anew). The launcher copies them into the game's /data only before the game
+    // starts; the sync does the same, and the helper reads them again after the sync.
+    if (g_game == 3 && p.finished && p.status == "ok") {
+        std::string data_dir, from, to;
+        {
+            std::lock_guard<std::mutex> l(g_lock);
+            data_dir = g_data_dir;
+        }
+        if (!data_dir.empty() && read_file(c.dir + "/work/ps3-values/u3-ps3-values.bin", from) && !from.empty() &&
+            (!read_file(data_dir + "/u3-ps3-values.bin", to) || to != from)) {
+            const bool put = write_file(data_dir + "/u3-ps3-values.bin", from);
+            const std::string line = put ? "the PS3-only values (u3-ps3-values.bin) changed: put in the game's /data"
+                                         : "the PS3-only values (u3-ps3-values.bin) changed but could not be written to the game's /data";
+            std::printf("Runtime: level sync: %s\n", line.c_str());
+            append_log(c.log, line + "\n");
+        }
+    }
     std::string note;
     int result = outcome(p, code, opened, note, [&](const std::string &rel) { return regs.count(path_key(c.dir + "/" + rel)) != 0; },
                          reloaded);
@@ -675,13 +761,22 @@ void work() {
             if (!opened(f)) continue;
             const Read k = read_kind(f);
             const bool tracked = regs.count(path_key(c.dir + "/" + f)) != 0;
-            const bool again = k != Read::PerUse && !(k == Read::Registry && tracked) && reloaded(f);
+            const bool held = k != Read::PerUse && !(k == Read::Registry && tracked);
+            const bool again = held && net_again(f), text = held && !again && text_again(f);
             net_changed = net_changed || again;
-            const char *what = k == Read::PerUse                ? "read again when the game loads it"
-                               : k == Read::Registry && tracked ? "level registry: its changes can go into the game's level table"
-                               : again ? "the net script module: loaded again from the new file before the game goes online"
-                                       : "kept in memory by the game: a restart reads it";
-            std::printf("Runtime: level sync: changed after the game read it: %s (%s)\n", f.c_str(), what);
+            if (text) {
+                std::string bytes;
+                texts.push_back(Text{f, read_file(c.dir + "/" + f, bytes) ? bytes.size() : 0});
+            }
+            const std::string kept = text_bank(f) && !text_none.empty()
+                                         ? "kept in memory by the game: a restart reads it (no text bank reload: " + text_none + ")"
+                                         : "kept in memory by the game: a restart reads it";
+            const std::string what = k == Read::PerUse                ? "read again when the game loads it"
+                                     : k == Read::Registry && tracked ? "level registry: its changes can go into the game's level table"
+                                     : again ? "the net script module: loaded again from the new file before the game goes online"
+                                     : text  ? "text bank: the game's text database loads it again from the new file"
+                                             : kept;
+            std::printf("Runtime: level sync: changed after the game read it: %s (%s)\n", f.c_str(), what.c_str());
             append_log(c.log, "changed after the game read it: " + f + " (" + what + ")\n");
         }
     // a file the game read and keeps in memory changed: that stays so for the rest of the run (every later sync says so
@@ -718,11 +813,11 @@ void work() {
             note = RESTART_NOTE;
         }
     }
-    if (result == LEVEL_SYNC_DONE && !take.empty()) result = LEVEL_SYNC_TAKE;
+    if (result == LEVEL_SYNC_DONE && (!take.empty() || !texts.empty())) result = LEVEL_SYNC_TAKE;
     net_changed = net_changed && (result == LEVEL_SYNC_DONE || result == LEVEL_SYNC_TAKE);
     std::printf("Runtime: level sync: %s%s (converter exit %d, %zu files changed)%s%s\n",
                 result == LEVEL_SYNC_DONE     ? "in place"
-                : result == LEVEL_SYNC_TAKE   ? "in place, the level registry's changes go into the game's level table"
+                : result == LEVEL_SYNC_TAKE   ? "in place, the level registry's changes and text banks go into the running game"
                 : result == LEVEL_SYNC_RESTART ? "in place, restart needed"
                                               : "kept the files the game has",
                 net_changed ? ", the net script module is loaded again before the game goes online" : "", code, p.changed.size(),
@@ -730,12 +825,13 @@ void work() {
     std::fflush(stdout);
     append_log(c.log, "==== the game's sync: " +
                           std::string(result == LEVEL_SYNC_DONE     ? "done"
-                                      : result == LEVEL_SYNC_TAKE   ? "done, the level registry's changes are taken in the game"
+                                      : result == LEVEL_SYNC_TAKE   ? "done, the level registry's changes and text banks are taken in the game"
                                       : result == LEVEL_SYNC_RESTART ? "done, restart needed"
                                                                     : "not synced") +
                           (note.empty() ? "" : ": " + note) + "\n");
     std::lock_guard<std::mutex> l(g_lock);
     g_take = result == LEVEL_SYNC_TAKE ? std::move(take) : std::vector<Take>();
+    g_texts = result == LEVEL_SYNC_TAKE ? std::move(texts) : std::vector<Text>();
     if (net_changed) g_net_stale[game_index(g_game)] = true;
     g_note = note;
     g_result = result;
@@ -749,9 +845,12 @@ int take_registry(std::unique_lock<std::mutex> &l) {
     const RegistryUpdater fn = g_updater[game_index(game)];
     std::vector<Take> take = std::move(g_take);
     g_take.clear();
+    std::vector<Text> texts = std::move(g_texts);
+    g_texts.clear();
+    const TextReloader text_fn = g_text_reloader[game_index(game)];
     g_taking = true;
     l.unlock();
-    bool ok = fn != nullptr;
+    bool ok = take.empty() || fn != nullptr;
     std::string why = ok ? "" : "no level table updater";
     size_t changed = 0, added = 0;
     std::vector<size_t> done;
@@ -763,17 +862,30 @@ int take_registry(std::unique_lock<std::mutex> &l) {
         done.push_back(i);
     }
     const Config &c = config(game);
+    size_t banks = 0;
+    for (size_t i = 0; ok && i < texts.size(); ++i) {
+        ok = text_fn != nullptr;
+        if (!ok) why = "no text bank reloader";
+        else if (!(ok = text_fn(game, texts[i].rel, texts[i].size, why))) why = texts[i].rel + ": " + why;
+        else ++banks;
+    }
     if (ok) {
-        std::printf("Runtime: level sync: the game's level table took %zu changed and %zu new level entries: going on\n", changed, added);
+        std::printf("Runtime: level sync: the game's level table took %zu changed and %zu new level entries, %zu text banks "
+                    "loaded again: going on\n",
+                    changed, added, banks);
         append_log(c.log, "==== the game's level table took " + std::to_string(changed) + " changed and " + std::to_string(added) +
-                              " new level entries: no restart needed\n");
+                              " new level entries, " + std::to_string(banks) + " text banks loaded again: no restart needed\n");
     } else {
-        std::printf("Runtime: level sync: the game's level table could not take the registry's changes (%s): restart needed\n", why.c_str());
-        append_log(c.log, "==== the game's level table could not take the registry's changes (" + why + "): restart needed: " + RESTART_NOTE + "\n");
+        std::printf("Runtime: level sync: the running game could not take the sync's changes (%s): restart needed\n", why.c_str());
+        append_log(c.log, "==== the running game could not take the sync's changes (" + why + "): restart needed: " + RESTART_NOTE + "\n");
     }
     std::fflush(stdout);
     l.lock();
-    for (size_t i : done) g_registry[take[i].key].text = std::move(take[i].text);
+    for (size_t i : done) {
+        Registry &reg = g_registry[take[i].key];
+        reg.text = std::move(take[i].text);
+        for (const LevelEntry &e : take[i].change.changed) reg.gone.erase(e.name);   // in the registry again
+    }
     g_taking = false;
     if (ok) {
         g_result = LEVEL_SYNC_DONE;
@@ -847,9 +959,18 @@ void set_registry_updater(int game, RegistryUpdater fn, const std::string &why_n
     g_updater[game_index(game == 2 ? 2 : 3)] = fn;
     g_updater_none[game_index(game == 2 ? 2 : 3)] = fn ? std::string() : why_none;
 }
+void set_text_reloader(int game, TextReloader fn, const std::string &why_none) {
+    std::lock_guard<std::mutex> l(g_lock);
+    g_text_reloader[game_index(game == 2 ? 2 : 3)] = fn;
+    g_text_none[game_index(game == 2 ? 2 : 3)] = fn ? std::string() : why_none;
+}
 void set_module_sizes_follow(int game, bool follow) {
     std::lock_guard<std::mutex> l(g_lock);
     g_modules_follow[game_index(game == 2 ? 2 : 3)] = follow;
+}
+void set_game_data_dir(const std::string &dir) {
+    std::lock_guard<std::mutex> l(g_lock);
+    g_data_dir = dir;
 }
 }  // namespace level_sync
 

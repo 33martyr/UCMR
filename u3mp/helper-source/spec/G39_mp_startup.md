@@ -575,6 +575,17 @@ restart needed" is logged. With the held flag (online): toast "New level data fr
 game again to play online.", startup phase 0, back page, end. Then item 3 as written (the load when missing), and after
 it, when RELOAD was answered: `u3h_level_sync(3)`.
 
+**v7.313 (no wait inside the release; the PS3-only values after the sync).** The release at item 3 is called with
+(0x4240ef2e, 0): no wait inside the game's function (with wait it spins the module loader's step until the unload is
+done, with no limit). A "released" flag is set and the stage becomes "unload": per frame, the module loader's step
+(image offset 0x11f7f40) with argument 1, then: the module gone: item 3 again (the load reads the new file); still
+there after 600 such frames: the held flag (as above), the "released" flag cleared, the note "the old net script
+module was released but did not unload within 600 frames: restart needed", item 3 again (online: the held stop).
+At item 3, before anything else, with the "released" flag set (a startup left in the unload stage; LAN too): the module
+there: the stage "unload" as above; gone: the flag is cleared and, after the load, `u3h_level_sync(3)` is called as for
+RELOAD. When the sync stage ends with anything but RUNNING or RESTART, the PS3-only values file is read again
+(`u3x_pv_load`, then `u3x_cg_load`): the runtime puts the sync's new copy into /data first.
+
 New entry points: `int u3x_sync_first()` = work steps on and `u3h_level_sync(2)` answers AVAILABLE (16);
 `void u3x_signin_recheck(int on)` sets or clears the press's check; `int u3x_bar_moved()` = the bar has shown a step
 above 0 this startup.
