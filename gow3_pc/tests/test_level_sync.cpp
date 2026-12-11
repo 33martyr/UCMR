@@ -113,6 +113,7 @@ static void outcomes() {
     assert(level_sync::read_kind("work/overlay-r3/u3data/build/main/pak23/ps4/lab-multi-14.pak") == Read::PerUse);
     assert(level_sync::read_kind("work/overlay-mp/u3data/build/main/vtex1/ps4/net-levels/lab-stadium-v1.dds") == Read::PerUse);
     assert(level_sync::read_kind("work/overlay-r3/u3data/build/main/dc1/ps4/net.bin") == Read::Held);
+    assert(level_sync::read_kind("work/overlay-r3/u3data/build/main/text1/ps4/2.networking") == Read::PerUse);
     assert(level_sync::read_kind("work/overlay-r3/u3data/build/main/modules.bin") == Read::Held);
     assert(level_sync::read_kind("work/pakx_ps4.txt") == Read::Held && level_sync::read_kind("work/pak_ps4.txt") == Read::Held);
     // script modules: dc<n>/ps4/<name>.bin

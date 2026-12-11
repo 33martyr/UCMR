@@ -196,6 +196,11 @@ converted pak run once the conversion exists.
    `lab-trench-v1-7.psarc`) and `netgame-order-119` (the maps kept off). The Lab paks and pictures are new files (the
    game adds them to its index); the registry overlay-r3 `pak23_ps4.txt` (and net.bin / modules.bin when the maps kept
    off change) are files the game read at start, so the first sync that brings the Lab packs asks for a restart.
+   Server text (recipe 1.36.0): `convert-text1` also merges the server's networking text banks of the game data
+   (DATA2 `build/main/text1/<lang>.networking`, which PS3 reads instead of its own once online: Lab map names,
+   playlists, store notes) into overlay-r3 `text1/ps4/<lang>.networking`: strings the bank lacks are added, "_"
+   placeholders replaced, the game's own strings kept. The import has no server text (banks as before); the game's
+   sync runs the step again, so the merged banks belong to that server's set.
    Since 2026-11-12 these three steps are C++: `u3fix.exe <step>` (sources `tools/fixes/dctools/u3fix.cpp`, `dc.cpp`
    and the `.cpp` in each step's job folder), built into `u3mp/bin` by `tools/package_windows.sh`; the importer puts
    `u3mp/bin` on PATH. Their output is byte-identical to the Python versions they replaced (recipe version unchanged: no player needs a rerun).

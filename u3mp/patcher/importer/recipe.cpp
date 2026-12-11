@@ -962,12 +962,15 @@ const std::map<std::string, std::vector<std::string>> DATA2_READS = {
     {"netgame-order-119", {NET18_READS[0], LAB_SOURCES[0], LAB_SOURCES[1], LAB_SOURCES[2]}},
     {"booster-table", NET18_READS},
     {"ps3-values", NET18_READS},
+    // the server's networking text banks, which PS3 reads instead of its own once online (text1-merge --server)
+    {"convert-text1", {"build/main/text1/*.networking"}},
 };
 // Steps that need ps3_data2 but run without it, from the player's own copies: the level and actor conversions leave the
 // Lab rows out (as a DLC map pack the import did not find) and take the 'am' parts from the PS3 update; convert-dc1
-// takes net.bin from the PS3 1.19 update (dctools/psarc.cpp Ps3Index); dc-recipes reads no DATA2 at all. With the
+// takes net.bin from the PS3 1.19 update (dctools/psarc.cpp Ps3Index); dc-recipes reads no DATA2 at all; convert-text1
+// merges the PS4 and PS3 text alone. With the
 // server's game data (the server phase in the game) they run again with it, as their DATA2 term changes.
-const std::set<std::string> DATA2_OPTIONAL = {"convert-levels-r3", "convert-actors-r3", "convert-dc1", "dc-recipes"};
+const std::set<std::string> DATA2_OPTIONAL = {"convert-levels-r3", "convert-actors-r3", "convert-dc1", "dc-recipes", "convert-text1"};
 // Steps that read only files the server gives (no copy of the player's has them): with the import's stand-in for DATA2
 // (net18.bin alone, u3import base_data2) they are skipped and run in the game when the player plays online.
 // eula-pages: the Online User Agreement pages of the server's http-cache.

@@ -1,12 +1,18 @@
 // Recipe step convert-text1: overlay-r3 text1, the PS4 core.psarc text banks 2..23 merged with the PS3 multiplayer
-// strings.   u3fix text1-merge --ps4 D --ps3-disc D --project P [--out D] [--backup D] [--apply]
+// strings and the community server's networking text.
+//   u3fix text1-merge --ps4 D --ps3-disc D --project P [--server USRDIR] [--out D] [--backup D] [--apply]
 //
 // Text bank (big endian on PS3 and PS4): u32 count; count x (u32 hash, u32 offset) sorted by hash; then the string blob
 // (offsets from its start, strings NUL-terminated). For each language 2..23 and category common / networking /
 // subtitles: start from the PS4 bank text1/ps4/<lang>.<cat> of u3data/build/main/core.psarc (its blob kept as is);
 // for every key of KEYS[cat] in that order whose string in the PS3 goty-patch.psarc build/main/text1/<lang>.<cat> is
 // missing from the PS4 bank or differs, append the PS3 string and point the record at it; then append the helper's
-// own message (English in every language) to <lang>.common. Files already equal to the result are left alone. Dry run
+// own message (English in every language) to <lang>.common. With --server (the server's game data, "" none: the import
+// itself), <lang>.networking also takes that server's networking bank, build/main/text1/<lang>.networking, which PS3
+// downloads when it goes online and reads instead of its own (Lab map names, playlists, store notes): every string of
+// it the bank lacks is added, and a "_" placeholder of the bank is replaced; the bank's other strings stay as they are.
+// The step runs again in the game's server phase, so the result belongs to that server's set. Files already equal to
+// the result are left alone. Dry run
 // without --apply; --apply backs replaced files up once to work/backup-text1-merge/. Replaces merge_text1.py.
 #include "u3fix.hpp"
 #include "psarc.hpp"
@@ -54,10 +60,11 @@ int text1_merge(const std::vector<std::string> &argv) {
     static const char CUSTOM[] = "Your party does not have enough players for the selected game.";
     static const uint32_t CUSTOM_KEY = 0x4a93e6b9;
     static const char *const CATS[] = {"common", "networking", "subtitles"};
-    const Args a(argv, {"--apply"}, {"--ps4", "--ps3-disc", "--project", "--out", "--backup"});
+    const Args a(argv, {"--apply"}, {"--ps4", "--ps3-disc", "--project", "--out", "--backup", "--server"});
     const std::string project = a.get("--project", "");
     const std::string out = a.get("--out", project + "/work/overlay-r3/u3data/build/main/text1/ps4");
     const std::string backup = a.get("--backup", project + "/work/backup-text1-merge");
+    const std::string server = a.get("--server", "");
     const bool apply = a.has("--apply");
     Psarc core(upath(a.need("--ps4") + "/u3data/build/main/core.psarc"));
     Psarc gp(upath(a.need("--ps3-disc") + "/goty-patch.psarc"));
@@ -82,6 +89,26 @@ int text1_merge(const std::vector<std::string> &argv) {
                 b.blob.insert(b.blob.end(), s.begin(), s.end());
                 b.blob.push_back(0);
                 changed++;
+            }
+            const fs::path sb = upath(server) / "build" / "main" / "text1" / f;
+            if (!server.empty() && std::string(cat) == "networking" && fs::is_regular_file(sb)) {
+                const Bank srv = parse(read_file(sb));
+                int added = 0;
+                for (const auto &[h, off] : srv.recs) {
+                    const Bytes str = string_at(srv.blob, off);
+                    if (str.empty() || (str.size() == 1 && str[0] == '_')) continue;   // the server's own placeholder
+                    const auto own = b.recs.find(h);
+                    if (own != b.recs.end()) {
+                        const Bytes have = string_at(b.blob, own->second);
+                        if (!(have.size() == 1 && have[0] == '_')) continue;   // the game's own string stays
+                    }
+                    b.recs[h] = uint32_t(b.blob.size());
+                    b.blob.insert(b.blob.end(), str.begin(), str.end());
+                    b.blob.push_back(0);
+                    added++;
+                }
+                std::printf("%-16s %d strings of the server's text\n", f.c_str(), added);
+                changed += added;
             }
             if (std::string(cat) == "common") {
                 b.recs[CUSTOM_KEY] = uint32_t(b.blob.size());
