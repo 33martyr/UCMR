@@ -92,7 +92,7 @@ the converters had when they were Python modules; the table says where each is n
 | `actors.cpp` | the actor27 rows: kinds, PS4 prop twins, templates, the loader check | u2actor |
 | `havok.cpp` | the Havok class tables built on the player's PC (work/u2hkclasses.json) | u2hkgen, u2havok |
 | `twin.cpp` | skins built from the PS4 campaign actor (twin) + the converted MP parts; `--validate-twins` | u2twin |
-| `netimg.cpp` | the PS3 menu images the PS4 net.pak lacks (`pak22/ps4/net-u2mp.pak`) | u2netimg |
+| `netimg.cpp` | the PS3 menu images the PS4 net.pak lacks (`pak22/ps4/net-u2mp.pak`); the retail particle.pak with the particle materials PS4 effects name but it lacks (`pak22/ps4/particle.pak`) | u2netimg |
 | `netpatch.cpp` | `dc1/ps4/net-patch9.bin` on the U3 DC converter | u2dc |
 | `overlay.cpp` | the menu overlay `dc1/ps4/menu.bin` (version 7): a Multiplayer code button in the three main menus (PS3 order, Multiplayer Medals kept as shipped) and PAGE_MULTIPLAYER without its Trophies button (BUTTON_NETTROPHIES; owner 2026-11-25, PC has no trophies), each a new control list appended after the data; PAGE_LOBBY's five custom game option rows made drop-downs (kind 6 -> 13, in place, as the PS3 box; MENUS.md 1, 3.1, 3.2) | u2mp_overlay |
 | `validate.cpp` | `--validate`: the reference-pair checks | validate |
@@ -327,6 +327,11 @@ Test run (2026-11-07, `--only mp-hero`, 49 skins):
   materials. The BCUS `dlc-patch7` net.pak has 8 more (year-one / desert Drake icons and photos, siege / wt test map
   photos); none of them is named by the PS4 dc, the PS4 executable, the GOTY dc or the GOTY net-patch9, so the
   GOTY copy is used (since 2026-11-08; earlier runs had 107).
+* **Particle materials PS4 dropped**: `pak22/ps4/particle.pak` (step net-images), the retail particle.pak with three
+  aliases: PS4 effects name `fire08-hard-fog` (map pack Sanctuary: the helicopter wreck's flames), `helghast-flare`
+  (Killzone skins: Helghast eyes, Sev's belt glow) and `rain-04` by string id, but its particle.pak lacks them. Each
+  is a copy of the retail material that binds the same textures (`fire07-hard`, `dot_glow`, `rain-03`); the retail
+  pages stay byte for byte apart from the material / effect counts and arrays.
 * **Multiplayer spawners** (`<map>-pak-ingame10.pak`, registered as level `<map>-pak`) and **net-patch9.bin**
   (the server live-data DC module): server data, so never read by the import (it contacts no server and reads no
   `*DATA2` folder; the import keeps its own set "base" without them). The server phase the game runs on the
@@ -641,7 +646,7 @@ What GOTY MP / co-op has, checked against PS4 + the overlay (the PS4 copy kept w
 | menus (`menu.pak`) | all 9 in PS4 |
 | net.pak (kill feed / scoreboard icons, medals, gametypes, loading screen, map photos, player icons) | 251 PS4; the 96 GOTY ones PS4 lacks (+3 preferred mode buttons) are `net-u2mp.pak`. None has a PS4 twin: their GOTY texels equal no PS3 texture of any material PS4 keeps in net / hud / menu / particle (only shared frames / masks). Loading screen (`loading-screen/coins, money, edge, title-back`), coop icons, flag icons, territory / treasure icons: PS4 |
 | `rank-badges/default` (run 41 "image bda0f568 missing") | PS4 has it as `rank-badges:default`; the runtime finds it by PS3 name once net.pak is loaded. The 24 misses are draws before the net package was ready |
-| particles (`particle.pak`) | 314 PS4 of 321; the 7 missing (electricity-flipbook / -02, helghast-flare, fire08-hard-fog, rain-fall, rain-04, a stray `cgfxshader`) are named only by the GOTY `part-multi-character` / `part-ruins-multi` / `rain-snow` modules; the PS4 part modules (dc2) do not name them (Bluepoint replaced those effects), except `rain-04` in the campaign `rain-snow` |
+| particles (`particle.pak`) | 314 PS4 of 321. The PS4 part modules (dc2) name materials by string id (the emitter record +0x38: the id of `<dir>:<name>`), and they still name 5 of the 7 GOTY ones PS4 lacks: `fire08-hard-fog` (`part-ruins-multi`, the helicopter fire), `rain-fall` (`part-ruins-multi`, the flooded Sanctuary rain), `helghast-flare`, `electricity-flipbook` / `-02` (`part-multi-character`, Killzone and inFAMOUS skins); `rain-04` (campaign `rain-snow`) too. `fire08-hard-fog`, `helghast-flare` and `rain-04` are imported as aliases of PS4 materials with the same textures (above). `rain-fall` and `electricity-flipbook` / `-02` are not: no PS4 material binds their textures (`rainfall-mask`, `electricity-trans`, `electricity-arc-trans`), so they need those textures ported. The stray `cgfxshader` is nobody's |
 | medal / XP / HUD sounds (`hud.bnk`) | the 481 sound names of the GOTY bank are all in the PS4 hud.bnk |
 | other MP / co-op banks | same sound names as GOTY |
 | music cues | every track name in `music-settings.bin` has a file (PS4 or overlay: win / lose stingers, co-op) |

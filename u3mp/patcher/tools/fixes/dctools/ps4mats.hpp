@@ -45,5 +45,11 @@ struct NetOptions {
 Bytes convert_net(const fs::path &ps3, const fs::path &menu_ref, const NetOptions &o = {});
 Bytes wpnmods(const fs::path &ps4, const fs::path &ps3, const std::string &src_skin, const std::vector<std::string> &skins, int max_tex,
               int stream_flags, const fs::path &texdict = {});
+// alias_materials: (name, twin) pairs, both '<dir>:<name>' as a material's name before its first comma. A material the
+//   pak lacks becomes a copy of its retail twin's material and effect entries (same shader, features, parameters and
+//   texture bindings) named '<name>,<md5 guid>,<twin's shader>', so the game finds it by the name's string id. Every
+//   retail page is kept byte for byte apart from the GEOMETRY_1 material and EFFECT_TABLE counts and arrays, which move
+//   to a new last page (retail entries first). Empty when the pak has every name already; *added: the materials added.
+Bytes alias_materials(const fs::path &ps4, const std::vector<std::pair<std::string, std::string>> &aliases, size_t *added = nullptr);
 
 }  // namespace u3::mats

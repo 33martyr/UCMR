@@ -767,6 +767,7 @@ private:
     void net_patch();
     void audio_records();
     void net_images();
+    void particles();
     void registries();
     void texts();
     int finish(const std::string &status, std::vector<std::pair<std::string, Value>> kw = {});
@@ -963,7 +964,10 @@ int Importer::run() {
     };
     const std::vector<Step> steps = {
         {"import-list", fmt("Files from the PS3 copy: sounds, skins, actors and levels (%zu rows)", rows.size()), [this] { step_items(); }, true},
-        {"net-images", "Menu images of the multiplayer maps", [this] { net_images(); }, false},
+        {"net-images", "Menu images of the multiplayer maps, particle materials", [this] {
+             net_images();
+             particles();
+         }, false},
         {"net-spawn-paks", "Level packages of the server's game data (spawn paks, maps)", [this] { net_spawn_paks(); }, false},
         {"net-patch", "DC modules: net-patch9 (PS3 server live data), audio.bin (PS3 foley falloff)", [this] {
              net_patch();
@@ -2181,6 +2185,42 @@ std::optional<fs::path> Importer::server_net_pak(std::string &label) {
     if (dir.empty() || !isfile(dir / "net.pak")) return std::nullopt;
     label = "server net.pak";
     return dir / "net.pak";
+}
+
+// pak22/ps4/particle.pak: the retail particle package with the particle materials PS4 effects name but it lacks (the
+// game loads it in place of the retail one; the registry's 'particle' level is unchanged). The item key is no pak22/
+// path: registries() leaves out the level of a failed pak22/ item, and a failure here must not cost the retail one.
+void Importer::particles() {
+    const std::string key = "particle-aliases";
+    const fs::path src = ps4->pak_dir / "particle.pak";
+    if (!isfile(src)) {
+        set_item(key, "missing", "A", {{"note", str("no PS4 particle.pak")}});
+        return;
+    }
+    std::string src_sha;
+    if (!sha1_memo_get(src, src_sha)) {
+        src_sha = sha1_hex(read_bytes(src));
+        sha1_memo_put(src, src_sha);
+    }
+    const Value *pv = item(key) ? item(key)->get("aliases") : nullptr;
+    if (done_before(key, src_sha) && pv && pv->kind == Value::Int && pv->i == PARTICLE_ALIASES_VERSION) return;
+    const auto t = std::chrono::steady_clock::now();
+    size_t added = 0;
+    try {
+        added = particle_aliases(src, out_path("pak22/ps4/particle.pak"));
+    } catch (const std::exception &e) {
+        set_item(key, "failed", "A", {{"src", str("PS4 particle.pak")}, {"note", str(cut(e.what(), 400))}});
+        lg("FAILED " + key + ": " + cut(e.what(), 300));
+        return;
+    }
+    if (!added) {   // the retail package has them all: it is used as it is
+        set_item(key, "ps4", "A", {{"note", str("the PS4 particle.pak has every material")}});
+        return;
+    }
+    record(key, "A", "pak22/ps4/particle.pak",
+           {{"src", str("PS4 particle.pak")}, {"src_sha1", str(src_sha)}, {"note", str(fmt("%zu particle materials added", added))},
+            {"aliases", num(PARTICLE_ALIASES_VERSION)}});
+    lg(fmt("ok      %s (%.1fs) %zu particle materials added", key.c_str(), seconds_since(t), added));
 }
 
 // pak22/ps4/net-u2mp.pak: the PS3 net.pak menu images the PS4 net.pak lacks, registered as its own level / package

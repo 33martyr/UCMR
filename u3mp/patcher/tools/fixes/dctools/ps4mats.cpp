@@ -539,4 +539,98 @@ Bytes wpnmods(const fs::path &ps4, const fs::path &ps3, const std::string &src_s
     return out;
 }
 
+// ------------------------------------------------------------------------------------------------ alias materials
+Bytes alias_materials(const fs::path &ps4, const std::vector<std::pair<std::string, std::string>> &aliases, size_t *added) {
+    const Pak R(ps4);
+    if (R.ps3) throw Stop("AssertionError: expected a PS4 pak");
+    const auto gs = R.items_of("GEOMETRY_1"), ets = R.items_of("EFFECT_TABLE");
+    if (gs.empty() || ets.empty()) throw Stop("alias_materials: no GEOMETRY_1 or EFFECT_TABLE");
+    const PakItem &g = gs[0], &et = ets[0];
+    const uint64_t gb = g.data_off();
+    auto rptr = [&](uint32_t pg, uint64_t off) { return bg::need(R, pg, off); };
+    const uint32_t nmat = R.pu32(g.page, gb + 0x48), n_fx = R.pu32(et.page, et.data_off());
+    if (n_fx != nmat) throw Stop(u3::fmt("AssertionError: effect entries %u != materials %u", n_fx, nmat));
+    const auto [mpg, moff] = rptr(g.page, gb + 0x50);
+    const auto [epg, eoff] = rptr(et.page, et.data_off() + 8);
+    std::vector<std::string> names;   // the full names ('<dir>:<name>,<guid>,<shader>')
+    for (uint32_t i = 0; i < nmat; i++) {
+        const Ref r = rptr(mpg, moff + 0x48ull * i);
+        names.push_back(R.pstr(r.first, r.second));
+    }
+    auto find = [&](const std::string &head) -> std::optional<uint32_t> {
+        for (uint32_t i = 0; i < nmat; i++)
+            if (before(names[i], ',') == head) return i;
+        return std::nullopt;
+    };
+    struct New {
+        std::string name;
+        uint32_t src;
+    };
+    std::vector<New> nw;
+    for (const auto &[name, twin] : aliases) {
+        if (find(name)) continue;   // the pak has it already
+        const auto src = find(twin);
+        if (!src) throw Stop("alias_materials: no material '" + twin + "'");
+        const std::string hx = md5_hex(Bytes(name.begin(), name.end()));
+        const std::string guid = hx.substr(0, 8) + "-" + hx.substr(8, 4) + "-" + hx.substr(12, 4) + "-" + hx.substr(16, 4) + "-" + hx.substr(20, 12);
+        nw.push_back({name + "," + guid + names[*src].substr(names[*src].rfind(',')), *src});
+    }
+    if (added) *added = nw.size();
+    if (nw.empty()) return {};
+
+    // every retail page byte for byte, the grown material and effect arrays on a new last page
+    PakWriter w;
+    w.flags = uint16_t(R.h[0] >> 16);
+    std::vector<std::shared_ptr<PtrTarget>> rp;
+    std::vector<RawPage *> raw;
+    for (uint32_t p = 0; p < R.pages.size(); p++) {
+        std::vector<std::pair<uint64_t, size_t>> fx;
+        for (const auto &f : R.fixups)
+            if (f.src == p) fx.push_back({f.off, f.dst});
+        RawPage &pg = w.raw_page(Bytes(R.d.begin() + std::ptrdiff_t(R.pbase(p)), R.d.begin() + std::ptrdiff_t(R.pbase(p) + R.pages[p].size)), fx);
+        raw.push_back(&pg);
+        rp.push_back(unowned(pg));
+    }
+    Page &pn = w.page();
+    w.login_page = std::make_pair(size_t(R.h[2]), size_t(R.h[3]));
+    w.vram_table_loc = std::make_pair(size_t(R.h[9]), size_t(R.h[10]));
+    w.vram = Bytes(R.d.begin() + R.vram_base, R.d.begin() + R.vram_base + R.h[8]);
+    // retail bytes [off, off + size) of page pg, pointer fields re-pointed
+    auto copy_words = [&](Blob &blob, uint32_t pg, uint64_t off, uint64_t size) {
+        for (uint64_t o = off; o < off + size;) {
+            if (R.is_ptr(pg, uint32_t(o))) {
+                const ORef loc = bg::res(R, pg, o);
+                if (loc) blob.ptr(rp[loc->first], int64_t(loc->second));
+                else blob.u64(0);
+                o += 8;
+            } else {
+                const uint64_t a = R.pbase(pg) + o;
+                blob.raw(Bytes(R.d.begin() + std::ptrdiff_t(a), R.d.begin() + std::ptrdiff_t(a + 4)));
+                o += 4;
+            }
+        }
+    };
+    auto strs = std::make_shared<Blob>("aliasstrings");
+    auto mb = std::make_shared<Blob>("materials"), eb = std::make_shared<Blob>("fxentries");
+    copy_words(*mb, mpg, moff, 0x48ull * nmat);
+    copy_words(*eb, epg, eoff, 0x18ull * n_fx);
+    for (const New &n : nw) {   // a copy of the twin's entry (shader, features, parameters, bindings) under the new name
+        const size_t st = mb->size();
+        copy_words(*mb, mpg, moff + 0x48ull * n.src, 0x48);
+        mb->relocs.erase(std::remove_if(mb->relocs.begin(), mb->relocs.end(), [&](const Blob::Reloc &r) { return r.pos == st; }), mb->relocs.end());
+        mb->relocs.push_back({st, strs, int64_t(strs->cstr(u8(n.name)))});
+        copy_words(*eb, epg, eoff + 0x18ull * n.src, 0x18);
+    }
+    for (const auto &b : {strs, mb, eb}) pn.item("RAW_DATA", b);
+    raw[g.page]->set_u64(gb + 0x48, nmat + nw.size());
+    raw[g.page]->redirect(gb + 0x50, mb);
+    raw[et.page]->set_u32(et.data_off(), uint32_t(n_fx + nw.size()));
+    raw[et.page]->redirect(et.data_off() + 8, eb);
+    Bytes out = w.build();
+    for (const auto &pg : w.pages)   // break the self-reference cycles
+        for (auto &part : pg->parts)
+            if (auto *it = std::get_if<std::shared_ptr<PakWItem>>(&part)) (*it)->data->relocs.clear();
+    return out;
+}
+
 }  // namespace u3::mats

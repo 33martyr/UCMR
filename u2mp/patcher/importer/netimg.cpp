@@ -216,4 +216,33 @@ std::vector<std::string> convert_net_images(const fs::path &ps3_net, const fs::p
     return names;
 }
 
+// pak22/ps4/particle.pak: the retail particle package with the particle materials the PS4 effects name but the package
+// lacks. PS4 kept the PS3 effects of the map pack Sanctuary (part-ruins-multi: the helicopter wreck's two flame
+// emitters) and of the character skins (part-multi-character: the Killzone skins' eye and belt glows), and with them
+// their material names, but its particle.pak dropped those materials, so the emitters drew without one. Each one becomes
+// a copy of the retail PS4 material that binds the same textures as the PS3 material:
+//   fire08-hard-fog: fire07-hard (the same four flame textures, on PS4's flame shader; by its name the PS3 one is the
+//     fog variant of the "-hard" flame, its shader parameters were not compared);
+//   helghast-flare: dot_glow (the same glow texture);
+//   rain-04: rain-03 (the same rain textures).
+// Not here, as no PS4 material binds their textures: rain-fall, electricity-flipbook and electricity-flipbook-02.
+extern const int PARTICLE_ALIASES_VERSION = 1;   // bump when the list changes: the import builds the package again
+size_t particle_aliases(const fs::path &ps4_particle, const fs::path &out) {
+    static const std::vector<std::pair<std::string, std::string>> ALIASES = {
+        {"general/particles/fire08-hard-fog:default", "general/particles/fire07-hard:default"},
+        {"general/particles/helghast-flare:default", "general/particles/dot_glow:default"},
+        {"general/particles/rain-04:default", "general/particles/rain-03:default"},
+    };
+    size_t added = 0;
+    const Bytes data = u3::mats::alias_materials(ps4_particle, ALIASES, &added);
+    if (data.empty()) return 0;
+    const fs::path tmp = S(out) + ".tmp";
+    write_bytes(tmp, data);
+    std::error_code ec;
+    fs::rename(tmp, out, ec);
+    if (ec) throw std::runtime_error("cannot write " + S(out) + ": " + ec.message());
+    log(fmt("particles: %s: %zu materials added, %zu bytes", S(out.filename()).c_str(), added, data.size()));
+    return added;
+}
+
 }  // namespace u2imp

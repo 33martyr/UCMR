@@ -46,6 +46,10 @@ std::vector<std::string> convert_level(const Context &c, const fs::path &src, co
 extern const char *NETIMG_OUT_NAME;
 extern const int NETIMG_VERSION;   // stored as a number, as the Python import did
 std::vector<std::string> convert_net_images(const fs::path &ps3_net, const fs::path &ps4_net, const fs::path &out);
+// pak22/ps4/particle.pak: the retail one with the particle materials PS4 effects name but it lacks (netimg.cpp); the
+// materials added (0: none needed, nothing written)
+extern const int PARTICLE_ALIASES_VERSION;
+size_t particle_aliases(const fs::path &ps4_particle, const fs::path &out);
 // dc1/ps4/net-patch9.bin from the PS3 server module: the converted module and its note
 extern const char *NETPATCH_VERSION;
 Bytes convert_net_patch(const Context &c, const Bytes &data, std::string &note);
