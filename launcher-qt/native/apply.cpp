@@ -1,8 +1,8 @@
 // apply.cpp - the update installer: it swaps in a downloaded launcher version (it replaced tools/apply_update.py). It
 // lives in the launcher core library (un_apply_update in uncharted_native.dll / libuncharted_native.so / .dylib). The
 // running launcher starts the unpacked copy of the NEW version's update\staged\launcher\native\game_starter
-// --apply-update (updater.cpp start_apply; launchers up to 0.10.188 start its tools\apply_update instead, see
-// apply_update.cpp), and game_starter calls un_apply_update. So every file used comes from the staged copy, never from
+// --apply-update (updater.cpp start_apply; on Linux and macOS, launchers up to 0.10.188 start its tools/apply_update
+// instead, see apply_update.cpp; Windows packages no longer carry that path), and game_starter calls un_apply_update. So every file used comes from the staged copy, never from
 // the install being replaced. Stages:
 //   1. Wait until the launcher process given by --wait-pid has ended.
 //   2. For every top-level program item in the package (anything but analysis\), move the installed one aside into

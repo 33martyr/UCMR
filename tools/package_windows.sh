@@ -9,7 +9,7 @@
 #   launcher\native\         the launcher's core and the game starter
 #   gow3_pc\                 the game runtime with its DLLs
 #   u2mp\, u3mp\             the multiplayer importers (u2import.exe, u3import.exe, u3fix.exe, tables, the helper builds, ffmpeg, objdump)
-#   tools\                   the update installer and the base game's file list
+#   tools\                   the base game's file list
 #   licenses\                the licenses of everything bundled
 #   recomplauncher.json      how RecompLauncher starts the port (docs/RECOMPLAUNCHER.md)
 # Never any game file: each player points the launcher at their own copy. No Python: everything is C or C++.
@@ -89,25 +89,32 @@ rm -rf -- dist/stage
 mkdir -p "$out/gow3_pc/out" "$out/tools" "$out/launcher/assets" "$out/launcher/native" \
     "$out/analysis/uncharted-user" "$lic"
 
-# the DLLs a program loads that Windows does not have: the small FFmpeg's own, every other one from CLANG64. By name,
-# not by the folder ldd found it in: ldd takes the first one in PATH, and 0.10.117 shipped without libz-1.dll (ffmpeg
-# and the runtime's avcodec need it) because the runner had UCRT64's first. A DLL that is in neither stops the package.
+# shipped_dlls <program or DLL>...: the DLLs they load that Windows does not have: the small FFmpeg's own, every other
+# one from CLANG64, each followed through its own imports. Read from the import tables (llvm-objdump -p), not with ldd:
+# under Windows on Arm ldd lists only some of them (0.86.027's arm64 launcher shipped without FreeType, HarfBuzz, the
+# ICU data and libiconv). By name, never by the folder PATH finds first (0.10.117 shipped without libz-1.dll because the
+# runner had UCRT64's first). A DLL that is in neither and not in Windows' own folder stops the package.
+sys32=$(cygpath -S)
 shipped_dlls() {
-    local listed name
-    # those two first, so ldd also lists what their DLLs load (Windows' API sets have no file: ldd cannot find them)
-    listed=$(PATH="$small_ffmpeg:$msys/$env/bin:$PATH" ldd "$1") || { echo "ldd failed on $1" >&2; return 1; }
-    if grep 'not found' <<< "$listed" | grep -qv '^\s*\(api\|ext\)-ms-win-'; then
-        echo "$1 needs DLLs that are not found:" >&2
-        grep 'not found' <<< "$listed" | grep -v '^\s*\(api\|ext\)-ms-win-' >&2
-        return 1
-    fi
-    while read -r name; do
-        if [[ -f $small_ffmpeg/$name ]]; then echo "$small_ffmpeg/$name"
-        elif [[ -f $msys/$env/bin/$name ]]; then echo "$msys/$env/bin/$name"
-        else echo "$1 needs $name, which is neither in the small FFmpeg nor in MSYS2's $env" >&2; return 1
-        fi
-    done < <(awk '$2 == "=>" && tolower($3) !~ /^\/c\/windows\// && tolower($3) ~ /\.dll$/ && tolower($1) != "vulkan-1.dll" \
-                  {print $1}' <<< "$listed" | sort -u)   # Vulkan's loader is the graphics driver's, never ours
+    local -A seen=()
+    local todo=("$@") file names name found
+    while (( ${#todo[@]} )); do
+        file=${todo[0]}
+        todo=("${todo[@]:1}")
+        names=$(llvm-objdump -p "$file" | awk '/DLL Name:/ {print $3}') || { echo "llvm-objdump failed on $file" >&2; return 1; }
+        while read -r name; do
+            [[ -n $name && -z ${seen[${name,,}]:-} ]] || continue
+            seen[${name,,}]=1
+            case ${name,,} in api-ms-win-* | ext-ms-win-* | vulkan-1.dll) continue ;; esac   # API sets; the driver's Vulkan
+            if [[ -f $sys32/$name ]]; then continue   # Windows' own
+            elif [[ -f $small_ffmpeg/$name ]]; then found=$small_ffmpeg/$name
+            elif [[ -f $msys/$env/bin/$name ]]; then found=$msys/$env/bin/$name
+            else echo "$file needs $name, which is neither in Windows, the small FFmpeg nor MSYS2's $env" >&2; return 1
+            fi
+            echo "$found"
+            todo+=("$found")
+        done <<< "$names"
+    done
 }
 
 # copy_dlls <program> <folder>: shipped_dlls into the folder (a failure stops the package)
@@ -285,13 +292,6 @@ launcher_core() {   # the launcher's native code: its core and the game starter 
             [[ $(basename -- "$dll") == uncharted_native.dll ]] || note_msys_file "$env" "$dll"
         done
     fi
-    # Launchers up to 0.10.188 install an update by starting the new version's tools\apply_update.exe. That is the game
-    # starter itself, byte for byte, with the launcher core and its DLLs beside it: game_starter --root ... installs the
-    # update (game_starter.cpp). A small program of its own that only starts another one was taken for a dropper by
-    # antivirus engines (24 of 68 on VirusTotal for 0.10.187); newer launchers start launcher\native\game_starter.exe
-    # directly.
-    cp launcher-qt/native/game_starter.exe "$out/tools/apply_update.exe"
-    cp "$out"/launcher/native/*.dll "$out/tools/"
     cp tools/game_files_102.json.gz "$out/tools/"
     cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"
 }
@@ -316,17 +316,14 @@ qt_window() {
     rm -rf "$win/qml" "$win/qmltooling" "$win/generic" "$win/tls" "$win/networkinformation"
     rm -f "$win/Qt6QuickEffects.dll"   # the window's blur is its own C++ (launcher-qt/src/effects.cpp)
     find "$win/imageformats" -name '*.dll' ! -name qico.dll -delete
-    # the MSYS2 DLLs the program, Qt and its plugins load (windeployqt only brings Qt's own). The program's own imports
-    # are read from its import table: ldd would start it, and its manifest names the launcher-qt assembly, whose
-    # manifest is only written below
-    local dll name
-    while read -r name; do
-        [[ ! -f $msys/$env/bin/$name || -f $win/$name ]] || cp "$msys/$env/bin/$name" "$win/"
-    done < <(llvm-objdump -p "$win/UCMR_Launcher.exe" | awk '/DLL Name:/ {print $3}')
-    find "$win" -name '*.dll' -print0 | xargs -0 -n 20 ldd 2>/dev/null |
-        awk -v env="/$env/" 'index($3, env) {print $3}' | sort -u | while read -r dll; do
-        [[ -f $win/$(basename -- "$dll") ]] || cp "$dll" "$win/"
-    done
+    # the MSYS2 DLLs the program, Qt and its plugins load (windeployqt only brings Qt's own), from their import tables
+    # (shipped_dlls)
+    local dll dlls roots=("$win/UCMR_Launcher.exe")
+    while IFS= read -r -d '' dll; do roots+=("$dll"); done < <(find "$win" -mindepth 2 -name '*.dll' -print0)   # plugins
+    dlls=$(shipped_dlls "${roots[@]}") || exit 1
+    while read -r dll; do
+        [[ -z $dll || -f $win/$(basename -- "$dll") ]] || cp "$dll" "$win/"
+    done <<< "$dlls"
     # keep only the top-level DLLs reachable through the imports of the program and its plugins
     declare -A have=() reached=()
     for dll in "$win"/*.dll; do

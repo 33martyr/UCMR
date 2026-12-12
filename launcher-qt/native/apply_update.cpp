@@ -3,9 +3,8 @@
 // <pid>. This program replaces itself with that copy's launcher/native/game_starter --apply-update <this program's path>
 // <the arguments given>, which runs the installer (un_apply_update in the launcher core, apply.cpp); its output is this
 // program's output. Newer launchers start game_starter --apply-update themselves (updater.cpp start_apply).
-// Windows has no such program: there the package's tools\apply_update.exe is game_starter.exe itself, byte for byte
-// (tools/package_windows.sh), because antivirus engines took a small program that only starts another one for a
-// dropper.
+// Windows has no such program: antivirus engines took a small program that only starts another one for a dropper, and
+// the Windows package no longer serves launchers up to 0.10.188.
 #include "port.h"
 
 #include <cstdio>

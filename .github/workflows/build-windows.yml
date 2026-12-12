@@ -225,12 +225,10 @@ jobs:
           exit $status
 
       # the launcher's window starts from the package root (UCMR_Launcher.exe finds Qt in launcher-qt\ through its
-      # manifest), and the in-place update has its copy of the game starter in tools\
+      # manifest)
       - name: Launcher window check
         run: |
           pkg=dist/UCMR_windows
-          [[ $(sha256sum < "$pkg/launcher/native/game_starter.exe") == $(sha256sum < "$pkg/tools/apply_update.exe") ]] ||
-            { echo "::error title=package::tools/apply_update.exe is not the game starter"; exit 1; }
           status=0; timeout 120 "$pkg/UCMR_Launcher.exe" --self-check > self-check.log 2>&1 || status=$?
           cat self-check.log
           [[ $status == 0 ]] && grep -q 'self-check: window and launcher core ready' self-check.log ||

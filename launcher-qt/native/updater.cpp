@@ -994,7 +994,8 @@ std::wstring command_line(const std::vector<std::wstring> &args) {
 // Launches the installer of the staged version, which waits for this process to end: the staged launcher core
 // (un_apply_update, apply.cpp) through its game starter, launcher\native\game_starter.exe --apply-update (stage checks
 // that it is there: REQUIRED). The first argument after --apply-update is where the installer is taken to be,
-// tools\apply_update.exe of the staged version; it only names the staged folder (two folders up). There is no separate
+// tools\apply_update.exe of the staged version; it only names the staged folder (two folders up), and no such file is
+// in the package (the installer does not need it to exist). There is no separate
 // installer program: a small program that only starts another one is what antivirus engines take for a dropper.
 void start_apply(const std::wstring &root, const std::wstring &staged) {
     const std::wstring starter = join(join(join(staged, L"launcher"), L"native"), L"game_starter.exe");

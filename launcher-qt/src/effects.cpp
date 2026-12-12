@@ -410,7 +410,7 @@ void GlassBlur::rebuild()
 {
     m_glass = QImage();
     const double dpr = device_ratio(this);
-    // the glass itself: this item less blurMax on every side (that border carries the blur's faint spill)
+    // the glass itself: this item less blurMax on every side (that border stays empty)
     const double margin = m_blurMax;
     const QSizeF glass(width() - 2 * margin, height() - 2 * margin);
     const QSize content(int(std::lround(glass.width() * dpr)), int(std::lround(glass.height() * dpr)));
@@ -431,21 +431,21 @@ void GlassBlur::rebuild()
             const double k = m_picture.width() / pw;   // picture pixels per backdrop pixel
             const QRectF area(at.x() * k, at.y() * k, glass.width() * k, glass.height() * k);
             m_glass = blurred_part(m_picture, area, content, m_blur * m_blurMax * dpr, 0, pad);
-            // the rounded corners: the glass's shape, its edge rows and columns carried on outwards over the border
-            QImage shape(content, QImage::Format_ARGB32_Premultiplied);
+            // the rounded corners: only the glass's own shape shows; the border around it stays empty, so no light band
+            // of blurred picture shows beside or below a card
+            QImage shape(m_glass.size(), QImage::Format_ARGB32_Premultiplied);
             shape.fill(Qt::transparent);
             QPainter painter(&shape);
             painter.setRenderHint(QPainter::Antialiasing);
             painter.setPen(Qt::NoPen);
             painter.setBrush(Qt::black);
-            painter.drawRoundedRect(QRectF(0, 0, content.width(), content.height()), m_radius * dpr, m_radius * dpr);
+            painter.drawRoundedRect(QRectF(pad, pad, content.width(), content.height()), m_radius * dpr, m_radius * dpr);
             painter.end();
             for (int y = 0; y < m_glass.height(); ++y) {
                 QRgb *line = reinterpret_cast<QRgb *>(m_glass.scanLine(y));
-                const QRgb *mask = reinterpret_cast<const QRgb *>(
-                    shape.constScanLine(std::clamp(y - pad, 0, content.height() - 1)));
+                const QRgb *mask = reinterpret_cast<const QRgb *>(shape.constScanLine(y));
                 for (int x = 0; x < m_glass.width(); ++x) {
-                    const int a = qAlpha(mask[std::clamp(x - pad, 0, content.width() - 1)]);
+                    const int a = qAlpha(mask[x]);
                     const QRgb c = line[x];
                     line[x] = qRgba(qRed(c) * a / 255, qGreen(c) * a / 255, qBlue(c) * a / 255, qAlpha(c) * a / 255);
                 }
