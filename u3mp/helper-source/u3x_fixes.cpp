@@ -46729,11 +46729,13 @@ U3X_FN [[clang::minsize]] static void legacy_fill(uintptr_t base) {
 }
 
 namespace split_diag { void tick(uintptr_t base, Log log); }   // splitscreen block at the end
+namespace split_layout { void tick(uintptr_t base, Log log); }   // splitscreen display layout block at the end
 
 // once per frame in a net game: a boot.log line every ~30 s when the counts changed (40 at most)
 extern "C" U3X_FN [[clang::minsize]] void u3x_ring_tick(uintptr_t base, Log log) {
     using namespace ring_tint;
     legacy_fill(base);   // v7.294: scoreboard legacy and badge mark of records made too early
+    split_layout::tick(base, log);   // splitscreen: the requested display layout becomes the current one (PS3 frame loop)
     split_diag::tick(base, log);   // splitscreen: the two screens' state while a split-screen net game runs
     hud_art::tick(base, log);   // v7.295: the PS3 HUD pictures in a net game, the PS4 ones elsewhere
     name_tag::tick(base, log);   // v7.295: clan tags that arrive after a player was made; partner id log
@@ -59564,3 +59566,36 @@ CTR_FN void u3x_ctr_text(uintptr_t base, void *s, const int32_t *event, int ran)
 }
 }  // extern "C"
 // ===== custom-team-r2 end =====
+
+// ===== splitscreen display layout (2026-12-12) =====
+// PS3 1.19's frame loop applies the display's requested layout once per frame, just before the net game manager
+// compares the layout it wants with the current one: current = the override when one is set, else the requested
+// layout, and both screens' render settings start again when it changes. The PS4 game still requests the layout there
+// (1 = one view, 2 = split-screen) and re-arms the manager's three-frame black hold for as long as the current layout is
+// not the wanted one, but it has no applying step, so in a split-screen match the hold never ran out and the picture
+// stayed black; with a layout left at 2 the lobby would do the same after the match. This is that step.
+// Only the two layouts the frame loop asks for are applied: the PS4 game also requests other values in places it never
+// applied them, and PS3's rule that a stereoscopic layout becomes one view without a 3D display has nothing to act on.
+namespace split_layout {
+constexpr uintptr_t DISPLAY = 0x18c6280;          // int32: [0] current layout, [1] override, [2] requested
+constexpr uintptr_t FN_RESET_SETTINGS = 0x12211d0;   // both screens' render settings start again, as on PS3
+constexpr uint32_t MAX_LINES = 40;
+U3X_RO const char t_head[] = "Uncharted 3: display layout ";
+U3X_RO const char t_to[] = " -> ";
+U3X_BSS uint32_t lines;
+
+// once per frame (u3x_ring_tick), in and outside a net game
+U3X_FN [[clang::minsize]] void tick(uintptr_t base, Log log) {
+    int32_t *display = &at<int32_t>(base + DISPLAY);
+    const int32_t now = display[0], next = display[1] ? display[1] : display[2];
+    if (!((now == 1 && next == 2) || (now == 2 && next == 1))) return;   // only one view <-> split-screen
+    game_call<void>(base + FN_RESET_SETTINGS);
+    display[0] = next;
+    if (!log || lines >= MAX_LINES) return;
+    lines++;
+    Line l;
+    l.s(t_head).d(static_cast<uint32_t>(now)).s(t_to).d(static_cast<uint32_t>(next));
+    log(base, l.z());
+}
+}  // namespace split_layout
+// ===== splitscreen display layout end =====
