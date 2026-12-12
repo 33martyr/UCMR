@@ -1,4 +1,5 @@
 #include <atomic>
+#include <cstdio>
 #include <algorithm>
 #include <unordered_map>
 #include <chrono>
@@ -9,6 +10,7 @@
 #include "gow3_toggles.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
+#include "video_core/renderer_vulkan/vk_copy_region.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
@@ -435,6 +437,55 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
         }
 
         regions.push_back(region);
+    }
+
+    // gow3 12 Dec 2026: every region within both images as Vulkan holds them (vk_copy_region.h);
+    // a region that does not fit is cut to fit or dropped, and named in the log (the first 16,
+    // then every 1000th).
+    if (!src->backing || !dst->backing || !src->GetImage() || !dst->GetImage()) {
+        std::printf("Image copy skipped: no Vulkan image (source %p, destination %p)\n",
+                    static_cast<void*>(src->backing), static_cast<void*>(dst->backing));
+        return;
+    }
+    {
+        const vk::ImageCreateInfo& src_ci = src->backing->image.image_ci;
+        const vk::ImageCreateInfo& dst_ci = dst->backing->image.image_ci;
+        static std::atomic<u64> fitted{0};
+        const auto fit = [&](vk::ImageCopy& region) {
+            const vk::ImageCopy asked = region;
+            const bool kept = FitCopyRegion(region, src_ci, dst_ci);
+            if (!kept || region != asked) {
+                const u64 count = fitted.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (count <= 16 || count % 1000 == 0) {
+                    std::printf(
+                        "Image copy %s (%llu so far): %s %ux%ux%u mips %u layers %u samples %u -> "
+                        "%s %ux%ux%u mips %u layers %u samples %u; mip %u, %ux%ux%u layers %u/%u "
+                        "-> %ux%ux%u layers %u/%u\n",
+                        kept ? "cut to fit both images" : "dropped",
+                        static_cast<unsigned long long>(count), vk::to_string(src_ci.format).c_str(),
+                        src_ci.extent.width, src_ci.extent.height, src_ci.extent.depth,
+                        src_ci.mipLevels, src_ci.arrayLayers, u32(src_ci.samples),
+                        vk::to_string(dst_ci.format).c_str(), dst_ci.extent.width,
+                        dst_ci.extent.height, dst_ci.extent.depth, dst_ci.mipLevels,
+                        dst_ci.arrayLayers, u32(dst_ci.samples), asked.srcSubresource.mipLevel,
+                        asked.extent.width, asked.extent.height, asked.extent.depth,
+                        asked.srcSubresource.layerCount, asked.dstSubresource.layerCount,
+                        region.extent.width, region.extent.height, region.extent.depth,
+                        region.srcSubresource.layerCount, region.dstSubresource.layerCount);
+                }
+            }
+            return kept;
+        };
+        u32 left = 0;
+        for (vk::ImageCopy& region : regions) {
+            if (fit(region)) {
+                regions[left++] = region;
+            }
+        }
+        regions.resize(left);
+        if (regions.empty()) {
+            return;
+        }
     }
 
     scheduler.EndRendering();
