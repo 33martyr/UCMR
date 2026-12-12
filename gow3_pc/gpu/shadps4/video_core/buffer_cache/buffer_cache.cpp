@@ -52,6 +52,63 @@ extern "C" __declspec(dllimport) unsigned short __stdcall RtlCaptureStackBackTra
 
 namespace VideoCore {
 
+// gow3 diagnostics (GOW3_SRT_SYNC_REPORT=1): see BufferCache::WatchSrtTable. Nothing is watched
+// unless the report is on, so ObtainBuffer pays one relaxed load per written binding.
+namespace {
+constexpr size_t SrtWatchSlots = 8;
+std::atomic<bool> g_srt_watching{false};
+std::array<std::atomic<VAddr>, SrtWatchSlots> g_srt_watch_address{};
+std::array<std::atomic<u64>, SrtWatchSlots> g_srt_watch_size{};
+std::mutex g_srt_marks_mutex;
+std::vector<BufferCache::SrtMark> g_srt_marks;
+
+void NoteSrtMark(VAddr address, u64 size) {
+    if (!g_srt_watching.load(std::memory_order_relaxed)) {
+        return;
+    }
+    bool covers = false;
+    for (size_t i = 0; i < SrtWatchSlots && !covers; ++i) {
+        const VAddr watched = g_srt_watch_address[i].load(std::memory_order_relaxed);
+        const u64 watched_size = g_srt_watch_size[i].load(std::memory_order_relaxed);
+        covers = watched && address < watched + watched_size && watched < address + size;
+    }
+    if (!covers) {
+        return;
+    }
+    std::scoped_lock lock{g_srt_marks_mutex};
+    for (auto& mark : g_srt_marks) {
+        if (mark.address == address && mark.size == size && mark.shader == g_obtain_shader) {
+            ++mark.count;
+            return;
+        }
+    }
+    if (g_srt_marks.size() < 32) {
+        g_srt_marks.push_back({address, size, g_obtain_shader, 1});
+    }
+}
+} // namespace
+
+void BufferCache::WatchSrtTable(VAddr address, u64 size) {
+    // Called by the GPU command thread only; the slots are replaced in turn.
+    static size_t next = 0;
+    for (size_t i = 0; i < SrtWatchSlots; ++i) {
+        if (g_srt_watch_address[i].load(std::memory_order_relaxed) == address) {
+            g_srt_watch_size[i].store(size, std::memory_order_relaxed);
+            return;
+        }
+    }
+    const size_t slot = next++ % SrtWatchSlots;
+    g_srt_watch_address[slot].store(0, std::memory_order_relaxed);
+    g_srt_watch_size[slot].store(size, std::memory_order_relaxed);
+    g_srt_watch_address[slot].store(address, std::memory_order_relaxed);
+    g_srt_watching.store(true, std::memory_order_relaxed);
+}
+
+std::vector<BufferCache::SrtMark> BufferCache::TakeSrtMarks() {
+    std::scoped_lock lock{g_srt_marks_mutex};
+    return std::exchange(g_srt_marks, {});
+}
+
 // gow3 21 Oct 2026 (GPU worker): GOW3_GPU_PROFILE segments for the cache's own GPU copies
 // (uploads of CPU-written guest memory, readbacks); the interrupted segment continues after
 // them. Nothing is recorded without the profiler.
@@ -3512,7 +3569,8 @@ int BufferCache::UseArenaForStatic(VAddr device_addr, u32 size) {
 }
 
 std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 size,
-                                                        bool is_written, bool is_texel_buffer) {
+                                                        bool is_written, bool is_texel_buffer,
+                                                        u32 written_size) {
     texture_cache.ResolveReadbacks(device_addr, size, true, ReadbackSource::BufferObtain);
     g_obtained_static = false;
     const bool stats = BufferStatsEnabled();
@@ -3662,11 +3720,18 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
         }
     }
     if (is_written) {
+        // gow3 12 Dec 2026: only the bytes the binding can change count as GPU-written. The whole
+        // V# range made the first 12 bytes of a resource table after a strided buffer
+        // (Uncharted 2: shaders 8f067540, 0c936dd6) GPU-written, and the SRT sync then waited for
+        // the GPU before every walk of that table (~25 times a second on Ruins, ~11 ms each;
+        // over 3333 such downloads in one match, not a byte changed).
+        const u32 written = written_size ? std::min(written_size, size) : size;
+        NoteSrtMark(device_addr, written);
         // Small writes only (counters, constant blocks: at most two pages): the CPU writes next
         // to these; larger GPU data in a page the CPU writes is downloaded as before.
-        if (size <= 4096) {
+        if (written <= 4096) {
             const u64 tick = scheduler.CurrentTick();
-            const VAddr end = device_addr + size;
+            const VAddr end = device_addr + written;
             for (VAddr page = Common::AlignDown(device_addr, 4096); page < end; page += 4096) {
                 auto& writes = page_writes[page >> 12];
                 const auto lo = static_cast<u16>(std::max(device_addr, page) - page);
@@ -3702,9 +3767,9 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
                 writes.push_back({lo, hi, tick});
             }
         }
-        GpuRangesAdd(device_addr, size);
+        GpuRangesAdd(device_addr, written);
         for (auto& readback : pending_readbacks) {
-            readback.NoteRewrite(device_addr, size);
+            readback.NoteRewrite(device_addr, written);
         }
     }
     return {arena, arena->Offset(device_addr)};

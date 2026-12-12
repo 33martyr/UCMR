@@ -57,6 +57,9 @@ inline thread_local u64 g_stream_stats_key = 0;
 /// gow3: the last ObtainBuffer served a static range from the arena (UseArenaForStatic).
 inline thread_local bool g_obtained_static = false;
 inline thread_local u64 g_stream_stats_used = 0;
+/// gow3 diagnostics (GOW3_SRT_SYNC_REPORT=1): the shader whose buffer binding ObtainBuffer serves
+/// on this thread (0: a command-processor fill or copy, or a scalar copy).
+inline thread_local u64 g_obtain_shader = 0;
 
 /// gow3: an allocator whose new elements are default-initialized: resize() leaves bytes as they
 /// are instead of zeroing them (buffers that are filled completely right after, see
@@ -214,6 +217,26 @@ public:
         return gpu_modified_ranges.Intersects(address, size);
     }
 
+    /// gow3 diagnostics (GOW3_SRT_SYNC_REPORT=1): calls func(start, end) for each GPU-written
+    /// piece of the range, under the same shared lock as IsRangeGpuWrittenShared.
+    template <typename Func>
+    void ForEachGpuWrittenPiece(VAddr address, u64 size, Func&& func) const {
+        std::shared_lock lock{gpu_ranges_mutex};
+        gpu_modified_ranges.ForEachInRange(address, size, func);
+    }
+
+    /// gow3 diagnostics (GOW3_SRT_SYNC_REPORT=1): written bindings that cover the watched table
+    /// (the one the last SRT sync downloaded) mark it GPU-written again; each is noted once per
+    /// address, size and shader with a count. TakeSrtMarks returns and clears them.
+    struct SrtMark {
+        VAddr address;
+        u64 size;
+        u64 shader;
+        u64 count;
+    };
+    static void WatchSrtTable(VAddr address, u64 size);
+    static std::vector<SrtMark> TakeSrtMarks();
+
     /// gow3 17 Oct 2026: false when no GPU write ever reached a 64 KiB window of the range (one
     /// bit per window, set by GpuRangesAdd and never cleared): lock-free. The SRT walk checked
     /// every table of every draw under the set's lock (~5% of Uncharted 3's GPU command thread).
@@ -296,9 +319,13 @@ public:
 
 
     /// Finds a buffer for the specified region.
+    /// gow3: written_size (0: size) is how many bytes from device_addr a written binding can
+    /// change; only those count as GPU-written. A strided buffer's last record usually ends past
+    /// the bytes the shader reaches (Rasterizer: exact strided ranges).
     [[nodiscard]] std::pair<const Buffer*, u64> ObtainBuffer(VAddr device_addr, u32 size,
                                                              bool is_written,
-                                                             bool is_texel_buffer = false);
+                                                             bool is_texel_buffer = false,
+                                                             u32 written_size = 0);
 
     /// Attempts to obtain a buffer without modifying the cache contents.
     [[nodiscard]] std::pair<const Buffer*, u64> ObtainBufferForImage(VAddr device_addr, u32 size);

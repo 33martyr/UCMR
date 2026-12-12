@@ -4422,6 +4422,14 @@ void Rasterizer::SyncSmallGpuWrites() {
     }
 }
 
+static bool SrtSyncReport() {
+    static const bool enabled = [] {
+        const char* env = std::getenv("GOW3_SRT_SYNC_REPORT");
+        return env && env[0] == '1';
+    }();
+    return enabled;
+}
+
 // gow3: resource tables (SRT) that another shader writes earlier in the same command stream.
 // Uncharted 2's treasure pickup effect (cs 7d7e7206, 8f067540) bound garbage V#s and the GPU
 // faulted (device lost): the CPU-side walker reads guest memory, which receives GPU writes only
@@ -4683,7 +4691,11 @@ void Rasterizer::SyncSrtTables(const Shader::Info& info) {
         }
         DrainDrawPipe();
         const std::pair<VAddr, u64> range{table, node.extent};
-        buffer_cache.DownloadRanges(std::span{&range, 1});
+        if (SrtSyncReport()) {
+            ReportSrtSync(plan, i, info.pgm_hash, table, node.extent);
+        } else {
+            buffer_cache.DownloadRanges(std::span{&range, 1});
+        }
         ++srt_syncs;
         if (srt_sync_reports < 16) {
             ++srt_sync_reports;
@@ -4709,6 +4721,108 @@ void Rasterizer::SyncSrtTables(const Shader::Info& info) {
             srt_syncs = 0;
         }
     }
+}
+
+// gow3 diagnostics (GOW3_SRT_SYNC_REPORT=1): what an SRT table sync (a wait for the GPU) brings in.
+// Per sync: the table's pieces marked GPU-written, the bytes the walker reads from it (pointers of
+// its child tables and the dwords it copies) and the bytes the download changed. Every 5 s a
+// summary with the written bindings that marked the synced tables again. The download is the
+// same as without the report.
+void Rasterizer::ReportSrtSync(const SrtPlan& plan, size_t node, u64 shader, VAddr table, u32 extent) {
+    std::vector<u8> read(extent, 0);
+    bool indexed = false; // a child pointer at a computed offset
+    for (const auto& child : plan.nodes) {
+        if (child.parent != s32(node)) {
+            continue;
+        }
+        if (child.dynamic) {
+            indexed = true;
+            continue;
+        }
+        for (u32 b = child.offset; b < child.offset + 8 && b < extent; ++b) {
+            read[b] = 1;
+        }
+    }
+    for (const auto& copy : plan.copies) {
+        if (copy.node != s32(node)) {
+            continue;
+        }
+        for (u32 b = copy.src_off; b < copy.src_off + 4 && b < extent; ++b) {
+            read[b] = 1;
+        }
+    }
+    std::string pieces;
+    u32 marked = 0, marked_read = 0;
+    buffer_cache.ForEachGpuWrittenPiece(table, extent, [&](VAddr start, VAddr end) {
+        if (pieces.size() < 160) {
+            pieces += fmt::format(" +{:#x}..+{:#x}", start - table, end - table);
+        }
+        for (VAddr a = start; a < end; ++a) {
+            ++marked;
+            marked_read += read[a - table];
+        }
+    });
+    std::vector<u8> before(extent);
+    std::memcpy(before.data(), reinterpret_cast<const void*>(table), extent);
+    // A read-protected page: the read above fetched the GPU bytes already (nothing to compare).
+    const bool fetched_by_read = !buffer_cache.IsRangeGpuWrittenShared(table, extent);
+    const std::pair<VAddr, u64> range{table, extent};
+    buffer_cache.DownloadRanges(std::span{&range, 1});
+    const auto* now = reinterpret_cast<const u8*>(table);
+    u32 changed = 0, read_changed = 0;
+    for (u32 b = 0; b < extent; ++b) {
+        if (before[b] != now[b]) {
+            ++changed;
+            read_changed += read[b];
+        }
+    }
+    buffer_cache.WatchSrtTable(table, extent);
+    ++srt_report_syncs;
+    srt_report_changed += changed != 0;
+    srt_report_read_changed += read_changed != 0;
+    if (srt_report_lines < 48) {
+        ++srt_report_lines;
+        std::string reads;
+        for (u32 b = 0; b < extent;) {
+            if (!read[b]) {
+                ++b;
+                continue;
+            }
+            u32 e = b;
+            while (e < extent && read[e]) {
+                ++e;
+            }
+            if (reads.size() < 200) {
+                reads += fmt::format(" +{:#x}..+{:#x}", b, e);
+            }
+            b = e;
+        }
+        std::printf("SRT sync report: shader %016llx table %#llx (+%u bytes): GPU-marked %u bytes (%u "
+                    "of them read):%s; walker reads%s%s; download changed %u bytes (%u of them read)%s\n",
+                    static_cast<unsigned long long>(shader), static_cast<unsigned long long>(table),
+                    extent, marked, marked_read, pieces.c_str(), reads.empty() ? " nothing known" : reads.c_str(),
+                    indexed ? " and a computed offset" : "", changed, read_changed,
+                    fetched_by_read ? " (the read before had fetched it: no comparison)" : "");
+    }
+    static auto last = std::chrono::steady_clock::now();
+    if (const auto t = std::chrono::steady_clock::now(); t - last >= std::chrono::seconds{5}) {
+        last = t;
+        std::string marks;
+        for (const auto& mark : VideoCore::BufferCache::TakeSrtMarks()) {
+            marks += fmt::format(" {:#x}+{:#x} by {}x{}", mark.address, mark.size,
+                                 mark.shader ? fmt::format("shader {:08x} ", mark.shader)
+                                             : std::string{"fill/copy "},
+                                 mark.count);
+        }
+        std::printf("SRT sync report (5 s): %llu syncs, %llu changed a byte, %llu changed a byte the "
+                    "walker reads; written bindings over the synced tables:%s\n",
+                    static_cast<unsigned long long>(srt_report_syncs),
+                    static_cast<unsigned long long>(srt_report_changed),
+                    static_cast<unsigned long long>(srt_report_read_changed),
+                    marks.empty() ? " none" : marks.c_str());
+        srt_report_syncs = srt_report_changed = srt_report_read_changed = 0;
+    }
+    std::fflush(stdout);
 }
 
 void Rasterizer::ReportSrtFault(const Shader::Info& info) {
@@ -6347,21 +6461,6 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                             vsharp.num_records != 0 && !vsharp.swizzle_enable
                         ? u64(vsharp.num_records - 1) * vsharp.stride + desc.access_extent
                         : 0;
-                const auto [buffer, offset] = buffer_cache.ObtainBuffer(
-                    vsharp.base_address, size, desc.is_written, desc.is_formatted);
-                if (cloth_peek && (stage.pgm_hash == 0x1c957b01 || stage.pgm_hash == 0x809864d3) &&
-                    size <= 1_MB) {
-                    cloth_peeks.push_back({vsharp.base_address, size, stage.pgm_hash, buffer_index,
-                                           desc.is_written, buffer, offset});
-                }
-                const u64 offset_aligned = Common::AlignDown(offset, alignment);
-                const u64 adjust = offset - offset_aligned;
-                if (adjust % 4 != 0) {
-                    LOG_WARNING(Render_Vulkan, "Buffer binding in shader {:#x} isn't dword aligned",
-                                stage.pgm_hash);
-                }
-                push_data.AddOffset(binding.buffer, adjust);
-                buffer_infos.emplace_back(buffer->Handle(), offset_aligned, size + adjust);
                 // gow3 17 Oct 2026: a strided buffer covers (records - 1) * stride plus the bytes
                 // the shader reaches in a record, not a whole stride more. Uncharted's effect
                 // shader (cs 8f067540, ~1500 dispatches a frame in crowds) writes one record array
@@ -6370,6 +6469,9 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                 // (~10 ms of GPU time a frame). Needs the tracker's gap merge (BarrierTracker::
                 // InsertRange): without those barriers its tree was never emptied (Uncharted 2's
                 // museum 79 -> 41 FPS); with it 79 -> 85. GOW3_EXACT_STRIDED_RANGES=0: whole ranges.
+                // gow3 12 Dec 2026: also the bytes that count as GPU-written (ObtainBuffer): the
+                // whole V# range ran into the resource table after the array, and every walk of
+                // that table waited for the GPU (SyncSrtTables; Uncharted 2's Ruins ~45 FPS).
                 u64 tracked_size = size;
                 {
                     static const bool exact = [] {
@@ -6384,6 +6486,24 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                             size, u64(vsharp.num_records - 1) * vsharp.stride + extent);
                     }
                 }
+                VideoCore::g_obtain_shader = stage.pgm_hash;
+                const auto [buffer, offset] =
+                    buffer_cache.ObtainBuffer(vsharp.base_address, size, desc.is_written,
+                                              desc.is_formatted, u32(tracked_size));
+                VideoCore::g_obtain_shader = 0;
+                if (cloth_peek && (stage.pgm_hash == 0x1c957b01 || stage.pgm_hash == 0x809864d3) &&
+                    size <= 1_MB) {
+                    cloth_peeks.push_back({vsharp.base_address, size, stage.pgm_hash, buffer_index,
+                                           desc.is_written, buffer, offset});
+                }
+                const u64 offset_aligned = Common::AlignDown(offset, alignment);
+                const u64 adjust = offset - offset_aligned;
+                if (adjust % 4 != 0) {
+                    LOG_WARNING(Render_Vulkan, "Buffer binding in shader {:#x} isn't dword aligned",
+                                stage.pgm_hash);
+                }
+                push_data.AddOffset(binding.buffer, adjust);
+                buffer_infos.emplace_back(buffer->Handle(), offset_aligned, size + adjust);
                 // gow3 17 Oct 2026: static ranges from the arena (never GPU-written mesh data,
                 // ~10k binds a frame in Uncharted 3's crowds) are tracked in 64 KiB pieces: far
                 // fewer barrier tracker nodes; a wider read range only adds barriers.

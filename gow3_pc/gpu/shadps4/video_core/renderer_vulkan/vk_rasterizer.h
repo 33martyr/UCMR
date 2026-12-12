@@ -649,6 +649,11 @@ private:
     /// gow3 diagnostics: a resource-table walk faulted: the tables it read, now and 3 ms later.
     void ReportSrtFault(const Shader::Info& info);
     u64 srt_syncs = 0, srt_sync_reports = 0;
+    /// gow3 diagnostics (GOW3_SRT_SYNC_REPORT=1): one table sync (the download) with a report of
+    /// which of its bytes were marked GPU-written, which the walker reads and which changed.
+    void ReportSrtSync(const SrtPlan& plan, size_t node, u64 shader, VAddr table, u32 extent);
+    u64 srt_report_syncs = 0, srt_report_changed = 0, srt_report_read_changed = 0;
+    u32 srt_report_lines = 0;
     void SyncDmaMemory(std::span<const Shader::Info* const> stages);
     /// VS of the draw whose dynamic state is being set (diagnostic overrides).
     mutable u32 dynamic_vs_hash = 0;
