@@ -1,6 +1,7 @@
 // Uncharted 3 splitscreen views (issue 31): which screen each frame shows and its camera (src/u3fix/split_view.cpp),
 // the frame number a flip finds its screen by (gpu/shim/gow3_split_view.cpp) and each screen's part of the window,
-// on a stand-in image. No game needed: ninja -C out/gpu split-view-test.
+// and each screen's player's emblem (src/u3fix/split_emblem.cpp), on a stand-in image. No game needed:
+// ninja -C out/gpu split-view-test.
 #include "gow3_split_view.h"
 #include "u3fix/u3fix.h"
 #include "u3fix/u3fix_hook.h"
@@ -196,6 +197,189 @@ void flips() {
     static_assert(Gow3SplitView::PartSize(1541, 867) == std::pair<int, int>(770, 433));
 }
 
+// --- each screen's player's emblem (split_emblem.cpp)
+constexpr uint64_t kCurrentHud = 0x1806480, kHudScreen = 0x1d0, kPlayers = 0x17cb3d0, kPlayerEmblems = 0x7e8;
+constexpr unsigned kEdge = 16;
+alignas(256) unsigned char g_pixels[2][2][kEdge * kEdge * 4];   // per player: the plain and the sprayed emblem, tiled
+unsigned char g_display[2][0x270], g_player[2][0x9c0], g_emblem_record[2][2][80];
+uint32_t g_descriptor[2][2][8];
+
+// a GPU texture descriptor as the helper's emblems have it
+void describe(uint32_t *descriptor, const unsigned char *pixels, unsigned edge, unsigned tiling = 13) {
+    const uint64_t address = reinterpret_cast<uintptr_t>(pixels);
+    descriptor[0] = static_cast<uint32_t>(address >> 8);
+    descriptor[1] = 10u << 20 | static_cast<uint32_t>(address >> 40 & 0xff);
+    descriptor[2] = (edge - 1) | (edge - 1) << 14;
+    descriptor[3] = 0xf2e | tiling << 20 | 9u << 28;
+}
+void give_emblem(int player, int slot) {
+    unsigned char *record = g_emblem_record[player][slot];
+    describe(g_descriptor[player][slot], g_pixels[player][slot], kEdge);
+    const uint32_t *texture = g_descriptor[player][slot];
+    const int32_t edge = kEdge, form = 0x57;
+    std::memcpy(record + 8, &texture, 8);
+    record[0x10] = 1;
+    std::memcpy(record + 0x14, &edge, 4);
+    std::memcpy(record + 0x18, &edge, 4);
+    std::memcpy(record + 0x1c, &form, 4);
+    std::memcpy(g_player[player] + kPlayerEmblems + 8 * slot, &record, 8);
+}
+void texel(int player, int slot, unsigned x, unsigned y, unsigned char b, unsigned char g, unsigned char r, unsigned char a) {
+    const unsigned char bgra[4] = {b, g, r, a};
+    std::memcpy(g_pixels[player][slot] + u3fix::split_emblem_tiled_index(x, y, kEdge) * 4, bgra, 4);
+}
+void draw_display(int screen) {   // the game draws this screen's heads-up display and reaches the emblem's place
+    const unsigned char *display = g_display[screen];
+    std::memcpy(image() + kCurrentHud, &display, 8);
+    u3fix::split_emblem_corner(image());
+}
+
+int g_emblem_told = 0, g_emblem_screen = -1, g_emblem_edge = -1;
+std::vector<unsigned char> g_emblem_picture;
+void emblem_sink(int screen, int edge, const unsigned char *rgba) {
+    ++g_emblem_told;
+    g_emblem_screen = screen;
+    g_emblem_edge = edge;
+    g_emblem_picture.assign(rgba, rgba + (rgba ? edge * edge * 4 : 0));
+}
+
+void emblems() {
+    // where the GPU keeps a pixel: tiles of 8 x 8 in rows, x and y bits in turn inside a tile
+    assert(u3fix::split_emblem_tiled_index(0, 0, 16) == 0 && u3fix::split_emblem_tiled_index(1, 0, 16) == 1);
+    assert(u3fix::split_emblem_tiled_index(0, 1, 16) == 2 && u3fix::split_emblem_tiled_index(2, 0, 16) == 4);
+    assert(u3fix::split_emblem_tiled_index(7, 7, 16) == 63 && u3fix::split_emblem_tiled_index(8, 0, 16) == 64);
+    assert(u3fix::split_emblem_tiled_index(0, 8, 16) == 128 && u3fix::split_emblem_tiled_index(15, 15, 16) == 255);
+    bool used[256] = {};
+    for (unsigned y = 0; y < 16; y++)
+        for (unsigned x = 0; x < 16; x++) {
+            const unsigned at = u3fix::split_emblem_tiled_index(x, y, 16);
+            assert(at < 256 && !used[at]);
+            used[at] = true;
+        }
+
+    // a descriptor read from a running game: 128 x 128, its pixels at 0x115568c000
+    const uint32_t live[8] = {0x115568c0, 0x00a00000, 0x001fc07f, 0x94d00f2e, 0x000fe000, 0, 0, 0};
+    unsigned edge = 0;
+    uint64_t pixels = 0;
+    assert(u3fix::split_emblem_texture(live, &edge, &pixels) && edge == 128 && pixels == 0x115568c000ull);
+    uint32_t other[8];
+    std::memcpy(other, live, sizeof other);
+    other[3] = (live[3] & ~(0x1fu << 20)) | 14u << 20;   // large tiles
+    assert(!u3fix::split_emblem_texture(other, &edge, &pixels));
+    std::memcpy(other, live, sizeof other);
+    other[2] = 0x7f | 0x3fu << 14;   // 128 x 64
+    assert(!u3fix::split_emblem_texture(other, &edge, &pixels));
+    std::memcpy(other, live, sizeof other);
+    other[1] = 9u << 20;   // another pixel form
+    assert(!u3fix::split_emblem_texture(other, &edge, &pixels));
+    std::memcpy(other, live, sizeof other);
+    other[3] = (live[3] & ~0xfffu) | 0xfac;   // red first
+    assert(!u3fix::split_emblem_texture(other, &edge, &pixels));
+
+    // the picture: the plain emblem over the sprayed one, colours times alpha, the texture's first row at the bottom
+    texel(0, 0, 1, 0, 10, 20, 30, 255);    // plain, opaque
+    texel(0, 1, 2, 0, 0, 0, 200, 128);     // sprayed, half clear
+    texel(0, 0, 3, 0, 0, 0, 100, 128);     // plain half clear over ...
+    texel(0, 1, 3, 0, 0, 0, 200, 255);     // ... sprayed opaque
+    texel(0, 1, 4, 15, 0, 255, 0, 255);    // sprayed, the texture's last row
+    std::vector<unsigned char> out(kEdge * kEdge * 4, 0xee);
+    u3fix::split_emblem_compose(g_pixels[0][0], g_pixels[0][1], kEdge, out.data());
+    const auto at = [&](unsigned x, unsigned y) { return out.data() + (y * kEdge + x) * 4; };
+    assert(at(1, 15)[0] == 30 && at(1, 15)[1] == 20 && at(1, 15)[2] == 10 && at(1, 15)[3] == 255);
+    assert(at(2, 15)[0] == 100 && at(2, 15)[1] == 0 && at(2, 15)[2] == 0 && at(2, 15)[3] == 128);
+    assert(at(3, 15)[0] == 150 && at(3, 15)[3] == 255);
+    assert(at(4, 0)[0] == 0 && at(4, 0)[1] == 255 && at(4, 0)[3] == 255);
+    assert(at(0, 0)[0] == 0 && at(0, 0)[3] == 0);   // clear where both are
+    std::vector<unsigned char> plain_only(kEdge * kEdge * 4), sprayed_only(kEdge * kEdge * 4);
+    u3fix::split_emblem_compose(g_pixels[0][0], nullptr, kEdge, plain_only.data());
+    u3fix::split_emblem_compose(nullptr, g_pixels[0][1], kEdge, sprayed_only.data());
+    assert(plain_only[(15 * kEdge + 1) * 4] == 30 && plain_only[(15 * kEdge + 2) * 4 + 3] == 0);
+    assert(sprayed_only[(15 * kEdge + 2) * 4] == 100 && sprayed_only[(15 * kEdge + 1) * 4 + 3] == 0);
+
+    // the game: a display per screen, a net player per screen, each player's two emblems
+    u3fix::set_split_emblem_sink(emblem_sink);
+    for (int screen = 0; screen < 2; screen++) {
+        const int32_t index = screen;
+        std::memcpy(g_display[screen] + kHudScreen, &index, 4);
+    }
+    const unsigned char *player0 = g_player[0], *player1 = g_player[1];
+    u3fix::split_emblem_frame(0);
+    draw_display(0);
+    assert(g_emblem_told == 0);   // no net player yet
+    std::memcpy(image() + kPlayers, &player0, 8);
+    std::memcpy(image() + kPlayers + 8, &player1, 8);
+    u3fix::split_emblem_frame(0);
+    draw_display(0);
+    assert(g_emblem_told == 0);   // the player has no emblem yet
+    give_emblem(0, 0);
+    give_emblem(0, 1);
+    give_emblem(1, 1);
+    u3fix::split_emblem_frame(0);
+    draw_display(1);
+    assert(g_emblem_told == 0);   // not the frame's screen
+    draw_display(0);
+    assert(g_emblem_told == 1 && g_emblem_screen == 0 && g_emblem_edge == int(kEdge) && g_emblem_picture == out);
+    u3fix::split_emblem_frame(1);
+    texel(1, 1, 5, 0, 7, 8, 9, 255);
+    draw_display(1);
+    assert(g_emblem_told == 2 && g_emblem_screen == 1 && g_emblem_picture[(15 * kEdge + 5) * 4] == 9);
+    for (int frame = 0; frame < 6; frame++) {   // the same emblems: nothing new to tell
+        u3fix::split_emblem_frame(frame & 1);
+        draw_display(frame & 1);
+    }
+    assert(g_emblem_told == 2);
+    // a changed picture in the same place is found when the emblem is read again
+    texel(0, 0, 6, 0, 1, 2, 3, 255);
+    for (int frame = 0; frame < 2 * 130 && g_emblem_told == 2; frame++) {
+        u3fix::split_emblem_frame(frame & 1);
+        draw_display(frame & 1);
+    }
+    assert(g_emblem_told == 3 && g_emblem_screen == 0 && g_emblem_picture[(15 * kEdge + 6) * 4] == 3);
+    // a frame of screen 0 that does not reach the emblem's place: the next one takes the picture away
+    u3fix::split_emblem_frame(0);
+    u3fix::split_emblem_frame(1);
+    draw_display(1);
+    assert(g_emblem_told == 3);
+    u3fix::split_emblem_frame(0);
+    assert(g_emblem_told == 4 && g_emblem_screen == 0 && g_emblem_edge == 0);
+    draw_display(0);
+    assert(g_emblem_told == 5 && g_emblem_edge == int(kEdge));   // and it is back with the next draw
+    // a texture the runtime does not know: that emblem is left out
+    describe(g_descriptor[1][1], g_pixels[1][1], kEdge, 14);
+    u3fix::split_emblem_frame(1);
+    draw_display(1);
+    u3fix::split_emblem_frame(1);
+    assert(g_emblem_told == 6 && g_emblem_screen == 1 && g_emblem_edge == 0);
+    // one full view: screen 0's picture goes as well
+    u3fix::split_emblem_frame(-1);
+    assert(g_emblem_told == 7 && g_emblem_screen == 0 && g_emblem_edge == 0);
+    u3fix::split_emblem_frame(-1);
+    assert(g_emblem_told == 7);
+    u3fix::set_split_emblem_sink(nullptr);
+
+    // the presenter's side: a screen's emblem by its number, one clear pixel for none
+    unsigned serial = 0;
+    int told_edge = -1;
+    std::vector<unsigned char> told;
+    assert(!Gow3SplitView::EmblemNews(0, &serial, &told_edge, &told));   // never told
+    const unsigned char two[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    gow3gpu_split_emblem(0, 2, two);
+    assert(Gow3SplitView::EmblemNews(0, &serial, &told_edge, &told) && told_edge == 2 && told.size() == 16 && told[15] == 16);
+    assert(!Gow3SplitView::EmblemNews(0, &serial, &told_edge, &told));
+    unsigned other_serial = 0;
+    assert(!Gow3SplitView::EmblemNews(1, &other_serial, &told_edge, &told));
+    gow3gpu_split_emblem(0, 0, nullptr);
+    assert(Gow3SplitView::EmblemNews(0, &serial, &told_edge, &told) && told_edge == 1 && told == std::vector<unsigned char>(4, 0));
+    gow3gpu_split_emblem(2, 2, two);   // no such screen
+    assert(!Gow3SplitView::EmblemNews(2, &serial, &told_edge, &told));
+
+    // PS3's place for it: the largest square in the free corner, centred
+    static_assert(Gow3SplitView::EmblemSquare(0, 1280, 720) == Gow3SplitView::Square{780, 0, 360});
+    static_assert(Gow3SplitView::EmblemSquare(1, 1280, 720) == Gow3SplitView::Square{140, 360, 360});
+    static_assert(Gow3SplitView::EmblemSquare(0, 1920, 1080) == Gow3SplitView::Square{1170, 0, 540});
+    static_assert(Gow3SplitView::EmblemSquare(1, 800, 1000) == Gow3SplitView::Square{0, 550, 400});
+}
+
 }  // namespace
 
 int main() {
@@ -203,6 +387,7 @@ int main() {
     cameras();
     frame_numbers();
     flips();
+    emblems();
     std::printf("split view: ok\n");
     return 0;
 }

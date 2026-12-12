@@ -8,8 +8,12 @@
 #pragma once
 
 #include <utility>
+#include <vector>
 
 extern "C" void gow3gpu_split_view(long long frame, int screen);   // screen 0 or 1; -1: one full view
+// The emblem of a screen's player (src/u3fix/split_emblem.cpp): edge x edge pixels of red, green, blue, alpha with the
+// colours multiplied by alpha, top row first; edge 0: the screen shows none. PS3 draws it in the screen's free corner.
+extern "C" void gow3gpu_split_emblem(int screen, int edge, const unsigned char *rgba);
 
 namespace Gow3SplitView {
 // the screen of the frame with this number (-1: one full view, or a frame nobody named)
@@ -22,4 +26,19 @@ bool Active();
 constexpr std::pair<int, int> PartSize(int width, int height) {
     return {width / 2, height / 2};
 }
+// where a screen's emblem goes in the window, as on PS3: the largest square that fits the free corner beside the
+// screen's part (to the right of screen 0's, to the left of screen 1's), centred in it
+struct Square {
+    int x, y, side;
+    constexpr bool operator==(const Square&) const = default;
+};
+constexpr Square EmblemSquare(int screen, int width, int height) {
+    const auto [part_w, part_h] = PartSize(width, height);
+    const int corner_w = width - part_w, side = corner_w < part_h ? corner_w : part_h;
+    return {(screen == 0 ? part_w : 0) + (corner_w - side) / 2, (screen == 0 ? 0 : height - part_h) + (part_h - side) / 2,
+            side};
+}
+// A screen's emblem when it is not the one numbered *serial (0: none seen yet): true, with its pixels (as
+// gow3gpu_split_emblem got them; one clear pixel when the screen shows none), its edge and its number in *serial.
+bool EmblemNews(int screen, unsigned* serial, int* edge, std::vector<unsigned char>* rgba);
 } // namespace Gow3SplitView

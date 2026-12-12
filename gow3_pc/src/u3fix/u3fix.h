@@ -40,6 +40,10 @@ void set_guest_tcb(GuestTcb tcb);
  * screen (0 or 1) it shows or -1 for one full view (gow3gpu_split_view: the presenter puts each screen's frames in
  * its part of the window) */
 void set_split_view_sink(void (*sink)(long long frame, int screen));
+/* splitscreen (split_emblem.cpp): called when a screen's player's emblem changes, with its picture (edge x edge
+ * pixels of red, green, blue, alpha, the colours multiplied by alpha, top row first) or edge 0 when the screen shows
+ * none (gow3gpu_split_emblem: the presenter shows it in the screen's free corner) */
+void set_split_emblem_sink(void (*sink)(int screen, int edge, const unsigned char *rgba));
 }  // namespace u3fix
 #endif
 #endif

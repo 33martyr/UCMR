@@ -257,6 +257,12 @@ Presenter::~Presenter() {
     if (split.picture) {
         vmaDestroyImage(instance.GetAllocator(), static_cast<VkImage>(split.picture), split.memory);
     }
+    for (auto& emblem : split.emblem) {
+        if (emblem.image) {
+            vmaDestroyImage(instance.GetAllocator(), static_cast<VkImage>(emblem.image),
+                            emblem.memory);
+        }
+    }
     for (auto& frame : present_frames) {
         vmaDestroyImage(instance.GetAllocator(), frame.image, frame.allocation);
         device.destroyImageView(frame.image_view);
@@ -443,9 +449,96 @@ static void DumpRaw(const Instance& instance, Scheduler& scheduler, vk::CommandB
     });
 }
 
+// gow3: Uncharted 3 splitscreen (vk_presenter.h, SplitPicture::Emblem): a screen's player's emblem as
+// an image of its own, from edge x edge pixels of red, green, blue, alpha (the colours already
+// multiplied by alpha, so the picture is the emblem on black; stored opaque, as the views are, so that the corner
+// is black as well where a window system or a capture reads the frame's alpha). General layout once loaded.
+void Presenter::LoadSplitEmblem(vk::CommandBuffer cmdbuf, SplitPicture::Emblem& emblem, u32 edge,
+                                const std::vector<unsigned char>& rgba) {
+    const auto allocator = instance.GetAllocator();
+    if (emblem.image) {
+        // the old one may still be in a command buffer the GPU has not finished
+        draw_scheduler.DeferOperation([allocator, image = emblem.image, memory = emblem.memory] {
+            vmaDestroyImage(allocator, image, memory);
+        });
+        emblem.image = nullptr;
+    }
+    const size_t size = size_t(edge) * edge * 4;
+    if (edge == 0 || rgba.size() != size) {
+        return;
+    }
+    // The pixels are display values. The window's picture takes them unchanged when this image
+    // is read the way the picture is written.
+    const vk::Format window = swapchain.GetSurfaceFormat().format;
+    const bool srgb = window == vk::Format::eB8G8R8A8Srgb || window == vk::Format::eR8G8B8A8Srgb ||
+                      window == vk::Format::eA8B8G8R8SrgbPack32;
+    const vk::ImageCreateInfo image_info = {
+        .imageType = vk::ImageType::e2D,
+        .format = srgb ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm,
+        .extent = {edge, edge, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = vk::SampleCountFlagBits::e1,
+        .usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc,
+    };
+    const VmaAllocationCreateInfo image_alloc = {
+        .flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT,
+        .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
+    };
+    const VkBufferCreateInfo buffer_info{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                         .size = VkDeviceSize(size),
+                                         .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+    const VmaAllocationCreateInfo buffer_alloc{
+        .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT |
+                 VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
+        .usage = VMA_MEMORY_USAGE_AUTO};
+    VkBuffer buffer{};
+    VmaAllocation buffer_memory{};
+    VmaAllocationInfo mapped{};
+    if (vmaCreateBuffer(allocator, &buffer_info, &buffer_alloc, &buffer, &buffer_memory,
+                        &mapped) != VK_SUCCESS) {
+        return; // no memory for it: the corner stays as it is
+    }
+    VkImage unsafe_image{};
+    const VkImageCreateInfo unsafe_image_info = static_cast<VkImageCreateInfo>(image_info);
+    if (vmaCreateImage(allocator, &unsafe_image_info, &image_alloc, &unsafe_image, &emblem.memory,
+                       nullptr) != VK_SUCCESS) {
+        vmaDestroyBuffer(allocator, buffer, buffer_memory);
+        return;
+    }
+    auto* const pixels = static_cast<unsigned char*>(mapped.pMappedData);
+    std::memcpy(pixels, rgba.data(), size);
+    for (vk::DeviceSize at = 3; at < size; at += 4) pixels[at] = 0xff;
+    vmaFlushAllocation(allocator, buffer_memory, 0, VK_WHOLE_SIZE);
+    emblem.image = vk::Image{unsafe_image};
+    emblem.edge = edge;
+    const vk::ImageSubresourceRange whole{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+    const vk::ImageMemoryBarrier2 made{
+        .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+        .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+        .oldLayout = vk::ImageLayout::eUndefined,
+        .newLayout = vk::ImageLayout::eGeneral,
+        .image = emblem.image,
+        .subresourceRange = whole,
+    };
+    cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &made});
+    cmdbuf.copyBufferToImage(
+        vk::Buffer{buffer}, emblem.image, vk::ImageLayout::eGeneral,
+        vk::BufferImageCopy{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                            .imageExtent = {edge, edge, 1}});
+    const vk::MemoryBarrier2 loaded{.srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                                    .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                    .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                                    .dstAccessMask = vk::AccessFlagBits2::eTransferRead};
+    cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &loaded});
+    draw_scheduler.DeferOperation(
+        [allocator, buffer, buffer_memory] { vmaDestroyBuffer(allocator, buffer, buffer_memory); });
+}
+
 // gow3: Uncharted 3 splitscreen (vk_presenter.h, SplitPicture): `frame` holds one screen's view over the
-// whole window; it goes, scaled down, into that screen's part of the kept picture, and the picture then
-// replaces the frame. Both images are in the General layout before and after.
+// whole window; it goes, scaled down, into that screen's part of the kept picture, the screen's player's
+// emblem goes into the free corner beside it, and the picture then replaces the frame. Both images are
+// in the General layout before and after.
 void Presenter::ComposeSplit(vk::CommandBuffer cmdbuf, Frame& frame, s32 screen) {
     const vk::ImageSubresourceRange whole{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
     const vk::ImageSubresourceLayers layer{vk::ImageAspectFlagBits::eColor, 0, 0, 1};
@@ -516,6 +609,28 @@ void Presenter::ComposeSplit(vk::CommandBuffer cmdbuf, Frame& frame, s32 screen)
     cmdbuf.blitImage(frame.image, vk::ImageLayout::eGeneral, split.picture, vk::ImageLayout::eGeneral,
                      into_part, vk::Filter::eLinear);
     cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &written});
+    SplitPicture::Emblem& emblem = split.emblem[screen];
+    {
+        int edge = 0;
+        std::vector<unsigned char> pixels;
+        if (Gow3SplitView::EmblemNews(screen, &emblem.serial, &edge, &pixels)) {
+            LoadSplitEmblem(cmdbuf, emblem, edge > 0 ? u32(edge) : 0, pixels);
+        }
+    }
+    if (emblem.image) {
+        const Gow3SplitView::Square square = Gow3SplitView::EmblemSquare(screen, w, h);
+        const s32 edge = s32(emblem.edge);
+        const vk::ImageBlit into_corner{
+            .srcSubresource = layer,
+            .srcOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{edge, edge, 1}},
+            .dstSubresource = layer,
+            .dstOffsets = std::array{vk::Offset3D{square.x, square.y, 0},
+                                     vk::Offset3D{square.x + square.side, square.y + square.side, 1}},
+        };
+        cmdbuf.blitImage(emblem.image, vk::ImageLayout::eGeneral, split.picture,
+                         vk::ImageLayout::eGeneral, into_corner, vk::Filter::eLinear);
+        cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &written});
+    }
     const vk::ImageCopy back{
         .srcSubresource = layer,
         .dstSubresource = layer,

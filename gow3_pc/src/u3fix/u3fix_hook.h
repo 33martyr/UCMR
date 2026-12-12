@@ -237,6 +237,21 @@ void split_view_records(unsigned char *image, unsigned char *object, SplitViewRe
 long long split_view_frame_number(long long counter, unsigned entry);
 // the main thread queued the render job of this frame (its ring entry): the sink learns the frame's number and screen
 void split_view_queued(const unsigned char *image, const unsigned char *frame);
+// in splitscreen each player's emblem is shown beside their view (split_emblem.cpp, issue 31)
+void install_split_emblem(unsigned char *image, uint64_t size);
+// where the GPU keeps pixel (x, y) of a texture that is width pixels wide and stored in small tiles (8 x 8)
+unsigned split_emblem_tiled_index(unsigned x, unsigned y, unsigned width);
+// a GPU texture descriptor (8 words) of the kind the helper makes for an emblem (square, blue green red alpha bytes,
+// small tiles, one level): its edge and where its pixels are; false for any other texture
+bool split_emblem_texture(const uint32_t descriptor[8], unsigned *edge, uint64_t *pixels);
+// the plain emblem laid over the sprayed one (either may be nullptr; both as the GPU keeps them, bottom row first)
+// as edge x edge pixels of red, green, blue, alpha with the colours multiplied by alpha, top row first
+void split_emblem_compose(const unsigned char *plain, const unsigned char *sprayed, unsigned edge, unsigned char *out);
+// a frame starts: its screen (0 or 1), -1 for one full view. A screen whose last frame did not show its emblem, and
+// both screens in one full view, lose their picture
+void split_emblem_frame(int screen);
+// the game reached the emblem's place in the frame's heads-up display: the sink gets the picture when it is new
+void split_emblem_corner(const unsigned char *image);
 // a word on its own line in u3-switches.txt in the --user folder (tonemap_curve.cpp)
 bool user_switch(const char *word);
 // the PS3 improved tonemap curve: rewrites the tonemap constants when the render settings ask for it (tonemap_curve.cpp)

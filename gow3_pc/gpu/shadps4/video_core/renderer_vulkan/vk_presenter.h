@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <deque>
+#include <vector>
 
 #include <condition_variable>
 
@@ -181,8 +182,18 @@ private:
         u32 width = 0;
         u32 height = 0;
         bool on = false; ///< the last game frame was a splitscreen one
+        /// Each screen's player's emblem, drawn in the free corner beside the screen's part
+        /// (Gow3SplitView::EmblemSquare) with each of that screen's frames.
+        struct Emblem {
+            vk::Image image{};
+            VmaAllocation memory{};
+            u32 edge = 0;
+            unsigned serial = 0; ///< which picture `image` holds (Gow3SplitView::EmblemNews)
+        } emblem[2];
     } split;
     void ComposeSplit(vk::CommandBuffer cmdbuf, Frame& frame, s32 screen);
+    void LoadSplitEmblem(vk::CommandBuffer cmdbuf, SplitPicture::Emblem& emblem, u32 edge,
+                         const std::vector<unsigned char>& rgba);
 };
 
 } // namespace Vulkan

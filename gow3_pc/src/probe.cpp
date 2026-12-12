@@ -1485,6 +1485,7 @@ static int probe_main(int argc, char **argv) {
 #endif
     u3fix::set_guest_file_size(runtime_file_size);   /* module_size.cpp: a script module reserves its file's size */
     u3fix::set_split_view_sink(gow3gpu_split_view);   /* split_view.cpp: the presenter learns each frame's screen */
+    u3fix::set_split_emblem_sink(gow3gpu_split_emblem);   /* split_emblem.cpp: and each screen's player's emblem */
     u3fix_install(image, size);   /* src/u3fix (C++): Uncharted 3 fixes found by their bytes */
     /* the multiplayer entry's sync: the server level registry's changes into the running game (none: a restart reads
      * them); Uncharted 3's updater with its fixes, Uncharted 2's in src/runtime_level_table_u2.cpp */

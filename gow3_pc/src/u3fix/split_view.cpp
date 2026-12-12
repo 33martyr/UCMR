@@ -31,6 +31,8 @@
 // other screen's record is put back to what that screen's last frame wrote, so the two records hold the two players'
 // cameras as on PS3, and neither player's sounds follow the picture's turns.
 //
+// Each player's emblem beside their view: split_emblem.cpp.
+//
 // Outside splitscreen nothing changes: screen 0's manager every frame, one full view, the game's own motion blur
 // switch. Found by its bytes.
 #include "u3fix.h"
@@ -158,6 +160,7 @@ void split_view_camera(unsigned char *image, unsigned char *first, unsigned char
     }
     g_object_blur = g_built >= 0 ? 0 : image[kObjectBlur];
     g_hud = reinterpret_cast<uint64_t>(image + split_view_hud(g_built));
+    split_emblem_frame(g_built);
     // the "previous frame" camera of a screen is that screen's last one, not the other screen's: the slots are put
     // back to what this screen's last frame left in them before the game moves them on
     if (g_built < 0) {
@@ -318,6 +321,7 @@ bool install_split_view(unsigned char *image, uint64_t size) {
     std::fflush(stdout);
     install_hud(image, size);
     install_records(image, size);
+    install_split_emblem(image, size);
     return true;
 }
 
