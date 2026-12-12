@@ -260,7 +260,7 @@ std::vector<Patch> patches(const Pak &P3) {
     for (size_t pi = 0; pi < col.size(); pi++) {
         const bg::Proto &c = col[pi];
         for (const bg::Group &g : c.groups) {
-            if (g.mat.find("emblem") == std::string::npos) continue;
+            if (g.mat.find("emblem") == std::string::npos && g.mat.find("badge") == std::string::npos) continue;
             // The layer-blend vertex program of some PS3 materials raises the vertex blend value to the material's blend
             // offset (LG2 of the vertex input, then EX2: fp::vc_blend_pow). LG2 takes the absolute value, so PS3 blends
             // these with |v|^offset, and its fragment program adds the blend map: f = sat(|v|^offset + t / (2s + 0.01))
@@ -292,8 +292,10 @@ std::vector<Patch> patches(const Pak &P3) {
                 uint32_t base = 0;
                 for (uint32_t k = g.first; k < g.first + g.count; k++) {
                     const BgBlock d = decode_bg_block(P3, c.blocks.at(k));
+                    // the emblem UVs: the second set (0x12); a block without it carries them as 0x14 (Shambhala / Highrise plaster walls).
+                    // A non-emblem block of a '-badge' material carries neither set and has no emblem triangles.
+                    if (!d.a.count(0x12) && !d.a.count(0x14)) continue;
                     const Mat &pos = attr(d, 1, "pos"), &nrm = attr(d, 2, "normal"), &tan = attr(d, 3, "tangent");
-                    // the emblem UVs: the second set (0x12); a block without it carries them as 0x14 (Shambhala / Highrise plaster walls)
                     const Mat &uv0 = attr(d, 0x11, "uv0"), &uv1 = d.a.count(0x12) ? attr(d, 0x12, "uv1") : attr(d, 0x14, "uv1");
                     const std::vector<bool> em = bg::emblem_triangles(P3, c.blocks.at(k));   // the emblem area only
                     for (uint32_t i = 0; i < d.nv; i++) {
