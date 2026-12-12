@@ -762,6 +762,101 @@ static int text_case(const char *which) {
     return 0;
 }
 
+// A module list as the game reads it (PS4 DC): one module-list symbol with two entries of 0x28 bytes, their size words
+// at 0x48 and 0x70. `net` is the second module's size; `other` changes a byte outside the size words.
+static std::string module_list_bytes(uint64_t net, bool other = false) {
+    std::string d(0x88, '\0');
+    auto put = [&](size_t o, uint64_t v, int n) {
+        for (int i = 0; i < n; ++i) d[o + i] = char(v >> (8 * i));
+    };
+    d.replace(0, 4, "00CD");
+    put(0x14, 1, 4);            // one symbol
+    put(0x18, 0x1234, 4);       // its id
+    put(0x1c, 0x61183179, 4);   // the module-list type
+    put(0x20, 0x28, 8);         // -> the list
+    put(0x28, 2, 4);            // two entries
+    put(0x30, 0x38, 8);         // -> the entries
+    put(0x48, 0x1000, 8);       // entry 0: its size
+    put(0x70, net, 8);          // entry 1 (net): its size
+    if (other) d[0x40] = 1;
+    return d;
+}
+
+static void module_sizes() {
+    assert(level_sync::module_list("work/overlay-r3/u3data/build/main/dc1/ps4/modules.bin"));
+    assert(!level_sync::module_list("work/overlay-r3/u3data/build/main/dc1/ps4/net.bin"));
+    assert(!level_sync::module_list("work/modules.bin"));
+    const std::string a = module_list_bytes(0xe5568);
+    assert(level_sync::module_sizes_only(a, a));
+    assert(level_sync::module_sizes_only(a, module_list_bytes(0xe564c)));            // another server's net.bin size
+    assert(level_sync::module_sizes_only(a, module_list_bytes(0x2e564c)));
+    assert(!level_sync::module_sizes_only(a, module_list_bytes(0xe5568, true)));     // a byte outside a size word
+    assert(!level_sync::module_sizes_only(a, a.substr(0, a.size() - 1)));            // another length
+    std::string b = module_list_bytes(0xe564c);
+    b[0x14] = 0;   // no symbol any more: the table itself changed
+    assert(!level_sync::module_sizes_only(a, b));
+    std::string bad = a;
+    bad[0x14] = char(0xff);   // a symbol count past the end
+    assert(!level_sync::module_sizes_only(bad, bad) && !level_sync::module_sizes_only("", ""));
+    std::printf("module sizes ok\n");
+}
+
+// Uncharted 3 joins another server: its net.bin has another size, so the converter changes that module's size word in the
+// module list the game read at boot. With module memory following the file sizes that needs no restart ("follow"); a
+// runtime without it ("fixed") and a list changed in any other way ("other") keep the restart.
+static int modules_case(const char *which) {
+    uint32_t step = 0;
+    char note[200];
+    const std::string dir = std::string("level-sync-test-modules-") + which;
+    const std::string list = "work/overlay-r3/u3data/build/main/dc1/ps4/modules.bin";
+    set_env("UNCHARTED_U3MP_SYNC", self + "\n--child-sync");
+    set_env("UNCHARTED_U3MP_SYNC_DIR", dir);
+    set_env("UNCHARTED_U3MP_SYNC_LOG", dir + ".log");
+    set_env("LEVEL_SYNC_TEST_UNCHANGED", "");
+    set_env("LEVEL_SYNC_TEST_TEXT", list);   // the one changed file the converter names
+    set_env("UNCHARTED_U2MP_SYNC", "");
+    std::remove((dir + ".log").c_str());
+    std::filesystem::create_directories(dir + "/work/overlay-r3/u3data/build/main/dc1/ps4");
+    auto write = [&](const std::string &path, const std::string &bytes) {
+        std::FILE *t = std::fopen(path.c_str(), "wb");
+        assert(t);
+        std::fwrite(bytes.data(), 1, bytes.size(), t);
+        std::fclose(t);
+    };
+    write(dir + "/" + list, module_list_bytes(0xe5568));   // the list the game read at boot
+    write(dir + "-new.bin", module_list_bytes(0xe564c, !std::strcmp(which, "other")));
+    set_env("LEVEL_SYNC_TEST_WRITE", dir + "/" + list + "\n" + dir + "-new.bin");   // the converter writes the new list
+    if (!std::strcmp(which, "fixed")) level_sync::set_module_sizes_follow(3, false);
+    runtime_level_sync_opened((dir + "/" + list).c_str());
+    assert(runtime_level_sync(0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+    int r = LEVEL_SYNC_RUNNING;
+    for (int i = 0; i < 1000 && (r = runtime_level_sync(1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    std::FILE *f = std::fopen((dir + ".log").c_str(), "rb");
+    assert(f);
+    char buf[4096];
+    const size_t n = std::fread(buf, 1, sizeof buf - 1, f);
+    std::fclose(f);
+    buf[n] = 0;
+    std::remove((dir + ".log").c_str());
+    if (!std::strcmp(which, "follow")) {
+        assert(r == LEVEL_SYNC_DONE && !note[0]);
+        assert(std::strstr(buf, "dc1/ps4/modules.bin (module list: only module sizes changed"));
+        // back to the first server: its size again, still no restart
+        write(dir + "-new.bin", module_list_bytes(0xe5568));
+        assert(runtime_level_sync(0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+        for (int i = 0; i < 1000 && (r = runtime_level_sync(1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        assert(r == LEVEL_SYNC_DONE);
+    } else {
+        assert(r == LEVEL_SYNC_RESTART && note[0]);
+        assert(std::strstr(buf, "dc1/ps4/modules.bin (kept in memory by the game: a restart reads it)"));
+    }
+    std::remove((dir + ".log").c_str());
+    std::printf("modules %s ok\n", which);
+    return 0;
+}
+
 static void net_reload() {
     for (const char *which : {"on", "old", "off", "fixed"}) {
         std::vector<std::string> out;
@@ -786,6 +881,15 @@ int main(int argc, char **argv) {
         const char *unchanged_env = std::getenv("LEVEL_SYNC_TEST_UNCHANGED");
         const bool unchanged = unchanged_env && *unchanged_env;
         const char *text = std::getenv("LEVEL_SYNC_TEST_TEXT");
+        if (const char *w = std::getenv("LEVEL_SYNC_TEST_WRITE"); w && *w) {   // "<target>\n<source>": copy source over target
+            const std::string spec = w, to = spec.substr(0, spec.find('\n')), from = spec.substr(spec.find('\n') + 1);
+            std::FILE *in = std::fopen(from.c_str(), "rb"), *out = in ? std::fopen(to.c_str(), "wb") : nullptr;
+            if (!out) return 1;
+            char b[4096];
+            for (size_t k; (k = std::fread(b, 1, sizeof b, in)) > 0;) std::fwrite(b, 1, k, out);
+            std::fclose(in);
+            std::fclose(out);
+        }
         for (const char *l : CONVERT)
             if (text && *text && std::strstr(l, "\"changed\"")) std::printf("@U3MP {\"phase\": \"server\", \"changed\": [\"%s\"]}\n", text);
             else if (!unchanged || !std::strstr(l, "\"changed\"")) std::printf("%s\n", l);
@@ -814,6 +918,17 @@ int main(int argc, char **argv) {
 #endif
     if (argc > 2 && !std::strcmp(argv[1], "--net-reload-case")) return net_reload_case(argv[2]);
     if (argc > 2 && !std::strcmp(argv[1], "--text-case")) return text_case(argv[2]);
+    if (argc > 2 && !std::strcmp(argv[1], "--modules-case")) return modules_case(argv[2]);
+    module_sizes();
+    for (const char *which : {"follow", "fixed", "other"}) {
+        std::vector<std::string> out;
+        const int code = level_sync::run_lines({self, "--modules-case", which}, [&](const std::string &l) { out.push_back(l); });
+        if (code != 0 || std::find(out.begin(), out.end(), std::string("modules ") + which + " ok") == out.end()) {
+            for (const std::string &l : out) std::fprintf(stderr, "  %s\n", l.c_str());
+            std::fprintf(stderr, "modules case %s failed (exit %d)\n", which, code);
+            std::abort();
+        }
+    }
     assert(level_sync::text_bank("work/overlay-r3/u3data/build/main/text1/ps4/2.networking"));
     assert(level_sync::text_bank("u2data\\build\\main\\TEXT1\\ps4\\0.Common") && !level_sync::text_bank("text1/ps4/2.bin"));
     assert(!level_sync::text_bank("build/main/other/2.networking"));

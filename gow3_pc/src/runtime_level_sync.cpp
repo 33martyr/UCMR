@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <set>
@@ -250,6 +251,51 @@ bool net_module(const std::string &rel) {
     std::string name = rel.substr(slash + 1);
     for (char &c : name) c = (char)std::tolower((unsigned char)c);
     return name == "net.bin";
+}
+
+bool module_list(const std::string &rel) {
+    if (!script_module(rel)) return false;
+    const size_t slash = rel.find_last_of("/\\");
+    std::string name = rel.substr(slash + 1);
+    for (char &c : name) c = (char)std::tolower((unsigned char)c);
+    return name == "modules.bin";
+}
+
+bool module_sizes_only(const std::string &before, const std::string &after) {
+    if (before.size() != after.size() || before.size() < 0x18 || before.compare(0, 4, "00CD") != 0) return false;
+    const auto *d = reinterpret_cast<const unsigned char *>(before.data());
+    const uint64_t size = before.size();
+    auto u32 = [&](uint64_t o, uint32_t &v) {
+        if (o > size || size - o < 4) return false;
+        v = (uint32_t)d[o] | (uint32_t)d[o + 1] << 8 | (uint32_t)d[o + 2] << 16 | (uint32_t)d[o + 3] << 24;
+        return true;
+    };
+    auto u64 = [&](uint64_t o, uint64_t &v) {
+        uint32_t lo = 0, hi = 0;
+        if (!u32(o, lo) || !u32(o + 4, hi)) return false;
+        v = (uint64_t)hi << 32 | lo;
+        return true;
+    };
+    // the module list: symbols of the module-list type, each {u32 count, pointer to entries of 0x28 bytes}; an entry's
+    // reserved size is the word at +0x10
+    constexpr uint32_t kModuleList = 0x61183179;
+    std::set<uint64_t> words;
+    uint32_t symbols = 0;
+    if (!u32(0x14, symbols) || symbols > (size - 0x18) / 16) return false;
+    for (uint32_t i = 0; i < symbols; ++i) {
+        uint32_t type = 0, count = 0;
+        uint64_t at = 0, entries = 0;
+        if (!u32(0x18 + 16ull * i + 4, type) || !u64(0x18 + 16ull * i + 8, at)) return false;
+        if (type != kModuleList) continue;
+        if (!u32(at, count) || !u64(at + 8, entries) || entries > size || count > (size - entries) / 0x28) return false;
+        for (uint32_t k = 0; k < count; ++k) words.insert(entries + 0x28ull * k + 0x10);
+    }
+    for (uint64_t o = 0; o < size; ++o) {
+        if (before[o] == after[o]) continue;
+        auto w = words.upper_bound(o);   // the size word holding o, if any: the last one that starts at or before o
+        if (w == words.begin() || o - *std::prev(w) >= 8) return false;
+    }
+    return true;
 }
 
 bool script_module(const std::string &rel) {
@@ -585,6 +631,9 @@ struct Registry {
     std::set<std::string> gone;   // entries the game's table has that the registry took away since
 };
 std::map<std::string, Registry> g_registry;
+// the module lists the game read (path key): their bytes before the first sync of the run could change them, which is
+// what the game holds (it reads the list once, at boot)
+std::map<std::string, std::string> g_module_lists;
 RegistryUpdater g_updater[2] = {};   // Uncharted 2, 3
 std::string g_updater_none[2];       // why there is none
 bool g_modules_follow[2] = {true, true};   // Uncharted 2, 3: a script module's memory follows its file's size
@@ -617,14 +666,15 @@ void work() {
             std::lock_guard<std::mutex> l(g_lock);
             for (const std::string &k : g_opened)
                 if (!c.dir.empty() && k.size() > c.dir.size() && k.compare(0, c.dir.size(), c.dir) == 0 && k[c.dir.size()] == '/' &&
-                    is_registry_key(k) && !g_registry.count(k))
+                    ((is_registry_key(k) && !g_registry.count(k)) || (module_list(k) && !g_module_lists.count(k))))
                     keys.push_back(k);
         }
         for (const std::string &k : keys) {
             std::string text;
             if (!read_file(k, text)) continue;
             std::lock_guard<std::mutex> l(g_lock);
-            g_registry.emplace(k, Registry{g_game, std::move(text), {}});
+            if (module_list(k)) g_module_lists.emplace(k, std::move(text));
+            else g_registry.emplace(k, Registry{g_game, std::move(text), {}});
         }
     }
     std::string stamp;
@@ -731,7 +781,20 @@ void work() {
     auto net_again = [&](const std::string &rel) { return net_reloads && modules_follow && net_module(rel); };
     // a text bank: the game's text database loads it again (on the thread that polls)
     auto text_again = [&](const std::string &rel) { return text_reloader && text_bank(rel); };
-    auto reloaded = [&](const std::string &rel) { return net_again(rel) || text_again(rel); };
+    // the module list: only module size words changed (a server's net.bin of another size) while module memory follows
+    // the file sizes, so what the game holds from boot serves the new files as well
+    auto sizes_only = [&](const std::string &rel) {
+        if (!modules_follow || !module_list(rel)) return false;
+        std::string boot, now;
+        {
+            std::lock_guard<std::mutex> l(g_lock);
+            auto it = g_module_lists.find(path_key(c.dir + "/" + rel));
+            if (it == g_module_lists.end()) return false;
+            boot = it->second;
+        }
+        return read_file(c.dir + "/" + rel, now) && module_sizes_only(boot, now);
+    };
+    auto reloaded = [&](const std::string &rel) { return net_again(rel) || text_again(rel) || sizes_only(rel); };
     std::vector<Text> texts;
     // Uncharted 3: the helper's PS3-only values (the recipe step ps3-values pairs the PS3 net games with the net script
     // module, so a sync can make them anew). The launcher copies them into the game's /data only before the game
@@ -763,6 +826,7 @@ void work() {
             const bool tracked = regs.count(path_key(c.dir + "/" + f)) != 0;
             const bool held = k != Read::PerUse && !(k == Read::Registry && tracked);
             const bool again = held && net_again(f), text = held && !again && text_again(f);
+            const bool sizes = held && !again && !text && sizes_only(f);
             net_changed = net_changed || again;
             if (text) {
                 std::string bytes;
@@ -775,6 +839,7 @@ void work() {
                                      : k == Read::Registry && tracked ? "level registry: its changes can go into the game's level table"
                                      : again ? "the net script module: loaded again from the new file before the game goes online"
                                      : text  ? "text bank: the game's text database loads it again from the new file"
+                                     : sizes ? "module list: only module sizes changed, and the game reserves module memory by file size"
                                              : kept;
             std::printf("Runtime: level sync: changed after the game read it: %s (%s)\n", f.c_str(), what.c_str());
             append_log(c.log, "changed after the game read it: " + f + " (" + what + ")\n");

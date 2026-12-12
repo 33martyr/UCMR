@@ -128,6 +128,12 @@ bool script_module(const std::string &rel);
 // The net script module's file (dc<n>/ps4/net.bin): the one module the U3 helper loads again (op 2).
 bool net_module(const std::string &rel);
 void set_module_sizes_follow(int game, bool follow);
+// The module list (dc<n>/ps4/modules.bin): the game reads it once, at boot. A server's net.bin of another size changes
+// only that module's size word in it; when module memory follows the file sizes that word no longer matters, so such a
+// change needs no restart.
+bool module_list(const std::string &rel);
+// before -> after changes nothing but module size words (the word at +0x10 of each 0x28-byte entry of a module list)
+bool module_sizes_only(const std::string &before, const std::string &after);
 // A text bank (.../text1/.../<n>.networking, .common or .subtitles): the game keeps the bank of its language in memory.
 // With the game's reloader it is loaded again from the new file on the game's thread that polls (the way the game's
 // language switch loads a bank; Uncharted 3: u3fix text_banks.cpp); without one a restart reads it.
