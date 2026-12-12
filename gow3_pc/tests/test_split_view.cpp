@@ -16,6 +16,7 @@ namespace {
 constexpr uint64_t kLayout = 0x18c6280, kObjectBlur = kLayout + 0x1ba, kManagers = 0x1d52b80, kSlots = 0x16efe80;
 constexpr uint64_t kNetGame = 0x17d5c61, kSplitSwitch = 0x17d7b06, kSecondState = 0x17f2fc0;
 constexpr uint64_t kFrames = 0x1c0a4a0, kFrameSize = 0xa70, kFrameNumber = 0x16e7bb0;
+constexpr uint64_t kRecords = 0x1ae6a00, kRecordSize = 0x90;
 
 std::vector<unsigned char> g_image(0x1d70000);
 unsigned char *image() { return g_image.data(); }
@@ -76,6 +77,40 @@ void which_screen() {
     put32(kLayout, 2);
 }
 
+// the game's fill, standing in: both camera records get the frame's camera (one byte here)
+unsigned char g_fill_with = 0;
+__attribute__((sysv_abi)) void fake_fill(unsigned char *object) {
+    object[0] = 1;
+    image()[kRecords] = image()[kRecords + kRecordSize] = g_fill_with;
+}
+
+// runs at the end of cameras(): the last frame built there was one full view
+void records() {
+    unsigned char first[8], out[8], object[1] = {0};
+    auto frame = [&](unsigned char camera) {
+        u3fix::split_view_camera(image(), first, out, fake_camera);
+        g_fill_with = camera;
+        u3fix::split_view_records(image(), object, fake_fill);
+    };
+    frame(0x10);   // one view: both records are the frame's camera, as the game writes them
+    assert(object[0] == 1 && image()[kRecords] == 0x10 && image()[kRecords + kRecordSize] == 0x10);
+    put32(kLayout, 2);
+    frame(0x20);   // screen 0's first splitscreen frame: nothing kept of screen 1 yet
+    assert(image()[kRecords] == 0x20 && image()[kRecords + kRecordSize] == 0x20);
+    frame(0x31);   // screen 1's frame: screen 0's record is its own last one
+    assert(image()[kRecords] == 0x20 && image()[kRecords + kRecordSize] == 0x31);
+    frame(0x22);   // screen 0's frame: screen 1's record is its own last one
+    assert(image()[kRecords] == 0x22 && image()[kRecords + kRecordSize] == 0x31);
+    put32(kLayout, 1);
+    frame(0x40);   // one view again: as the game writes them
+    assert(image()[kRecords] == 0x40 && image()[kRecords + kRecordSize] == 0x40);
+    put32(kLayout, 2);
+    frame(0x50);   // a new splitscreen: nothing is kept from the last one
+    assert(image()[kRecords] == 0x50 && image()[kRecords + kRecordSize] == 0x50);
+    put32(kLayout, 1);
+    frame(0x60);
+}
+
 void cameras() {
     unsigned char first[8], out[8];
     image()[kObjectBlur] = 1;
@@ -106,6 +141,10 @@ void cameras() {
     put32(kLayout, 1);
     u3fix::split_view_camera(image(), first, out, fake_camera);
     assert(g_camera_of == first && g_slot_seen == 0xa2 && u3fix::split_view_object_blur());
+    records();
+    // each screen has its own heads-up display; one full view uses screen 0's
+    assert(u3fix::split_view_hud(-1) == 0x1805fa0 && u3fix::split_view_hud(0) == 0x1805fa0 &&
+           u3fix::split_view_hud(1) == 0x1806210);
 }
 
 void frame_numbers() {
