@@ -9,7 +9,9 @@
 // the pointer slots (the relocation bitmap is recomputed from them); the sources are checked by sha256 and every
 // rebuilt file must have the recorded sha256. schema-oldconv.json: the opcode map.
 // No recipe reads the server's game data (net18.bin), since 9 Dec 2026: what the recipes took from it comes from the
-// PS3 1.19 update's own net.bin, which every player has, so every server's file gives the same files here. The server's
+// PS3 1.19 update's own net.bin, which every player has. Since 12 Dec 2026 one converter rule reads it: each value a
+// server changed in that file (any server's: booster stats, rewards, timers, lists) is written into the three net.bin
+// files where it can be placed exactly (dcconv/server_values.hpp); the log names the symbols it could not place. The server's
 // maps, modes and playlists reach net.bin in the steps that read net18.bin by its symbols (netgame-order-119 and the
 // others), whatever its layout; the few words only a server's file has (ids and names of its Lab maps and modes) are
 // zero in the recipe's net.bin and are filled in there.
@@ -18,6 +20,7 @@
 #include "json.h"
 #include "proc.hpp"
 #include "psarc.hpp"
+#include "server_values.hpp"
 #include "u3fix.hpp"
 
 #include <array>
@@ -167,6 +170,11 @@ int coop_look_colours(Bytes &looks, const Bytes &store_bytes) {
 // still hold the PS3 1.13 value, else the rule throws (the caller then leaves the file as the recipe builds it). Single
 // player reads another table. Returns the words changed.
 const char *NAL_KEY = "overlay-r3/dc1/ps4/net-always-loaded.bin";
+// the net.bin files the server-values rule (server_values.hpp) writes into: built from the PS3 1.19 net.bin, so a
+// community server's net18.bin (that file with the server's changes) is carried into each
+bool net_key(const std::string &k) {
+    return k == "overlay-r3/dc1/ps4/net.bin" || k == "overlay-r2/dc1/ps4/net.bin" || k == "overlay-port/dc1/ps4/net.bin";
+}
 int tau_aim_119(Bytes &nal, const Bytes &net113, const Bytes &net119) {
     static constexpr uint32_t MP_WEAPONS = 0x9e354807, TAU = 0x8458e3f0;
     struct Field { uint32_t ps3, ps4; const char *what; };
@@ -269,7 +277,7 @@ int dc_recipes(const std::vector<std::string> &argv) {
         if (const json::Value *o = s.get("opmap"))
             for (const auto &[k, v] : o->fields) opmap[std::stoi(k)] = int(v.i);
     }
-    Ps3Index idx(a.get("--ps3-disc", ""), a.get("--ps3-update", ""), "");   // --ps3-data2 (older step files) is not read
+    Ps3Index idx(a.get("--ps3-disc", ""), a.get("--ps3-update", ""), "");   // --ps3-data2: only its net18.bin, below
     std::map<std::string, std::optional<Bytes>> cache;
     auto src = [&](const std::string &name) -> std::optional<Bytes> {
         auto it = cache.find(name);
@@ -296,6 +304,26 @@ int dc_recipes(const std::vector<std::string> &argv) {
     std::stable_sort(recs.begin(), recs.end(), [](const auto *x, const auto *y) { return x->first < y->first; });
     const std::string only = a.get("--only", "");
     uint64_t looks_size = 0;   // the looks.bin this step built (its modules.bin size word)
+    // the server-values rule: the server's net18.bin (--ps3-data2) against the PS3 1.19 net.bin, compared once
+    std::optional<Dc> net119;
+    std::optional<ServerChanges> server;
+    std::string no_server;   // why the rule does not run
+    bool server_read = false;
+    auto server_changes_once = [&]() -> const ServerChanges * {
+        if (server_read) return server ? &*server : nullptr;
+        server_read = true;
+        const std::string d2 = a.get("--ps3-data2", "");
+        const fs::path f = upath(d2 + "/net18.bin");
+        const std::optional<Bytes> n = src("ps3/patch18:dc1/ps4/net.bin");
+        if (d2.empty() || !fs::exists(f)) no_server = "no server net18.bin";
+        else if (!n) no_server = "the PS3 1.19 net.bin not found";
+        else if (const Bytes s = read_file(f); s == *n) no_server = "the server's net18.bin is the PS3 1.19 net.bin";
+        else {
+            net119.emplace(*n, "PS3 1.19 net.bin");
+            server = server_changes(*net119, Dc(s, "net18.bin"));
+        }
+        return server ? &*server : nullptr;
+    };
     for (const auto *kv : recs) {
         const std::string &key = kv->first;
         const json::Value &rec = kv->second;
@@ -309,7 +337,7 @@ int dc_recipes(const std::vector<std::string> &argv) {
         const std::string want = rec.get("sha256")->s;
         // the recipe's bytes plus a converter rule (option boxes, co-op look colours, the looks size, the Tau's 1.19
         // aim): compared with dst below
-        const bool menu = key == MENU_KEY || key == LOOKS_KEY || key == MODULES_KEY || key == NAL_KEY;
+        const bool menu = key == MENU_KEY || key == LOOKS_KEY || key == MODULES_KEY || key == NAL_KEY || net_key(key);
         if (!menu && fs::exists(dst) && sha_file(dst) == want) {
             count("already");
             continue;
@@ -339,6 +367,24 @@ int dc_recipes(const std::vector<std::string> &argv) {
                     std::printf("net-always-loaded.bin: %d Tau Sniper aim values as on PS3 1.19\n", n);
                 } catch (const std::exception &ex) {
                     std::printf("net-always-loaded.bin: Tau Sniper aim rule skipped, its values stay as on PS4 (%s)\n", ex.what());
+                }
+            }
+            if (net_key(key)) {
+                // the server's values only add to the recipe's file: when the rule cannot run, the file stays as the
+                // recipe builds it and the import goes on
+                const std::string what = key.substr(0, key.find('/')) + " net.bin";
+                try {
+                    if (const ServerChanges *c = server_changes_once()) {
+                        const CarryReport r = carry_server_values(out, *net119, *c);
+                        std::string ids;
+                        for (uint32_t sid : r.skipped) ids += " " + hex8(sid) + " (" + r.why.at(sid) + ")";
+                        std::printf("%s: the server's net18.bin: %zu values written in %zu symbols, %zu symbols already as the server has them, "
+                                    "%zu symbols with another layout (left to the steps that read them), %zu not placed exactly:%s\n",
+                                    what.c_str(), r.words, r.carried.size(), r.already.size(), c->reshaped.size(), r.skipped.size(), ids.c_str());
+                    } else
+                        std::printf("%s: no server values (%s)\n", what.c_str(), no_server.c_str());
+                } catch (const std::exception &ex) {
+                    std::printf("%s: server values skipped, the file stays as the recipe builds it (%s)\n", what.c_str(), ex.what());
                 }
             }
             if (key == MODULES_KEY) {   // the looks module's size word: the looks.bin this step writes

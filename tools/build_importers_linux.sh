@@ -75,7 +75,7 @@ build u3fix "-std=c++20 -O2 $EXACT -I$dc -Ilauncher-qt/native" \
     "$dc/ps4writer.cpp" "$dc/ps4ingame.cpp" "$dc/vischeat.cpp" "$dc/windoff.cpp" "$dc/texcodec.cpp" "$dc/ps3bg.cpp" \
     "$dc/stageplan.cpp" "$dc/ps4stage.cpp" "$dc/collision.cpp" "$dc/visinfo.cpp" "$dc/ps3fp.cpp" "$dc/anim.cpp" "$dc/skel.cpp" \
     "$dc/hkconvert.cpp" "$dc/fgcoll.cpp" "$dc/ps4actor.cpp" "$dc/ps4mats.cpp" "$dc/dcconv.cpp" "$fx/dcconv/convert_dc1.cpp" \
-    "$fx/dcconv/apply_recipes.cpp" "$fx/sound-banks/convert_banks.cpp" "$fx/part-emitters/build_part_modules.cpp" \
+    "$fx/dcconv/apply_recipes.cpp" "$fx/dcconv/server_values.cpp" "$fx/sound-banks/convert_banks.cpp" "$fx/part-emitters/build_part_modules.cpp" \
     "$fx/audio-defs/audio_defs.cpp" "$fx/music-streams/copy_music.cpp" "$fx/actor33/actors_hk.cpp" "$fx/coop-vo/apply_vo.cpp" \
     "$fx/coop-voice2/apply_coop_vox.cpp" "$dc/net_edits.cpp" "$fx/eula-batch/make_eula.cpp" "$fx/wall-emblem/make_emblem.cpp" \
     "$dc/lab_reg.cpp" "$fx/world-levels/world_levels.cpp" "$dc/normal_blend.cpp" || fail=1
@@ -98,3 +98,8 @@ link "$out/u3mp/bin/u3import" "$out/u3import/objects.txt" -ldl || fail=1
 (( fail == 0 )) || exit 1
 grep -aq 'U3FIX-CODE-IDS 1' "$out/u3mp/bin/u3fix" || { echo "::error::u3fix carries no code ids"; exit 1; }
 ls -l "$out/u2mp/bin/u2import" "$out/u3mp/bin/u3fix" "$out/u3mp/bin/u3import"
+
+# the import tools' unit tests that need no game files: the server-values rule of dc-recipes (made-up modules)
+${launch[@]+"${launch[@]}"} "$CXX" -std=c++20 -O2 $EXACT -I"$dc" -Ilauncher-qt/native -o "$out/test_server_values" \
+    "$fx/dcconv/test_server_values.cpp" "$fx/dcconv/server_values.cpp" "$dc/dc.cpp" "$dc/fixlib.cpp"
+"$out/test_server_values" || { echo "::error title=test_server_values::the server-values rule failed its checks"; exit 1; }

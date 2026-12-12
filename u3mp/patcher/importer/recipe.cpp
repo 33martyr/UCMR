@@ -964,8 +964,9 @@ const std::map<std::string, std::vector<std::string>> DATA2_READS = {
     // the 'am' rows' first source, the Lab art groups and the server's other actor paks (actor33/build_actors.cpp)
     {"convert-actors-r3", {SERVER_PACKS[0], "build/main/actor33/*.pak"}},
     {"convert-dc1", NET18_READS},
-    // dc-recipes reads nothing from net18.bin, but the steps after it edit its net.bin in place for one server file: a
-    // new server file makes dc-recipes write the recipe's net.bin again, and those steps start from it
+    // dc-recipes writes the server's changed values into net.bin (dcconv/server_values.hpp), and the steps after it edit
+    // that net.bin in place for one server file: a new server file makes dc-recipes write net.bin again, and those steps
+    // start from it
     {"dc-recipes", NET18_READS},
     {"lab-registration", NET18_READS},
     {"elim-pic", NET18_READS},
@@ -980,7 +981,7 @@ const std::map<std::string, std::vector<std::string>> DATA2_READS = {
 };
 // Steps that need ps3_data2 but run without it, from the player's own copies: the level and actor conversions leave the
 // Lab rows out (as a DLC map pack the import did not find) and take the 'am' parts from the PS3 update; convert-dc1
-// takes net.bin from the PS3 1.19 update (dctools/psarc.cpp Ps3Index); dc-recipes reads no DATA2 at all; convert-text1
+// takes net.bin from the PS3 1.19 update (dctools/psarc.cpp Ps3Index); dc-recipes writes no server values; convert-text1
 // merges the PS4 and PS3 text alone. With the
 // server's game data (the server phase in the game) they run again with it, as their DATA2 term changes.
 const std::set<std::string> DATA2_OPTIONAL = {"convert-levels-r3", "convert-actors-r3", "convert-dc1", "dc-recipes", "convert-text1"};
