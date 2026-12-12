@@ -104,6 +104,7 @@ Comment on an issue and wait for a reply before starting. Submit one small fix p
 - [**Tha14**](https://github.com/Tha14): launcher, Uncharted 2 and 3 multiplayer.
 - [**33martyr**](https://github.com/33martyr): Uncharted 3 multiplayer map and character visual fixes.
 - [**Facusch01**](https://github.com/Facusch01): Uncharted 3 co-op fixes.
+- [**Eska**](https://github.com/eskatore): macOS build fixes, and the Mac performance work: testing, GPU traces and the analysis that found the cause of the low frame rate on Apple silicon.
 - [**BilalReloaded**](https://github.com/bc160201983) and [**FelipePrado0**](https://github.com/FelipePrado0): the [original runtime](https://github.com/FelipePrado0/gow3_pc) and the [shadPS4](https://github.com/shadps4-emu/shadPS4) video core. Both have already been rewritten in new C++ code.
 - **Online:** [RPCN](https://github.com/RipleyTom/rpcn) by RipleyTom and [RPCS3](https://github.com/RPCS3/rpcs3); this project is independent and not endorsed by either.
 - **Anti-aliasing:** camera motion follows [SuperMedo's Uncharted port](https://github.com/Supermedo/uncharted_pc) (GPL v2).
