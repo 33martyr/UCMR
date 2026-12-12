@@ -1116,9 +1116,10 @@ bool no_specular(Ps3Programs &P, const std::string &name) {
     if (e == P.table->end()) return false;
     const auto &[L, nref] = e->second;
     if (L.empty()) return false;
-    bool has_t14_xyz = false, has_t14_w = false, has_t15 = false, has_env = env_info(L).has_env;
+    bool has_t14_xyz = false, has_t14_w = false, has_t15 = false, has_env = env_info(L).has_env, has_pow = false;
     for (const std::string &l : L) {
         if (l.find("TXB") == 0 || l.find("TXL") == 0) has_env = true;
+        if (l.find("POW") == 0) has_pow = true;
         if (l.find("tex15") != std::string::npos) has_t15 = true;
         if (l.find("tex14") != std::string::npos) {
             const size_t cm = l.find(',');
@@ -1127,14 +1128,37 @@ bool no_specular(Ps3Programs &P, const std::string &name) {
         }
     }
     if (!has_t14_xyz || has_t14_w || has_t15 || has_env) return false;
-    // verify the final colour write before MAX H0.xyz is a diffuse MUL (not a specular/reflection MAD or ADD)
+    // verify the final colour write before MAX H0.xyz is a diffuse MUL (not a specular/reflection MAD or ADD),
+    // allowing a trailing incandescence/fog lerp MAD H0.xyz, f, (target - H0), H0 when the program has no POW
+    std::vector<Op> O;
+    if (!g_u2 && !has_pow) {
+        O.reserve(L.size());
+        for (const std::string &l : L) O.push_back(parse_op(l));
+    }
     for (int i = int(L.size()) - 1; i >= 0; i--) {
-        const Op o = parse_op(L[size_t(i)]);
+        const Op o = O.empty() ? parse_op(L[size_t(i)]) : O[size_t(i)];
         if (!o.ok || o.d.empty()) continue;
         if (o.op == "MAX" && base(o.d) == "H0") continue;
         if (o.d == "H0.w") continue;
-        if (base(o.d) == "H0" && (o.d == "H0" || (o.d.find('.') != std::string::npos && dot1(o.d) == "xyz")))
-            return o.op == "MUL";
+        if (base(o.d) == "H0" && (o.d == "H0" || (o.d.find('.') != std::string::npos && dot1(o.d) == "xyz"))) {
+            if (o.op == "MUL") return true;
+            if (!g_u2 && !has_pow && o.op == "MAD" && o.a.size() == 3 && !starts(o.a[2], "-") && base(o.a[2]) == "H0") {
+                bool is_lerp = false;
+                for (int at = 0; at < 2 && !is_lerp; at++) {
+                    if (starts(o.a[size_t(at)], "-") || !in_HR(base(o.a[size_t(at)]))) continue;
+                    const auto jw = writer(O, base(o.a[size_t(at)]), "x", i);
+                    if (!jw || *jw < 0) continue;
+                    const Op &w = O[size_t(*jw)];
+                    if ((w.op == "MAD" && w.a.size() == 3 && starts(w.a[2], "-") && base(w.a[2].substr(1)) == "H0") ||
+                        (w.op == "ADD" && w.a.size() == 2 &&
+                         ((starts(w.a[0], "-") && base(w.a[0].substr(1)) == "H0") ||
+                          (starts(w.a[1], "-") && base(w.a[1].substr(1)) == "H0"))))
+                        is_lerp = true;
+                }
+                if (is_lerp) continue;
+            }
+            return false;
+        }
     }
     return false;
 }
@@ -1186,6 +1210,31 @@ std::vector<FeatureNeed> program_features(Ps3Programs &P, const std::string &nam
         push(r.feat, r.need);
     }
     if (nospec0) push("FINAL_COLOR_ADD_SPECULAR_LIGHT", false);
+    // U3: pass-0 metalness computes lerp(1, diffuse, metalness) as:
+    //   MAD R<n>.xyz, H<m>[.sw], {K}.cccc, -{K}.cccc
+    //   ADD H<k>.xyz, R<n>, {1}
+    if (!g_u2 && !nospec0) {
+        if (auto e = P.table->find(name); e != P.table->end()) {
+            const auto &L = e->second.first;
+            for (size_t k = 0; k + 1 < L.size(); k++) {
+                const Op o = parse_op(L[k]);
+                if (!o.ok || o.op != "MAD" || o.a.size() != 3 || !starts(o.d, "R")) continue;
+                if (o.d.find('.') == std::string::npos || dot1(o.d) != "xyz") continue;
+                if (!starts(o.a[0], "H") || !starts(o.a[1], "{") || !starts(o.a[2], "-") || o.a[2].substr(1) != o.a[1]) continue;
+                const std::string rbase = base(o.d);
+                for (size_t j = k + 1; j < std::min(L.size(), k + 6); j++) {
+                    const Op o2 = parse_op(L[j]);
+                    if (!o2.ok || o2.op != "ADD" || o2.a.size() != 2 || !starts(o2.d, "H")) continue;
+                    if (o2.d.find('.') == std::string::npos || dot1(o2.d) != "xyz") continue;
+                    if (base(o2.a[0]) == rbase && starts(o2.a[1], "{") && o2.a[1].find('1') != std::string::npos) {
+                        push("SPECULAR_LIGHT_APPLY_METALNESS", true);
+                        k = L.size();
+                        break;
+                    }
+                }
+            }
+        }
+    }
     // U3: a layer-2 specular mask multiplied by (1 - blend) (MAD dst.w, blend, -mask2, mask2) leaves layer 1 specular
     // black (COLOR_4_BLACK); a layer-1 mask multiplied by blend (MUL dst.w, blend, mask1) leaves layer 2 black (COLOR_5_BLACK)
     const auto cm = colour_spec_mask(P, name);
@@ -1397,8 +1446,8 @@ std::vector<ColourSpecMask> colour_spec_mask(Ps3Programs &P, const std::string &
             return 0;
         };
         struct Hit1 { int layer; int unit; char ch; };
-        std::function<std::vector<Hit1>(const std::string &, char, int, int)> trace1 =
-            [&](const std::string &reg, char ch, int before, int depth) -> std::vector<Hit1> {
+        std::function<std::vector<Hit1>(const std::string &, char, int, int, bool)> trace1 =
+            [&](const std::string &reg, char ch, int before, int depth, bool allow_lerp1) -> std::vector<Hit1> {
             if (depth > 6 || !in_HR(reg)) return {};
             const auto jw = writer(O, reg, std::string(1, ch), before);
             if (!jw || *jw < 0) return {};
@@ -1412,25 +1461,45 @@ std::vector<ColourSpecMask> colour_spec_mask(Ps3Programs &P, const std::string &
             }
             if (w.op == "MOV" && w.a.size() == 1 && !starts(w.a[0], "-") && in_HR(base(w.a[0]))) {
                 const char nc = comp(w.a[0], std::string(1, ch))[0];
-                return trace1(base(w.a[0]), nc, *jw, depth + 1);
+                return trace1(base(w.a[0]), nc, *jw, depth + 1, allow_lerp1);
             }
             if (w.op == "MUL" && w.a.size() == 2) {
                 std::vector<Hit1> h0, h1;
-                if (!starts(w.a[0], "-") && in_HR(base(w.a[0]))) h0 = trace1(base(w.a[0]), comp(w.a[0], std::string(1, ch))[0], *jw, depth + 1);
-                if (!starts(w.a[1], "-") && in_HR(base(w.a[1]))) h1 = trace1(base(w.a[1]), comp(w.a[1], std::string(1, ch))[0], *jw, depth + 1);
+                if (!starts(w.a[0], "-") && in_HR(base(w.a[0]))) h0 = trace1(base(w.a[0]), comp(w.a[0], std::string(1, ch))[0], *jw, depth + 1, false);
+                if (!starts(w.a[1], "-") && in_HR(base(w.a[1]))) h1 = trace1(base(w.a[1]), comp(w.a[1], std::string(1, ch))[0], *jw, depth + 1, false);
                 if (!h0.empty() && h1.empty()) return h0;
                 if (!h1.empty() && h0.empty()) return h1;
+                if (!g_u2 && !h0.empty() && !h1.empty()) {
+                    // sequential channel product on the same layer/unit (e.g. f * c1.z * c1.x)
+                    const int l0 = h0[0].layer, u0 = h0[0].unit;
+                    auto same_lu = [&](const std::vector<Hit1> &v) {
+                        return std::all_of(v.begin(), v.end(), [&](const Hit1 &x) { return x.layer == l0 && x.unit == u0; });
+                    };
+                    if (same_lu(h0) && same_lu(h1)) {
+                        for (const Hit1 &x : h1)
+                            if (std::none_of(h0.begin(), h0.end(), [&](const Hit1 &y) { return y.ch == x.ch; })) h0.push_back(x);
+                        return h0;
+                    }
+                }
                 return {};
             }
             if (w.op == "MAD" && w.a.size() == 3) {
+                // blend * (m1 - 1) for lerp(1, m1, blend) when fed into MAD spec, dst, spec, spec
+                if (allow_lerp1 && starts(w.a[2], "-")) {
+                    const std::string neg2 = w.a[2].substr(1);
+                    if (neg2 == w.a[0] && !starts(w.a[1], "-") && in_HR(base(w.a[1])))
+                        return trace1(base(w.a[1]), comp(w.a[1], std::string(1, ch))[0], *jw, depth + 1, false);
+                    if (neg2 == w.a[1] && !starts(w.a[0], "-") && in_HR(base(w.a[0])))
+                        return trace1(base(w.a[0]), comp(w.a[0], std::string(1, ch))[0], *jw, depth + 1, false);
+                }
                 // (1 - blend) * m2: MAD dst, blend, -m2, m2
                 if (starts(w.a[1], "-") && !starts(w.a[2], "-") && w.a[1].substr(1) == w.a[2] && in_HR(base(w.a[2])))
-                    return trace1(base(w.a[2]), comp(w.a[2], std::string(1, ch))[0], *jw, depth + 1);
+                    return trace1(base(w.a[2]), comp(w.a[2], std::string(1, ch))[0], *jw, depth + 1, false);
                 // blend(m1, m2): MAD dst, blend, (m1 - m2), m2
                 if (!starts(w.a[2], "-") && in_HR(base(w.a[2]))) {
                     const std::string b2 = base(w.a[2]);
                     const char c2 = comp(w.a[2], std::string(1, ch))[0];
-                    auto h2 = trace1(b2, c2, *jw, depth + 1);
+                    auto h2 = trace1(b2, c2, *jw, depth + 1, false);
                     if (!h2.empty()) {
                         for (int bi = 0; bi < 2; bi++) {
                             if (starts(w.a[size_t(bi)], "-") || !in_HR(base(w.a[size_t(bi)]))) continue;
@@ -1443,7 +1512,7 @@ std::vector<ColourSpecMask> colour_spec_mask(Ps3Programs &P, const std::string &
                             if (starts(ad.a[1], "-") && base(ad.a[1].substr(1)) == b2 && !starts(ad.a[0], "-")) m1a = ad.a[0];
                             else if (starts(ad.a[0], "-") && base(ad.a[0].substr(1)) == b2 && !starts(ad.a[1], "-")) m1a = ad.a[1];
                             if (!m1a.empty() && in_HR(base(m1a))) {
-                                auto h1 = trace1(base(m1a), comp(m1a, std::string(1, cd))[0], *jd, depth + 1);
+                                auto h1 = trace1(base(m1a), comp(m1a, std::string(1, cd))[0], *jd, depth + 1, false);
                                 if (!h1.empty()) {
                                     h1.insert(h1.end(), h2.begin(), h2.end());
                                     return h1;
@@ -1455,6 +1524,31 @@ std::vector<ColourSpecMask> colour_spec_mask(Ps3Programs &P, const std::string &
             }
             return {};
         };
+        auto emit_hits = [&](const std::vector<Hit1> &hits) {
+            for (const Hit1 &h : hits) {
+                if (h.layer <= 0 || h.layer > 2) continue;
+                auto it = std::find_if(out.begin(), out.end(), [&](const ColourSpecMask &x) { return x.layer == h.layer; });
+                if (it != out.end()) {
+                    if (!g_u2 && it->c1 != h.ch && it->c2 != h.ch && it->c3 != h.ch) {
+                        if (!it->c2) it->c2 = h.ch;
+                        else if (!it->c3) it->c3 = h.ch;
+                    }
+                    continue;
+                }
+                ColourSpecMask m;
+                m.layer = h.layer;
+                m.c1 = h.ch;
+                m.c2 = 0;
+                m.c3 = 0;
+                if (um)
+                    if (auto ui = um->find(h.unit); ui != um->end() && ui->second < nref.size()) {
+                        const auto &r = nref[ui->second];
+                        m.full = r.full;
+                        m.gamma = ((r.fl[2] >> 20) >> xyzw(h.ch)) & 1;
+                    }
+                out.push_back(m);
+            }
+        };
         for (int k = int(O.size()) - 1; k >= 0; k--) {
             const Op &o = O[size_t(k)];
             if (!o.ok || o.op == "MAX" || o.d == "H0.w") continue;
@@ -1465,20 +1559,31 @@ std::vector<ColourSpecMask> colour_spec_mask(Ps3Programs &P, const std::string &
                     if (starts(op, "-") || op.find('.') == std::string::npos) continue;
                     const std::string sw = dot1(op);
                     if (sw.size() != 4 || sw != std::string(4, sw[0])) continue;
-                    for (const Hit1 &h : trace1(base(op), sw[0], k, 0)) {
-                        ColourSpecMask m;
-                        m.layer = h.layer;
-                        m.c1 = h.ch;
-                        m.c2 = 0;
-                        m.c3 = 0;
-                        if (um)
-                            if (auto ui = um->find(h.unit); ui != um->end() && ui->second < nref.size()) {
-                                const auto &r = nref[ui->second];
-                                m.full = r.full;
-                                m.gamma = ((r.fl[2] >> 20) >> xyzw(h.ch)) & 1;
+                    emit_hits(trace1(base(op), sw[0], k, 0, false));
+                }
+                // U3: pre-multiplied specular operand added into diffuse (MAD H0.xyz, diffL, diff, spec),
+                // where spec was masked one op earlier by lerp(1, c1.ch, blend) or MUL spec, spec, mask.cccc
+                if (!g_u2 && out.empty() && !starts(o.a[2], "-") && in_HR(base(o.a[2]))) {
+                    const auto js = writer(O, base(o.a[2]), "x", k);
+                    if (js && *js >= 0) {
+                        const Op &s = O[size_t(*js)];
+                        if (s.op == "MAD" && s.a.size() == 3 && !starts(s.a[2], "-") && base(s.a[2]) == base(o.a[2])) {
+                            for (int at = 0; at < 2; at++) {
+                                const std::string &op = s.a[size_t(at)], &other = s.a[size_t(1 - at)];
+                                if (starts(op, "-") || op.find('.') == std::string::npos || starts(other, "-") || base(other) != base(s.a[2])) continue;
+                                const std::string sw = dot1(op);
+                                if (sw.size() != 4 || sw != std::string(4, sw[0])) continue;
+                                emit_hits(trace1(base(op), sw[0], *js, 0, true));
                             }
-                        if (m.layer <= 2 && std::none_of(out.begin(), out.end(), [&](const ColourSpecMask &x) { return x.layer == m.layer; }))
-                            out.push_back(m);
+                        } else if (s.op == "MUL" && s.a.size() == 2) {
+                            for (int at = 0; at < 2; at++) {
+                                const std::string &op = s.a[size_t(at)];
+                                if (starts(op, "-") || op.find('.') == std::string::npos) continue;
+                                const std::string sw = dot1(op);
+                                if (sw.size() != 4 || sw != std::string(4, sw[0])) continue;
+                                emit_hits(trace1(base(op), sw[0], *js, 0, false));
+                            }
+                        }
                     }
                 }
             }
