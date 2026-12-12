@@ -1308,29 +1308,44 @@ void runtime_memory_report(void) {
     printf("Runtime: flexible maps=%zu, in use=%" PRIu64 ", protects=%zu, queries=%zu, regions=%zu\n",
            flexible_maps, flexible_bytes, protects, queries, vma_count);
 }
-/* The games' memory areas ask for fixed bases from one global (Uncharted 2 and 3, 0x1000000000 on PS4): each area
- * reads it, takes the next 0x10000000-aligned base and writes it back, and the game then checks that the area ends
- * below 0xfc00000000 (shr 34, below 0x3f). Found by those instructions; when the system holds the range's start
- * (user_floor above USER_MIN), the global starts at user_floor instead, so every area lies above that range (still
- * below 1 TiB, as the game's 40-bit pointers need). */
+/* The length of "lea rax, [reg+disp32]" at p when it has that form and that displacement, else 0 (r12 and rsp
+ * need a SIB byte). */
+static size_t lea_rax_disp(const unsigned char *p, int reg, uint32_t disp) {
+    if (p[0]!=(reg>=8 ? 0x49 : 0x48) || p[1]!=0x8d || p[2]!=(0x80|(reg&7))) return 0;
+    const size_t n=(reg&7)==4 ? 4 : 3;
+    if (n==4 && p[3]!=0x24) return 0;
+    uint32_t d;
+    memcpy(&d,p+n,4);
+    return d==disp ? n+4 : 0;
+}
+/* The games' memory areas ask for fixed bases from one global (Uncharted 1, 2 and 3, 0x1000000000 on PS4): each area
+ * reads it into a register (r12 in Uncharted 2 and 3, rbx in Uncharted 1), takes the next 0x10000000-aligned base and
+ * writes it back, and the game then checks that the area ends below 0xfc00000000 (shr 34, below 0x3f). Found by
+ * those instructions; when the system holds the range's start (user_floor above USER_MIN), the global starts at
+ * user_floor instead, so every area lies above that range (still below 1 TiB, as the game's 40-bit pointers need). */
 int runtime_memory_fit_areas(unsigned char *image, uint64_t size) {
     user_floor_override();
     if (user_floor==USER_MIN || !image) return 0;
-    static const unsigned char code[]={0x4c,0x8b,0x25,0,0,0,0,              /* mov r12, [rip+global] */
-                                       0x49,0x8d,0x84,0x24,0,0,0,0x10,      /* lea rax, [r12+0x10000000] */
-                                       0x48,0x89,0x05,0,0,0,0,              /* mov [rip+global], rax */
-                                       0x49,0x8d,0x84,0x24,0,0,0,0x20,      /* lea rax, [r12+0x20000000] */
-                                       0x48,0xc1,0xe8,0x22,0x48,0x83,0xf8}; /* shr rax, 34; cmp rax, ... */
-    for (uint64_t at=0; at+sizeof(code)<=size; ++at) {
-        int same=1;
-        for (size_t k=0; k<sizeof(code) && same; ++k)
-            if ((k<3 || k>=7) && (k<18 || k>=22) && image[at+k]!=code[k]) same=0;
-        if (!same) continue;
+    static const unsigned char check[]={0x48,0xc1,0xe8,0x22,0x48,0x83,0xf8}; /* shr rax, 34; cmp rax, ... */
+    for (uint64_t at=0; at+7+8+7+8+sizeof(check)<=size; ++at) {
+        const unsigned char *p=image+at;
+        /* mov reg, [rip+global] */
+        if ((p[0]!=0x48 && p[0]!=0x4c) || p[1]!=0x8b || (p[2]&0xc7)!=0x05) continue;
+        const int reg=(p[0]==0x4c ? 8 : 0)|((p[2]>>3)&7);
+        size_t k=7;
+        size_t n=lea_rax_disp(p+k,reg,0x10000000);                         /* lea rax, [reg+0x10000000] */
+        if (!n) continue;
+        k+=n;
+        if (p[k]!=0x48 || p[k+1]!=0x89 || p[k+2]!=0x05) continue;          /* mov [rip+global], rax */
+        const size_t write_at=k+3;
+        k+=7;
+        n=lea_rax_disp(p+k,reg,0x20000000);                                /* lea rax, [reg+0x20000000] */
+        if (!n || memcmp(p+k+n,check,sizeof(check))) continue;
         int32_t read_rel, write_rel;
-        memcpy(&read_rel,image+at+3,4);
-        memcpy(&write_rel,image+at+18,4);
+        memcpy(&read_rel,p+3,4);
+        memcpy(&write_rel,p+write_at,4);
         const uint64_t global=at+7+(int64_t)read_rel;
-        if (global!=at+22+(int64_t)write_rel || global+8>size) continue;
+        if (global!=at+write_at+4+(int64_t)write_rel || global+8>size) continue;
         uint64_t base;
         memcpy(&base,image+global,8);
         if (base>=user_floor) return 0;
