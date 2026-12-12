@@ -1415,6 +1415,25 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 const uint32_t hsh_ = sidu(after_prefix(pg_));
                 return add_texture_desc(pg_, desc_bytes(hsh_, 1, 0x47, 0x01000000, mp_, w_, h_, 3), tl_, gtex_bytes(hsh_, 0x400, 4));
             };
+            // U3: bind the exact PS3 texture + channel a main-pass fragment program samples for incandescence or alpha
+            auto fp_mask_tex = [&](const fp::MaskTex &mt) -> TexP {
+                const std::string s3 = std::regex_replace(short_of(mt.full), HT2, "");
+                if (s3.empty() || has(s3, "missingtexture")) return nullptr;
+                const bool is_col = tex_role_final(s3) == "color";
+                if (mt.chan == 'y' && (!is_col || mt.gamma)) return texture_for_short(s3);
+                const PakTexture *t3_ = ps3tex_get(s3);
+                if (!t3_) return nullptr;
+                std::string stem = s3.substr(s3.rfind('/') == std::string::npos ? 0 : s3.rfind('/') + 1);
+                if (ends_with(stem, ".tga")) stem = stem.substr(0, stem.size() - 4);
+                const std::string sg_ = "art/generated/u3mp/fpmask/" + stem + "-" + std::string(1, mt.chan ? mt.chan : 'y') + (mt.gamma ? "g.tga" : "l.tga");
+                const std::string pg_ = cook_prefix() + sg_ + "/" + u3::fmt("%016llX", (unsigned long long)sidu(sg_)) + ".ndb";
+                if (auto te = tex_entries.find(pg_.substr(0, pg_.size() - 4)); te != tex_entries.end()) return te->second;
+                const auto dv = fp::derive_texels(p, *t3_, std::string(1, mt.chan ? mt.chan : 'y'), mt.gamma, false);
+                if (!dv) return nullptr;
+                const auto &[tl_, w_, h_, mp_] = *dv;
+                const uint32_t hsh_ = sidu(after_prefix(pg_));
+                return add_texture_desc(pg_, desc_bytes(hsh_, 1, 0x47, 0x01000000, mp_, w_, h_, 3), tl_, gtex_bytes(hsh_, 0x400, 4));
+            };
             // U3: a template layer whose feature reads a texture its retail material binds none for (NORMAL_d_USE_NORMAL_MAP
             // without g_tNdFetchNormal<d>Map, COLOR_d_APPLY_COLOR_MAP / _APPLY_MASK_TEXTURE without Color<d> / Mask<d>: 15 of
             // Facility's 47 normal-2 templates, e.g. syria-waterlock-metal-01) gets that slot, filled by the role rules
@@ -1514,8 +1533,11 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                         size_t nbl = 0;
                         for (const MatBind &x : rec0.binds) nbl += x.param == "g_tNdFetchBlendMap";
                         if ((blend ? blend->size() : 0) > nbl) e = texture_for_short((*blend)[nbl]);
-                    } else if (b.param == "g_tNdFetchIncandescenceMaskMap" && own_get("inc"))
-                        alt = "inc";
+                    } else if (b.param == "g_tNdFetchIncandescenceMaskMap") {
+                        if (!g_u2 && opt.fixes && !pe->twin && rec0.shader == "prime-shader.fx")
+                            if (const auto im = fp::incand_mask(progs, n)) e = fp_mask_tex(*im);
+                        if (!e && own_get("inc")) alt = "inc";
+                    }
                     if (!e && alt && own_get(*alt) && used_role[*alt] < own_get(*alt)->size()) {
                         const size_t k = used_role[*alt]++;
                         e = texture_for_short((*own_get(*alt))[k]);
@@ -1561,6 +1583,8 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                         if (const auto *t = own_get("trans")) e = texture_for_short((*t)[0]);
                         else if (const auto *mk = own_get("mask"); mk && ch != "A") e = texture_for_short((*mk)[0]);
                         else if (const auto *c = own_get("color"); c && ch == "A") e = texture_for_short((*c)[0]);
+                        if (!e && ch != "A" && !g_u2 && opt.fixes && !pe->twin && rec0.shader == "prime-shader.fx")
+                            if (const auto tm = fp::trans_map(progs, n)) e = fp_mask_tex(*tm);
                         if (!e && ch != "A") e = glass_alpha();
                         if (!e) e = flat_texture(std::string("trans"), b.param);
                     }
@@ -1574,6 +1598,8 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 if (!e && (opt.sky || opt.fixes) && has(b.param, "EnvCube"))   // water.fx's env cube: the level's own PS3 env map
                     if (const auto *v = own_get("env")) e = texture_for_short((*v)[0]);
                 if ((!e && (!role || *role == "env")) || (!e && has(b.param, "LightMap"))) e = texture_for_full(b.full, b.shrt);
+                if (!e && b.param == "g_tNdFetchTransparencyMap" && !g_u2 && opt.fixes && !pe->twin && rec0.shader == "prime-shader.fx")
+                    if (const auto tm = fp::trans_map(progs, n)) e = fp_mask_tex(*tm);
                 if (!e && (opt.sky || opt.fixes) && !detail_layer && !diffuse_mask_slot) {
                     // a slot left without a PS3 texture of its parameter's role: the role of the template's own texture in
                     // it (a detail slot holding a normal map, ...) takes the next PS3 texture of that role not used yet

@@ -1745,6 +1745,8 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 }
                 m.need3 = fp::program_features(progs3, n);
                 if (fp::no_specular(progs3, n)) m.spec3 = false;
+                if ((m.r3 & R_SPEC) && fp::spec_not_specular(progs3, n)) m.r3 &= ~R_SPEC;
+                if ((m.c3 & (C_BLEND | C_CUT)) && !(m.r3 & R_TRANS) && fp::trans_map(progs3, n)) m.r3 |= R_TRANS;
                 if (bg::param(p3, "g_slopeParamIn_slopeParamOut") || bg::param(p3, "g_slopeParamIn")) {
                     m.softblend3 = false;
                     m.soft3 = false;
