@@ -369,6 +369,7 @@ struct SMat {
     // reads a UV channel d >= 2 that UV_d_APPLY_SCALE scales; mask_other: a mask slot of another kind (spec / tint mask)
     unsigned dmask = 0;
     bool dmscale = false, mask_other = false;
+    bool specslot = false;   // U3: a slot ps4stage binds a PS3 '-spec' map to (Mask4..6 not holding a '-detail' mask, Color4, Color5)
     bool c1_uv2 = false;   // U3: COLOR_1_COLOR_MAP_USE_UV2 + UV_2_APPLY_SCALE (layer 1 inherits g_uvScale2)
 };
 struct SEnt {
@@ -594,6 +595,15 @@ std::shared_ptr<Survey> load_survey(const fs::path &res) {
                 if (fset.count("UV_" + ds + "_APPLY_SCALE") && !other && (d == 1 || fset.count("COLOR_" + ds + "_COLOR_MAP_USE_UV" + ds))) sm->uvs |= 1u << d;
             }
             sm->c1_uv2 = fset.count("COLOR_1_COLOR_MAP_USE_UV2") && fset.count("UV_2_APPLY_SCALE");
+            // U3: a slot where ps4stage binds a PS3 '-spec' map: a specular mask layer (Mask4..6, unless it holds a
+            // '-detail' layer mask), else a spec-colour map (Color4 / Color5); also one the template's features read but
+            // its retail material binds none for (ps4stage adds that slot)
+            for (const auto &bd : sm->b)
+                sm->specslot = sm->specslot || ((bd.first == "g_tNdFetchMask4Map" || bd.first == "g_tNdFetchMask5Map" || bd.first == "g_tNdFetchMask6Map") &&
+                                                 tex_role_final(bd.second) != "detail") ||
+                               bd.first == "g_tNdFetchColor4Map" || bd.first == "g_tNdFetchColor5Map";
+            for (const char *x : {"COLOR_4_APPLY_MASK_TEXTURE", "COLOR_5_APPLY_MASK_TEXTURE", "COLOR_6_APPLY_MASK_TEXTURE", "COLOR_4_APPLY_COLOR_MAP", "COLOR_5_APPLY_COLOR_MAP"})
+                sm->specslot = sm->specslot || fset.count(x);
             for (const auto &bd : sm->b) {
                 const auto r = param_role(bd.first);
                 if (r != "mask" && r != "spec") continue;
@@ -1857,15 +1867,18 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 if (pass == 0 && std::find(c.m->f.begin(), c.m->f.end(), "ND_WATER_FLOW") == c.m->f.end()) continue;
                 if (pass == 1 && (!scroll_first || !carries(S->fsets[c.m->fsid]))) continue;
                 const SMat &sm = *c.m;
-                // (a PS3 spec map counts as the mask it becomes on PS4: ps4stage binds it to a template mask slot. U2: only
-                // to a spec-mask slot; its other mask slot, the incandescence mask, would make the surface glow. Before,
+                // (a PS3 spec map counts as the mask it becomes on PS4 when the template has a slot ps4stage binds it to.
+                // U2: only a spec-mask slot; its other mask slot, the incandescence mask, would make the surface glow. Before,
                 // a U2 spec map never matched any slot, so the templates without a spec mask won and the surface drew
-                // glossy all over: the flooded Sanctuary's fountain bowls looked like polished silver)
-                const bool spec_kept = g_u2 ? sm.spec : true;
-                const unsigned r3 = (m.r3 & R_SPEC) && spec_kept ? (m.r3 & ~R_SPEC) | R_MASK : m.r3;
+                // glossy all over: the flooded Sanctuary's fountain bowls looked like polished silver. U3: a specular mask
+                // layer or a spec-colour map (SMat::specslot); a diffuse Mask1..3 never takes it (it would darken the
+                // diffuse colour): there the spec map is lost)
+                const bool spec_kept = (m.r3 & R_SPEC) && (g_u2 ? sm.spec : sm.specslot);
+                const unsigned r3 = spec_kept ? (m.r3 & ~R_SPEC) | R_MASK : m.r3;
                 // (U3, a PS3 grime map: the template's detail role is its '-detail' mask layer, where ps4stage binds it; a
                 // Detail<k> slot is a detail normal and a mask role is a mask slot of another kind)
-                const unsigned r4 = !g_u2 && m.grime3 ? (sm.r4 & ~(R_DETAIL | R_MASK)) | (sm.dmask ? R_DETAIL : 0u) | (sm.mask_other ? R_MASK : 0u) : sm.r4;
+                const unsigned r4 = (!g_u2 && m.grime3 ? (sm.r4 & ~(R_DETAIL | R_MASK)) | (sm.dmask ? R_DETAIL : 0u) | (sm.mask_other ? R_MASK : 0u) : sm.r4) |
+                                    (!g_u2 && spec_kept ? R_MASK : 0u);
                 int score = popc(r3 & r4) * 2 - popc(r4 & ~r3) - popc(r3 & ~r4);
                 // U3: a PS3 grime / streak map on a template without a '-detail' mask layer is lost: never bound into a
                 // detail-normal or height slot (ruins' plaster lost its streaks to a flat height map); a mask layer on a

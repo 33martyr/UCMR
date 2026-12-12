@@ -1432,9 +1432,21 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                     const std::string prm = "g_tNdFetch" + slot + std::string(1, d) + "Map";
                     if (std::none_of(tbinds.begin(), tbinds.end(), [&](const MatBind &x) { return x.param == prm; })) tbinds.push_back({prm, "", ""});
                 }
+            // U3: a template whose specular has no mask layer of its own (Mask4..6, other than a '-detail' layer mask) but a
+            // spec-colour map (Color4 / Color5) takes the PS3 '-spec' map there, as retail does (a '-spec' map in 1009 of
+            // its 1546 Color4 slots and 255 of its 399 Color5 slots). The colour role put the PS3 colour map there: the
+            // surface shone all over in its diffuse colour at the full PS3 brightness, unscaled (Fort's cream plaster,
+            // Facility's windows). stageplan SMat::specslot counts these slots
+            bool spec_mask_slot = false;
+            for (const MatBind &b : tbinds)
+                if (b.param == "g_tNdFetchMask4Map" || b.param == "g_tNdFetchMask5Map" || b.param == "g_tNdFetchMask6Map")
+                    spec_mask_slot = spec_mask_slot || tex_role_final(std::regex_replace(short_of(!b.shrt.empty() ? b.shrt : b.full), HT2, "")) != "detail";
+            const bool spec_colour = !g_u2 && opt.fixes && !pe->twin && !spec_mask_slot && own_get("spec3") &&
+                                     std::find(pe->cls.begin(), pe->cls.end(), "shader") == pe->cls.end();
             for (const MatBind &b : tbinds) {
                 auto role = param_role(b.param);
                 if (role == "spec") role = "mask";
+                if (spec_colour && (b.param == "g_tNdFetchColor4Map" || b.param == "g_tNdFetchColor5Map")) role = "spec3";
                 if (!g_u2 && opt.fixes && b.param == "g_tNdFetchIncandescenceMaskMap") role = "inc";
                 bool detail_layer = false;
                 if ((opt.sky || opt.fixes)) {

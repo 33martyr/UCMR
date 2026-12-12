@@ -218,3 +218,25 @@ All rules are Uncharted 3 only (`!g_u2`):
 | require `f.tmap` (`TRANSPARENCY_USE_TRANSPARENCY_MAP` or `TRANSPARENCY_MAP_USE_SHARED_TEXTURE_1_*`) in `trans_map_score()`, rejecting templates that only bind `Transparency2Map` | `stageplan.cpp` | fixes Temple alpha-cut materials (`tmp-cloth-tubes-blend-cheaper/*`, `war-vdarkwood-wind`) that previously drew opaque |
 
 Changed rows: 29 `port`, 73 `r2`, and 74 `r3` rows (176 total across all 906 level rows, 0 failed/mismatched) rehashed in `plan.tsv` (recipe 1.36.2).
+
+## PS3 spec maps in the template's spec-colour slots (2026-12-12, recipe 1.36.4)
+
+Uncharted 3 only (`!g_u2`). ps4stage puts a PS3 `-spec` map into the template's specular mask layer (`Mask4..6`), never
+into a diffuse `Mask1..3` (1.36.2). Two rules were out of step with that:
+
+| rule | where | effect |
+|---|---|---|
+| a template with no `Mask4..6` specular layer (other than a `-detail` layer mask) but a spec-colour map (`Color4` / `Color5`) gets the PS3 `-spec` map there, as retail does (a `-spec` map in 1009 of its 1546 `Color4` slots and 255 of its 399 `Color5` slots) | `ps4stage.cpp` | the colour role put the PS3 colour map there, and a `Color4` slot skips the mean scale of a missing mask: the surface shone all over in its diffuse colour at the full PS3 specular (Fort's cream plaster walls, Facility's windows, Airport's concrete) |
+| a PS3 spec map counts as kept only by a template with such a slot (`SMat::specslot`: `Mask4..6` without a `-detail` mask, `Color4`, `Color5`, or the slot ps4stage adds for a `COLOR_4/5/6_APPLY_MASK_TEXTURE` / `COLOR_4/5_APPLY_COLOR_MAP` feature) | `stageplan.cpp` | a template whose only mask was a diffuse `Mask1..3` scored as keeping the spec map, which ps4stage then dropped (Monastery co-op) |
+
+Measured on all 896 level rows built here (966 Uncharted 3 materials with a PS3 spec map): kept in a spec slot 644 -> 707;
+lost and drawn with an even specular at the map's mean (ps4stage scales the specular of a template without a mask)
+210 -> 196; lost on a template that masks with its own colour channels or holds another texture in its spec-colour slot
+83 -> 34; lost where the PS3 program draws no specular (invisible) 29 -> 29. None is left with an unscaled specular. 245
+of the 11966 non-exact materials change template (the spec materials, and others through the planner's tie-break
+towards a pak already used); on 6 of them a PS3 env map loses its template slot, on 6 a PS3 normal map gains one.
+
+Not done: a score penalty for a spec map lost on a specular template. It keeps more spec patterns but moves PS3 env maps
+off their slot: -6 keeps 51 more (env slot lost on 17, gained on 2), -12 keeps 89 more (env lost on 22, gained on 6).
+
+Changed rows: 19 `port`, 42 `r2`, 42 `r3` (103 stage rows) rehashed in `plan.tsv` (recipe 1.36.4).
