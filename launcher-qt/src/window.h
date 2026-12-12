@@ -20,8 +20,8 @@ class PageView;
 class PaintedItem;
 class ProgressLine;
 
-// The header's picture as an Image with PreserveAspectFit and only its width set would lay it out: what the game
-// cards' glass samples (GlassBlur reads source, paintedWidth and paintedHeight).
+// The header's picture, scaled to the item's width (its height follows the picture's shape): what the game cards'
+// glass samples (GlassBlur reads source, paintedWidth and paintedHeight).
 class ArtItem : public QQuickItem {
     Q_OBJECT
     Q_PROPERTY(QUrl source READ source NOTIFY sourceChanged)
@@ -80,6 +80,7 @@ protected:
     bool nativeEvent(const QByteArray &type, void *message, qintptr *result) override;
 private:
     void layout();
+    void placeArt();
     void chrome();
     void buildCards(const QVariantList &games);
     void buildTabs(const QVariantList &tabs);
@@ -99,7 +100,7 @@ private:
     // the side bar (the tabs, one under the other; LAUNCHER at the bottom) and the window's own title buttons
     QQuickRectangle *m_sidebar;
     QQuickColumn *m_navColumn, *m_navBottom;
-    QQuickText *m_heroSub, *m_heroTitle, *m_setupNote;
+    QQuickText *m_heroVersions, *m_heroSub, *m_heroTitle, *m_setupNote;
     QQuickRow *m_titleButtons;
     PaintedItem *m_maxIcon = nullptr;
     bool m_systemCorners = false;   // Windows 11 rounds the corners itself

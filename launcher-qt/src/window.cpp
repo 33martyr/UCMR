@@ -295,19 +295,13 @@ void ArtItem::geometryChange(const QRectF &now, const QRectF &before)
         updatePainted();
 }
 
-// PreserveAspectFit with only the width given: scaled down to the width, never up
+// scaled to the width, up or down, keeping the picture's shape
 void ArtItem::updatePainted()
 {
     qreal pw = 0, ph = 0;
     if (!m_image.isNull()) {
-        const qreal iw = m_image.width(), ih = m_image.height(), scale = width() / iw;
-        if (scale <= 1.0) {
-            pw = width();
-            ph = scale * ih;
-        } else {
-            pw = iw;
-            ph = ih;
-        }
+        pw = width();
+        ph = width() * m_image.height() / m_image.width();
     }
     setImplicitHeight(ph);
     if (pw != m_paintedWidth || ph != m_paintedHeight) {
@@ -505,19 +499,15 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
     auto *artHolder = item(m_hero);   // the picture the game cards' glass samples; not drawn (its holder has no height)
     artHolder->setClip(true);
     m_art = new ArtItem(artHolder);
-    connect(m_hero, &QQuickItem::widthChanged, m_art, [this, artHolder] {
-        artHolder->setWidth(m_hero->width());
-        m_art->setWidth(m_hero->width());
-        m_art->setY(-m_hero->width() * 0.0113);   // the same crop as the old Tk window (about 2 % into the picture)
-    });
+    connect(m_hero, &QQuickItem::widthChanged, artHolder, [this, artHolder] { artHolder->setWidth(m_hero->width()); });
     // what is drawn: the picture, erased along a smooth vertical gradient (solid at the top, fully transparent at the
     // bottom), so it melts into the blurred background behind the window with no edge
     m_picture = new PaintedItem(m_hero, [this](QPainter *p, qreal w, qreal h) {
         if (m_art->image().isNull() || m_art->paintedHeight() <= 0)
             return;
         // as the window's Canvas drew it: scaled to whole pixels (nearest pixel), placed at a whole pixel
-        const QImage scaled = m_art->image().scaled(int(w), int(m_art->paintedHeight()));
-        p->drawImage(0, int(m_art->y()), scaled);
+        const QImage scaled = m_art->image().scaled(int(m_art->width()), int(m_art->paintedHeight()));
+        p->drawImage(int(m_art->x()), int(m_art->y()), scaled);
         p->setCompositionMode(QPainter::CompositionMode_DestinationOut);
         // full transparency before the very bottom, so no single pixel row survives as a thin line
         QLinearGradient fade(0, h * 0.40, 0, h * 0.94);
@@ -549,13 +539,19 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
     });
     fill(veil, m_hero);
     connect(m_art, &ArtItem::paintedGeometryChanged, m_picture, [this] { m_picture->update(); });
+    connect(m_art, &QQuickItem::xChanged, m_picture, [this] { m_picture->update(); });
     connect(m_art, &ArtItem::sourceChanged, m_picture, [this] { m_picture->update(); });
     // the empty part of the header moves the window (it has no system title bar); a double click maximizes it
     auto *drag = new WindowDragArea(m_hero);
     fill(drag, m_hero);
-    // the selected game on the picture: "Uncharted 2" over its title
+    // the selected game on the picture: "Uncharted 2" over its title, and over both, in small letters, the launcher's,
+    // recipe's and helper's versions (the column starts that line higher, so the game's name stays where it was)
     auto *titles = column(m_hero, 2);
-    titles->setPosition(QPointF(theme::gutter, 52));
+    m_heroVersions = text(titles, QString(), theme::muted, 11, theme::sans);
+    m_heroVersions->setElideMode(QQuickText::ElideRight);
+    auto placeTitles = [this, titles] { titles->setPosition(QPointF(theme::gutter, 52 - m_heroVersions->height() - 2)); };
+    connect(m_heroVersions, &QQuickItem::heightChanged, titles, placeTitles);
+    placeTitles();
     m_heroSub = text(titles, QString(), theme::gold, 15, sansSemi);
     m_heroTitle = text(titles, QString(), theme::text, 30, theme::serif, true);
     m_heroTitle->setWrapMode(QQuickText::WordWrap);
@@ -645,12 +641,29 @@ void LauncherWindow::layout()
     m_titleButtons->setPosition(QPointF(w - 3 * 40 - 2 * 4 - 10, 8));   // three 40 px buttons, 4 apart
     // the selected game's title: as wide as the room left of the game cards
     const qreal room = std::max<qreal>(120, (w - s) - theme::gutter - 3 * 172 - 2 * 12 - theme::gutter - 24);
+    m_heroVersions->setWidth(room);
     m_heroSub->setWidth(room);
     m_heroTitle->setWidth(room);
     const bool maximized = visibility() == QWindow::Maximized || visibility() == QWindow::FullScreen;
     for (QQuickItem *g : m_grips) g->setVisible(!maximized);
     if (m_maxIcon) m_maxIcon->update();
+    placeArt();
     updateFooter();
+}
+
+// The header's picture lies exactly where the frosted background has it (FrostedImage: the whole window covered,
+// centred across, the top kept), so the sharp top part and the blurred rest are one picture at one size, as the
+// cover art itself is; only the window's size picks how much of it shows.
+void LauncherWindow::placeArt()
+{
+    const QImage &picture = m_art->image();
+    const qreal w = contentItem()->width(), h = contentItem()->height();
+    if (picture.isNull() || w <= 0 || h <= 0)
+        return;
+    const qreal scale = std::max(w / picture.width(), h / picture.height());
+    const qreal shown = picture.width() * scale;
+    m_art->setWidth(shown);
+    m_art->setPosition(QPointF((w - shown) / 2 - m_hero->x(), -m_hero->y()));
 }
 
 void LauncherWindow::chrome()
@@ -658,9 +671,11 @@ void LauncherWindow::chrome()
     const QVariantMap c = m_backend->chrome();
     const QString title = c.value("title").toString();
     setTitle(title.isEmpty() ? QStringLiteral("UCMR") : title);
+    m_heroVersions->setText(c.value("versions").toString());
     const QUrl hero = QUrl(m_backend->fileUrl(c.value("hero").toString()));
     m_background->setSource(hero);
     m_art->setSource(hero);
+    placeArt();
     // the game cards (with their blur) and the side bar are made again only when they changed, not for every new
     // model (a status line somewhere changes several times a second)
     if (const QVariantList games = c.value("games").toList(); games != m_games || m_cards->childItems().isEmpty()) {
@@ -814,7 +829,10 @@ void LauncherWindow::buildTabs(const QVariantList &tabs)
         const QVariant shown = tab.value("visible");
         if (shown.isValid() && !shown.isNull() && !truthy(shown))
             continue;
-        QQuickColumn *list = name == "launcher" ? m_navBottom : m_navColumn;
+        // RELEASE NOTES sits over LAUNCHER at the bottom, in the accent colour: a gold name on a faint gold plate (shown:
+        // the same as any shown tab, with the gold bar and a stronger plate)
+        const bool accent = name == "release_notes";
+        QQuickColumn *list = name == "launcher" || accent ? m_navBottom : m_navColumn;
         auto *plate = rect(list);
         plate->setSize(QSizeF(theme::sidebarWidth - 24, 42));
         plate->setRadius(10);
@@ -843,12 +861,14 @@ void LauncherWindow::buildTabs(const QVariantList &tabs)
             vcenter(lock, plate);
         }
         auto *m = mouseArea(plate, true, locked ? Qt::ArrowCursor : Qt::PointingHandCursor);
-        auto look = [plate, label, m, selected, locked](bool animated) {
+        auto look = [plate, label, m, selected, locked, accent](bool animated) {
             const bool hover = m->hovered() && !locked;
             // hover: a dark plate (the owner preferred it to grey), fading from and to clear black so no grey shows
-            animate(plate, "color", selected ? QColor("#26e8b23e") : QColor(hover ? "#80000000" : "#00000000"), 120,
-                    QEasingCurve::Linear, animated);
-            label->setColor(locked ? theme::dim : selected ? theme::gold : (hover ? theme::text : theme::muted));
+            const QColor rest = accent ? QColor(hover ? "#1fe8b23e" : "#12e8b23e") : QColor(hover ? "#80000000" : "#00000000");
+            animate(plate, "color", selected ? QColor("#26e8b23e") : rest, 120, QEasingCurve::Linear, animated);
+            label->setColor(locked ? theme::dim
+                            : selected || accent ? (hover && !selected ? theme::goldHi : theme::gold)
+                                                 : (hover ? theme::text : theme::muted));
         };
         look(false);
         connect(m, &QQuickMouseArea::hoveredChanged, plate, [look] { look(true); });

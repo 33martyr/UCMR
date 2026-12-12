@@ -66,6 +66,7 @@ UN_API int un_play_end(const char *state_json, char *out, int cap);
 UN_API int un_action(const char *request_json, char *out, int cap);
 UN_API int un_action_poll(char *out, int cap);
 UN_API int un_updates(const char *request_json, char *out, int cap);
+UN_API int un_update_notes(int count, int timeout, char *out, int cap);
 UN_API void un_update_cleanup(const un_path_char *root);
 UN_API int un_shortcuts(const un_path_char *root, const char *request_json, char *out, int cap);
 UN_API int un_check_game_files(const un_path_char *root, const un_path_char *game, char *out, int cap);
@@ -1137,14 +1138,14 @@ Value tools_lines() {
 
 // ------------------------------------------------------------------------------------------------ titles
 
+// the launcher's and the Uncharted 3 recipe's versions, read once (a launcher update restarts the launcher)
+const std::pair<std::string, std::string> &shipped_versions() {
+    static const std::pair<std::string, std::string> v{sys("launcher_version", g.root), sys("recipe_version", g.u3mp_dir)};
+    return v;
+}
+
 std::string version_suffix(const std::string &imported) {
-    static std::string launcher, recipe;
-    static bool read = false;
-    if (!read) {
-        launcher = sys("launcher_version", g.root);
-        recipe = sys("recipe_version", g.u3mp_dir);
-        read = true;
-    }
+    const auto &[launcher, recipe] = shipped_versions();
     return " - Launcher Version: " + launcher + " - Recipe Version: " + recipe +
            (imported.empty() ? "" : " - Imported v" + imported);
 }
@@ -1208,6 +1209,13 @@ const Value &u3_release() {
         if (!t.empty()) json::parse(t, g.release);
     }
     return g.release;
+}
+// the small line over the selected game's title: what this copy of the launcher ships
+std::string versions_line() {
+    const auto &[launcher, recipe] = shipped_versions();
+    const Value *helper = u3_release().get("version");
+    const std::string h = !helper ? "?" : helper->kind == Value::String ? helper->s : json::dump(*helper, false);
+    return "Launcher " + launcher + "  \xc2\xb7  Recipe " + recipe + "  \xc2\xb7  Helper " + (h.empty() ? "?" : h);
 }
 bool u3_on() {
     const std::string s = text(u3_state(), "status");
@@ -2809,7 +2817,7 @@ void finished_game(long long code, bool known) {
 
 bool setup_complete();
 // until SETUP's steps are done only SETUP and LAUNCHER open (the side bar shows the others locked)
-bool tab_locked(const std::string &name) { return name != "setup" && name != "launcher" && !setup_complete(); }
+bool tab_locked(const std::string &name) { return name != "setup" && name != "launcher" && name != "release_notes" && !setup_complete(); }
 
 void show_tab(std::string name, bool save) {
     if (tab_locked(name)) name = "setup";
@@ -2836,11 +2844,12 @@ void select_game(std::string key, bool save) {
 
 const char *const TABS[][2] = {{"overview", "OVERVIEW"}, {"setup", "SETUP"}, {"graphics", "VIDEO"}, {"audio", "AUDIO"}, {"controls", "CONTROLS"}, {"game", "GAME"},
                                {"cheats", "CHEATS"}, {"experimental", "EXPERIMENTAL"}, {"tools", "TOOLS"},
-                               {"u3mp", "MULTIPLAYER"}, {"multiplayer", "MULTIPLAYER"}, {"launcher", "LAUNCHER"}};
+                               {"u3mp", "MULTIPLAYER"}, {"multiplayer", "MULTIPLAYER"}, {"release_notes", "RELEASE NOTES"}, {"launcher", "LAUNCHER"}};
 
 Value chrome() {
     Value c = Value::object();
     c.set("title", Value::text(title()));
+    c.set("versions", Value::text(versions_line()));
     Value cards = array();
     for (auto &game : g.games.items) {
         Value e = Value::object();
@@ -3335,8 +3344,51 @@ Value overview_state() {
 
 Value pkg_model();   // the console package makers (below)
 
+// The RELEASE NOTES tab: the newest 10 releases' notes from GitHub, fetched in the background the first time the tab is
+// shown (its page offers to try again when that failed). Never destroyed: a fetch may still be running at exit.
+struct ReleaseNotes {
+    std::mutex m;
+    std::string state;   // "" (not asked yet), "loading", "ready", "failed"
+    Value releases;
+    std::string error;
+};
+ReleaseNotes &release_notes() {
+    static ReleaseNotes *n = new ReleaseNotes;
+    return *n;
+}
+
+void fetch_release_notes(bool again) {
+    ReleaseNotes &n = release_notes();
+    {
+        std::lock_guard<std::mutex> l(n.m);
+        if (n.state == "loading" || (!again && !n.state.empty())) return;
+        n.state = "loading";
+    }
+    std::thread([&n] {
+        auto t = text_call([](char *o, int c) { return un_update_notes(10, 15, o, c); }, 1 << 22);
+        Value v;
+        const bool ok = t.first == 0 && json::parse(t.second, v) && v.kind == Value::Array;
+        std::lock_guard<std::mutex> l(n.m);
+        n.state = ok ? "ready" : "failed";
+        n.releases = ok ? v : array();
+        n.error = ok ? std::string() : t.second.empty() ? std::string("No answer from GitHub.") : t.second;
+    }).detach();
+}
+
+Value release_notes_state() {
+    fetch_release_notes(false);
+    ReleaseNotes &n = release_notes();
+    std::lock_guard<std::mutex> l(n.m);
+    Value s = Value::object();
+    s.set("state", Value::text(n.state));
+    s.set("releases", n.releases.kind == Value::Array ? n.releases : array());
+    s.set("error", Value::text(n.error));
+    return s;
+}
+
 Value model() {
     Value native = Value::object();
+    if (g.tab == "release_notes") native.set("release_notes", release_notes_state());
     native.set("config", g.config);
     native.set("ini", g.ini);
     native.set("gpu", gpu_state());
@@ -3819,6 +3871,7 @@ void call(const std::string &name, const Value *value) {
         action(name, which);
     }
     else if (name == "check_updates") { Value f = Value::object(); f.set("manual", Value::boolean(true)); update_op("check", f); }
+    else if (name == "release_notes_again") fetch_release_notes(true);
     else if (name == "reset") reset_settings();
     else if (name == "auto_setup") auto_setup_all();   // the Setup tab's Auto setup button
     else if (name == "update_mode") { change_config("update_mode", v); update_op("mode"); }

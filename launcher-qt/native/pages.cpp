@@ -71,6 +71,7 @@ struct State {
     Value mp = Value::object();    // the Multiplayer tabs' imports (state, running, progress ...): {"u3", "u2"}
     Value specs = Value::object(); // this PC for Auto setup (core.cpp detect_specs); empty until it was looked at
     Value measured = Value::object(); // how the game's settings held up in its last run (core.cpp measure_last_run)
+    Value release_notes = Value::object(); // RELEASE NOTES: {"state", "releases", "error"} (core.cpp release_notes_state)
 };
 struct Changes {
     Value config = Value::object();   // launcher.json keys
@@ -96,6 +97,7 @@ bool read_state(const char *state_json, State &state) {
     if (const Value *o = v.get("online_page")) if (o->kind == Value::Array) state.online_page = *o;
     if (const Value *s = v.get("specs")) if (s->is_object()) state.specs = *s;
     if (const Value *m = v.get("measured")) if (m->is_object()) state.measured = *m;
+    if (const Value *r = v.get("release_notes")) if (r->is_object()) state.release_notes = *r;
     return true;
 }
 
@@ -1886,6 +1888,114 @@ Value page_launcher(const State &state) {
     credits.items.push_back(label("native:tools:credits", CREDITS, DIM, CARD, 9));
     page.items.push_back(section(p + "credits", "Credits", std::move(credits)));
     return page;
+}
+
+// ------------------------------------------------------------------------------------------------ release notes
+
+// A release's notes (GitHub Markdown, lines wrapped by hand) as plain blocks: {heading?, text}. A heading line ("## Fixes")
+// is a heading; "* " or "- " starts a point; any other line carries on the block before it. Emphasis marks and
+// backticks go, a link keeps its text.
+std::vector<std::pair<bool, std::string>> notes_blocks(const std::string &markdown) {
+    auto plain = [](std::string s) {
+        std::string out;
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s[i] == '*' || s[i] == '`' || (s[i] == '_' && i + 1 < s.size() && s[i + 1] == '_')) {
+                if (s[i] == '_') ++i;
+                continue;
+            }
+            if (s[i] == '[') {   // [text](address) -> text
+                const size_t close = s.find("](", i), end = close == std::string::npos ? close : s.find(')', close);
+                if (end != std::string::npos) {
+                    out += s.substr(i + 1, close - i - 1);
+                    i = end;
+                    continue;
+                }
+            }
+            out += s[i];
+        }
+        return out;
+    };
+    std::vector<std::pair<bool, std::string>> blocks;
+    bool open = false;   // the last block takes more lines
+    size_t at = 0;
+    while (at <= markdown.size()) {
+        size_t end = markdown.find('\n', at);
+        if (end == std::string::npos) end = markdown.size();
+        std::string line = markdown.substr(at, end - at);
+        at = end + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        size_t lead = line.find_first_not_of(" \t");
+        if (lead == std::string::npos) {
+            open = false;
+            continue;
+        }
+        line = line.substr(lead);
+        if (line[0] == '#') {
+            blocks.push_back({true, plain(line.substr(std::min(line.find_first_not_of('#'), line.size())))});
+            blocks.back().second.erase(0, blocks.back().second.find_first_not_of(' '));
+            open = false;
+        } else if (line.size() > 1 && (line[0] == '*' || line[0] == '-') && line[1] == ' ') {
+            blocks.push_back({false, "\xe2\x80\xa2  " + plain(line.substr(2))});
+            open = true;
+        } else if (open) {
+            blocks.back().second += " " + plain(line);
+        } else {
+            blocks.push_back({false, plain(line)});
+            open = true;
+        }
+    }
+    return blocks;
+}
+
+// RELEASE NOTES: what changed in the newest 10 versions, newest first (core.cpp fetches them from GitHub).
+Value page_release_notes(const State &state) {
+    const std::string p = "native:release_notes:";
+    const Value &notes = state.release_notes;
+    const std::string status = str_or(notes.get("state"), "");
+    Value page = array();
+    if (status != "ready") {
+        Value items = array();
+        if (status == "failed") {
+            items.items.push_back(label(p + "error", "The release notes could not be loaded: " +
+                                                         str_or(notes.get("error"), "") , MUTED, CARD, 9));
+            items.items.push_back(row(p + "row:again", "Try again", "", button(p + "again", "Try again", "secondary")));
+        } else {
+            items.items.push_back(label(p + "loading", "Loading the release notes from GitHub...", MUTED, CARD, 9));
+        }
+        page.items.push_back(section(p + "notes", "Release notes", std::move(items)));
+        return page;
+    }
+    const Value *releases = notes.get("releases");
+    if (!releases || releases->items.empty()) {
+        Value items = array();
+        items.items.push_back(label(p + "none", "No releases were found.", MUTED, CARD, 9));
+        page.items.push_back(section(p + "notes", "Release notes", std::move(items)));
+        return page;
+    }
+    int n = 0;
+    for (const Value &release : releases->items) {
+        const std::string tag = str_or(release.get("tag"), ""), date = str_or(release.get("date"), "");
+        const std::string id = p + std::to_string(n++);
+        Value items = array();
+        int k = 0;
+        for (const auto &[heading, text] : notes_blocks(str_or(release.get("notes"), ""))) {
+            Value l = label(id + ":" + std::to_string(k++), text, heading ? GOLD : "#f2efe8", CARD, heading ? 10 : 9);
+            if (heading) l.set("bold", Value::boolean(true));
+            items.items.push_back(std::move(l));
+        }
+        if (items.items.empty()) items.items.push_back(label(id + ":empty", "No notes for this version.", DIM, CARD, 9));
+        Value s = section(id, tag + (date.empty() ? "" : "  \xc2\xb7  " + date), std::move(items));
+        s.set("column", Value::text("wide"));   // one column, the newest at the top and the older ones under it
+        page.items.push_back(std::move(s));
+    }
+    return page;
+}
+
+bool act_release_notes(const std::string &id, const std::string &kind, Changes &changes) {
+    if (kind != "button" || id != "native:release_notes:again") return false;
+    changes.call = Value::object();
+    changes.call.set("name", Value::text("release_notes_again"));
+    return true;
 }
 
 // The update mode runs the launcher's change_update_mode (it also shows or starts the update); Check now its check.
@@ -3891,6 +4001,7 @@ UN_API int un_page(const char *name, const char *state_json, char *out, int cap)
     if (n == "advanced") return give(json::dump(page_advanced(state), false), out, cap);
     if (n == "tools") return give(json::dump(page_tools(state), false), out, cap);
     if (n == "launcher") return give(json::dump(page_launcher(state), false), out, cap);
+    if (n == "release_notes") return give(json::dump(page_release_notes(state), false), out, cap);
     if (n == "controls") return give(json::dump(page_controls(state), false), out, cap);
     if (n == "u3mp") return give(json::dump(page_u3mp(state), false), out, cap);
     if (n == "multiplayer") return give(json::dump(page_u2mp(state), false), out, cap);
@@ -3920,6 +4031,7 @@ UN_API int un_page_act(const char *name, const char *id, const char *kind, const
     else if (n == "advanced") act_advanced(state, i, k, value, changes);
     else if (n == "tools") act_tools(i, k, changes);
     else if (n == "launcher") act_launcher(i, k, value, changes);
+    else if (n == "release_notes") act_release_notes(i, k, changes);
     else if (n == "controls") act_controls(state, i, k, value, changes);
     else if (n == "u3mp") act_mp(state, "u3mp", U3MP_BUTTONS, i, k, value, changes);
     else if (n == "multiplayer") act_mp(state, "multiplayer", U2MP_BUTTONS, i, k, value, changes);

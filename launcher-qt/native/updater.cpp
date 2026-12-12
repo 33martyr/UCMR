@@ -542,6 +542,47 @@ Value latest_release(const std::vector<long long> &current, int timeout) {
     return best;
 }
 
+// The newest `count` published releases, newest first, as an array of {tag, date, notes} (date: YYYY-MM-DD), for the
+// RELEASE NOTES tab. Drafts and tags that are no version are left out; a release in both repositories counts once.
+Value release_notes(size_t count, int timeout) {
+    std::vector<Value> lists;
+    UpdateError last{"no release source"};
+    for (const std::wstring &url : api_urls()) {
+        try {
+            lists.push_back(fetch_json(url, timeout));
+        } catch (const UpdateError &e) {
+            last = e;
+        }
+    }
+    if (lists.empty()) throw last;
+    std::vector<std::pair<std::vector<long long>, const Value *>> found;
+    for (const Value &list : lists)
+        for (const Value &release : list.items) {
+            const Value *tag = release.get("tag_name");
+            const Value *draft = release.get("draft");
+            const std::vector<long long> version = parse_version(tag && tag->kind == Value::String ? tag->s : "");
+            if ((draft && draft->truthy()) || version.empty()) continue;
+            if (std::none_of(found.begin(), found.end(), [&](const auto &f) { return f.first == version; }))
+                found.push_back({version, &release});
+        }
+    std::stable_sort(found.begin(), found.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+    Value out;
+    out.kind = Value::Array;
+    for (size_t i = 0; i < found.size() && i < count; ++i) {
+        const Value &release = *found[i].second;
+        auto string = [&](const char *key) {
+            const Value *v = release.get(key);
+            return v && v->kind == Value::String ? v->s : std::string();
+        };
+        Value r = Value::object();
+        r.set("tag", Value::text(string("tag_name")));
+        r.set("date", Value::text(string("published_at").substr(0, 10)));
+        r.set("notes", Value::text(string("body")));
+        out.items.push_back(std::move(r));
+    }
+    return out;
+}
+
 // ------------------------------------------------------------------------------------------------ downloading
 
 std::atomic<long long> g_done{0}, g_total{0};
@@ -1388,6 +1429,17 @@ UN_API int un_update_latest(const char *current, int timeout, char *out, int cap
     if (env(L"RECOMPLAUNCHER") == L"1") return give("null", out, cap);
     try {
         return give(json::dump(latest_release(version_of(current), timeout > 0 ? timeout : 15), false), out, cap);
+    } catch (const UpdateError &e) {
+        int status = give(e.message, out, cap);
+        return status < 0 ? status : 1;
+    }
+}
+
+// Writes the newest `count` releases' notes (release_notes above) to out. Returns 1 with the reason in out if the
+// lookup failed.
+UN_API int un_update_notes(int count, int timeout, char *out, int cap) {
+    try {
+        return give(json::dump(release_notes(count > 0 ? size_t(count) : 10, timeout > 0 ? timeout : 15), false), out, cap);
     } catch (const UpdateError &e) {
         int status = give(e.message, out, cap);
         return status < 0 ? status : 1;
