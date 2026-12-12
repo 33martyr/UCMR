@@ -27324,6 +27324,12 @@ extern "C" U3X_FN int u3x_k40_deftex(uint64_t *r) {
     return 0;
 }
 
+// Executor level (stub at 0xe41d19, after the texture array is complete): an entry the resource writer 0xe66940 would
+// fault on (type bits 0, or a type-2/3 object with no T#) is cleared to 0, so the writer's guard at 0xe66a67 puts its
+// transparent stand-in there. This is the Profile > Emblem fault at 0xe66b0d (seen in split-screen co-op, HUD list).
+// Entries the writer can read are never touched. The material-default fill that used to follow is gone: b040 does
+// that at the packet level. eb[216] calls, [237] entries cleared, [238] / [239] its first word and [obj+8] low,
+// [240] slot | shader low byte << 8, [241] / [242] the handle's name chars.
 extern "C" U3X_FN int u3x_k25_fill(uint64_t *r) {
     uint64_t *a = reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(r) + 0x78 + 0xe0);
     if (r[13] != reinterpret_cast<uint64_t>(a)) return 0;
@@ -27352,54 +27358,6 @@ extern "C" U3X_FN int u3x_k25_fill(uint64_t *r) {
             }
         }
         a[k] = 0;
-    }
-
-    if (a[1] && a[2]) return 0;
-
-    // 2. the material's technique-0 texture list
-    if (!ptr_ok(pk)) { eb[218] += 1; return 0; }
-    const uint8_t *mat = rd<const uint8_t *>(pk, 0);
-    if (!ptr_ok(mat)) { eb[218] += 1; return 0; }
-    eb[219] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(mat));
-    const uint8_t *c = s08d::tech0(mat);
-    if (!c) { eb[218] += 1; return 0; }
-    const uint32_t nt = rd<uint32_t>(c, 4);
-    const uint8_t *list = rd<const uint8_t *>(c, 8);
-    if (nt == 0 || !ptr_ok(list)) { eb[218] += 1; return 0; }
-
-    eb[214] = nt;
-    eb[215] = (a[1] != 0 ? 1u : 0u) + 2u * (a[2] != 0 ? 1u : 0u);
-
-    // 3. fill the missing entries 1 and 2 with the material's defaults (entry 0 is never filled)
-    for (uint32_t k = 1; k <= 2 && k < nt; ++k) {
-        if (a[k]) continue;
-        const uint8_t *e = rd<const uint8_t *>(list, 8 * k);
-        if (!ptr_ok(e)) { eb[209] += 1; continue; }
-        const uint64_t p0 = rd<uint64_t>(e, 0);
-        const uint64_t p1 = rd<uint64_t>(e, 8);
-        const uint64_t t = p0 ? p0 : p1;
-        const uint8_t *tp = reinterpret_cast<const uint8_t *>(t);
-        if (!s08d::writer_safe(t)) {
-            eb[5] += 1;
-            eb[6] = nt | (k << 16);
-            eb[13] = static_cast<uint32_t>(p0);
-            eb[14] = static_cast<uint32_t>(p1);
-            eb[15] = static_cast<uint32_t>(t);
-            if (ptr_ok(tp)) {
-                eb[7] = rd<uint32_t>(tp, 0);
-                eb[8] = rd<uint32_t>(tp, 4);
-                eb[9] = rd<uint32_t>(tp, 8);
-                eb[11] = rd<uint32_t>(tp, 0xc);
-                eb[12] = rd<uint32_t>(tp, 0x20);
-            }
-            continue;
-        }
-        if ((rd<uint32_t>(tp, 0) & 3) == 2) {
-            uint8_t *m = rd<uint8_t *>(tp, 8);
-            if (ptr_ok(m)) *reinterpret_cast<uint32_t *>(m + 4) &= 0xc3ffffffu;
-        }
-        a[k] = t;
-        eb[217] += 1;
     }
     return 0;
 }

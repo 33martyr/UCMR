@@ -7498,7 +7498,10 @@ EXT static int k24_ringsite(uintptr_t b,uint64_t *r){                /* r = {r15
  * guard; (2) an entry the packet's own handle filled with an object the writer would fault on is cleared to 0, so the
  * guard's transparent stand-in replaces it (not PS3 behaviour: a guard like c014's, counted). eb[237] entries cleared,
  * [238] its first dword, [239] [tex+8] low, [240] slot | shader low byte << 8, [241] / [242] the handle's name chars
- * (+0x20 / +0x28, as c014's ec[153..154]). Default stays off (main): U3MP_UI_MATDEF=1 turns it on. */
+ * (+0x20 / +0x28, as c014's ec[153..154]). Default stays off (main): U3MP_UI_MATDEF=1 turns it on.
+ * Since v7.314 the stub does only (2), the clearing: the fill (1) is gone (b040 does it at the packet level), and the
+ * player fault 0xe66b0d in Profile > Emblem in split-screen co-op (type-0 object in the array, HUD list, rdi = 0) needs
+ * the clearing, so the v7.314 build turns the stub on (U3MP_UI_MATDEF=1). */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 EXT static int k25_fill(uintptr_t b,uint64_t *r){(void)b;return u3x_k25_fill(r);}   /* r2 S08 C++ */
 #pragma clang section text="" rodata=""
