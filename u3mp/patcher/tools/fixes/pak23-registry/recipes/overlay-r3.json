@@ -1,6 +1,6 @@
 {
 "reference": "pak23_ps4.txt",
-"lines": 27638,
+"lines": 27654,
 "sources": [
 "ps3-p18",
 "retail",
@@ -865,7 +865,29 @@ true,
 "C",
 "ps3-p18",
 13432,
-7,
+5,
+true,
+0
+],
+[
+"L",
+[
+"actor syria-multi-emblem-0",
+"actor syria-multi-emblem-1",
+"actor syria-multi-emblem-2",
+"actor syria-multi-emblem-3",
+"actor syria-multi-emblem-4",
+"actor syria-multi-emblem-5",
+"actor syria-multi-emblem-6",
+"actor syria-multi-emblem-7"
+],
+true
+],
+[
+"C",
+"ps3-p18",
+13437,
+2,
 true,
 0
 ],
@@ -1103,7 +1125,23 @@ true,
 "C",
 "ps3-p18",
 16338,
-9,
+8,
+true,
+0
+],
+[
+"L",
+[
+"actor yemen-multi-emblem-0",
+"actor yemen-multi-emblem-1"
+],
+true
+],
+[
+"C",
+"ps3-p18",
+16346,
+1,
 true,
 0
 ],
@@ -5445,7 +5483,27 @@ true,
 "C",
 "ps3-p18",
 19010,
-6,
+5,
+true,
+0
+],
+[
+"L",
+[
+"actor temple-multi-emblem-0",
+"actor temple-multi-emblem-1",
+"actor temple-multi-emblem-2",
+"actor temple-multi-emblem-3",
+"actor temple-multi-emblem-4",
+"actor temple-multi-emblem-5"
+],
+true
+],
+[
+"C",
+"ps3-p18",
+19015,
+1,
 true,
 0
 ],
