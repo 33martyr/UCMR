@@ -15,6 +15,14 @@
 // and its screen (shim/gow3_split_view.h); the flip with that number takes the screen along, and the presenter puts
 // each screen's frames in that screen's part of the window. Each view is drawn at half the frame rate.
 //
+// PS3 renders a splitscreen view 896 x 384 and shows it 840 x 360 on its 1280 x 720 display: 21/32 of the width,
+// half the height, so a view is 21/16 times as wide as the display's shape, and the scene keeps its height and shows
+// more to the sides. The presenter gives a screen's part that size and stretches the frame into it; while a
+// screen's frame is built, the aspect the game's cameras use (image 0x18c6b60) is the display's times 21/16, so the
+// stretched scene has its right shape. The heads-up display is drawn over the whole frame and would be stretched
+// with it: PS3 gives each of its parts a viewport of its own (a uniform scale, anchored to the view's edges), a step
+// the PS4 build no longer has; split_hud.cpp gives each part that placement.
+//
 // Two things compare a frame with the one before it, which is now the other player's. The "previous frame" camera of
 // a screen is kept per screen (below). The game's object motion blur compares each object's place in the picture
 // with its place in the last frame drawn: in a splitscreen frame the render job reads that switch (render settings
@@ -99,6 +107,13 @@ unsigned char g_records[2][kRecordSize];   // each screen's camera record as its
 bool g_records_kept[2] = {false, false};
 
 // all on the game's main thread
+// float: width / height of what a camera shows. The game's camera set-ups divide the horizontal scale by it, so a
+// larger value shows more to the sides at the same height.
+constexpr uint64_t kAspect = 0x18c6b60;
+// a screen's part of the window is 21/32 of the width and half the height (shim/gow3_split_view.h, PartSize)
+constexpr float kViewWider = 21.0f / 16.0f;
+float g_aspect_display = 0, g_aspect_wide = 0;   // the game's own aspect and the one written (0: none written)
+
 int g_next = 0;          // the screen of the next splitscreen frame
 int g_built = -1;        // the screen of the frame being built (-1: one full view)
 bool g_split_told = false;
@@ -150,6 +165,20 @@ int split_view_screen(const unsigned char *image, int *next) {
     return screen;
 }
 
+void split_view_aspect(unsigned char *image, int screen) {
+    float now;
+    std::memcpy(&now, image + kAspect, 4);
+    if (screen >= 0) {
+        if (now == g_aspect_wide) return;
+        g_aspect_display = now;   // the game's own value: the display's shape
+        g_aspect_wide = now * kViewWider;
+        std::memcpy(image + kAspect, &g_aspect_wide, 4);
+    } else if (g_aspect_wide != 0) {
+        if (now == g_aspect_wide) std::memcpy(image + kAspect, &g_aspect_display, 4);
+        g_aspect_wide = 0;
+    }
+}
+
 void split_view_camera(unsigned char *image, unsigned char *first, unsigned char *out, SplitViewCamera camera) {
     g_built = split_view_screen(image, &g_next);
     if ((g_built >= 0) != g_split_told) {
@@ -161,6 +190,8 @@ void split_view_camera(unsigned char *image, unsigned char *first, unsigned char
     g_object_blur = g_built >= 0 ? 0 : image[kObjectBlur];
     g_hud = reinterpret_cast<uint64_t>(image + split_view_hud(g_built));
     split_emblem_frame(g_built);
+    split_view_aspect(image, g_built);
+    split_hud_frame(g_built);
     // the "previous frame" camera of a screen is that screen's last one, not the other screen's: the slots are put
     // back to what this screen's last frame left in them before the game moves them on
     if (g_built < 0) {
@@ -322,6 +353,7 @@ bool install_split_view(unsigned char *image, uint64_t size) {
     install_hud(image, size);
     install_records(image, size);
     install_split_emblem(image, size);
+    install_split_hud(image, size);
     return true;
 }
 

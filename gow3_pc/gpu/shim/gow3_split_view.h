@@ -21,10 +21,11 @@ int Of(long long frame);
 // whether the game draws the two screens on alternate frames now (the frame named last has a screen). The frame
 // before a frame is then the other player's view: nothing that blends frames may run (the temporal upscaler).
 bool Active();
-// the size of one screen's part of a width x height window: half of each, so a 16:9 view keeps its shape. Screen 0's
-// part is at the top left, screen 1's at the bottom right.
+// the size of one screen's part of a width x height window, as on PS3: 21/32 of the width (840 of 1280) and half the
+// height. Screen 0's part is at the top left, screen 1's at the bottom right. A part is 21/16 times as wide as the
+// window's shape, so the game draws a split-screen view that much wider (src/u3fix/split_view.cpp).
 constexpr std::pair<int, int> PartSize(int width, int height) {
-    return {width / 2, height / 2};
+    return {width * 21 / 32, height / 2};
 }
 // where a screen's emblem goes in the window, as on PS3: the largest square that fits the free corner beside the
 // screen's part (to the right of screen 0's, to the left of screen 1's), centred in it

@@ -148,6 +148,35 @@ void cameras() {
            u3fix::split_view_hud(1) == 0x1806210);
 }
 
+void aspect() {
+    constexpr uint64_t kAspect = 0x18c6b60;
+    const auto read = [] { float a; std::memcpy(&a, image() + kAspect, 4); return a; };
+    const auto write = [](float a) { std::memcpy(image() + kAspect, &a, 4); };
+    const float display = 16.0f / 9.0f, wide = display * 21.0f / 16.0f;
+    write(display);
+    u3fix::split_view_aspect(image(), -1);
+    assert(read() == display);   // one full view: the game's own
+    u3fix::split_view_aspect(image(), 0);
+    assert(read() == wide);      // 840 : 360
+    u3fix::split_view_aspect(image(), 1);
+    u3fix::split_view_aspect(image(), 0);
+    assert(read() == wide);      // not widened twice
+    write(4.0f / 3.0f);          // the game sets its value again in a splitscreen match
+    u3fix::split_view_aspect(image(), 1);
+    assert(read() == 4.0f / 3.0f * 21.0f / 16.0f);
+    u3fix::split_view_aspect(image(), -1);
+    assert(read() == 4.0f / 3.0f);   // one view again: the display's
+    u3fix::split_view_aspect(image(), -1);
+    assert(read() == 4.0f / 3.0f);
+    u3fix::split_view_aspect(image(), 0);
+    write(display);              // the game set its own while the wide one was written
+    u3fix::split_view_aspect(image(), -1);
+    assert(read() == display);   // left as the game set it
+    // the part's shape and the camera's widening agree
+    static_assert(Gow3SplitView::PartSize(3200, 1800) == std::pair<int, int>(2100, 900));
+    static_assert(2100 * 1800 * 16 == 3200 * 900 * 21);
+}
+
 void frame_numbers() {
     assert(u3fix::split_view_frame_number(3991, 3991 & 31) == 3991);
     assert(u3fix::split_view_frame_number(3991, 3992 & 31) == 3992);
@@ -193,8 +222,8 @@ void flips() {
     gow3gpu_split_view(134, 7);
     assert(Gow3SplitView::Of(134) == -1);   // not a screen
 
-    static_assert(Gow3SplitView::PartSize(1920, 1080) == std::pair<int, int>(960, 540));
-    static_assert(Gow3SplitView::PartSize(1541, 867) == std::pair<int, int>(770, 433));
+    static_assert(Gow3SplitView::PartSize(1920, 1080) == std::pair<int, int>(1260, 540));
+    static_assert(Gow3SplitView::PartSize(1541, 867) == std::pair<int, int>(1011, 433));
 }
 
 // --- each screen's player's emblem (split_emblem.cpp)
@@ -374,10 +403,10 @@ void emblems() {
     assert(!Gow3SplitView::EmblemNews(2, &serial, &told_edge, &told));
 
     // PS3's place for it: the largest square in the free corner, centred
-    static_assert(Gow3SplitView::EmblemSquare(0, 1280, 720) == Gow3SplitView::Square{780, 0, 360});
-    static_assert(Gow3SplitView::EmblemSquare(1, 1280, 720) == Gow3SplitView::Square{140, 360, 360});
-    static_assert(Gow3SplitView::EmblemSquare(0, 1920, 1080) == Gow3SplitView::Square{1170, 0, 540});
-    static_assert(Gow3SplitView::EmblemSquare(1, 800, 1000) == Gow3SplitView::Square{0, 550, 400});
+    static_assert(Gow3SplitView::EmblemSquare(0, 1280, 720) == Gow3SplitView::Square{880, 0, 360});
+    static_assert(Gow3SplitView::EmblemSquare(1, 1280, 720) == Gow3SplitView::Square{40, 360, 360});
+    static_assert(Gow3SplitView::EmblemSquare(0, 1920, 1080) == Gow3SplitView::Square{1320, 0, 540});
+    static_assert(Gow3SplitView::EmblemSquare(1, 800, 1000) == Gow3SplitView::Square{0, 612, 275});
 }
 
 }  // namespace
@@ -386,6 +415,7 @@ int main() {
     which_screen();
     cameras();
     frame_numbers();
+    aspect();
     flips();
     emblems();
     std::printf("split view: ok\n");

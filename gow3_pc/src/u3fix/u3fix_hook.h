@@ -222,6 +222,10 @@ bool install_split_view(unsigned char *image, uint64_t size);
 // the screen (0 or 1) of the next splitscreen frame, -1 when the frame is one full view (no splitscreen layout, no
 // second local player, or a screen without a camera manager); *next: the screen after that, kept by the caller
 int split_view_screen(const unsigned char *image, int *next);
+// a splitscreen view is wider than the display's shape (PS3's 840 x 360 of 1280 x 720): the aspect the game's cameras
+// use (image 0x18c6b60) is the display's times 21/16 while a screen's frame is built (screen 0 or 1) and the
+// display's again in a full view (-1)
+void split_view_aspect(unsigned char *image, int screen);
 // one frame's camera (image 0x1019cb0, given as camera): from the manager of the frame's screen; first: screen 0's
 using SplitViewCamera = void(__attribute__((sysv_abi)) *)(unsigned char *manager, unsigned char *out);
 void split_view_camera(unsigned char *image, unsigned char *first, unsigned char *out, SplitViewCamera camera);
@@ -238,6 +242,21 @@ long long split_view_frame_number(long long counter, unsigned entry);
 // the main thread queued the render job of this frame (its ring entry): the sink learns the frame's number and screen
 void split_view_queued(const unsigned char *image, const unsigned char *frame);
 // in splitscreen each player's emblem is shown beside their view (split_emblem.cpp, issue 31)
+// split_hud.cpp: in a splitscreen view each part of the heads-up display keeps its shape and place, as on PS3
+void install_split_hud(unsigned char *image, uint64_t size);
+void split_hud_frame(int screen);   // the screen of the frame being built (-1: one full view)
+// where a part is drawn: screen position = k * (the game's position - anchor) + anchor, across and down, the anchor
+// in screen units (-1 .. 1, up positive)
+struct HudPlace {
+    float kx, ky, x, y;
+};
+// PS3's placement of a part in a splitscreen view, from its anchor in the 1280 x 720 layout
+HudPlace split_hud_place(float across, float down);
+// the placement of a part whose pictures and text lie in the box (layout units); false when the part covers most of
+// the layout and is left as it is
+bool split_hud_place_of(float x0, float y0, float x1, float y1, HudPlace *place);
+// one queued 2D command (a picture, a list of pictures or a text) placed
+void split_hud_command(unsigned char *command, const HudPlace &place);
 void install_split_emblem(unsigned char *image, uint64_t size);
 // where the GPU keeps pixel (x, y) of a texture that is width pixels wide and stored in small tiles (8 x 8)
 unsigned split_emblem_tiled_index(unsigned x, unsigned y, unsigned width);
