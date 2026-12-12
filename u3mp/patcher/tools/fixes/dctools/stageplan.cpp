@@ -359,6 +359,7 @@ struct SMat {
     int ovl = 0;
     int vovl = 0;   // U3: layer (1 or 2) with vertex-controlled overlay (g_tNdFetchOverlay<d>Map, no OverlayControl<d>Map)
     bool ovset2 = false, ovvmask = false, soft = false;
+    bool spec = false;    // U2: the template binds a spec mask (g_tSpecMaskMap), where ps4stage puts a PS3 '-spec' map
     bool two = false;     // GLOBAL_2SIDED: the template draws both faces
     bool proxy = false;   // GLOBAL_SHADOW_PROXY: the template draws into the shadow maps only
     bool sun = false;     // DIFFUSE_LIGHT_ADD_SUNLIGHT: the template is lit by the sun
@@ -570,8 +571,10 @@ std::shared_ptr<Survey> load_survey(const fs::path &res) {
             const json::Value *fl = m.get("fl");
             sm->u2bg = !(fl && (fl->i & 1)) && sm->s != "hair.fx" && sm->s != "eye.fx" && sm->s != "skin.fx";
             sm->special = special_kind(sm->s, sm->f);
-            for (const auto &bd : sm->b)
+            for (const auto &bd : sm->b) {
                 if (auto r = param_role(bd.first); r && *r != "lightmap" && *r != "env") sm->r4 |= role_bit(*r);
+                sm->spec = sm->spec || bd.first == "g_tSpecMaskMap";
+            }
             std::set<std::string> fset(sm->f.begin(), sm->f.end());
             if (fset.count("TRANSPARENCY_CUTOFF")) sm->c4 |= C_CUT;
             if (fset.count("TRANSPARENCY_ALPHA_BLEND")) sm->c4 |= C_BLEND;
@@ -1854,8 +1857,12 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 if (pass == 0 && std::find(c.m->f.begin(), c.m->f.end(), "ND_WATER_FLOW") == c.m->f.end()) continue;
                 if (pass == 1 && (!scroll_first || !carries(S->fsets[c.m->fsid]))) continue;
                 const SMat &sm = *c.m;
-                // (U3: a PS3 spec map counts as the mask it becomes on PS4: ps4stage binds it to a template mask slot)
-                const unsigned r3 = !g_u2 && (m.r3 & R_SPEC) ? (m.r3 & ~R_SPEC) | R_MASK : m.r3;
+                // (a PS3 spec map counts as the mask it becomes on PS4: ps4stage binds it to a template mask slot. U2: only
+                // to a spec-mask slot; its other mask slot, the incandescence mask, would make the surface glow. Before,
+                // a U2 spec map never matched any slot, so the templates without a spec mask won and the surface drew
+                // glossy all over: the flooded Sanctuary's fountain bowls looked like polished silver)
+                const bool spec_kept = g_u2 ? sm.spec : true;
+                const unsigned r3 = (m.r3 & R_SPEC) && spec_kept ? (m.r3 & ~R_SPEC) | R_MASK : m.r3;
                 // (U3, a PS3 grime map: the template's detail role is its '-detail' mask layer, where ps4stage binds it; a
                 // Detail<k> slot is a detail normal and a mask role is a mask slot of another kind)
                 const unsigned r4 = !g_u2 && m.grime3 ? (sm.r4 & ~(R_DETAIL | R_MASK)) | (sm.dmask ? R_DETAIL : 0u) | (sm.mask_other ? R_MASK : 0u) : sm.r4;
