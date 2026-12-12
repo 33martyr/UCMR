@@ -29,6 +29,7 @@ struct Ps3Programs {   // per PS3 pak: the tables the three readers share (built
         std::string full;
     };
     std::optional<std::map<std::string, std::pair<std::vector<std::string>, std::vector<Ref_>>>> table;
+    std::optional<std::map<std::string, std::map<int, size_t>>> units;   // U3: material -> (PS3 hardware sampler unit -> nref index)
     std::map<std::string, std::optional<double>> mask;
     std::optional<std::set<std::string>> vcpow;   // materials whose main-pass vertex program raises a vertex input to a power
     std::optional<std::set<std::string>> vctint_gamma;   // materials whose main-pass vertex program gamma-decodes v[4].rgb (3x LG2 on v[4])
@@ -118,6 +119,18 @@ struct DetailOnColour {
     bool gamma = false;           // the sampler decodes that channel as sRGB
 };
 std::vector<DetailOnColour> detail_on_colour(Ps3Programs &P, const std::string &name);
+// U3: texture and channel a PS3 main-pass program samples for its incandescence mask or final transparency (alpha)
+struct MaskTex {
+    std::string full;
+    char chan = 0;
+    bool gamma = false;
+    int unit = -1;
+};
+std::optional<MaskTex> incand_mask(Ps3Programs &P, const std::string &name);
+std::optional<MaskTex> trans_map(Ps3Programs &P, const std::string &name);
+// U3: true when the material's '-spec' texture is bound in PS3 hardware only as an incandescence mask and/or transparency map
+bool spec_not_specular(Ps3Programs &P, const std::string &name);
+
 // U3: how the PS3 programs of a pak read a texture: 1 every read decodes sRGB (gamma bits of its references), 0 none
 // does, -1 both kinds or no read. Keyed by the texture's short path's last component ('x-color.tga')
 int texture_gamma(Ps3Programs &P, const std::string &shrt);

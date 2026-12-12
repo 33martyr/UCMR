@@ -472,6 +472,7 @@ std::optional<std::pair<std::vector<std::string>, Ref>> program(const Pak &p, co
 
 void build_table(Ps3Programs &P) {
     P.table.emplace();
+    P.units.emplace();
     const Pak &p = P.p;
     const auto mts = p.items_of("MATERIAL_TABLE_1");
     if (mts.empty()) return;
@@ -506,6 +507,21 @@ void build_table(Ps3Programs &P) {
                 nref.push_back(e);
             }
             (*P.table)[nm] = {pr->first, nref};
+            if (!g_u2) {
+                const uint64_t nb = p.pbase(node.first) + node.second;
+                const uint32_t cnt = nb + 12 <= p.d.size() ? bg::be16(p, nb + 10) : 0;
+                if (const ORef pt = bg::res(p, node.first, node.second + 0x14)) {
+                    const uint64_t tb = p.pbase(pt->first) + pt->second;
+                    std::map<int, size_t> um;
+                    for (uint32_t k = 0; k < cnt && tb + 0x10ull * k + 16 <= p.d.size(); k++) {
+                        const uint32_t w0 = be32(p.d, tb + 0x10ull * k);
+                        const uint32_t w1 = be32(p.d, tb + 0x10ull * k + 4);
+                        const uint32_t w3 = be32(p.d, tb + 0x10ull * k + 12);
+                        if ((w1 & 0xffffu) == 0x0202u && w3 < nref.size()) um[int(w0 >> 16)] = size_t(w3);
+                    }
+                    if (!um.empty()) (*P.units)[nm] = std::move(um);
+                }
+            }
         } catch (const std::exception &) {
         }
     }
@@ -748,6 +764,10 @@ std::optional<double> mask_scale(Ps3Programs &P, const std::string &name) {
                 std::vector<size_t> ri;
                 for (size_t k = 0; k < nref.size(); k++)
                     if (nref[k].shrt == shrt) ri.push_back(k);
+                if (!g_u2 && spec_not_specular(P, name)) {
+                    P.mask[name] = std::nullopt;
+                    return std::nullopt;
+                }
                 if (um && !um->empty() && !ri.empty()) {
                     std::optional<int> u;
                     for (const auto &[k, v] : *um)
@@ -1932,6 +1952,141 @@ std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const
         lh = nh;
     }
     return std::make_tuple(tc::ps3_to_ps4_texels(all, w, h, n, 8), w, h, n);
+}
+
+namespace {
+
+std::optional<std::pair<int, char>> trace_scalar_tex(const std::vector<Op> &O, const std::string &arg, const std::string &wc, int before, int depth, bool strict_alpha) {
+    if (depth <= 0 || arg.empty()) return std::nullopt;
+    const std::string reg = base(arg);
+    if (reg.empty() || !in_HR(reg)) return std::nullopt;
+    const std::string c = comp(arg, wc);
+    const auto wi = writer(O, reg, c, before);
+    if (!wi || *wi < 0) return std::nullopt;
+    const Op &w = O[size_t(*wi)];
+    if (starts(w.op, "TEX")) {
+        const auto u = tex_unit(w.l);
+        if (!u || *u >= 12) return std::nullopt;
+        if (strict_alpha) {
+            const std::string dm = w.d.find('.') != std::string::npos ? dot1(w.d) : std::string();
+            const bool single = dm.size() == 1;
+            const bool rgba_a = (dm.empty() || dm == "xyzw") && c == "w";
+            if (!single && !rgba_a) return std::nullopt;
+        }
+        return std::make_pair(*u, c[0]);
+    }
+    if (starts(w.op, "MOV") || starts(w.op, "MUL") || starts(w.op, "ADD") || starts(w.op, "MAD")) {
+        const std::string dm = w.d.find('.') != std::string::npos ? dot1(w.d) : std::string();
+        if (dm.empty() || dm == "xyz") return std::nullopt;
+        for (const std::string &a : w.a)
+            if (auto r = trace_scalar_tex(O, a, c, *wi, depth - 1, strict_alpha)) return r;
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+std::optional<MaskTex> incand_mask(Ps3Programs &P, const std::string &name) {
+    if (g_u2) return std::nullopt;
+    if (!P.table) build_table(P);
+    if (!P.units) return std::nullopt;
+    const auto e = P.table->find(name);
+    const auto ui = P.units->find(name);
+    if (e == P.table->end() || ui == P.units->end()) return std::nullopt;
+    const auto &[L, nref] = e->second;
+    const auto &um = ui->second;
+    std::vector<Op> O;
+    O.reserve(L.size());
+    for (const std::string &l : L) O.push_back(parse_op(l));
+    for (int i = int(O.size()) - 1; i >= 0; i--) {
+        const Op &o = O[size_t(i)];
+        if (!o.ok || o.op != "MAD" || o.a.size() != 3 || o.d.find('.') == std::string::npos || dot1(o.d) != "xyz") continue;
+        for (int fi = 0; fi < 2; fi++) {
+            const std::string &fop = o.a[size_t(fi)], &dop = o.a[size_t(1 - fi)], &lop = o.a[2];
+            if (starts(fop, "-") || fop.find('.') == std::string::npos) continue;
+            const std::string fb = base(fop), db = base(dop), lb = base(lop);
+            if (fb.empty() || db.empty() || lb.empty() || !in_HR(fb) || !in_HR(db) || !in_HR(lb)) continue;
+            const std::string sw = dot1(fop);
+            if (sw.size() != 4 || sw != std::string(4, sw[0])) continue;
+            const auto dw = writer(O, db, "x", i);
+            if (!dw || *dw < 0) continue;
+            const Op &d = O[size_t(*dw)];
+            if (d.op == "MAD" && d.a.size() == 3 && starts(d.a[2], "-") && base(d.a[2]) == lb) {
+                if (const auto r = trace_scalar_tex(O, fop, "x", i, 6, false)) {
+                    const auto it = um.find(r->first);
+                    if (it != um.end() && it->second < nref.size()) {
+                        const auto &rf = nref[it->second];
+                        const bool gam = (((rf.fl[2] >> 20) >> xyzw(r->second)) & 1) != 0;
+                        return MaskTex{rf.full, r->second, gam, r->first};
+                    }
+                }
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<MaskTex> trans_map(Ps3Programs &P, const std::string &name) {
+    if (g_u2) return std::nullopt;
+    if (!P.table) build_table(P);
+    if (!P.units) return std::nullopt;
+    const auto e = P.table->find(name);
+    const auto ui = P.units->find(name);
+    if (e == P.table->end() || ui == P.units->end()) return std::nullopt;
+    const auto &[L, nref] = e->second;
+    const auto &um = ui->second;
+    std::vector<Op> O;
+    O.reserve(L.size());
+    for (const std::string &l : L) O.push_back(parse_op(l));
+    for (int i = int(O.size()) - 1; i >= 0; i--) {
+        const Op &o = O[size_t(i)];
+        if (!o.ok || base(o.d) != "H0") continue;
+        const std::string dm = o.d.find('.') != std::string::npos ? dot1(o.d) : std::string();
+        if (!dm.empty() && dm.find('w') == std::string::npos) continue;
+        std::optional<std::pair<int, char>> r;
+        if (starts(o.op, "TEX")) {
+            if (const auto u = tex_unit(o.l); u && *u < 12) r = std::make_pair(*u, 'w');
+        } else {
+            for (const std::string &a : o.a)
+                if ((r = trace_scalar_tex(O, a, "w", i, 8, true))) break;
+        }
+        if (r) {
+            const auto it = um.find(r->first);
+            if (it != um.end() && it->second < nref.size()) {
+                const auto &rf = nref[it->second];
+                const bool gam = (((rf.fl[2] >> 20) >> xyzw(r->second)) & 1) != 0;
+                return MaskTex{rf.full, r->second, gam, r->first};
+            }
+        }
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+bool spec_not_specular(Ps3Programs &P, const std::string &name) {
+    if (g_u2) return false;
+    if (!P.table) build_table(P);
+    if (!P.units) return false;
+    const auto e = P.table->find(name);
+    const auto ui = P.units->find(name);
+    if (e == P.table->end() || ui == P.units->end()) return false;
+    const auto &nref = e->second.second;
+    std::vector<size_t> spec_idx;
+    for (size_t k = 0; k < nref.size(); k++) {
+        std::string low = nref[k].shrt;
+        for (char &c : low) c = char(std::tolower((unsigned char)c));
+        if (low.find("-spec") != std::string::npos) spec_idx.push_back(k);
+    }
+    if (spec_idx.empty()) return false;
+    std::vector<int> spec_units;
+    for (const auto &[u, idx] : ui->second)
+        if (std::find(spec_idx.begin(), spec_idx.end(), idx) != spec_idx.end()) spec_units.push_back(u);
+    if (spec_units.empty()) return false;
+    const auto im = incand_mask(P, name);
+    const auto tm = trans_map(P, name);
+    for (int u : spec_units)
+        if ((!im || im->unit != u) && (!tm || tm->unit != u)) return false;
+    return true;
 }
 
 int texture_gamma(Ps3Programs &P, const std::string &shrt) {

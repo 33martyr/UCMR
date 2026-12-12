@@ -240,3 +240,21 @@ Not done: a score penalty for a spec map lost on a specular template. It keeps m
 off their slot: -6 keeps 51 more (env slot lost on 17, gained on 2), -12 keeps 89 more (env lost on 22, gained on 6).
 
 Changed rows: 19 `port`, 42 `r2`, 42 `r3` (103 stage rows) rehashed in `plan.tsv` (recipe 1.36.4).
+
+## PS3 fragment-program incandescence masks and transparency maps (2026-12-12, recipe 1.36.5)
+
+Uncharted 3 only (`!g_u2`). In 1.36.2, restricting `g_tNdFetchIncandescenceMaskMap` to `-inc` textures fell back to black
+`flat-mask.tga` whenever PS3's fragment program sampled a `-spec-mask`, `-mask`, `-base-mask` or `-illum` texture as its
+incandescence mask (such as `shambhala-multi`'s `sham-multi-iceground*`, where `icec-cracked-floor-spec-mask.tga` drives
+both `tex5` incandescence and `tex1` transparency — killing `g_incandescenceStrength = 56.8` left the ice bridge pitch
+black and the tunnel floor flat orange). Likewise, `g_tNdFetchTransparencyMap` fell back to opaque white `flat-trans.tga`
+when the PS3 alpha texture was not named `-trans`, and `mask_scale()` / `stageplan` treated a `-spec` texture as a
+specular mask even when PS3 only bound it to incandescence and transparency:
+
+| rule | where | effect |
+|---|---|---|
+| read PS3's hardware sampler unit table from the material node (`node + 0x14`, `0x0202` entries) in `build_table()`, and trace the exact PS3 texture + channel sampled for incandescence (`fp::incand_mask`) and pixel alpha (`fp::trans_map`) | `ps3fp.hpp`, `ps3fp.cpp` | resolves exact PS3 incandescence masks and transparency maps regardless of texture filename (`icec-cracked-floor-spec-mask.tga`, `*-illum.tga`, `*-mask.tga`, `*-alpha.tga`, `*-spec.tga`) |
+| bind `fp::incand_mask` to `g_tNdFetchIncandescenceMaskMap` and `fp::trans_map` to `g_tNdFetchTransparencyMap` (and `SharedTexture1Map` alpha slots) on non-twin `prime-shader.fx` materials, deriving a linear grey BC1 when the channel is not green or needs linear decode from a colour map | `ps4stage.cpp` | restores PS3 1:1 frosted cracked ice and transparency on Shambhala (`sham-multi-iceground`, `sham-multi-icegroundtunnel`), plus stained glass, lamps and `-alpha` windows across Fort co-op, Old Quarter, London Streets, Warzone, Facility and Graveyard |
+| detect when a PS3 `-spec` texture is only bound to incandescence and/or transparency (`fp::spec_not_specular`): skip `mask_scale()` specular scaling, clear `R_SPEC` in `stageplan.cpp`, and set `R_TRANS` on blending / cut-out materials with `fp::trans_map()` | `ps3fp.cpp`, `stageplan.cpp` | keeps exact PS3 `g_specularBrightness` / `g_specularEnvironmentStrength` (`2.0 / 0.3` outdoor, `1.8 / 1.8` tunnel) and prevents `sham-multi-iceground` from losing `g_colorTint1 = 0.006` and its env map to a spec-slot template |
+
+Changed rows: 10 `port`, 29 `r2`, 29 `r3` (68 stage rows across 895 built rows, 0 failed/mismatched) rehashed in `plan.tsv` (recipe 1.36.5).
