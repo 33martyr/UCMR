@@ -495,6 +495,48 @@ void ReportFrames(const double* sorted_ms, std::size_t count, double window_s) {
                                   Gow3Stats::attachment_pixels_loaded.load(),
                                   Gow3Stats::attachment_pixels_stored.load()};
     const double frames = count ? double(count) : 1.0;
+    // gow3 12 Dec 2026: the Metal encoders MoltenVK makes of the frame's commands, what ended the
+    // compute encoders, and what lay between a render pass and the next one on the same
+    // attachments (vk_encoder_stats.h). Printed before "Perf frames", which ends a 5 s block.
+    {
+        static std::uint64_t last_started[5], last_ended[5], last_resumed[16];
+        const auto per_frame = [frames](std::atomic<std::uint64_t>& total, std::uint64_t& before) {
+            const std::uint64_t value = total.load(std::memory_order_relaxed);
+            const double result = double(value - before) / frames;
+            before = value;
+            return result;
+        };
+        double started[5], ended[5];
+        for (int i = 0; i < 5; ++i) {
+            started[i] = per_frame(Gow3Stats::metal_encoders[i], last_started[i]);
+            ended[i] = per_frame(Gow3Stats::compute_encoders_ended_by[i], last_ended[i]);
+        }
+        std::string between;
+        for (int bits = 0; bits < 16; ++bits) {
+            const double passes = per_frame(Gow3Stats::passes_resumed_after[bits], last_resumed[bits]);
+            if (passes < 0.05) {
+                continue;
+            }
+            std::string name;
+            static const char* const names[4] = {"barrier", "compute", "copy", "other"};
+            for (int bit = 0; bit < 4; ++bit) {
+                if (bits & (1 << bit)) {
+                    name += name.empty() ? "" : "+";
+                    name += names[bit];
+                }
+            }
+            char text[96];
+            std::snprintf(text, sizeof text, "%s %s %.1f", between.empty() ? "" : ",",
+                          name.empty() ? "nothing" : name.c_str(), passes);
+            between += text;
+        }
+        std::printf("Perf encoders (5 s, per frame, as MoltenVK encodes for Metal): %.1f render, %.1f compute, "
+                    "%.1f copy, %.1f other; compute encoders ended by: barrier %.1f, copy %.1f, render pass %.1f, "
+                    "other %.1f, command buffer end %.1f; passes on the attachments of the pass before, by what "
+                    "lay between:%s\n",
+                    started[1], started[2], started[3], started[4], ended[0], ended[1], ended[2], ended[3],
+                    ended[4], between.empty() ? " none" : between.c_str());
+    }
     // gow3 11 Dec 2026: the render passes and their attachment megapixels (vk_pass_stats.h), added at the
     // end: the launcher reads the FPS and the draws from the start of this line (display.cpp).
     std::printf("Perf frames (5 s): %.1f FPS, avg %.1f ms, 1%% low %.1f FPS, 0.1%% low %.1f FPS, max %.1f ms; "

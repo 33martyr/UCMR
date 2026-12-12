@@ -114,9 +114,12 @@ static bool MultiCopy(Rasterizer& rasterizer, const VideoCore::Buffer* src,
     const u64 src_size = src_max - src_min, dst_size = dst_max - dst_min;
     if (runtime.IsBufferAccessed(src, src_min, src_size) ||
         runtime.IsBufferAccessed(dst, dst_min, dst_size, true)) {
-        runtime.FlushBarriers();
+        // gow3 12 Dec 2026: this copy is a compute dispatch like the game's own ones around it
+        // (Scheduler::CanHoldComputeBarrier)
+        runtime.FlushBarriersForDispatch();
     }
     const u32 count = static_cast<u32>(copies.size());
+    const Scheduler::DispatchCommands commands{scheduler, true};
     scheduler.Record([src = src->Handle(), dst = dst->Handle(), table = stream.Handle(), src_min,
                       src_size, dst_min, dst_size, table_offset, table_size,
                       count](vk::CommandBuffer cmdbuf) {

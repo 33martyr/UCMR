@@ -3829,7 +3829,7 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
 
     RemapMergedArenas();
     if (needs_barrier) {
-        runtime.FlushBarriers();
+        runtime.FlushBarriersForDispatch();
     }
 
     scheduler.EndRendering();
@@ -3851,7 +3851,11 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
     const u64 serial_before_bind = scheduler.RecordSerial();
     const auto phase_t2 = g_dispatch_phases ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const auto infos = BoundInfos();
-    pipeline->BindResources(set_writes, push_data, &infos);
+    {
+        // gow3 12 Dec 2026: a barrier held between dispatches stays held (Scheduler::CanHoldComputeBarrier)
+        const Scheduler::DispatchCommands commands{scheduler, false};
+        pipeline->BindResources(set_writes, push_data, &infos);
+    }
     const u64 serial_after_bind = scheduler.RecordSerial();
     const auto phase_t3 = g_dispatch_phases ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 
@@ -3877,18 +3881,21 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
                        serial_before_bind == bound_compute_serial &&
                        scheduler.RecordSerial() == serial_after_bind &&
                        !scheduler.IsRecordingThreaded() && !UseDrawPipe();
-    scheduler.Record([=](vk::CommandBuffer cmdbuf) {
-        if (full_barrier) {
-            RecordFullBarrier(cmdbuf);
-        }
-        if (!bound) {
-            cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, handle);
-        }
-        cmdbuf.dispatch(groups_x, dim_y, dim_z);
-        if (full_barrier) {
-            RecordFullBarrier(cmdbuf);
-        }
-    });
+    {
+        const Scheduler::DispatchCommands commands{scheduler, true};
+        scheduler.Record([=](vk::CommandBuffer cmdbuf) {
+            if (full_barrier) {
+                RecordFullBarrier(cmdbuf);
+            }
+            if (!bound) {
+                cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, handle);
+            }
+            cmdbuf.dispatch(groups_x, dim_y, dim_z);
+            if (full_barrier) {
+                RecordFullBarrier(cmdbuf);
+            }
+        });
+    }
     bound_compute_pipeline = handle;
     bound_compute_serial = scheduler.RecordSerial();
     for (const auto& peek : cloth_peeks) {

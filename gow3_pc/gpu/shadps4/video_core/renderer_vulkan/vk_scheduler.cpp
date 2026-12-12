@@ -61,6 +61,10 @@ Scheduler::Scheduler(const Instance& instance, bool threaded_recording)
     const char* env = std::getenv("GOW3_VK_RECORD_THREAD");
     const char* checkpoints = std::getenv("GOW3_GPU_CHECKPOINTS");
     checkpoint_callers = instance.HasGpuCheckpoints() && checkpoints && checkpoints[0] == '2';
+    // gow3 12 Dec 2026: see CanHoldComputeBarrier() (vk_scheduler.h).
+    const char* hold = std::getenv("GOW3_HOLD_COMPUTE_BARRIERS");
+    hold_compute_barriers = hold && hold[0] ? hold[0] != '0'
+                                            : instance.GetDriverID() == vk::DriverId::eMoltenvk;
     // gow3 5 Nov 2026: breadcrumbs with GOW3_GPU_BREADCRUMBS=1, or with GOW3_GPU_CHECKPOINTS on a
     // card that has no NVIDIA checkpoints (the same reports for every vendor).
     const char* crumbs = std::getenv("GOW3_GPU_BREADCRUMBS");
@@ -274,6 +278,13 @@ void Scheduler::EndRendering() {
         WriteBreadcrumb(crumb_pending);
         crumb_pending = 0;
     }
+}
+
+void Scheduler::RecordHeldBarrier() {
+    has_held_barrier = false; // first: Record() looks at it
+    Record([barrier = held_barrier](vk::CommandBuffer cmdbuf) {
+        cmdbuf.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
+    });
 }
 
 // gow3 5 Dec 2026: guest occlusion queries. The PS4's depth block counts the samples that pass the
@@ -976,6 +987,9 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     }
 
     EndRendering();
+    if (has_held_barrier) {
+        RecordHeldBarrier(); // the next command buffer's commands come after this one's dispatches
+    }
     if (auto* profiler = GpuProfiler::Get(); profiler && profiler->Records(this)) {
         // Until the next submission's first timestamp: mostly the GPU waiting for it.
         // GOW3_SUBMIT_STATS=1: one label per submitting call stack (which submissions leave

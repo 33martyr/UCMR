@@ -752,6 +752,9 @@ public:
     /// records directly (Record() included, so callers may mix both) until the next
     /// KickRecording() or submission.
     [[gnu::noinline]] vk::CommandBuffer CommandBuffer() {
+        if (has_held_barrier) {
+            RecordHeldBarrier(); // the caller may record anything
+        }
         ++record_serial; // the caller may record anything (RecordSerial)
         if (recording_threaded && !direct_mode) {
             SyncRecording();
@@ -774,6 +777,9 @@ public:
     /// everything it uses (capture by value): it may run later on the recording thread.
     template <typename Func>
     void Record(Func&& func) {
+        if (has_held_barrier && !dispatch_commands) [[unlikely]] {
+            RecordHeldBarrier();
+        }
         ++record_serial;
         if (!recording_threaded || direct_mode) {
             func(current_cmdbuf);
@@ -800,6 +806,79 @@ public:
     [[nodiscard]] u64 RecordSerial() const noexcept {
         return record_serial;
     }
+
+    /// gow3 12 Dec 2026 (Mac performance): compute dispatches recorded back to back, with nothing
+    /// but their own push constants, descriptors and pipeline binds between them, are one Metal
+    /// compute encoder under MoltenVK, and Metal runs the dispatches of one encoder in order, each
+    /// seeing what the ones before it wrote. A pipeline barrier there buys nothing and costs a
+    /// lot: MoltenVK 1.4.2 ends the encoder for it and makes the next one wait on a fence
+    /// (MVKCmdPipelineBarrier, with Metal argument buffers and residency sets), so every dispatch
+    /// that reads what an earlier one wrote began a GPU pass of its own: 77 of the 83 compute
+    /// encoders a frame in an Uncharted 3 multiplayer match ("Perf encoders").
+    /// So a memory barrier between two such dispatches is held instead (Runtime::FlushBarriersForDispatch)
+    /// and recorded before the first command that is not part of a dispatch: everything else
+    /// still finds the barrier in front of it, as before.
+    /// Held only when every access the barrier covers was made in this run of dispatches
+    /// (`first_access_serial`: RecordSerial() at the first access since the last barrier): a write
+    /// from an earlier encoder still gets its barrier in front of the dispatch that reads it.
+    /// On for MoltenVK only (other drivers need the barrier between the dispatches);
+    /// GOW3_HOLD_COMPUTE_BARRIERS=0: off, =1: on for every driver (tests of the command order).
+    [[nodiscard]] bool CanHoldComputeBarrier(u64 first_access_serial) const noexcept {
+        return hold_compute_barriers && record_serial == dispatch_serial &&
+               first_access_serial > run_serial;
+    }
+
+    /// Holds `barrier` (CanHoldComputeBarrier() was true), merged with one already held.
+    void HoldComputeBarrier(const vk::MemoryBarrier2& barrier) {
+        if (has_held_barrier) {
+            held_barrier.srcStageMask |= barrier.srcStageMask;
+            held_barrier.srcAccessMask |= barrier.srcAccessMask;
+            held_barrier.dstStageMask |= barrier.dstStageMask;
+            held_barrier.dstAccessMask |= barrier.dstAccessMask;
+        } else {
+            held_barrier = barrier;
+            has_held_barrier = true;
+        }
+    }
+
+    /// The commands of one compute dispatch, recorded while this lives, leave a held barrier
+    /// where it is. `dispatch`: they end with the dispatch itself, which a next one may follow.
+    class DispatchCommands {
+    public:
+        DispatchCommands(Scheduler& scheduler_, bool dispatch_)
+            : scheduler{scheduler_}, dispatch{dispatch_},
+              in_run{scheduler_.record_serial == scheduler_.dispatch_serial},
+              begin_serial{scheduler_.record_serial} {
+            scheduler.dispatch_commands = true;
+            if (dispatch && !in_run) {
+                // A new run. It begins with this dispatch's descriptors and push constants when
+                // they were the last thing recorded.
+                scheduler.run_serial = scheduler.record_serial == scheduler.bind_end_serial
+                                           ? scheduler.bind_begin_serial
+                                           : scheduler.record_serial;
+            }
+        }
+        ~DispatchCommands() {
+            scheduler.dispatch_commands = false;
+            // Descriptors and push constants keep a run of dispatches going; only a dispatch
+            // starts one.
+            if (dispatch || in_run) {
+                scheduler.dispatch_serial = scheduler.record_serial;
+            }
+            if (!dispatch) {
+                scheduler.bind_begin_serial = begin_serial;
+                scheduler.bind_end_serial = scheduler.record_serial;
+            }
+        }
+        DispatchCommands(const DispatchCommands&) = delete;
+        DispatchCommands& operator=(const DispatchCommands&) = delete;
+
+    private:
+        Scheduler& scheduler;
+        bool dispatch;
+        bool in_run;
+        u64 begin_serial;
+    };
 
     /// gow3: a recording thread exists (Record() may defer commands to it).
     [[nodiscard]] bool IsRecordingThreaded() const noexcept {
@@ -1037,6 +1116,17 @@ private:
     // compares thread ids, which on Windows (libc++ over winpthreads) costs two system calls.
     bool recording_threaded{false};
     u64 record_serial = 0; ///< gow3: see RecordSerial()
+    /// gow3 12 Dec 2026: see CanHoldComputeBarrier(). dispatch_serial: record_serial right after
+    /// the last dispatch of the current run (and its commands), so equal while nothing else was
+    /// recorded since.
+    void RecordHeldBarrier();
+    bool hold_compute_barriers = false;
+    bool has_held_barrier = false;
+    bool dispatch_commands = false;
+    u64 dispatch_serial = ~0ULL;
+    u64 run_serial = ~0ULL; ///< record_serial before the first command of the current run
+    u64 bind_begin_serial = 0, bind_end_serial = ~0ULL; ///< the last dispatch's descriptor commands
+    vk::MemoryBarrier2 held_barrier{};
     /// gow3 20 Oct 2026: the draw scheduler counts its waits for the submit lock (Gow3Stats).
     bool count_lock_waits{false};
     std::jthread recorder_thread;

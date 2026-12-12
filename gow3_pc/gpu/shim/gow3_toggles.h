@@ -173,6 +173,10 @@ inline std::atomic<std::uint64_t> queue_submits{0};
 /// for the "Perf frames" line.
 inline std::atomic<std::uint64_t> render_passes{0}, render_passes_resumed{0}, attachment_pixels_loaded{0},
     attachment_pixels_stored{0};
+/// The Metal encoders MoltenVK makes of the recorded commands (vk_encoder_stats.h): encoders started
+/// by kind, what ended the compute encoders, and what lay between a render pass and the next one on
+/// the same attachments. Running totals for the "Perf encoders" line.
+inline std::atomic<std::uint64_t> metal_encoders[5]{}, compute_encoders_ended_by[5]{}, passes_resumed_after[16]{};
 /// Guest writes caught by page protection, and pages currently left unprotected as hot.
 inline std::atomic<std::uint64_t> tracker_faults{0};
 inline std::atomic<std::int64_t> hot_pages{0};

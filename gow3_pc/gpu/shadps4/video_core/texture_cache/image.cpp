@@ -658,6 +658,22 @@ ImageView& Image::FindView(const ImageViewInfo& view_info, bool ensure_guest_sam
     return (*slot_image_views)[view_id];
 }
 
+// gow3 12 Dec 2026 (Mac performance): the layouts in which an image can only be read. A depth buffer
+// that a draw tests against (depth writes off) and samples at the same time stays in one of them,
+// but each draw asked for it twice, as a texture (shader read) and as the attachment, and the
+// change of access alone recorded a barrier both times. A barrier is recorded outside a render
+// pass, so every such draw ended the pass and began it again: about 130 times a frame on
+// Uncharted 3's title screen and 60 times in a multiplayer match ("Perf encoders"). A desktop GPU
+// hardly notices; a tile-based one (Apple silicon) stores every attachment and loads it back each
+// time. Reads need no barrier between them: the accesses and stages are added to the state
+// instead, so the barrier that later takes the image out of the layout waits for all of them.
+static bool IsReadOnlyLayout(vk::ImageLayout layout) {
+    return layout == vk::ImageLayout::eShaderReadOnlyOptimal ||
+           layout == vk::ImageLayout::eDepthStencilReadOnlyOptimal ||
+           layout == vk::ImageLayout::eDepthReadOnlyOptimal ||
+           layout == vk::ImageLayout::eStencilReadOnlyOptimal;
+}
+
 void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::AccessFlags2 dst_mask,
                         vk::PipelineStageFlags2 dst_stage,
                         std::optional<SubresourceRange> subres_range) {
@@ -707,6 +723,11 @@ void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::Acce
                 const auto subres_idx = mip * info.resources.layers + layer;
                 ASSERT(subres_idx < subresource_states.size());
                 auto& state = subresource_states[subres_idx];
+                if (state.layout == dst_layout && IsReadOnlyLayout(dst_layout)) {
+                    state.access_mask |= dst_mask;
+                    state.pl_stage |= dst_stage;
+                    continue;
+                }
 
                 constexpr auto write_flags = vk::AccessFlagBits2::eTransferWrite |
                                              vk::AccessFlagBits2::eShaderWrite |
@@ -742,6 +763,11 @@ void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::Acce
             subresource_states.clear();
         }
     } else { // Full resource transition
+        if (last_state.layout == dst_layout && IsReadOnlyLayout(dst_layout)) {
+            last_state.access_mask |= dst_mask;
+            last_state.pl_stage |= dst_stage;
+            return;
+        }
         constexpr auto write_flags = vk::AccessFlagBits2::eTransferWrite |
                                      vk::AccessFlagBits2::eShaderWrite |
                                      vk::AccessFlagBits2::eMemoryWrite;

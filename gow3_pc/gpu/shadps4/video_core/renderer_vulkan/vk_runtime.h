@@ -108,6 +108,10 @@ public:
                           bool check_read_access = false);
 
     void FlushBarriers();
+    /// gow3 12 Dec 2026: FlushBarriers() in front of a compute dispatch. A barrier that only makes
+    /// compute shader writes visible, with a dispatch recorded right before this one, is handed
+    /// to the scheduler to hold where it allows that (Scheduler::CanHoldComputeBarrier).
+    void FlushBarriersForDispatch();
     /// gow3: ranges the barrier tracker holds since the last barrier.
     size_t BarrierTrackerSize() const {
         return barrier_tracker.Size();
@@ -150,6 +154,8 @@ private:
     };
     std::array<AccessMemo, 512> access_memo{};
     u32 access_epoch = 1;
+    /// gow3 12 Dec 2026: the scheduler's record serial at the first access since the last barrier.
+    u64 first_access_serial = 0;
 };
 
 } // namespace Vulkan
