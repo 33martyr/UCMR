@@ -61,12 +61,16 @@ Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000
 
 **Status:** Around 90% ported for both U2 and U3: competitive, co-op and LAN party modes are restored. Our [**progress**](/docs/DEVELOPMENT_PLAN.md) page has the long-term plan: crossplay by introducing All PCs (Windows, Linux, macOS), PS3, PS4 and PS5 together. Join our [**Discord server**](https://discord.com/invite/T545xWcpSw) to play with the community, report any issues/feature requests or just provide feedback!
 
-**Install:** Open the **MULTIPLAYER** tab. Its first step is Update **1.02** (the campaigns play without it). Follow the remaining steps press **IMPORT** and follow the progress log: it takes about 5 minutes depending on the drive (SSD or HDD) and resumes if the launcher is closed. Map and character conversions are still being completed; failed steps appear in the log. The import needs your own copies of:
+**Install:** 
+
+1. Open the **MULTIPLAYER** tab. Its first step is Update **1.02** (the campaigns play without it). 
+2. Follow the remaining steps.
+3. Press **IMPORT** and follow the progress log: it takes about 5 minutes depending on the drive (SSD or HDD) and resumes if the launcher is closed. Map and character conversions are still being completed; failed steps appear in the log. The import needs your own copies of:
 
 - **PS4 Collection** **1.02**, **PS3 Uncharted 3** update **1.19** and **PS3 Uncharted 2** update **1.09** (BASE) or **1.10** (GOTY), each from any region.
 - **PS3 data:** The game folder and RPCS3's `dev_hdd0/game` folder with those updates, the game data install and DLC map packs.
 - **Executable:** Your decrypted Uncharted 2 `EBOOT.elf` (1.09 or 1.10) and Uncharted 3 `EBOOT.elf` (1.19).
-- **Storage:** About **12 GB free**.
+- **Storage:** About **10 GB free**.
 
 ## Legal status
 
