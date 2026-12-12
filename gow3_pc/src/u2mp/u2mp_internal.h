@@ -118,7 +118,9 @@ void install_nullsites(int &installed); // nullsites.cpp: replay stream fallback
 void install_netpatch(int &installed);  // netpatch.cpp: the PS3 server live-data module net-patch9 (PORT-NETPATCH.md)
 void install_tier2(int &installed);     // tier2.cpp: event/data fallbacks that need the loaded game data
 bool tier2_patch_weapon_damage();        // tier2.cpp: retry until the weapon table is loaded
-int netpatch_load();                    // netpatch.cpp: bind net-patch9's symbols (idempotent); when MP is entered
+int netpatch_load();                    // netpatch.cpp: bind net-patch9's symbols when MP is entered (again when the file changed)
+uint64_t netpatch_hash(const uint8_t *data, size_t size);  // netpatch.cpp: a file's hash (FNV-1a 64, never 0)
+uint64_t netpatch_file_hash();          // netpatch.cpp: netpatch_hash of the net-patch9 last bound, 0 for none
 // False when the *net-games* record `index` plays on a DLC map whose map pack was not imported.
 bool dlc_net_game_available(int32_t index);
 // netinit.cpp: state the removed PS3 multiplayer init set up (u2mp/docs/NETINIT.md). Both idempotent.

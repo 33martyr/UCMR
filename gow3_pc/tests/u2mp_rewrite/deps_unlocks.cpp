@@ -24,7 +24,13 @@ namespace session {
 bool member_skins(uint32_t net_id, std::string &hero, std::string &villain) {
     return ul::member_skins(net_id, hero, villain);
 }
+// The scenarios play PS4 rooms with the old game ids (1..10), as the old build did.
+bool member_ps3(uint32_t) { return false; }
+bool room_ids() { return false; }
 }  // namespace session
+// netpatch.cpp: no server file is bound in these scenarios, so the tables are never built again (unlocks.md 5.4).
+uint64_t netpatch_hash(const uint8_t *, size_t) { return 1; }
+uint64_t netpatch_file_hash() { return 0; }
 #endif
 }  // namespace u2mp
 

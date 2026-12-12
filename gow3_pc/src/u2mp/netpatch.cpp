@@ -6,12 +6,20 @@
 // module relocator fix up its pointers and binds its root entries with the game's own BindSymbol. Symbols
 // the PS4 game already defines are kept unless UNCHARTED_U2MP_NETPATCH=all. No game code is patched.
 //
+// Like PS3, which downloaded and loaded the module each time it went online, the file is read again on every
+// Multiplayer entry: when it changed (the in-game sync put another server's file in place), the new module is
+// loaded and bound, the symbols the earlier one bound get the new values (BindSymbol replaces a bound value), and a
+// symbol only the earlier file had stays bound, as on PS3 (its loader unbinds nothing). An unchanged file binds
+// nothing again.
+//
 // Reimplemented from the behaviour description u2mp/docs/spec/progression.md.
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <set>
 #include <vector>
 
 #include "u2mp_internal.h"
@@ -117,8 +125,10 @@ const char *validate(const std::vector<uint8_t> &file) {
 // Module state.
 
 bool g_ready = false;
-bool g_load_done = false;
-int g_bound = 0;
+int g_bound = 0;                  // symbols the last load bound
+std::vector<uint8_t> g_tried;     // the file the last load read (bound, or rejected: an unchanged file is not tried again)
+std::set<uint32_t> g_ours;        // every symbol a load bound (the PS4 game did not define it, or =all)
+std::atomic<uint64_t> g_hash{0};  // netpatch_hash of the file the last load bound, 0 for none
 
 }  // namespace
 
@@ -136,9 +146,15 @@ void install_netpatch(int &installed) {
         (unsigned long long)kRelocateModule, (unsigned long long)kBindSymbol);
 }
 
+uint64_t netpatch_hash(const uint8_t *data, size_t size) {
+    uint64_t h = 0xcbf29ce484222325ull;   // FNV-1a, 64-bit
+    for (size_t i = 0; i < size; ++i) h = (h ^ data[i]) * 0x100000001b3ull;
+    return h ? h : 1;
+}
+
+uint64_t netpatch_file_hash() { return g_hash.load(std::memory_order_acquire); }
+
 int netpatch_load() {
-    if (g_load_done) return g_bound;
-    g_load_done = true;
     if (!g_ready) {
         log("netpatch: not installed (guest functions differ), net-patch9 not loaded");
         return 0;
@@ -154,28 +170,34 @@ int netpatch_load() {
     // Binding needs the game's symbol table; until the script manager made it, try again next time.
     if (get<uint64_t>(image.at<uint8_t>(kSymbolBuckets)) == 0 || get<int32_t>(image.at<uint8_t>(kSymbolBucketCount)) <= 0) {
         log("netpatch: script symbol table not set up yet, net-patch9 not loaded");
-        g_load_done = false;
         return 0;
     }
 
     std::vector<uint8_t> file;
     if (!read_module(file)) {
-        log("netpatch: %s not found (run the u2mp import with the PS3 GOTY data folder NPUA80698DATA2): weapon set "
-            "0x%08x and the other server symbols stay undefined",
-            kModulePath, kWeaponSet);
-        return 0;
+        if (g_hash.load() == 0)
+            log("netpatch: %s not found (run the u2mp import with the PS3 GOTY data folder NPUA80698DATA2): weapon set "
+                "0x%08x and the other server symbols stay undefined",
+                kModulePath, kWeaponSet);
+        else
+            log("netpatch: %s not found; the symbols of the file loaded before stay bound", kModulePath);
+        return g_bound;
     }
+    if (file == g_tried) return g_bound;   // the same file: bound (or rejected) already
+    g_tried = file;
+    const bool again = g_hash.load() != 0;
     if (const char *reason = validate(file)) {
-        log("netpatch: %s rejected: %s", kModulePath, reason);
-        return 0;
+        log("netpatch: %s rejected: %s%s", kModulePath, reason, again ? "; the symbols of the file loaded before stay bound" : "");
+        return g_bound;
     }
 
-    // The game keeps pointers into the module for as long as it runs, so the block is never freed.
+    // The game keeps pointers into the module for as long as it runs, so the block is never freed (nor the block of
+    // a file loaded before).
     const size_t size = file.size();
     uint8_t *block = static_cast<uint8_t *>(::operator new(size, std::align_val_t(16), std::nothrow));
     if (!block) {
         log("netpatch: out of memory (%zu bytes)", size);
-        return 0;
+        return g_bound;
     }
     std::memcpy(block, file.data(), size);
 
@@ -183,34 +205,43 @@ int netpatch_load() {
     if (root_slot != block + 0x10 ||
         get<uint64_t>(root_slot) != uint64_t(reinterpret_cast<uintptr_t>(block + 0x20))) {
         log("netpatch: relocation failed (root slot %p)", static_cast<void *>(root_slot));
-        return 0;
+        return g_bound;
     }
 
     const uint32_t count = get<uint32_t>(block + 0x24);
-    // Each new symbol takes a node from the game's free list; count how many are left (enough to decide).
+    // Each new symbol takes a node from the game's free list; count how many are left (enough to decide). A symbol
+    // bound before keeps its node.
     const uint64_t limit = uint64_t(count) + 64;
     int room = 0;
     for (const uint8_t *node = reinterpret_cast<const uint8_t *>(uintptr_t(get<uint64_t>(image.at<uint8_t>(kSymbolFreeList))));
          node && uint64_t(room) < limit; node = reinterpret_cast<const uint8_t *>(uintptr_t(get<uint64_t>(node))))
         ++room;
 
-    int kept = 0, not_bound = 0;
+    int bound = 0, rebound = 0, kept = 0, not_bound = 0;
+    std::set<uint32_t> in_file;
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t sid = get<uint32_t>(block + 0x28 + 16 * uint64_t(i));
         const uint64_t value = get<uint64_t>(block + 0x30 + 16 * uint64_t(i));
+        in_file.insert(sid);
         if (sid == kScriptEntry) {
             log("netpatch: entry 0x%08x is a script to run (PS3 0x151e18), not supported; skipped", sid);
             continue;
         }
-        const uint8_t *have = dc_find(sid);
+        const bool ours = g_ours.count(sid) != 0;
+        // the PS4 game's own symbol (one an earlier load bound is ours, whatever DcFind finds now)
+        const uint8_t *have = ours ? nullptr : dc_find(sid);
         if (sid == kOnlineWeaponSettings && !have) {
             // PS4 renamed the player weapon settings; the online name points at the offline map.
             if (const uint8_t *offline = dc_find(kOfflineWeaponSettings)) {
                 const uint64_t copy = get<uint64_t>(offline);
                 bind_symbol(kOnlineWeaponSettings, &copy);
-                ++g_bound;
-                log("netpatch: online weapon settings 0x%08x -> the PS4 offline map 0x%08x", kOnlineWeaponSettings,
-                    kOfflineWeaponSettings);
+                g_ours.insert(sid);
+                ++bound;
+                if (ours)
+                    ++rebound;
+                else
+                    log("netpatch: online weapon settings 0x%08x -> the PS4 offline map 0x%08x", kOnlineWeaponSettings,
+                        kOfflineWeaponSettings);
                 continue;
             }
         }
@@ -218,20 +249,35 @@ int netpatch_load() {
             ++kept;
             continue;
         }
-        if (!have && g_bound >= room - kNodeReserve) {
+        // Every bind of this load counts against the free nodes, except a symbol an earlier load bound (it keeps its node).
+        if (!ours && !have && bound - rebound >= room - kNodeReserve) {
             ++not_bound;
             continue;
         }
         const uint64_t bound_value = value;
         bind_symbol(sid, &bound_value);
-        ++g_bound;
+        g_ours.insert(sid);
+        ++bound;
+        if (ours) ++rebound;
     }
+    const int added = bound - rebound;
+    int stale = 0;   // bound by an earlier file, not in this one: they stay, as on PS3
+    for (uint32_t sid : g_ours) stale += in_file.count(sid) ? 0 : 1;
 
+    g_bound = bound;
+    g_hash.store(netpatch_hash(file.data(), file.size()), std::memory_order_release);
     const bool weapon_set = dc_find(kWeaponSet) != nullptr;
-    log("netpatch: net-patch9 loaded at %p (%zu bytes, %u symbols): %d bound, %d kept from the PS4 game%s, %d not bound "
-        "(symbol pool full, %d free nodes); weapon set 0x%08x %s",
-        static_cast<void *>(block), size, count, g_bound, kept, all ? "" : " (PS4 data wins)", not_bound, room,
-        kWeaponSet, weapon_set ? "defined" : "STILL MISSING");
+    if (again)
+        log("netpatch: net-patch9 changed (another server's file): loaded at %p (%zu bytes, %u symbols): %d bound (%d "
+            "with the new value, %d new), %d kept from the PS4 game%s, %d not bound (symbol pool full, %d free nodes), %d "
+            "of the earlier file's symbols stay bound (not in this file); weapon set 0x%08x %s",
+            static_cast<void *>(block), size, count, bound, rebound, added, kept, all ? "" : " (PS4 data wins)",
+            not_bound, room, stale, kWeaponSet, weapon_set ? "defined" : "STILL MISSING");
+    else
+        log("netpatch: net-patch9 loaded at %p (%zu bytes, %u symbols): %d bound, %d kept from the PS4 game%s, %d not "
+            "bound (symbol pool full, %d free nodes); weapon set 0x%08x %s",
+            static_cast<void *>(block), size, count, bound, kept, all ? "" : " (PS4 data wins)", not_bound, room,
+            kWeaponSet, weapon_set ? "defined" : "STILL MISSING");
     return g_bound;
 }
 

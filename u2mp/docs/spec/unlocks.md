@@ -237,11 +237,15 @@ State that lives for the whole process (never reset):
 - "ready": the loader functions passed their byte check at install.
 - "given up": net-patch9 is missing or useless; never retried.
 - "bound": `unlocks_refresh` finished at least once (or gave up). Atomic.
-- our net-patch9 copy (buffer and size), the merged skin table, our store copy, the booster table
-  ptr (inside our net-patch9 copy) and its count, the five extra tables, the PS4 stub ptrs of the
-  skin table and the five extra symbols (captured once).
+- our net-patch9 copy (buffer and size) and the hash of the file it was read from (atomic,
+  `netpatch_hash`, 0 until read), the merged skin table, our store copy, the booster table ptr
+  (inside our net-patch9 copy) and its count, the five extra tables, the PS4 stub ptrs of the
+  skin table and the five extra symbols (captured once). A new server's net-patch9 replaces the
+  copy and the tables built from it (5.4 step 4); nothing is ever freed.
 - skin fingerprint (u32, atomic, 0 until computed).
-- the name label list (id -> text), and a "ready" flag (atomic, release/acquire).
+- the name label list (id -> text; only added to, room for 2048 reserved at the first add so a
+  reader never sees it move; readers read the published count, atomic), and a "ready" flag
+  (atomic, release/acquire).
 - log budgets: "IsLocked" note 1; "skins:" choice/random lines 32 (shared); spawn lines 32.
 - bind budget 4 (shared across all symbols and all calls); store rebuild budget 4; "skin choice
   applied at bind" done flag.
@@ -373,7 +377,10 @@ Steps in order:
 2. If the skin choice at bind was not done yet and the merged skin table exists: DcFind(0x5a4731d2).
    If it returns the merged table: mark it done and apply the skin choice with the text `skin table
    bound` (5.6).
-3. Fast check, only when "bound" is set. Lookups in this order: DcFind(0x5a4731d2),
+   New file (no guest call): netpatch's file hash (`netpatch_file_hash()`, progression.md 3.4) and
+   the hash of the file our copy was read from are both non-zero and differ: the in-game server
+   sync put another server's net-patch9 in place and netpatch.cpp bound it.
+3. Fast check, only when "bound" is set and there is no new file. Lookups in this order: DcFind(0x5a4731d2),
    DcFind(0x916e03b0) (both always). Then for each extra table in the fixed order (5.7) that
    was built: DcFind(its id); stop making these lookups at the first one that does not return our
    table. Then the condition, evaluated left to right with short-circuit:
@@ -382,10 +389,16 @@ Steps in order:
    the booster list is ours) and (all built extras were ours). If it holds: return.
    "Booster list is ours": u32 at 0x113a788 is 1..63 and the ptr at 0x113a790 satisfies
    `in(ptr, 0x20)`.
-4. Take the mutex. If "given up": return.
-5. First time only (our net-patch9 copy does not exist yet):
-   1. DcFind(0x5a4731d2) -> remember as the PS4 skin stub. Then DcFind of each extra id in the
-      fixed order -> remember as that table's PS4 stub.
+4. Take the mutex. If "given up": return. If our copy exists, there is a new file and netpatch's
+   file hash still differs from ours: log `unlocks: net-patch9 changed (another server's file):
+   its skin, booster and other tables are built again`; forget our copy and the booster table
+   (its count 0), set the bind budget back to 4 and clear "skin choice applied at bind". The
+   earlier copy and tables stay in memory (the game may still point at them); the merged skin
+   table, the store copy and the extra tables stay until step 5 builds their successors.
+5. When our net-patch9 copy does not exist (the first time, or a new file):
+   1. Only the first time: DcFind(0x5a4731d2) -> remember as the PS4 skin stub. Then DcFind of
+      each extra id in the fixed order -> remember as that table's PS4 stub. A new file's tables
+      are built on these same PS4 stubs.
    2. Load net-patch9 (6.2). On failure: log `unlocks: %s not imported: the PS4 skin / booster
       tables stay (2 skins, no boosters)` with the guest path, set "given up" and "bound", return.
    3. Build the merged skin table (6.3), then the store copy (6.4), then the booster table (6.5).
@@ -393,7 +406,7 @@ Steps in order:
       UNCHARTED_U2MP_GOTY_TABLES=off: the other net.bin stubs stay`.
    5. If none of skin table, booster table, store copy and extra tables was built: set "given up"
       and "bound", return.
-6. Binding (bind budget starts at 4, shared and never refilled). For a bind, the second argument
+6. Binding (bind budget starts at 4, shared; refilled only for a new file, step 4). For a bind, the second argument
    to BindSymbol is a ptr to a u64 that holds the table ptr. "Not effective" means a DcFind of the
    symbol right after the bind does not return our table; only then the budget drops by 1.
    1. Skin: if the merged table exists and DcFind(0x5a4731d2) does not return it and the budget is

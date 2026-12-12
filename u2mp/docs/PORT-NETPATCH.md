@@ -80,7 +80,7 @@ Test import written to `scratch/u2mp/import-test/u2data/build/main/dc1/ps4/net-p
 ## Runtime (gow3_pc/src/u2mp/netpatch.cpp)
 
 - `install_netpatch(installed)`: byte-checks `0xa19a00`, `0xa16d70`, `0xa15300`; patches nothing.
-- `netpatch_load()` (idempotent): reads `/app0/u2data/build/main/dc1/ps4/net-patch9.bin`, validates header /
+- `netpatch_load()` (on every Multiplayer entry; binds again only when the file changed, e.g. another server's file after the in-game sync): reads `/app0/u2data/build/main/dc1/ps4/net-patch9.bin`, validates header /
   root / bitmap / pointer range, copies it to a never-freed 16-aligned block, `0xa19a00` relocates, then each
   root entry is bound with `0xa16d70` **only if `DcFind` finds no symbol** (PS4 tables such as `*net-games*`
   stay the PS4 ones; `UNCHARTED_U2MP_NETPATCH=all` binds everything like PS3, `=off` disables). Keeps 48 hash

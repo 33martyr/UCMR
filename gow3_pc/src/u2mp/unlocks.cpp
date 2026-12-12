@@ -122,8 +122,10 @@ bool g_given_up = false;
 std::atomic<bool> g_bound{false};
 std::mutex g_mutex;
 
-uint8_t *g_patch = nullptr;  // our relocated net-patch9 copy (host heap, kept forever)
+uint8_t *g_patch = nullptr;  // our relocated net-patch9 copy (host heap, kept forever, as every earlier copy)
 uint64_t g_patch_size = 0;
+std::atomic<uint64_t> g_patch_hash{0};  // netpatch_hash of the file g_patch was read from (0: none yet)
+bool g_stubs_taken = false;  // g_skin_stub / g_extra_stub hold the PS4 game's own tables
 uint8_t *g_skins = nullptr;  // merged skin table
 int32_t g_skin_count = 0;
 uint8_t *g_slot_table = nullptr;  // the 10-entry per-slot table the game reads
@@ -143,7 +145,11 @@ struct Label {
     uint32_t id;
     std::string text;
 };
-std::vector<Label> g_labels;  // filled once, then only read after g_labels_ready
+// Labels are only added (under g_mutex), into room reserved once, so a reader never sees the vector move: it reads
+// the first g_label_count entries.
+constexpr size_t kLabelCap = 2048;
+std::vector<Label> g_labels;
+std::atomic<size_t> g_label_count{0};
 std::atomic<bool> g_labels_ready{false};
 
 std::atomic<int> g_islocked_note{1};
@@ -712,6 +718,7 @@ bool load_patch() {
     }
     g_patch = buffer;
     g_patch_size = size;
+    g_patch_hash.store(netpatch_hash(file.data(), file.size()), std::memory_order_release);
     return true;
 }
 
@@ -881,7 +888,10 @@ void build_skin_table() {
         if (known) continue;
         const uint8_t *p = rdptr(rec_at(i), 8);
         const char *pkg = package_ptr_ok(p) ? reinterpret_cast<const char *>(p) : "";
+        if (g_labels.capacity() < kLabelCap) g_labels.reserve(kLabelCap);
+        if (g_labels.size() >= kLabelCap) break;
         g_labels.push_back({name_id, package_label(pkg)});
+        g_label_count.store(g_labels.size(), std::memory_order_release);
     }
 
     int32_t from_game = 0, from_import = 0;
@@ -1316,7 +1326,12 @@ void unlocks_refresh() {
         apply_skin_choice("skin table bound");
     }
 
-    if (g_bound.load(std::memory_order_acquire)) {
+    // Another server's net-patch9 bound by netpatch.cpp (the in-game sync put it in place): the tables are built again
+    // from that file.
+    const uint64_t file_now = netpatch_file_hash(), ours_now = g_patch_hash.load(std::memory_order_acquire);
+    const bool new_file = file_now && ours_now && file_now != ours_now;
+
+    if (g_bound.load(std::memory_order_acquire) && !new_file) {
         const uint8_t *skins_now = dc_find(kSkinSym);
         const uint8_t *boosters_now = dc_find(kBoosterSym);
         bool extras_ours = true;
@@ -1330,9 +1345,25 @@ void unlocks_refresh() {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_given_up) return;
 
+    if (g_patch && new_file && netpatch_file_hash() != g_patch_hash.load()) {
+        // The tables of the earlier file stay in memory (the game and other threads may still point at them) until each
+        // builder puts its new table in place; the PS4 stubs taken the first time stay the base of the new ones; the
+        // store copy is the PS4 store's and stays. The booster table lies inside the earlier copy: without a new one,
+        // the bound one and the game's booster list stay as they are.
+        log("unlocks: net-patch9 changed (another server's file): its skin, booster and other tables are built again");
+        g_patch = nullptr;
+        g_boosters = nullptr;
+        g_booster_count = 0;
+        g_bind_budget = 4;
+        g_choice_at_bind.store(false);
+    }
+
     if (!g_patch) {
-        g_skin_stub = dc_find(kSkinSym);
-        for (int k = 0; k < kExtraCount; ++k) g_extra_stub[k] = dc_find(kExtraSym[k]);
+        if (!g_stubs_taken) {
+            g_skin_stub = dc_find(kSkinSym);
+            for (int k = 0; k < kExtraCount; ++k) g_extra_stub[k] = dc_find(kExtraSym[k]);
+            g_stubs_taken = true;
+        }
         if (!load_patch()) {
             log("unlocks: %s not imported: the PS4 skin / booster tables stay (2 skins, no boosters)", kPatchPath);
             g_given_up = true;
@@ -1387,8 +1418,9 @@ void unlocks_refresh() {
 
 const char *unlocks_text(uint32_t id) {
     if (id == 0 || !g_labels_ready.load(std::memory_order_acquire)) return nullptr;
-    for (const Label &l : g_labels)
-        if (l.id == id) return l.text.c_str();
+    const Label *labels = g_labels.data();
+    for (size_t i = 0, n = g_label_count.load(std::memory_order_acquire); i < n; ++i)
+        if (labels[i].id == id) return labels[i].text.c_str();
     return nullptr;
 }
 

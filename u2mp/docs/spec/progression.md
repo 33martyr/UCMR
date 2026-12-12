@@ -861,49 +861,71 @@ bitmap: bit k (value 1 << k) of bitmap byte i marks the 8-byte slot at file offs
 
 ### 3.4 Behaviour
 
-Module state (process lifetime): "ready" (set by install), "load done", "bound count" (int, starts 0).
+Module state (process lifetime): "ready" (set by install), "bound count" (int, starts 0: the symbols the last load
+bound), "tried file" (the bytes of the file the last load read past step 5, whether it was bound or rejected; empty
+until one was), "our symbols" (the set of every sid a load bound) and "file hash" (atomic u64: `netpatch_hash` of the
+file the last load bound, 0 while none).
+
+PS3 downloaded and loaded the module each time it went online. Here the file is read again on every Multiplayer entry,
+because the in-game server sync may have put another server's file in place: an unchanged file (bound or rejected) is
+not tried again; a changed one is loaded into a new block and bound. BindSymbol replaces the value of a bound symbol,
+so the symbols an earlier file bound get the new file's values; a symbol only the earlier file had stays bound (PS3's
+loader unbinds nothing either).
 
 #### 3.4.1 `netpatch_load()`
 
-1. If "load done": return the bound count (no other effect).
-2. Set "load done".
-3. If not "ready": log `netpatch: not installed (guest functions differ), net-patch9 not loaded`, return 0.
-4. Read the environment variable `UNCHARTED_U2MP_NETPATCH`. "all" mode = it equals `all` exactly. If it equals
+1. If not "ready": log `netpatch: not installed (guest functions differ), net-patch9 not loaded`, return 0.
+2. Read the environment variable `UNCHARTED_U2MP_NETPATCH`. "all" mode = it equals `all` exactly. If it equals
    `off` exactly: log `netpatch: disabled (UNCHARTED_U2MP_NETPATCH=off)`, return 0.
-5. If the pointer at `0x15340d0` is NULL or the s32 at `0x153410c` is <= 0: log
-   `netpatch: script symbol table not set up yet, net-patch9 not loaded`, clear "load done" (the next call runs
-   again from step 2, reading the environment again), return 0.
-6. Read the file: `runtime_file_translate(path, buffer, 1024)`; non-zero result, or the host file cannot be opened
-   for binary reading, is "not found". Otherwise read it whole. Not found: log
+3. If the pointer at `0x15340d0` is NULL or the s32 at `0x153410c` is <= 0: log
+   `netpatch: script symbol table not set up yet, net-patch9 not loaded`, return 0 (the next call tries again).
+4. Read the file: `runtime_file_translate(path, buffer, 1024)`; non-zero result, or the host file cannot be opened
+   for binary reading, is "not found". Otherwise read it whole. Not found: when "file hash" is 0, log
    `netpatch: %s not found (run the u2mp import with the PS3 GOTY data folder NPUA80698DATA2): weapon set 0x%08x and the other server symbols stay undefined`
-   (path, 0x8cf8e1cc), return 0.
-7. Validate (3.4.2). On a reason: log `netpatch: %s rejected: %s` (path, reason), return 0.
-8. Copy the file into a new 16-byte-aligned host block of exactly the file size, never freed. If the allocation
-   fails: log `netpatch: out of memory (%zu bytes)` (size), return 0.
-9. Guest call `0xa19a00(block)`. If the result is not block + 0x10, or the pointer stored at the result is not
-   block + 0x20: log `netpatch: relocation failed (root slot %p)` (the result), return 0.
-10. C = u32 at block + 0x24. Room = the number of nodes in the free list at `0x15340d8`, counting at most C + 64
-    (stop at NULL or at that limit).
-11. For each root entry i = 0..C-1 in order (sid = u32 at block + 0x28 + 16*i, value = u64 at block + 0x30 + 16*i,
-    already relocated):
+   (path, 0x8cf8e1cc), else log `netpatch: %s not found; the symbols of the file loaded before stay bound` (path);
+   return the bound count.
+5. If the bytes equal "tried file": return the bound count (no other effect). Set "tried file" to the bytes.
+   "Again" = "file hash" is non-zero.
+6. Validate (3.4.2). On a reason: log `netpatch: %s rejected: %s%s` (path, reason, and when "again"
+   `; the symbols of the file loaded before stay bound`, else `""`), return the bound count.
+7. Copy the file into a new 16-byte-aligned host block of exactly the file size, never freed (nor the block of an
+   earlier file: the game may still point into it). If the allocation fails: log `netpatch: out of memory (%zu bytes)`
+   (size), return the bound count.
+8. Guest call `0xa19a00(block)`. If the result is not block + 0x10, or the pointer stored at the result is not
+   block + 0x20: log `netpatch: relocation failed (root slot %p)` (the result), return the bound count.
+9. C = u32 at block + 0x24. Room = the number of nodes in the free list at `0x15340d8`, counting at most C + 64
+   (stop at NULL or at that limit).
+10. bound = 0, rebound = 0. For each root entry i = 0..C-1 in order (sid = u32 at block + 0x28 + 16*i, value = u64 at
+    block + 0x30 + 16*i, already relocated):
     - sid `0x87b03989`: log `netpatch: entry 0x%08x is a script to run (PS3 0x151e18), not supported; skipped`
       (sid); next entry (no guest call).
-    - have = guest call `0xa15300(sid)`.
+    - ours = sid is in "our symbols". have = NULL when ours, else guest call `0xa15300(sid)` (a symbol an earlier
+      load bound is never "the PS4 game's own").
     - sid `0x837a26b6` and have is NULL: guest call `0xa15300(0x974cf651)`. When that is non-NULL: guest call
-      `0xa16d70(0x837a26b6, pointer to an 8-byte copy of the u64 stored in the offline slot)`, bound count + 1, log
-      `netpatch: online weapon settings 0x%08x -> the PS4 offline map 0x%08x` (0x837a26b6, 0x974cf651), next
+      `0xa16d70(0x837a26b6, pointer to an 8-byte copy of the u64 stored in the offline slot)`, add sid to "our
+      symbols", bound + 1; when ours, rebound + 1, else log
+      `netpatch: online weapon settings 0x%08x -> the PS4 offline map 0x%08x` (0x837a26b6, 0x974cf651); next
       entry. When it is NULL, go on with the rules below.
     - have is non-NULL and not "all" mode: "kept" + 1, next entry.
-    - have is NULL and bound count >= room - 48: "not bound" + 1, next entry.
-    - Otherwise guest call `0xa16d70(sid, pointer to an 8-byte location holding value)`, bound count + 1.
+    - not ours, have is NULL and bound - rebound >= room - 48: "not bound" + 1, next entry (a symbol an earlier
+      load bound keeps its node, so it neither needs room nor uses it).
+    - Otherwise guest call `0xa16d70(sid, pointer to an 8-byte location holding value)`, add sid to "our symbols",
+      bound + 1, and rebound + 1 when ours.
     ("all" mode with have non-NULL binds without the room rule.)
-12. Final guest call `0xa15300(0x8cf8e1cc)`, then log
+11. Stale = the number of "our symbols" that are not a root entry of this file. Bound count = bound; "file hash" =
+    `netpatch_hash` of the file.
+12. Final guest call `0xa15300(0x8cf8e1cc)`, then, when not "again", log
     `netpatch: net-patch9 loaded at %p (%zu bytes, %u symbols): %d bound, %d kept from the PS4 game%s, %d not bound (symbol pool full, %d free nodes); weapon set 0x%08x %s`
-    with block, file size, C, bound count, kept, `""` in "all" mode else ` (PS4 data wins)`, not bound, room,
-    0x8cf8e1cc, `defined` when that final DcFind was non-NULL else `STILL MISSING`.
+    with block, file size, C, bound, kept, `""` in "all" mode else ` (PS4 data wins)`, not bound, room,
+    0x8cf8e1cc, `defined` when that final DcFind was non-NULL else `STILL MISSING`. When "again", log
+    `netpatch: net-patch9 changed (another server's file): loaded at %p (%zu bytes, %u symbols): %d bound (%d with the new value, %d new), %d kept from the PS4 game%s, %d not bound (symbol pool full, %d free nodes), %d of the earlier file's symbols stay bound (not in this file); weapon set 0x%08x %s`
+    with block, size, C, bound, rebound, bound - rebound, kept, the same mode text, not bound, room, stale,
+    0x8cf8e1cc and the same word.
 13. Return the bound count.
 
-The bound count is never reset; after a successful load later calls return it.
+`netpatch_hash(data, size)`: FNV-1a 64 (offset basis 0xcbf29ce484222325, prime 0x100000001b3) over the bytes; a
+result of 0 becomes 1. `netpatch_file_hash()` returns "file hash"; the unlocks module (unlocks.md) compares it with
+the hash of its own copy to build its tables again from a new file.
 
 #### 3.4.2 Validation (size Z, file bytes d; all arithmetic unsigned 64-bit, wrapping)
 
