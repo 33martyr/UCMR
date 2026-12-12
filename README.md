@@ -31,11 +31,6 @@ The games' x86-64 code runs directly on your PC, with a runtime for PS4 system l
 
 > **No game files included. Legally obtained copies required.** Not affiliated with or endorsed by Sony Interactive Entertainment, Naughty Dog or Bluepoint Games.
 
-## Status
-
-- **Singleplayer:** All three games play, with working menus, game switching, saves, audio, cutscenes and controllers. Uncharted 2 and 3 have been played at up to 4K and above 60 FPS on fast GPUs; Uncharted 3 has had less testing.
-- **Multiplayer:** Beta version, around 90% ported for both U2 and U3! See the [**progress**](/docs/DEVELOPMENT_PLAN.md) for our long-term development plan! We plan to add crossplay by introducing MacOS support, and also PS3, PS4 and PS5 (research being made about how to approach this the best way possible, while keeping it legal). You can also join our [**Discord server**](https://discord.com/invite/T545xWcpSw) to play with the community or report any issues!
-
 ## Requirements
 
 - **OS:** Windows 10 or 11, 64-bit, and Linux. macOS 13.3 or newer as a preview (Intel, or Apple silicon through Rosetta 2 with macOS 15 or newer for the games); no game has been played on a Mac yet.
@@ -48,32 +43,30 @@ The games' x86-64 code runs directly on your PC, with a runtime for PS4 system l
 
 Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000/9000 integrated Radeon graphics, use **Low**: tested performance is 24–39 FPS at 720p.
 
-## Install and update
+## Singleplayer
+
+**Status:** All three games play, with working menus, game switching, saves, audio, cutscenes and controllers. Uncharted 2 and 3 have been played at up to 4K and above 60 FPS on fast GPUs; Uncharted 3 has had less testing.
+
+**Install:**
 
 1. Download the UCMR Launcher from **[releases](../../releases/)** and extract it.
 2. Open **UCMR_Launcher** and select your dumped game folder.
 3. Choose a game and preset, then press **PLAY**. First launch compiles shaders, so loading and stutter are expected.
 
-- **In-game menu:** `Insert` or `R3 + L2` (configurable in the launcher settings).
-- **Settings:** Saved separately for each game.
-- **Saves and logs:** In `analysis` beside the launcher.
-- **Updates:** Use **UPDATE TO x.y.z** in the launcher. It checks SHA-256, preserves saves, settings and shader caches, and rolls back if an update fails.
-- **RecompLauncher:** Installed through [RecompLauncher](https://recomplauncher.com/game/uncharted-the-nathan-drake-collection-pc-port-2), UCMR is updated there instead ([details](docs/RECOMPLAUNCHER.md)).
+- **In-game menu:** `Insert` or `R3 + L2` (configurable in the launcher settings). **Settings** are saved separately for each game; **saves and logs** are in `analysis` beside the launcher.
+- **Updates:** Use **UPDATE TO x.y.z** in the launcher. It checks SHA-256, preserves saves, settings and shader caches, and rolls back if an update fails. Installed through [RecompLauncher](https://recomplauncher.com/game/uncharted-the-nathan-drake-collection-pc-port-2), UCMR is updated there instead ([details](docs/RECOMPLAUNCHER.md)).
+- **More help:** [Controls and PC setup](tools/README-Windows.txt).
 
-See [Controls and PC setup](tools/README-Windows.txt) for more help.
+## Multiplayer (beta)
 
-## Uncharted 2 & Uncharted 3 multiplayer (beta)
+**Status:** Around 90% ported for both U2 and U3: competitive, co-op and LAN party modes are restored. Our [**progress**](/docs/DEVELOPMENT_PLAN.md) page has the long-term plan: crossplay by introducing All PCs (Windows, Linux, macOS), PS3, PS4 and PS5 together. Join our [**Discord server**](https://discord.com/invite/T545xWcpSw) to play with the community, report any issues/feature requests or just provide feedback!
 
-Competitive, co-op and LAN party modes are restored through the **MULTIPLAYER** tab. Its first step is Update **1.02** (the campaigns play without it). Import requires your own copies and:
+**Install:** Open the **MULTIPLAYER** tab. Its first step is Update **1.02** (the campaigns play without it). Follow the remaining steps press **IMPORT** and follow the progress log: it takes about 5 minutes depending on the drive (SSD or HDD) and resumes if the launcher is closed. Map and character conversions are still being completed; failed steps appear in the log. The import needs your own copies of:
 
-- **PS4 Collection:** Version **1.02**, from any region.
-- **PS3 Uncharted 3:** Update **1.19**, from any region.
-**PS3 Uncharted 2:** Update **1.09** (BASE) or **1.10** (GOTY), from any region.
+- **PS4 Collection** **1.02**, **PS3 Uncharted 3** update **1.19** and **PS3 Uncharted 2** update **1.09** (BASE) or **1.10** (GOTY), each from any region.
 - **PS3 data:** The game folder and RPCS3's `dev_hdd0/game` folder with those updates, the game data install and DLC map packs.
 - **Executable:** Your decrypted Uncharted 2 `EBOOT.elf` (1.09 or 1.10) and Uncharted 3 `EBOOT.elf` (1.19).
 - **Storage:** About **12 GB free**.
-
-Press **IMPORT** and follow the progress log.  Conversion takes approximately 12 minutes, depending on the type of drive (SSD or HDD), and resumes if the launcher is closed. Map and character conversions are still being completed; failed steps appear in the log.
 
 ## Legal status
 
