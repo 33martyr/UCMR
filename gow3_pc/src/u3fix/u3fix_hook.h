@@ -217,6 +217,20 @@ bool install_match_settings_netgame(unsigned char *image, uint64_t size);
 // has a second local player, else once
 using SplitPadUpdate = uint32_t(__attribute__((sysv_abi)) *)(unsigned char *ports);
 uint32_t split_pad_frame(unsigned char *image, unsigned char *ports, SplitPadUpdate update);
+// in splitscreen each local player gets a view: the two screens' cameras on alternate frames (split_view.cpp, issue 31)
+bool install_split_view(unsigned char *image, uint64_t size);
+// the screen (0 or 1) of the next splitscreen frame, -1 when the frame is one full view (no splitscreen layout, no
+// second local player, or a screen without a camera manager); *next: the screen after that, kept by the caller
+int split_view_screen(const unsigned char *image, int *next);
+// one frame's camera (image 0x1019cb0, given as camera): from the manager of the frame's screen; first: screen 0's
+using SplitViewCamera = void(__attribute__((sysv_abi)) *)(unsigned char *manager, unsigned char *out);
+void split_view_camera(unsigned char *image, unsigned char *first, unsigned char *out, SplitViewCamera camera);
+// what the render job reads as the game's object motion blur switch: off in a splitscreen frame
+bool split_view_object_blur();
+// the game's frame number that picks this entry (0 .. 31) of its ring of frame settings: the one nearest the counter
+long long split_view_frame_number(long long counter, unsigned entry);
+// the main thread queued the render job of this frame (its ring entry): the sink learns the frame's number and screen
+void split_view_queued(const unsigned char *image, const unsigned char *frame);
 // a word on its own line in u3-switches.txt in the --user folder (tonemap_curve.cpp)
 bool user_switch(const char *word);
 // the PS3 improved tonemap curve: rewrites the tonemap constants when the render settings ask for it (tonemap_curve.cpp)

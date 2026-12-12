@@ -967,7 +967,7 @@ void VideoOutDriver::DrawLastFrame() {
 }
 
 bool VideoOutDriver::SubmitFlip(VideoOutPort* port, s32 index, s64 flip_arg,
-                                bool is_eop /*= false*/) {
+                                bool is_eop /*= false*/, s32 split_screen /*= -1*/) {
     LogFrameEvent('S');
     {
         std::unique_lock lock{port->port_mutex};
@@ -985,10 +985,11 @@ bool VideoOutDriver::SubmitFlip(VideoOutPort* port, s32 index, s64 flip_arg,
 
     if (!is_eop) {
         // Non EOP flips can arrive from any thread so ask GPU thread to perform them
-        liverpool->SendCommand([=, this]() { SubmitFlipInternal(port, index, flip_arg, is_eop); },
-                               AmdGpu::Liverpool::CommandKind::Flip);
+        liverpool->SendCommand(
+            [=, this]() { SubmitFlipInternal(port, index, flip_arg, is_eop, split_screen); },
+            AmdGpu::Liverpool::CommandKind::Flip);
     } else {
-        SubmitFlipInternal(port, index, flip_arg, is_eop);
+        SubmitFlipInternal(port, index, flip_arg, is_eop, split_screen);
     }
 
     return true;
@@ -1018,7 +1019,8 @@ static void QueueFlipInOrder(Vulkan::Rasterizer& rasterizer, const u8* data) {
     }
 }
 
-void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_arg, bool is_eop) {
+void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_arg, bool is_eop,
+                                        s32 split_screen) {
     // gow3 diagnostics (GOW3_FINISH_AT_FLIP=1): the GPU finishes all work before each flip, so the
     // GPU work of consecutive frames never overlaps (Uncharted 3's cloth flicker shows only above
     // 30 FPS, 16 Oct).
@@ -1037,7 +1039,7 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
         const auto& buffer = port->buffer_slots[index];
         ASSERT_MSG(buffer.group_index >= 0, "Trying to flip an unregistered buffer!");
         const auto& group = port->groups[buffer.group_index];
-        frame = presenter->PrepareFrame(group, buffer.address_left);
+        frame = presenter->PrepareFrame(group, buffer.address_left, split_screen);
     }
 
     const auto queue_flip = [this, frame, port, flip_arg, index, is_eop] {

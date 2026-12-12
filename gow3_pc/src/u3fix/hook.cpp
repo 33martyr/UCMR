@@ -215,6 +215,7 @@ extern "C" int u3fix_install(unsigned char *image, uint64_t size) {
     applied += u3fix::install_sound_errors_log(image, size) ? 1 : 0;
     applied += u3fix::install_animate_log(image, size) ? 1 : 0;
     applied += u3fix::install_split_pad(image, size) ? 1 : 0;
+    applied += u3fix::install_split_view(image, size) ? 1 : 0;
     applied += u3fix::install_pickup_log(image, size) ? 1 : 0;
     applied += u3fix::install_match_settings_netgame(image, size) ? 1 : 0;
     applied += u3fix::install_throw_tilt(image, size) ? 1 : 0;

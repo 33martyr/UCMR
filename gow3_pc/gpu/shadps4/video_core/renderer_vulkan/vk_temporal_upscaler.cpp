@@ -4,6 +4,7 @@
 #include "video_core/renderer_vulkan/motion_history.h"
 #include "video_core/renderer_vulkan/vk_scene_resolution.h"
 #include "video_core/renderer_vulkan/ui_composition.h"
+#include "gow3_split_view.h"
 
 #include <algorithm>
 #include <cmath>
@@ -256,7 +257,9 @@ TemporalUpscaler::~TemporalUpscaler() {
 
 bool TemporalUpscaler::Active() const {
     // Toggle 1 << 24 switches it off at run time (A/B); history restarts after.
-    return enabled && !failed &&
+    // gow3 (Uncharted 3 splitscreen, shim/gow3_split_view.h): off while the two players' views take turns, because
+    // the frame before each frame is then the other player's view.
+    return enabled && !failed && !Gow3SplitView::Active() &&
            (Gow3Settings::Get().upscaler == Gow3Settings::UpscalerFsr3 ||
             Gow3Settings::IsFsr4(Gow3Settings::Get().upscaler) ||
             Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaa ||

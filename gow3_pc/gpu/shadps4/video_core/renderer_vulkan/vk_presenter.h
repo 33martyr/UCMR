@@ -98,8 +98,10 @@ public:
 
     bool IsVideoOutSurface(const AmdGpu::ColorBuffer& color_buffer) const;
 
+    /// gow3: split_screen: the local player's screen this frame shows (Uncharted 3 splitscreen,
+    /// shim/gow3_split_view.h), -1 for one full view.
     Frame* PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& attribute,
-                        VAddr cpu_address);
+                        VAddr cpu_address, s32 split_screen = -1);
 
     Frame* PrepareBlankFrame(bool present_thread);
 
@@ -169,6 +171,18 @@ private:
     bool CreateSavePictureTargets(vk::Format format);
     void CopySavePicture(vk::CommandBuffer cmdbuf, const Frame* frame);
     void CollectSavePicture();
+    /// gow3: Uncharted 3 splitscreen (shim/gow3_split_view.h). The game draws the two players' views
+    /// on alternate frames; `picture` holds the window's picture with both views, each in its own
+    /// part: screen 0 at the top left, screen 1 at the bottom right, the rest black. Each frame goes
+    /// into its screen's part, then the whole picture replaces the frame.
+    struct SplitPicture {
+        vk::Image picture{};
+        VmaAllocation memory{};
+        u32 width = 0;
+        u32 height = 0;
+        bool on = false; ///< the last game frame was a splitscreen one
+    } split;
+    void ComposeSplit(vk::CommandBuffer cmdbuf, Frame& frame, s32 screen);
 };
 
 } // namespace Vulkan

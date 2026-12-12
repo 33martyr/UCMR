@@ -75,6 +75,9 @@ int gow3gpu_thumbnail_save(const char *png_path);
 extern void gow3gpu_thumbnail_pause(void);
 void gow3gpu_mouse_look_pause(int paused);
 void gow3gpu_mouse_inject(float dx, float dy);
+/* Uncharted 3 splitscreen (shim/gow3_split_view.h): the screen (0 or 1) the game's frame with this number shows, -1
+ * for one full view. Told by src/u3fix/split_view.cpp when the game queues the frame's render job. */
+void gow3gpu_split_view(long long frame, int screen);
 /* Button prompts (gow3_prompts.cpp): per PS4 button a label. Set 0, keyboard and mouse: its key
  * ("SPACE", "F", UTF-8 arrows) or mouse source ("@LMB" "@RMB" "@MMB" "@X1" "@X2" "@WHEELUP"
  * "@WHEELDOWN"; "@MOUSE" for GOW3_PROMPT_RS_UP: the mouse moves the camera). Set 1, controllers

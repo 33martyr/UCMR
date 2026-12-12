@@ -36,6 +36,10 @@ bool module_sizes_follow_files();
 /* the calling thread's guest TCB (runtime_thread_guest_tcb): the updater checks it runs on a game thread */
 using GuestTcb = uint64_t *(*)();
 void set_guest_tcb(GuestTcb tcb);
+/* splitscreen (split_view.cpp): called when the game queues a frame's render job, with the frame's number and the
+ * screen (0 or 1) it shows or -1 for one full view (gow3gpu_split_view: the presenter puts each screen's frames in
+ * its part of the window) */
+void set_split_view_sink(void (*sink)(long long frame, int screen));
 }  // namespace u3fix
 #endif
 #endif

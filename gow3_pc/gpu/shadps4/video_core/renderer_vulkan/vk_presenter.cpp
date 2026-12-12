@@ -15,6 +15,7 @@
 #include "gow3_overlay.h"
 #include "gow3_settings.h"
 #include "gow3_graphics.h"
+#include "gow3_split_view.h" // gow3: Uncharted 3 splitscreen (ComposeSplit)
 #include "gow3_thumbnail.h" // gow3: save list pictures (CopySavePicture)
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
@@ -253,6 +254,9 @@ Presenter::~Presenter() {
         vmaDestroyBuffer(instance.GetAllocator(), static_cast<VkBuffer>(save_picture.readback),
                          save_picture.readback_memory);
     }
+    if (split.picture) {
+        vmaDestroyImage(instance.GetAllocator(), static_cast<VkImage>(split.picture), split.memory);
+    }
     for (auto& frame : present_frames) {
         vmaDestroyImage(instance.GetAllocator(), frame.image, frame.allocation);
         device.destroyImageView(frame.image_view);
@@ -439,8 +443,96 @@ static void DumpRaw(const Instance& instance, Scheduler& scheduler, vk::CommandB
     });
 }
 
+// gow3: Uncharted 3 splitscreen (vk_presenter.h, SplitPicture): `frame` holds one screen's view over the
+// whole window; it goes, scaled down, into that screen's part of the kept picture, and the picture then
+// replaces the frame. Both images are in the General layout before and after.
+void Presenter::ComposeSplit(vk::CommandBuffer cmdbuf, Frame& frame, s32 screen) {
+    const vk::ImageSubresourceRange whole{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+    const vk::ImageSubresourceLayers layer{vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+    bool fresh = !split.on;
+    if (!split.picture || split.width != frame.width || split.height != frame.height) {
+        if (split.picture) {
+            // the old picture may still be in a command buffer the GPU has not finished
+            draw_scheduler.DeferOperation(
+                [allocator = instance.GetAllocator(), image = split.picture, memory = split.memory] {
+                    vmaDestroyImage(allocator, image, memory);
+                });
+            split.picture = nullptr;
+        }
+        const vk::ImageCreateInfo image_info = {
+            .imageType = vk::ImageType::e2D,
+            .format = swapchain.GetSurfaceFormat().format,
+            .extent = {frame.width, frame.height, 1},
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc,
+        };
+        const VmaAllocationCreateInfo alloc_info = {
+            .flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT,
+            .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
+        };
+        VkImage unsafe_image{};
+        const VkImageCreateInfo unsafe_image_info = static_cast<VkImageCreateInfo>(image_info);
+        if (vmaCreateImage(instance.GetAllocator(), &unsafe_image_info, &alloc_info, &unsafe_image,
+                           &split.memory, nullptr) != VK_SUCCESS) {
+            return; // no memory for it: this frame stays one full view
+        }
+        split.picture = vk::Image{unsafe_image};
+        split.width = frame.width;
+        split.height = frame.height;
+        const vk::ImageMemoryBarrier2 made{
+            .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+            .oldLayout = vk::ImageLayout::eUndefined,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = split.picture,
+            .subresourceRange = whole,
+        };
+        cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &made});
+        fresh = true;
+    }
+    split.on = true;
+    const vk::MemoryBarrier2 written{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                                     .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+                                     .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                                     .dstAccessMask = vk::AccessFlagBits2::eTransferRead |
+                                                      vk::AccessFlagBits2::eTransferWrite};
+    cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &written});
+    if (fresh) { // nothing of an earlier match, and black where no view is
+        cmdbuf.clearColorImage(split.picture, vk::ImageLayout::eGeneral,
+                               vk::ClearColorValue{std::array{0.0f, 0.0f, 0.0f, 1.0f}}, whole);
+        cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &written});
+    }
+    const s32 w = s32(frame.width), h = s32(frame.height);
+    const auto [part_w, part_h] = Gow3SplitView::PartSize(w, h);
+    const s32 x = screen == 0 ? 0 : w - part_w, y = screen == 0 ? 0 : h - part_h;
+    const vk::ImageBlit into_part{
+        .srcSubresource = layer,
+        .srcOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{w, h, 1}},
+        .dstSubresource = layer,
+        .dstOffsets = std::array{vk::Offset3D{x, y, 0}, vk::Offset3D{x + part_w, y + part_h, 1}},
+    };
+    cmdbuf.blitImage(frame.image, vk::ImageLayout::eGeneral, split.picture, vk::ImageLayout::eGeneral,
+                     into_part, vk::Filter::eLinear);
+    cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &written});
+    const vk::ImageCopy back{
+        .srcSubresource = layer,
+        .dstSubresource = layer,
+        .extent = {frame.width, frame.height, 1},
+    };
+    cmdbuf.copyImage(split.picture, vk::ImageLayout::eGeneral, frame.image, vk::ImageLayout::eGeneral,
+                     back);
+    const vk::MemoryBarrier2 done{.srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                                  .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                  .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                                  .dstAccessMask = vk::AccessFlagBits2::eMemoryRead |
+                                                   vk::AccessFlagBits2::eMemoryWrite};
+    cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &done});
+}
+
 Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& attribute,
-                               VAddr cpu_address) {
+                               VAddr cpu_address, s32 split_screen) {
     // gow3: GOW3_FRAME_DUMP_TRIGGER=<file>: when the file exists it is removed and this frame's
     // guest display buffer and presented image are written to GOW3_DUMP_DIR (default out/dump)
     // as raw 32-bit pixels (menus and movies included; the upscaler dumps scene frames only).
@@ -677,6 +769,11 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     pp_settings.srgb_input =
         attribute.attrib.pixel_format == Libraries::VideoOut::PixelFormat::A2R10G10B10Srgb;
     pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
+    if (split_screen >= 0) {
+        ComposeSplit(cmdbuf, *frame, split_screen);
+    } else {
+        split.on = false;
+    }
     if (frame_dump) {
         // The presented image as the swapchain blit reads it (General after the pass).
         const vk::MemoryBarrier2 done{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,

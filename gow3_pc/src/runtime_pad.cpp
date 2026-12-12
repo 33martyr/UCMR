@@ -739,8 +739,11 @@ static void sample_host(PadData *d, SDL_Gamepad *g, int keys, int player2) {
  * options touchpad touchpad_left touchpad_right up down left right) are held while listed;
  * touchpad is the left side; lx= ly= rx= ry= (0..255) override the sticks; mx= my= move the
  * mouse (counts per 10 ms, for mouse look tests); kbm / pad count as keyboard / gamepad use (the
- * button icons follow, see update_prompt_device). An empty file releases everything. */
+ * button icons follow, see update_prompt_device). An empty file releases everything.
+ * Tokens that start with p2: script the second local player's pad (Uncharted 3 splitscreen) instead: p2:on (a pad
+ * that holds nothing), p2:<button>, p2:lx= ... While one is listed, player 2's pad is this scripted one. */
 static struct { uint32_t buttons; int stick[4]; float mouse[2]; int kbm, pad; } injected={0,{-1,-1,-1,-1},{0,0},0,0};
+static struct { int on; uint32_t buttons; int stick[4]; } injected2={0,0,{-1,-1,-1,-1}};
 static int replay_armed;      /* 1 while a GOW3_PAD_REPLAY recording plays, 2 once it ended */
 static int record_armed;      /* GOW3_PAD_RECORD: 1 after the token "record", 2 once recording */
 static uint64_t replay_start; /* 0: (re)start at the next sample */
@@ -773,8 +776,17 @@ static void read_inject(void) {
     for (int i=0;i<4;++i) injected.stick[i]=-1;
     injected.mouse[0]=injected.mouse[1]=0;
     injected.kbm=injected.pad=0;
+    injected2.on=0; injected2.buttons=0;
+    for (int i=0;i<4;++i) injected2.stick[i]=-1;
     char token[64];
     while (fscanf(f,"%63s",token)==1) {
+        if (!strncmp(token,"p2:",3)) { /* the second player's scripted pad */
+            const char *t=token+3;
+            injected2.on=1;
+            for (size_t i=0;i<sizeof(ps_names)/sizeof(*ps_names);++i) if (!strcmp(t,ps_names[i].name)) injected2.buttons|=ps_names[i].ps;
+            for (int i=0;i<4;++i) if (!strncmp(t,sticks[i],3)) { int v=atoi(t+3); injected2.stick[i]=v<0 ? 0 : v>255 ? 255 : v; }
+            continue;
+        }
         if (!strcmp(token,"replay") && replay_armed!=1) { replay_armed=1; replay_start=0; } /* GOW3_PAD_REPLAY */
         if (!strcmp(token,"record") && record_armed==0) record_armed=1; /* GOW3_PAD_RECORD */
         for (size_t i=0;i<sizeof(ps_names)/sizeof(*ps_names);++i) if (!strcmp(token,ps_names[i].name)) injected.buttons|=ps_names[i].ps;
@@ -922,10 +934,22 @@ static void sample(PadData *d) {
     freeze_picture_on_options(d->buttons);
 }
 
-/* The second player's pad (handle RUNTIME_PAD2_HANDLE): its own device, nothing scripted, no touchpad clicks. */
+/* The second player's pad (handle RUNTIME_PAD2_HANDLE): its own device, no touchpad clicks; scripted by the pad
+ * file's p2: tokens (read_inject), which then replace the device. */
 static int sample_player2(PadData *d) {
     SDL_Gamepad *g2=NULL;
     const int source=player2_source(current_gamepad(),&g2);
+    read_inject();
+    if (injected2.on) {
+        sample_host(d,NULL,0,1);
+        d->buttons=injected2.buttons;
+        d->l2=(injected2.buttons & BTN_L2) ? 255 : 0;
+        d->r2=(injected2.buttons & BTN_R2) ? 255 : 0;
+        uint8_t *axes[4]={&d->left_x,&d->left_y,&d->right_x,&d->right_y};
+        for (int i=0;i<4;++i) *axes[i]=(uint8_t)(injected2.stick[i]>=0 ? injected2.stick[i] : 128);
+        d->connected=1;
+        return 1;
+    }
     sample_host(d,source==SPLIT_P2_GAMEPAD ? g2 : NULL,source==SPLIT_P2_KEYS,1);
     d->buttons&=~(uint32_t)(CLICK_LEFT|CLICK_RIGHT);
     d->connected=source!=SPLIT_P2_NONE;
@@ -998,7 +1022,8 @@ static ABI int32_t pad_info(int32_t handle, ControllerInfo *info) {
     /* the second player's pad is connected while it has a device (the helper's Splitscreen row asks) */
     if (handle==RUNTIME_PAD2_HANDLE) {
         const int source=player2_source(current_gamepad(),&g2);
-        info->connected=source!=SPLIT_P2_NONE;
+        read_inject();
+        info->connected=source!=SPLIT_P2_NONE || injected2.on;
         runtime_split_p2_asked(source);
     }
     else current_gamepad();

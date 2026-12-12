@@ -464,6 +464,10 @@ add_executable(split-pad-test EXCLUDE_FROM_ALL ../tests/test_split_pad.cpp ../sr
 target_compile_options(split-pad-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_include_directories(split-pad-test PRIVATE ../src)
 target_link_libraries(split-pad-test PRIVATE PkgConfig::SDL3)
+# each local player's view in splitscreen (src/u3fix/split_view.cpp, issue 31): ninja -C out/gpu split-view-test
+add_executable(split-view-test EXCLUDE_FROM_ALL ../tests/test_split_view.cpp shim/gow3_split_view.cpp ${GOW3_U3FIX})
+target_compile_options(split-view-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+target_include_directories(split-view-test PRIVATE ../src shim)
 add_executable(audio-downmix-test EXCLUDE_FROM_ALL ../tests/test_audio_downmix.cpp ${GOW3_TEST_HOST})
 target_compile_options(audio-downmix-test PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wno-missing-field-initializers)
 target_include_directories(audio-downmix-test PRIVATE .. ../src)

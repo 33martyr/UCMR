@@ -11,6 +11,7 @@
 #include "core/libraries/videoout/video_out.h"
 #include "core/libraries/videoout/videoout_error.h"
 #include "core/platform.h"
+#include "gow3_split_view.h" // gow3: Uncharted 3 splitscreen (sceVideoOutSubmitEopFlip)
 #include "video_core/renderer_vulkan/vk_presenter.h"
 
 extern std::unique_ptr<Vulkan::Presenter> presenter;
@@ -348,11 +349,14 @@ s32 sceVideoOutSubmitEopFlip(s32 handle, u32 buf_id, u32 mode, s64 flip_arg, voi
         return ORBIS_VIDEO_OUT_ERROR_INVALID_HANDLE;
     }
 
+    // gow3 (Uncharted 3 splitscreen, shim/gow3_split_view.h): the screen this frame shows. The game flips a
+    // frame with its number as the argument, and the frame was named by that number when it was queued.
+    const s32 split_screen = Gow3SplitView::Of(flip_arg);
     Platform::IrqC::Instance()->RegisterOnce(
         Platform::InterruptId::GfxFlip, [=](Platform::InterruptId irq) {
             ASSERT_MSG(irq == Platform::InterruptId::GfxFlip, "An unexpected IRQ occured");
             ASSERT_MSG(port->buffer_labels[buf_id] == 1, "Out of order flip IRQ");
-            const auto result = driver->SubmitFlip(port, buf_id, flip_arg, true);
+            const auto result = driver->SubmitFlip(port, buf_id, flip_arg, true, split_screen);
             ASSERT_MSG(result, "EOP flip submission failed");
         });
 
