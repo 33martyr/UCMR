@@ -368,6 +368,7 @@ struct SMat {
     // reads a UV channel d >= 2 that UV_d_APPLY_SCALE scales; mask_other: a mask slot of another kind (spec / tint mask)
     unsigned dmask = 0;
     bool dmscale = false, mask_other = false;
+    bool c1_uv2 = false;   // U3: COLOR_1_COLOR_MAP_USE_UV2 + UV_2_APPLY_SCALE (layer 1 inherits g_uvScale2)
 };
 struct SEnt {
     std::string pak;
@@ -444,6 +445,7 @@ struct FeatSet {
     bool specular = false, envspec = false;   // FINAL_COLOR_ADD_SPECULAR_LIGHT / SPECULAR_LIGHT_ADD_ENVIRONMENT
     bool tmap = false, talpha = false;   // the alpha from a transparency map (its own slot or shared texture 1); talpha: from the A channel of shared texture 1
     bool normal2 = false;   // a second normal map: layer 2's own (NORMAL_2_USE_NORMAL_MAP) or a detail normal
+    bool normal_blend2 = false;   // U3: blends layer 2's normal (NORMAL_1_BLEND_NORMAL_2) or uses a detail normal
 };
 struct Survey {
     std::vector<SKey> keys;
@@ -487,7 +489,7 @@ FeatSet feat_set(const std::vector<std::string> &uniq) {
     for (const std::string &x : uniq) {
         const bool dead_blk = !g_u2 && !fs.specular && (x == "COLOR_4_BLACK" || x == "COLOR_5_BLACK");
         int w = 0;
-        if (!dead_blk)
+        if (!dead_blk) {
             for (const auto &[alts, wt] : BAD) {
                 bool hit = false;
                 for (const char *a : alts) hit = hit || (a[0] == '\x01' ? ends_with(x, a + 1) : has(x, a));
@@ -496,6 +498,8 @@ FeatSet feat_set(const std::vector<std::string> &uniq) {
                     break;
                 }
             }
+            if (!g_u2 && !w && has(x, "MASK_REMAP_RANGE")) w = 12;
+        }
         fs.bad.push_back(w);
         fs.dist.push_back(has(x, "DISTORTION"));
         fs.incand.push_back(has(x, "INCANDESCENCE"));
@@ -521,6 +525,7 @@ FeatSet feat_set(const std::vector<std::string> &uniq) {
         fs.tmap = fs.tmap || x == "TRANSPARENCY_USE_TRANSPARENCY_MAP" || starts_with(x, "TRANSPARENCY_MAP_USE_SHARED_TEXTURE_1_");
         fs.talpha = fs.talpha || x == "TRANSPARENCY_MAP_USE_SHARED_TEXTURE_1_A";
         fs.normal2 = fs.normal2 || x == "NORMAL_2_USE_NORMAL_MAP" || (starts_with(x, "NORMAL_") && has(x, "_DETAIL_MAP"));
+        fs.normal_blend2 = fs.normal_blend2 || x == "NORMAL_1_BLEND_NORMAL_2" || (starts_with(x, "NORMAL_") && has(x, "_DETAIL_MAP"));
     }
     return fs;
 }
@@ -585,6 +590,7 @@ std::shared_ptr<Survey> load_survey(const fs::path &res) {
                 for (int e = 2; e <= 4; e++) other = other || (e != d && fset.count("COLOR_" + ds + "_COLOR_MAP_USE_UV" + std::to_string(e)));
                 if (fset.count("UV_" + ds + "_APPLY_SCALE") && !other && (d == 1 || fset.count("COLOR_" + ds + "_COLOR_MAP_USE_UV" + ds))) sm->uvs |= 1u << d;
             }
+            sm->c1_uv2 = fset.count("COLOR_1_COLOR_MAP_USE_UV2") && fset.count("UV_2_APPLY_SCALE");
             for (const auto &bd : sm->b) {
                 const auto r = param_role(bd.first);
                 if (r != "mask" && r != "spec") continue;
@@ -592,7 +598,8 @@ std::shared_ptr<Survey> load_survey(const fs::path &res) {
                                   bd.first[14] >= '1' && bd.first[14] <= '9';
                 const std::string k = slot ? bd.first.substr(14, 1) : std::string();
                 if (!slot || tex_role_final(bd.second) != "detail" || !fset.count("COLOR_" + k + "_APPLY_MASK_TEXTURE")) {
-                    sm->mask_other = true;
+                    // U3: only specular mask layers (Mask4..6) satisfy a PS3 spec-mask role; diffuse Mask1..3 are never spec masks
+                    if (g_u2 || !slot || k[0] >= '4') sm->mask_other = true;
                     continue;
                 }
                 sm->dmask |= 1u << (k[0] - '0');
@@ -822,8 +829,9 @@ struct M3 {
     int two_sided = -1;                // the PS3 pass state draws both faces (1), culls (0), unknown (-1)
     unsigned uvfar = 0;                // bit d: g_uvScale<d> at least 1.5x away from 1 (a tiling only a UV_d scale carries)
     // U3: the PS3 material has a '-detail' grime / streak map (its program multiplies the diffuse colour by one channel of
-    // it); grime_zw: read with the second UV slot (f[TEX0].zw) at a g_uvScale2 of its own (not g_uvScale1)
-    bool grime3 = false, grime_zw = false;
+    // it); grime_zw: read with the second UV slot (f[TEX0].zw) at a g_uvScale2 of its own (not g_uvScale1);
+    // grime_all: on a two-layer material the PS3 detail multiplies the combined post-blend colour (needs Mask3, not Mask1)
+    bool grime3 = false, grime_zw = false, grime_all = false;
     // U3: the PS4 features that carry the PS3 material's shading constants (rim, metalness, ambient diffuse, normal
     // strength, translucency, facing tint) and how many of its constants each carries
     std::vector<std::pair<std::string, int>> cfeat3;
@@ -844,8 +852,9 @@ int soft_blend_score(const M3 &m, const SMat &sm) { return m.softblend3 && !sm.s
 // transparency-map slot (it cuts by the colour map's alpha, and the PS3 colour maps of such materials are opaque BC1):
 // the cut-out parts draw solid (Facility's gate lattice, wooden lattices and grates)
 int trans_map_score(const M3 &m, const SMat &sm, const FeatSet &f) {
+    (void)sm;
     if (g_u2 || !(m.r3 & R_TRANS) || !(m.c3 & (C_CUT | C_BLEND))) return 0;
-    return (sm.r4 & R_TRANS) || f.tmap ? 0 : -30;
+    return f.tmap ? 0 : -30;
 }
 
 // dlayers: the template's grime mask layers (SMat::dmask) when the PS3 material has a grime map (U3), else 0
@@ -857,7 +866,7 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
     if (m.nrm3 && !f.normalmap) pen -= 15;
     // U3: a PS3 material with two normal maps (one per blended layer) on a template with one normal slot loses the second
     // (ps4stage binds the PS3 normals to Normal1, Normal2 / a detail normal in order)
-    if (!g_u2 && m.nrm2 && m.scr3.empty() && !f.normal2) pen -= 15;   // (a moving material keeps its scroll first)
+    if (!g_u2 && m.nrm2 && m.scr3.empty() && !(m.two3 ? f.normal_blend2 : f.normal2)) pen -= 15;   // (a moving material keeps its scroll first)
     for (const std::string &need : m.scr3) {
         bool any = false;
         for (const std::string &x : f.feats) any = any || starts_with(x, need);
@@ -922,7 +931,8 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
     // and Train Wreck's rocks got an ambient diffuse term and painted metals a metalness their programs do not have
     // (glossy pink / gold). 18 per contradiction
     for (const fp::FeatureNeed &nd : m.need3) {
-        if (has_feat(nd.feat) != nd.need) pen -= 18;
+        if (has_feat(nd.feat) != nd.need)
+            pen -= !g_u2 && nd.feat == "SPECULAR_LIGHT_ENVIRONMENT_AMBIENT_EQUALIZATION" && m.env3 && (m.r3 & R_ENV) ? 36 : 18;
         int d;
         if (nd.need && layer_of(nd.feat, d)) allowed |= 1u << d;
     }
@@ -936,7 +946,7 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
         bool any = false;
         for (const std::string &x : f.feats)
             any = any || ((starts_with(x, "COLOR_4_") || starts_with(x, "COLOR_5_") || starts_with(x, "COLOR_6_")) && has(x, "_APPLY_MASK")) ||
-                  x == "COLOR_4_APPLY_COLOR_MAP";
+                  (g_u2 && x == "COLOR_4_APPLY_COLOR_MAP");
         if (f.specular && !any) pen -= 14;
         for (const fp::ColourSpecMask &cm : m.cmask3) {
             const std::string pre = std::string(cm.layer == 1 ? "COLOR_4" : "COLOR_5") + "_APPLY_MASK_COLOR_MAP_" + std::to_string(cm.layer) + "_";
@@ -952,9 +962,11 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
         }
     }
     if (!g_u2 && f.specular && !(m.r3 & (R_SPEC | R_MASK))) {
-        // a spec-mask texture slot (Mask4/5/6) with no PS3 spec/mask texture gets flat-mask.tga (black), killing specular
-        for (int d : {4, 5, 6})
-            if (!(dlayers & (1u << d)) && has_feat("COLOR_" + std::to_string(d) + "_APPLY_MASK_TEXTURE")) pen -= 18;
+        // a spec-mask or spec-colour texture slot (Mask4..6 / Color4..6) with no PS3 spec/mask texture gets flat-mask.tga or diffuse Color2
+        for (int d : {4, 5, 6}) {
+            const std::string pfx = "COLOR_" + std::to_string(d) + "_APPLY_";
+            if (!(dlayers & (1u << d)) && (has_feat(pfx + "MASK_TEXTURE") || has_feat(pfx + "COLOR_MAP"))) pen -= 18;
+        }
     }
     pen -= 10 * popc(f.layers & ~allowed);
     if (blend3 && !(f.layers & 4)) pen -= 10;
@@ -1012,6 +1024,10 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
             if (k == "g_diffuseColorBorderTint") border_st = true;
             bool carried = false;
             for (const std::string &x : f.feats) carried = carried || has(x, need.c_str());
+            if (!g_u2 && !carried && colp(k, d) && (dlayers & (1u << d)) && !has_feat("COLOR_" + std::to_string(d) + "_APPLY_COLOR_MAP")) {
+                // ps4stage's grime_tint moves a lost grime-layer tint/brightness onto every diffuse colour layer when all have tint
+                carried = has_feat("COLOR_1_APPLY_COLOR_TINT") && (!f.blend12 || has_feat("COLOR_2_APPLY_COLOR_TINT"));
+            }
             if (!carried) sc -= k == "g_diffuseColorBorderTint" ? 6 : 12;
         }
         sc += 10 * popc(f.layers & ~6u & proven);
@@ -1755,6 +1771,9 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
             }
             // (a moving material keeps its scroll first: a second colour layer is not asked of the scrolling templates)
             if (two_cols && m.scr3.empty()) m.two3 = true;
+            if (!g_u2 && m.grime3 && m.two3)
+                for (const auto &dc : fp::detail_on_colour(progs3, n))
+                    if (dc.colour.empty()) m.grime_all = true;
             if (!g_u2)   // U3: the far tilings of the layers the PS3 material draws (layer 1; layer 2 of a two-layer one)
                 for (const auto &[k, v] : p3) {
                     int d;
@@ -1846,6 +1865,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 // UV channel of its own scale carries the PS3 g_uvScale2 tiling of it (one shared with a colour layer tiles
                 // it like that layer)
                 if (!g_u2 && m.grime3 && m.scr3.empty()) score += !sm.dmask ? -12 : m.grime_zw && !sm.dmscale ? -6 : 0;
+                if (!g_u2 && m.grime_all && m.scr3.empty() && sm.dmask && !(sm.dmask & 8u)) score -= 16;
                 // U3: a PS3 '-blend' map is the factor its program blends the two layers by: a template without a blend-map
                 // slot blends by the vertex colour or a colour channel instead and the PS3 pattern is lost (Facility's
                 // concrete floors)
@@ -1873,6 +1893,8 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                     // a PS3 layer tiled far from 1x (g_uvScale<d> 0.5 / 3 / 8 / 10 ...) on a template that cannot scale
                     // that layer stretches it (Sanctuary's moss layer at 1/10 of its tiling: a blurry green pillar)
                     score -= 30 * popc(m.uvfar & ~sm.uvs);
+                    // layer 1 routed through UV2 with UV_2_APPLY_SCALE inherits layer 2's far tiling
+                    if (sm.c1_uv2 && (m.uvfar & (1u << 2))) score -= 25;
                     // a PS3 shadow blocker draws (black) where the PS3 instance shows it; the instance flags hide the rest
                     if (sm.proxy) score -= 20;
                     // a lit PS3 surface on a template the sun does not light (interior templates) darkens outdoors

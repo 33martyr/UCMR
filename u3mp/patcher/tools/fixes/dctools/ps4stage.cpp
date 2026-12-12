@@ -796,7 +796,8 @@ std::shared_ptr<Blob> convert_light_table(const Pak &p, AutoPages &P, const std:
                                           const std::string &stage = "");
 std::shared_ptr<Blob> water_blob(const Pak &p, const std::function<std::string(const std::string &)> &matkey);
 
-Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, const Bundle &bundle, const Options &opt, Uni &U, bool build) {
+Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, const Bundle &bundle, const Options &opt, Uni &U, bool build,
+                   std::map<std::string, std::set<std::string>> *uv_kept = nullptr) {
     auto approx = [&] {   // counted in the writing pass (each pass has its own report)
         if (build && opt.approx) ++*opt.approx;
     };
@@ -1164,7 +1165,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
         uint32_t r_, g_, b_;
         bool srgb;
         if (has(low, "normal") || role == "normal") { kind = "normal"; r_ = 128; g_ = 128; b_ = 255; srgb = false; }
-        else if (role == "mask" || role == "spec" || role == "blend") { kind = "mask"; r_ = g_ = b_ = 0; srgb = false; }
+        else if (role == "mask" || role == "spec" || role == "blend" || (!g_u2 && role == "inc")) { kind = "mask"; r_ = g_ = b_ = 0; srgb = false; }
         else if (role == "trans") { kind = "trans"; r_ = g_ = b_ = 255; srgb = false; }
         else if (role == "white") { kind = "white"; r_ = g_ = b_ = 255; srgb = true; }   // the sky converter: neutral for a detail-multiply colour layer
         else if (role == "detail") { kind = "detail"; r_ = g_ = b_ = 128; srgb = false; }
@@ -1434,6 +1435,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
             for (const MatBind &b : tbinds) {
                 auto role = param_role(b.param);
                 if (role == "spec") role = "mask";
+                if (!g_u2 && opt.fixes && b.param == "g_tNdFetchIncandescenceMaskMap") role = "inc";
                 bool detail_layer = false;
                 if ((opt.sky || opt.fixes)) {
                     // a template colour layer multiplied by its Mask<n> texture: retail fills it with a '-detail' map
@@ -1444,6 +1446,8 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                     }
                     detail_leak = detail_layer;
                 }
+                const bool diffuse_mask_slot = !g_u2 && opt.fixes && !detail_layer &&
+                                               (b.param == "g_tNdFetchMask1Map" || b.param == "g_tNdFetchMask2Map" || b.param == "g_tNdFetchMask3Map");
                 TexP e = lightmap_entry(b.param);
                 if (!e && !ov_layer.empty()) {
                     std::smatch om;
@@ -1514,9 +1518,21 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 if (opt.fixes && !e && detail_normal && (!g_u2 || !own_get("detail")) && own_get("normal") && own_get("normal")->size() >= 2)
                     e = texture_for_short((*own_get("normal"))[1]);
                 if (!e && role && own_get(*role) && *role != "lightmap" && !(opt.fixes && !g_u2 && detail_normal)) {
-                    const size_t k = used_role[*role]++;
-                    const auto &v = *own_get(*role);
-                    e = texture_for_short(v[std::min(k, v.size() - 1)]);
+                    if (diffuse_mask_slot && *role == "mask") {
+                        // U3: never bind a PS3 '-spec' mask into diffuse Mask1..3 (darkens diffuse near black)
+                        const auto *s3v = own_get("spec3");
+                        std::vector<std::string> non_spec;
+                        for (const std::string &x : *own_get("mask"))
+                            if (!s3v || std::find(s3v->begin(), s3v->end(), x) == s3v->end()) non_spec.push_back(x);
+                        if (!non_spec.empty()) {
+                            const size_t k = used_role["dmask"]++;
+                            e = texture_for_short(non_spec[std::min(k, non_spec.size() - 1)]);
+                        }
+                    } else {
+                        const size_t k = used_role[*role]++;
+                        const auto &v = *own_get(*role);
+                        e = texture_for_short(v[std::min(k, v.size() - 1)]);
+                    }
                 }
                 if (!e && (opt.sky || opt.fixes) && b.param == "g_tNdFetchSharedTexture1Map") {
                     // a template that reads its transparency from shared texture 1 (and nothing else from it): the PS3
@@ -1546,7 +1562,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 if (!e && (opt.sky || opt.fixes) && has(b.param, "EnvCube"))   // water.fx's env cube: the level's own PS3 env map
                     if (const auto *v = own_get("env")) e = texture_for_short((*v)[0]);
                 if ((!e && (!role || *role == "env")) || (!e && has(b.param, "LightMap"))) e = texture_for_full(b.full, b.shrt);
-                if (!e && (opt.sky || opt.fixes) && !detail_layer) {
+                if (!e && (opt.sky || opt.fixes) && !detail_layer && !diffuse_mask_slot) {
                     // a slot left without a PS3 texture of its parameter's role: the role of the template's own texture in
                     // it (a detail slot holding a normal map, ...) takes the next PS3 texture of that role not used yet
                     const std::string own_src = std::regex_replace(!b.shrt.empty() ? b.shrt : short_of(b.full), HT2, "");
@@ -1556,7 +1572,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                         e = texture_for_short((*own_get(*tr))[used_role[*tr]++]);
                 }
                 if (!e && b.param == "g_tNdFetchTransparencyMap") e = glass_alpha();
-                if (!e) e = flat_texture((opt.sky || opt.fixes) && detail_layer ? std::optional<std::string>("white") : role, b.param);
+                if (!e) e = flat_texture(((opt.sky || opt.fixes) && detail_layer) || diffuse_mask_slot ? std::optional<std::string>("white") : role, b.param);
                 mw.binds.push_back({b.param, b.shrt, b.full, e});
             }
             if ((opt.sky || opt.fixes)) own_leak = own;
@@ -1771,26 +1787,27 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                     if (mp.name == "g_specularBrightness" || mp.name == "g_specularEnvironmentStrength" || mp.name == "g_specularSecondLobeBrightness")
                         set_first_float(mp.vals, 0.0);
             }
+            auto has_f = [&](const std::string &x) { return std::find(feats.begin(), feats.end(), x) != feats.end(); };
+            double tint6_luma = 1.0;
+            if (!g_u2 && opt.fixes && !pe->exact && !pe->twin && rec0.shader == "prime-shader.fx" && spec4 && !nospec0 && !has_f("COLOR_6_APPLY_COLOR_TINT")) {
+                const std::vector<double> *t6 = bg::param(pe->ps3params, "g_colorTint6");
+                const std::vector<double> *b6 = bg::param(pe->ps3params, "g_colorBrightness6");
+                if (t6 || b6) {
+                    const double r6 = t6 && t6->size() >= 1 ? (*t6)[0] : 1.0;
+                    const double g6 = t6 && t6->size() >= 2 ? (*t6)[1] : 1.0;
+                    const double bl6 = t6 && t6->size() >= 3 ? (*t6)[2] : 1.0;
+                    const double br6 = b6 && !b6->empty() ? (*b6)[0] : 1.0;
+                    tint6_luma = (0.2126 * r6 + 0.7152 * g6 + 0.0722 * bl6) * br6;
+                }
+            }
+            bool applied_t6 = false;
             if (!g_u2 && opt.fixes && !pe->exact && !pe->twin && rec0.shader == "prime-shader.fx" && spec4 && !slot && !nospec0) {
                 // U3: calibrate g_specularBrightness when PS3 masks specular by colour-map channels (e.g. R*G) and/or
                 // g_colorTint6, and the PS4 template has a different colour-map mask channel set (0, 1, 2, or 3 channels)
                 // or lacks COLOR_6_APPLY_COLOR_TINT: scale by (M_ps3 * tint6_luma) / M_ps4 to match PS3 1:1
-                auto has_f = [&](const std::string &x) { return std::find(feats.begin(), feats.end(), x) != feats.end(); };
                 auto has_bind = [&](const std::string &bp) {
                     return std::any_of(mw.binds.begin(), mw.binds.end(), [&](const auto &bd) { return bd.param == bp; });
                 };
-                double tint6_luma = 1.0;
-                if (!has_f("COLOR_6_APPLY_COLOR_TINT")) {
-                    const std::vector<double> *t6 = bg::param(pe->ps3params, "g_colorTint6");
-                    const std::vector<double> *b6 = bg::param(pe->ps3params, "g_colorBrightness6");
-                    if (t6 || b6) {
-                        const double r6 = t6 && t6->size() >= 1 ? (*t6)[0] : 1.0;
-                        const double g6 = t6 && t6->size() >= 2 ? (*t6)[1] : 1.0;
-                        const double bl6 = t6 && t6->size() >= 3 ? (*t6)[2] : 1.0;
-                        const double br6 = b6 && !b6->empty() ? (*b6)[0] : 1.0;
-                        tint6_luma = (0.2126 * r6 + 0.7152 * g6 + 0.0722 * bl6) * br6;
-                    }
-                }
                 const auto cmasks = fp::colour_spec_mask(progs, n);
                 if (!cmasks.empty() && !fp::mask_scale(progs, n)) {
                     double rsum = 0;
@@ -1836,16 +1853,13 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                         }
                     }
                     if (rcnt > 0) {
+                        applied_t6 = true;
                         const double sc = rsum / double(rcnt);
                         if (std::isfinite(sc) && sc > 0 && std::fabs(sc - 1.0) > 0.02)
                             for (MatParam &mp : mw.rec.params)
                                 if (mp.name == "g_specularBrightness" || mp.name == "g_specularEnvironmentStrength" || mp.name == "g_specularSecondLobeBrightness")
                                     set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) * sc));
                     }
-                } else if (cmasks.empty() && !masked && !fp::mask_scale(progs, n) && std::fabs(tint6_luma - 1.0) > 0.02 && tint6_luma > 0) {
-                    for (MatParam &mp : mw.rec.params)
-                        if (mp.name == "g_specularBrightness" || mp.name == "g_specularEnvironmentStrength" || mp.name == "g_specularSecondLobeBrightness")
-                            set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) * tint6_luma));
                 }
             }
             if (spec4 && !slot && !masked) {
@@ -1854,6 +1868,35 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                     for (MatParam &mp : mw.rec.params)
                         if (mp.name == "g_specularBrightness" || mp.name == "g_specularEnvironmentStrength" || mp.name == "g_specularSecondLobeBrightness")
                             set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) * *sc));
+            }
+            // U3: lost COLOR_6_APPLY_COLOR_TINT and/or SPECULAR_LIGHT_APPLY_METALNESS on a fallback template:
+            // on PS3, metalness scales specular & env reflection by lerp(1, diffuse_linear, metalness) and colorTint6
+            // multiplies layer 6 on top of any spec mask; without them dark bronze/metal ceilings turn into bright mirrors
+            if (!g_u2 && opt.fixes && !pe->exact && !pe->twin && rec0.shader == "prime-shader.fx" && spec4 && !nospec0) {
+                double extra_sc = 1.0;
+                if (!applied_t6 && std::fabs(tint6_luma - 1.0) > 0.02 && tint6_luma > 0) extra_sc *= tint6_luma;
+                if (!has_f("SPECULAR_LIGHT_APPLY_METALNESS")) {
+                    const std::vector<double> *mp3 = bg::param(pe->ps3params, "g_specularMetalness");
+                    const double met = mp3 && !mp3->empty() ? std::min(std::max((*mp3)[0], 0.0), 1.0) : 0.0;
+                    if (met > 0.05) {
+                        std::string f1;
+                        for (const auto &bd : mw.binds)
+                            if (bd.param == "g_tNdFetchColor1Map" && bd.e) { f1 = bd.e->full; break; }
+                        if (!f1.empty()) {
+                            const double r1 = fp::channel_mean(p, f1, 'x', true);
+                            const double g1 = fp::channel_mean(p, f1, 'y', true);
+                            const double b1 = fp::channel_mean(p, f1, 'z', true);
+                            if (std::isfinite(r1) && std::isfinite(g1) && std::isfinite(b1)) {
+                                const double luma1 = std::min(std::max(0.2126 * r1 + 0.7152 * g1 + 0.0722 * b1, 0.0), 1.0);
+                                extra_sc *= (1.0 - met) + met * luma1;
+                            }
+                        }
+                    }
+                }
+                if (std::isfinite(extra_sc) && extra_sc > 0 && std::fabs(extra_sc - 1.0) > 0.02)
+                    for (MatParam &mp : mw.rec.params)
+                        if (mp.name == "g_specularBrightness" || mp.name == "g_specularEnvironmentStrength" || mp.name == "g_specularSecondLobeBrightness")
+                            set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) * extra_sc));
             }
             if (!g_u2 && opt.fixes && !pe->exact && rec0.shader == "prime-shader.fx") {
                 // U3: a PS3 '-detail' map the program multiplies straight into a colour layer (colour * tint * brightness *
@@ -2010,7 +2053,10 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 if (v.size() != 1 || !has_feat("UV_" + std::to_string(uv) + "_APPLY_SCALE")) continue;
                 const std::string pn = "g_uvScale" + std::to_string(uv);
                 for (MatParam &mp : mw.rec.params)
-                    if (mp.name == pn) set_first_float(mp.vals, *v.begin());
+                    if (mp.name == pn) {
+                        set_first_float(mp.vals, *v.begin());
+                        if (!g_u2 && uv_kept) (*uv_kept)[n].insert(pn);
+                    }
             }
         }
         matrec[n] = std::move(mw);
@@ -3150,7 +3196,7 @@ std::shared_ptr<Blob> water_blob(const Pak &p, const std::function<std::string(c
 // non-exact prime-shader materials (not sky, not a same-file template): colour tints / brightness 1, uv scale 1, uv
 // offset / scroll 0, distortion 0, facing / border tint 1, rim 0, incandescence 0 (unless emissive by name). A value
 // array shared with a material that must keep it is not touched.
-Bytes paramfix(Bytes d, const Plan &plan) {
+Bytes paramfix(Bytes d, const Plan &plan, const std::map<std::string, std::set<std::string>> *uv_kept = nullptr) {
     const Pak q(d, "stage");
     const auto gs = q.items_of("GEOMETRY_1");
     if (gs.empty()) return d;
@@ -3207,6 +3253,9 @@ Bytes paramfix(Bytes d, const Plan &plan) {
                 own.insert("g_colorBrightness" + std::to_string(c));
                 own.insert("g_colorTint" + std::to_string(c));
             }
+            if (!g_u2 && uv_kept)
+                if (auto uk = uv_kept->find(n3); uk != uv_kept->end())
+                    for (const std::string &pk : uk->second) own.insert(pk);
         }
         std::string em = n3;
         if (n3.find('/') != std::string::npos) {   // n3.rsplit('/', 2)[-2]
@@ -3370,7 +3419,8 @@ Bytes cubefix(Bytes d, const fs::path &ps3) {
 namespace {
 
 // ps4stage.convert: pass 1 measures the longest length of every uniform per-vertex value, pass 2 writes the pak
-Bytes convert_two_pass(const fs::path &ps3, const std::string &lv, const Plan &plan, const Bundle &bundle, const Options &o) {
+Bytes convert_two_pass(const fs::path &ps3, const std::string &lv, const Plan &plan, const Bundle &bundle, const Options &o,
+                       std::map<std::string, std::set<std::string>> *uv_kept = nullptr) {
     const Pak p(ps3);
     Uni U;
     U.collecting = true;
@@ -3379,7 +3429,7 @@ Bytes convert_two_pass(const fs::path &ps3, const std::string &lv, const Plan &p
     U.collecting = false;
     U.bufs.clear();
     U.seen.clear();
-    Bytes data = convert_once(p, lv, plan, bundle, o, U, true);
+    Bytes data = convert_once(p, lv, plan, bundle, o, U, true, uv_kept);
     for (auto &[k, b] : U.bufs) b->relocs.clear();
     return data;
 }
@@ -3426,9 +3476,10 @@ Bytes stage_convert(const fs::path &ps3, const Options &o) {
             }
         }
     }
-    Bytes data = convert_two_pass(ps3, lv, plan, bundle, o);
+    std::map<std::string, std::set<std::string>> uv_kept;
+    Bytes data = convert_two_pass(ps3, lv, plan, bundle, o, &uv_kept);
     if (o.mapbuild) {
-        data = paramfix(std::move(data), plan);
+        data = paramfix(std::move(data), plan, &uv_kept);
         data = cubefix(std::move(data), ps3);
     }
     return data;
