@@ -13,6 +13,9 @@
 #define VK_USE_PLATFORM_XLIB_KHR
 #endif
 
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <vector>
 #include <fmt/ranges.h>
 
@@ -149,7 +152,10 @@ static auto GetLayerExtensions(std::vector<const char*>&& extensions,
         }
     }
 
-    if (!all_missing_vk_settings) {
+    const bool has_settings = std::ranges::any_of(extensions, [](const char* extension) {
+        return std::strcmp(extension, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME) == 0;
+    });
+    if (!all_missing_vk_settings && !has_settings) { // (gow3: macOS asks for it already)
         extensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
     }
 
@@ -208,6 +214,8 @@ std::vector<const char*> GetInstanceExtensions(Frontend::WindowSystemType window
 #if defined(__APPLE__)
     // gow3: MoltenVK is a portability driver, which the loader lists only to an instance that asks for those
     extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    // gow3: MoltenVK takes its own settings from the instance's layer settings (CreateInstance)
+    extensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
 #endif
 
     // Sanitize extension list
@@ -275,12 +283,6 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
     }();
     // gow3: a manifest the caller named (the launcher, the tests) is kept
     setenv("VK_DRIVER_FILES", icd_path.c_str(), false);
-    // gow3 13 Dec 2026 (Mac performance): MoltenVK hands a submission to Metal on a thread of its
-    // own (MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0) unless the caller chose. By default vkQueueSubmit
-    // encodes the whole command buffer for Metal on the calling thread and returns only then, so
-    // the thread that records the next command buffer stands still meanwhile. MoltenVK reads the
-    // variable when the instance is created, so it is set here, before the loader is used.
-    setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0", false);
 #endif
 
     static vk::detail::DynamicLoader dl;
@@ -328,6 +330,17 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
         Common::FS::GetUserPathString(Common::FS::PathType::LogDir);
     const char* log_path = crash_diagnostic_path.c_str();
     vk::Bool32 enable_force_barriers = vk::True;
+
+    // gow3 13 Dec 2026 (Mac performance): MoltenVK hands a submission to Metal on a queue of its
+    // own unless the user chose (MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS in the environment the
+    // process started with). By default vkQueueSubmit encodes the whole command buffer for Metal
+    // on the calling thread and returns only then: about 40 % of the draw recording thread's time
+    // in an Uncharted 3 match. Given as a layer setting, because MoltenVK reads its environment
+    // from the copy macOS made when the process started: a variable set in this process later
+    // never reaches it (measured: the encode stayed on the recording thread).
+    const char* mvk_sync_env = std::getenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS");
+    vk::Bool32 mvk_synchronous_submits =
+        mvk_sync_env && std::atoi(mvk_sync_env) != 0 ? vk::True : vk::False;
 
     const std::array layer_setings = {
         vk::LayerSettingEXT{
@@ -413,6 +426,14 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
             .type = vk::LayerSettingTypeEXT::eBool32,
             .valueCount = 1,
             .pValues = &enable_force_barriers,
+        },
+        // gow3: read by MoltenVK only (its settings carry its own name as the layer)
+        vk::LayerSettingEXT{
+            .pLayerName = "MoltenVK",
+            .pSettingName = "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS",
+            .type = vk::LayerSettingTypeEXT::eBool32,
+            .valueCount = 1,
+            .pValues = &mvk_synchronous_submits,
         },
     };
 
