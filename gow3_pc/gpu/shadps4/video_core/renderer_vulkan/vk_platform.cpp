@@ -275,6 +275,12 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
     }();
     // gow3: a manifest the caller named (the launcher, the tests) is kept
     setenv("VK_DRIVER_FILES", icd_path.c_str(), false);
+    // gow3 13 Dec 2026 (Mac performance): MoltenVK hands a submission to Metal on a thread of its
+    // own (MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0) unless the caller chose. By default vkQueueSubmit
+    // encodes the whole command buffer for Metal on the calling thread and returns only then, so
+    // the thread that records the next command buffer stands still meanwhile. MoltenVK reads the
+    // variable when the instance is created, so it is set here, before the loader is used.
+    setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0", false);
 #endif
 
     static vk::detail::DynamicLoader dl;
