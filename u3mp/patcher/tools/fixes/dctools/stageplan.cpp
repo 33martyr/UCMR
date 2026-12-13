@@ -9,12 +9,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <future>
 #include <mutex>
 #include <regex>
 #include <set>
+#include <tuple>
 #include <unordered_map>
 
 namespace u3::stage {
@@ -449,13 +451,17 @@ struct FeatSet {
     bool normal2 = false;   // a second normal map: layer 2's own (NORMAL_2_USE_NORMAL_MAP) or a detail normal
     bool normal_blend2 = false;   // U3: blends layer 2's normal (NORMAL_1_BLEND_NORMAL_2) or uses a detail normal
 };
+struct STex {
+    std::string pak, full;
+    uint32_t fmt = 0;
+};
 struct Survey {
     std::vector<SKey> keys;
     std::map<std::string, size_t> key_at;
     std::vector<std::unique_ptr<SMat>> mats;
     std::map<std::string, uint64_t> paksize;
     std::vector<FeatSet> fsets;
-    std::map<std::string, std::vector<std::pair<std::string, std::string>>> tex;   // short -> [(pak, full)]
+    std::map<std::string, std::vector<STex>> tex;   // short -> [(pak, full, fmt)]
 };
 
 const unsigned R_NORMAL = 1, R_DETAIL = 2, R_SPEC = 4, R_MASK = 8, R_BLEND = 16, R_TRANS = 32, R_ENV = 64, R_COLOR = 128;
@@ -690,7 +696,8 @@ std::shared_ptr<Survey> load_survey(const fs::path &res) {
         const std::vector<std::string> f = split(line, '\t');
         if (f.size() < 11) continue;
         const std::string full = latin1_of(f[1]);
-        S->tex[short_of(full)].push_back({latin1_of(f[0]), full});
+        const uint32_t fmt = uint32_t(std::strtoul(f[4].c_str(), nullptr, 10));
+        S->tex[short_of(full)].push_back({latin1_of(f[0]), full, fmt});
     }
     g_surveys[key] = S;
     return S;
@@ -734,7 +741,7 @@ double ps3_material_upness(const Pak &p, const std::vector<bg::Proto> &C, const 
                 const Ref cnt = bg::need(p, pg, bo + 0x24), f = bg::need(p, pg, bo + 0x28), s = bg::need(p, pg, bo);
                 const uint32_t nv = p.pu32(cnt.first, cnt.second);
                 const std::vector<bg::Attr> attrs = bg::read_format(p, f.first, f.second);
-                const std::map<int, int> prec = bg::block_prec(attrs);
+                const std::map<int, int> prec = bg::block_prec(p, f.first, f.second, attrs);
                 for (size_t ai = 0; ai < attrs.size(); ai++) {
                     if (attrs[ai].id != 2 || attrs[ai].n() < 2) continue;
                     const ORef r = bg::res(p, s.first, s.second + 8 * ai);
@@ -955,23 +962,28 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
     // shines at the PS3 brightness (2 on Oasis' cliffs: gold foil). ps4stage scales the specular of a template without
     // a mask by the mean of the PS3 mask. +6 per layer masked from its colour map, +2 per PS3 channel it reads
     if (!m.cmask3.empty()) {
+        const bool multi_ch = std::any_of(m.cmask3.begin(), m.cmask3.end(), [](const fp::ColourSpecMask &cm) { return cm.c2 != 0; });
+        const bool has_spec_map = !g_u2 && (m.r3 & R_SPEC) != 0;
         allowed |= 0x30u;
         bool any = false;
         for (const std::string &x : f.feats)
             any = any || ((starts_with(x, "COLOR_4_") || starts_with(x, "COLOR_5_") || starts_with(x, "COLOR_6_")) && has(x, "_APPLY_MASK")) ||
                   (g_u2 && x == "COLOR_4_APPLY_COLOR_MAP");
-        if (f.specular && !any) pen -= 14;
-        for (const fp::ColourSpecMask &cm : m.cmask3) {
-            const std::string pre = std::string(cm.layer == 1 ? "COLOR_4" : "COLOR_5") + "_APPLY_MASK_COLOR_MAP_" + std::to_string(cm.layer) + "_";
-            int nch = 0;
-            for (const std::string &x : f.feats) nch += int(starts_with(x, pre));
-            if (nch > 0) {
-                pen += 6;
-                const int need_nch = cm.c3 ? 3 : cm.c2 ? 2 : 1;
-                if (nch == need_nch) pen += 4;
+        if (f.specular && !any) pen -= (g_u2 || multi_ch) ? 14 : (has_spec_map ? 0 : 6);
+        if (f.specular || g_u2) {
+            for (const fp::ColourSpecMask &cm : m.cmask3) {
+                const std::string pre = std::string(cm.layer == 1 ? "COLOR_4" : "COLOR_5") + "_APPLY_MASK_COLOR_MAP_" + std::to_string(cm.layer) + "_";
+                int nch = 0;
+                for (const std::string &x : f.feats) nch += int(starts_with(x, pre));
+                if (nch > 0) {
+                    pen += (g_u2 || multi_ch) ? 6 : (has_spec_map ? 0 : 2);
+                    const int need_nch = cm.c3 ? 3 : cm.c2 ? 2 : 1;
+                    if (nch == need_nch && (g_u2 || multi_ch || !has_spec_map)) pen += 4;
+                }
+                if (g_u2 || multi_ch || !has_spec_map)
+                    for (char c : {cm.c1, cm.c2, cm.c3})
+                        if (c && has_feat(pre + (c == 'x' ? "R" : c == 'y' ? "G" : "B"))) pen += 2;
             }
-            for (char c : {cm.c1, cm.c2, cm.c3})
-                if (c && has_feat(pre + (c == 'x' ? "R" : c == 'y' ? "G" : "B"))) pen += 2;
         }
     }
     if (!g_u2 && f.specular && !(m.r3 & (R_SPEC | R_MASK))) {
@@ -1003,7 +1015,9 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
             // (U3: a feature the PS3 program needs, and the colour-map spec masks of a program that has them, are no
             // foreign features)
             for (const fp::FeatureNeed &nd : m.need3) skip = skip || (nd.need && f.feats[i] == nd.feat);
-            skip = skip || (!m.cmask3.empty() && has(f.feats[i], "MASK_COLOR_MAP"));
+            const bool cmask_multi = std::any_of(m.cmask3.begin(), m.cmask3.end(), [](const fp::ColourSpecMask &cm) { return cm.c2 != 0; });
+            const bool has_spec_tex = has_feat("COLOR_4_APPLY_MASK_TEXTURE") || has_feat("COLOR_4_APPLY_COLOR_MAP");
+            skip = skip || (!m.cmask3.empty() && (g_u2 || cmask_multi || !(m.r3 & R_SPEC) || has_spec_tex) && has(f.feats[i], "MASK_COLOR_MAP"));
             if (!skip) {
                 pen -= f.bad[i];
                 if (!g_u2 && has(f.feats[i], "CAUSTICS")) pen -= 15;
@@ -1883,11 +1897,11 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                                     (!g_u2 && spec_kept ? R_MASK : 0u);
                 int score = popc(r3 & r4) * 2 - popc(r4 & ~r3) - popc(r3 & ~r4);
                 // U3: a PS3 grime / streak map on a template without a '-detail' mask layer is lost: never bound into a
-                // detail-normal or height slot (ruins' plaster lost its streaks to a flat height map); a mask layer on a
-                // UV channel of its own scale carries the PS3 g_uvScale2 tiling of it (one shared with a colour layer tiles
-                // it like that layer)
-                if (!g_u2 && m.grime3 && m.scr3.empty()) score += !sm.dmask ? -12 : m.grime_zw && !sm.dmscale ? -6 : 0;
-                if (!g_u2 && m.grime_all && m.scr3.empty() && sm.dmask && !(sm.dmask & 8u)) score -= 16;
+                // detail-normal or height slot (ruins' plaster lost its streaks to a flat height map and blew out 6.5x
+                // under high g_colorBrightness); a mask layer on a UV channel of its own scale carries the PS3
+                // g_uvScale2 tiling of it (one shared with a colour layer tiles it like that layer)
+                if (!g_u2 && m.grime3 && m.scr3.empty()) score += !sm.dmask ? -30 : m.grime_zw && !sm.dmscale ? -6 : 0;
+                if (!g_u2 && m.grime_all && m.scr3.empty() && sm.dmask && !(sm.dmask & 8u)) score -= 20;
                 // U3: a PS3 '-blend' map is the factor its program blends the two layers by: a template without a blend-map
                 // slot blends by the vertex colour or a colour channel instead and the PS3 pattern is lost (Facility's
                 // concrete floors)
@@ -1991,22 +2005,50 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
         for (const auto &b : out[n].binds) shorts.push_back(b.second);
     std::set<std::string> want_done;
     std::set<std::pair<std::string, std::string>> want;
+    auto is_srgb_fmt = [](uint32_t fmt) -> int {
+        if (fmt == 0x48 || fmt == 0x4b || fmt == 0x4e || fmt == 0x5b) return 1;
+        if (fmt == 0x47 || fmt == 0x4a || fmt == 0x4d || fmt == 0x57) return 0;
+        return -1;
+    };
     for (const std::string &s : shorts) {
         if (want_done.count(s)) continue;
         auto ti = S->tex.find(s);
         if (ti == S->tex.end()) continue;
-        const std::pair<std::string, std::string> *best = nullptr;
-        std::pair<int, int64_t> bk{};
-        for (const auto &x : ti->second) {
-            auto ps = S->paksize.find(x.first);
-            const std::pair<int, int64_t> k{used[x.first] > 0 ? 1 : 0, -int64_t(ps == S->paksize.end() ? (1ull << 40) : ps->second)};
+        // U3: retail sometimes cooks the same texture twice with different hashes (BC1 UNORM 0x47 for a blend/height
+        // read and BC1 sRGB 0x48 for a diffuse colour read, e.g. yem-cobblestones-01-color.tga in yem-chase-rooftops).
+        // When both linear and sRGB variants exist, match PS3's sampler gamma (else the role: colour -> sRGB).
+        int want_sr = -1;
+        if (!g_u2) {
+            bool has_sr = false, has_lin = false;
+            for (const STex &x : ti->second) {
+                const int f = is_srgb_fmt(x.fmt);
+                if (f == 1) has_sr = true;
+                else if (f == 0) has_lin = true;
+            }
+            if (has_sr && has_lin) {
+                const int g = fp::texture_gamma(progs3, s);
+                if (g >= 0) want_sr = g;
+                else {
+                    const auto r = tex_role_final(s);
+                    const std::string low = lower(s);
+                    if (r == "color" && !has(low, "-height") && !has(low, "-inc") && !has(low, "-blend") && !has(low, "-mask")) want_sr = 1;
+                    else if (r == "mask" || r == "blend" || r == "spec" || r == "normal") want_sr = 0;
+                }
+            }
+        }
+        const STex *best = nullptr;
+        std::tuple<int, int, int64_t> bk{};
+        for (const STex &x : ti->second) {
+            auto ps = S->paksize.find(x.pak);
+            const int fm = want_sr >= 0 && is_srgb_fmt(x.fmt) == want_sr ? 1 : 0;
+            const std::tuple<int, int, int64_t> k{fm, used[x.pak] > 0 ? 1 : 0, -int64_t(ps == S->paksize.end() ? (1ull << 40) : ps->second)};
             if (!best || k > bk) {
                 best = &x;
                 bk = k;
             }
         }
         want_done.insert(s);
-        want.insert(*best);
+        want.insert({best->pak, best->full});
     }
     std::set<std::pair<std::string, std::string>> rm;
     for (const std::string &n : order) rm.insert({out[n].pak, out[n].key});

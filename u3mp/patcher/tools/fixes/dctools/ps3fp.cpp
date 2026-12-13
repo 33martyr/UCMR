@@ -650,8 +650,14 @@ std::optional<BlendSource> blend_source(Ps3Programs &P, const std::string &name)
         return std::nullopt;
     }
     const auto um = unit_map(nref, L);
-    if (!um || !um->count(ch->unit)) return std::nullopt;
-    const auto &r = nref[um->at(ch->unit)];
+    std::optional<size_t> ri;
+    if (um && um->count(ch->unit)) ri = um->at(ch->unit);
+    else if (!g_u2 && P.units) {
+        if (const auto ui = P.units->find(name); ui != P.units->end())
+            if (const auto uj = ui->second.find(ch->unit); uj != ui->second.end() && uj->second < nref.size()) ri = uj->second;
+    }
+    if (!ri) return std::nullopt;
+    const auto &r = nref[*ri];
     BlendSource b;
     b.full = r.full;
     b.chan = ch->chan;
@@ -1307,7 +1313,7 @@ std::vector<FeatureNeed> program_features(Ps3Programs &P, const std::string &nam
                                 if (jt && *jt >= 0 && starts(O[size_t(*jt)].op, "TEX")) {
                                     if (auto u = tex_unit(O[size_t(*jt)].l); u && cu.count(*u) && *u == *cu.begin()) col_hit++;
                                     else other_hit++;
-                                } else
+                                } else if (g_u2 || !jt || *jt < 0 || O[size_t(*jt)].op != "MAD")
                                     other_hit++;
                             }
                             if (col_hit == 1 && other_hit == 1) push("COLOR_5_BLACK", true);
@@ -1650,7 +1656,12 @@ std::vector<DetailOnColour> detail_on_colour(Ps3Programs &P, const std::string &
                 for (int i = 0; i < int(std::min<size_t>(u.a.size(), 2)); i++)
                     if (base(u.a[size_t(i)]) == reg && u.a[size_t(i)].find('.') != std::string::npos && dot1(u.a[size_t(i)]) == std::string(4, ch[0])) at = i;
                 if (at < 0) {
-                    if (std::any_of(u.a.begin(), u.a.end(), [&](const std::string &x) { return base(x) == reg; })) break;   // used otherwise
+                    if (std::any_of(u.a.begin(), u.a.end(), [&](const std::string &x) {
+                            if (base(x) != reg) return false;
+                            if (!g_u2 && x.find('.') != std::string::npos && dot1(x).find(ch[0]) == std::string::npos) return false;
+                            return true;
+                        }))
+                        break;   // used otherwise
                     continue;
                 }
                 if (!((u.op == "MUL" && u.a.size() == 2) || (u.op == "MAD" && u.a.size() == 3))) break;
@@ -1998,9 +2009,22 @@ std::optional<MaskTex> incand_mask(Ps3Programs &P, const std::string &name) {
     std::vector<Op> O;
     O.reserve(L.size());
     for (const std::string &l : L) O.push_back(parse_op(l));
-    for (int i = int(O.size()) - 1; i >= 0; i--) {
+    // Trace backwards from the final H0.xyz output (unwrapping MAX/MOV and at most one trailing fog lerp) so we only
+    // match a final incandescence lerp(lit, incand, mask) and never a mid-shader diffuse layer blend.
+    std::string cur = "H0";
+    int before = int(O.size());
+    for (int hop = 0; hop < 4; hop++) {
+        const auto wi = writer(O, cur, "x", before);
+        if (!wi || *wi < 0) break;
+        const int i = *wi;
         const Op &o = O[size_t(i)];
-        if (!o.ok || o.op != "MAD" || o.a.size() != 3 || o.d.find('.') == std::string::npos || dot1(o.d) != "xyz") continue;
+        if (!o.ok) break;
+        if ((o.op == "MAX" || o.op == "MOV" || o.op == "MOV_SAT") && !o.a.empty() && in_HR(base(o.a[0]))) {
+            cur = base(o.a[0]);
+            before = i;
+            continue;
+        }
+        if (o.op != "MAD" || o.a.size() != 3 || o.d.find('.') == std::string::npos || dot1(o.d) != "xyz") break;
         for (int fi = 0; fi < 2; fi++) {
             const std::string &fop = o.a[size_t(fi)], &dop = o.a[size_t(1 - fi)], &lop = o.a[2];
             if (starts(fop, "-") || fop.find('.') == std::string::npos) continue;
@@ -2022,6 +2046,14 @@ std::optional<MaskTex> incand_mask(Ps3Programs &P, const std::string &name) {
                 }
             }
         }
+        // If this final MAD is a fog lerp MAD out.xyz, fog_f, (fog_col - lit), lit, step into lit and keep checking
+        const std::string lb = base(o.a[2]);
+        if (!lb.empty() && in_HR(lb)) {
+            cur = lb;
+            before = i;
+            continue;
+        }
+        break;
     }
     return std::nullopt;
 }
