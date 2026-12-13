@@ -203,7 +203,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/deps
-          key: deps-macos13.3-vulkan1.4.350-loader-vma3.4.0-fmt12.1.0-robinmap1.4.1-zydis4.1.1-boost1.83.0-glslang14.0.0-sdl3.4.10-opus1.5.2-xxhash0.8.3
+          # (a key must not be the start of an older one: the cache also restores by prefix, and the libraries
+          # are then built on top of the old folder)
+          key: deps-x64-macos13.3-vulkan1.4.350-loader-vma3.4.0-fmt12.1.0-robinmap1.4.1-zydis4.1.1-boost1.83.0-glslang14.0.0-sdl3.4.10-opus1.5.2-xxhash0.8.3
 
       - name: Libraries
         if: steps.deps.outputs.cache-hit != 'true'
