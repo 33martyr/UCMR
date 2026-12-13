@@ -22,6 +22,7 @@
 #include "port.h"
 #include "ps3titles.h"   // the PS3 releases' installs in dev_hdd0/game (Uncharted 2 and 3 DLC)
 #include "known_builds.h"   // the game builds by their executables' byte counts (other regions)
+#include "sha256.h"   // the server set id of the DNS (u3_server_list)
 
 #ifdef _WIN32
 #include <windows.h>
@@ -2519,6 +2520,38 @@ void u3_ps3_values() {
     write_text_file(to, from);
 }
 
+// The server's own list of its services (ticket-server, report-server, session manager, invite-server: net18.bin's
+// server list, as PS3 1.19 reads it at NetInit): the helper reads <user dir>\data\net18.bin once per run and connects
+// to the hosts and ports it names; without the file it uses the DNS address with the default ports. A server may run
+// these services on another machine than its DNS address, and its session manager is only reachable there. So the
+// net18.bin of the set in place goes into the game's data folder when that set is the one of the DNS set now (PLAY
+// put it in place just before, server_place_commands); in every other case (no DNS, no set of this server yet, the
+// import's own files) the folder keeps no net18.bin, so no game connects to another server's machines. Called before
+// every game start.
+void u3_server_list() {
+    const std::string to = join(join(g.user_dir, "data"), "net18.bin");
+    const std::string dns = u3_dns();
+    std::string from;
+    if (!dns.empty()) {
+        sha256::Hash h;
+        h.update(dns.data(), dns.size());
+        const std::string id = "s" + h.hex().substr(0, 10);   // the importer's set id (servers.cpp id_of)
+        const std::string folder = join(u3_data(), "servers");
+        const Value a = read_json(join(folder, "active.json"));
+        if (text(a, "id") == id && text(a, "state") == "active")
+            from = read_file(join(join(join(join(join(folder, id), "data2"), "BCES01670DATA2"), "USRDIR"), "net18.bin"));
+    }
+    if (from.empty()) {
+        std::error_code gone;
+        std::filesystem::remove(port::path_utf8(to), gone);
+        return;
+    }
+    if (read_file(to) == from) return;
+    std::error_code made;
+    std::filesystem::create_directories(port::path_utf8(join(g.user_dir, "data")), made);
+    write_text_file(to, from);
+}
+
 // the game's environment beyond the launcher's settings: Uncharted 3's multiplayer image and overlays
 void u3_env(std::vector<std::pair<std::string, Value>> &env) {
     for (const char *k : {"UNCHARTED_U3MP_IMAGE", "UNCHARTED_U3MP_IMAGE_SHA256", "UNCHARTED_U3MP_OVERLAYS", "UNCHARTED_U3MP_VERSION",
@@ -2530,6 +2563,7 @@ void u3_env(std::vector<std::pair<std::string, Value>> &env) {
     const Value s = u3_state();
     if (u3_running() && !truthy(s.get("staging"))) return;   // the files are being made: Uncharted 3 starts without them
     if (!u3_ready(s).first) return;
+    u3_server_list();
     const Value &image = *s.get("image");
     env.push_back({"UNCHARTED_U3MP_IMAGE", Value::text(text(image, "path"))});
     const std::string file_sha = text(image, "file_sha256");
