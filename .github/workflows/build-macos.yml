@@ -165,14 +165,14 @@ jobs:
 
   # The game runtime (gow3_pc/build.sh) and its unit tests. The libraries it links are built here for the oldest macOS
   # the package runs on (Homebrew's are built for the runner's own macOS), into ~/deps: as on Linux, plus the Vulkan
-  # loader (the package ships it with MoltenVK, Vulkan on Metal), SDL3, Opus and xxHash.
+  # loader (the package ships it with MoltenVK, Vulkan on Metal), SDL3, Opus and xxHash. MoltenVK is built from
+  # Khronos's source with the project's change (tools/build_moltenvk.sh).
   runtime:
     name: Game runtime and unit tests
     runs-on: macos-15-intel
     timeout-minutes: 150
     env:
       SDL3_VERSION: release-3.4.10
-      MOLTENVK_VERSION: v1.4.2
     steps:
       - name: Check out (with submodules)
         uses: actions/checkout@v4
@@ -203,7 +203,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/deps
-          key: deps-macos13.3-vulkan1.4.350-loader-vma3.4.0-fmt12.1.0-robinmap1.4.1-zydis4.1.1-boost1.83.0-glslang14.0.0-sdl3.4.10-opus1.5.2-xxhash0.8.3-moltenvk1.4.2
+          key: deps-macos13.3-vulkan1.4.350-loader-vma3.4.0-fmt12.1.0-robinmap1.4.1-zydis4.1.1-boost1.83.0-glslang14.0.0-sdl3.4.10-opus1.5.2-xxhash0.8.3
 
       - name: Libraries
         if: steps.deps.outputs.cache-hit != 'true'
@@ -251,15 +251,7 @@ jobs:
           tar -C "$RUNNER_TEMP" -xjf "$RUNNER_TEMP/boost.tar.bz2" boost_1_83_0/boost boost_1_83_0/LICENSE_1_0.txt
           mv "$RUNNER_TEMP/boost_1_83_0/boost" "$HOME/deps/include/"
           license Boost "$RUNNER_TEMP/boost_1_83_0/LICENSE_1_0.txt"
-          # MoltenVK (Vulkan on Metal): Khronos's release build, the Vulkan driver the package ships
-          curl -fsSL -o "$RUNNER_TEMP/moltenvk.tar" \
-            "https://github.com/KhronosGroup/MoltenVK/releases/download/$MOLTENVK_VERSION/MoltenVK-macos.tar"
-          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/moltenvk.tar"
-          mkdir -p "$HOME/deps/moltenvk"
-          find "$RUNNER_TEMP/MoltenVK" -name libMoltenVK.dylib -path '*dynamic*' -exec cp {} "$HOME/deps/moltenvk/" \;
-          find "$RUNNER_TEMP/MoltenVK" -name MoltenVK_icd.json -path '*dynamic*' -exec cp {} "$HOME/deps/moltenvk/" \;
-          license MoltenVK "$RUNNER_TEMP/MoltenVK/LICENSE"
-          ls -l "$HOME/deps/moltenvk" "$HOME/deps/lib"
+          ls -l "$HOME/deps/lib"
 
       # kept at once, so a later failing step does not make the next run build them again
       - name: Keep the libraries
@@ -268,6 +260,23 @@ jobs:
         with:
           path: ~/deps
           key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      # MoltenVK (Vulkan on Metal), the Vulkan driver the package ships: Khronos's source at the tag with the project's
+      # change (tools/moltenvk: the patch and what it does), built by tools/build_moltenvk.sh; a build of the same
+      # patch is reused. Then beside the other libraries, where tools/package_macos.sh takes it and its licenses from.
+      - name: Reuse MoltenVK
+        uses: actions/cache@v4
+        with:
+          path: downloads/moltenvk-1.4.2-ucmr
+          key: moltenvk-1.4.2-ucmr-${{ hashFiles('tools/build_moltenvk.sh', 'tools/moltenvk/**') }}
+
+      - name: MoltenVK
+        run: |
+          built=$(bash tools/build_moltenvk.sh)
+          mkdir -p ~/deps/moltenvk ~/deps/share/licenses/MoltenVK
+          cp "$built/libMoltenVK.dylib" "$built/MoltenVK_icd.json" ~/deps/moltenvk/
+          cp "$built"/licenses/* ~/deps/share/licenses/MoltenVK/
+          ls -l ~/deps/moltenvk ~/deps/share/licenses/MoltenVK
 
       - name: Use them
         run: |

@@ -1,0 +1,23 @@
+MoltenVK in this package: changed from Khronos's MoltenVK 1.4.2
+================================================================
+
+libMoltenVK.dylib in this package is built from the source of MoltenVK 1.4.2
+(https://github.com/KhronosGroup/MoltenVK, tag v1.4.2, Apache License 2.0, see LICENSE beside this file) with one
+change by the UCMR project. The change is the file concurrent-dispatch.patch beside this file; nothing else differs
+from Khronos's source. tools/build_moltenvk.sh in the UCMR repository builds it.
+
+The changed file
+  MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+
+What the change does
+  The Metal compute encoder that holds the dispatches of vkCmdDispatch and vkCmdDispatchIndirect is created as a
+  concurrent encoder (MTLDispatchTypeConcurrent) instead of a serial one, on the systems where MoltenVK ends the
+  current encoder at a Vulkan pipeline barrier (Metal argument buffers with a residency set). Everywhere else, and
+  for every other use of a compute encoder, it stays serial as in MoltenVK 1.4.2.
+
+Why
+  Vulkan allows dispatches with no pipeline barrier between them to run at the same time, and a barrier still puts
+  the dispatches on either side of it in order, because it ends the encoder. In a serial encoder Metal starts each
+  dispatch only after the one before it has finished. Uncharted 3's multiplayer records several hundred small
+  dispatches in a row each frame (skinning of characters and effects, one per object); one after another they took
+  3 to 6 ms of each frame on an Apple M5 Pro while most of the GPU was idle. Side by side that time is gone.

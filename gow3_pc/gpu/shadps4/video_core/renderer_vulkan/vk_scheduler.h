@@ -821,8 +821,14 @@ public:
     /// Held only when every access the barrier covers was made in this run of dispatches
     /// (`first_access_serial`: RecordSerial() at the first access since the last barrier): a write
     /// from an earlier encoder still gets its barrier in front of the dispatch that reads it.
-    /// On for MoltenVK only (other drivers need the barrier between the dispatches);
-    /// GOW3_HOLD_COMPUTE_BARRIERS=0: off, =1: on for every driver (tests of the command order).
+    /// 13 Dec 2026: off unless GOW3_HOLD_COMPUTE_BARRIERS=1. It was on for MoltenVK and made one
+    /// long serial encoder of the frame's dispatches (about 740 in a match, each started only
+    /// after the one before it had finished: 3 to 6 ms of the frame with most of the GPU idle).
+    /// The MoltenVK the package ships (tools/moltenvk) makes that encoder concurrent wherever a
+    /// barrier ends it, so dispatches run side by side and the barrier has to be recorded where
+    /// it belongs: holding it there would let a dispatch run beside the one whose output it
+    /// reads. The switch stays for a MoltenVK without that change (serial encoders), and no
+    /// other driver may get it (they need the barrier between the dispatches).
     [[nodiscard]] bool CanHoldComputeBarrier(u64 first_access_serial) const noexcept {
         return hold_compute_barriers && record_serial == dispatch_serial &&
                first_access_serial > run_serial;

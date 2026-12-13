@@ -63,8 +63,7 @@ Scheduler::Scheduler(const Instance& instance, bool threaded_recording)
     checkpoint_callers = instance.HasGpuCheckpoints() && checkpoints && checkpoints[0] == '2';
     // gow3 12 Dec 2026: see CanHoldComputeBarrier() (vk_scheduler.h).
     const char* hold = std::getenv("GOW3_HOLD_COMPUTE_BARRIERS");
-    hold_compute_barriers = hold && hold[0] ? hold[0] != '0'
-                                            : instance.GetDriverID() == vk::DriverId::eMoltenvk;
+    hold_compute_barriers = hold && hold[0] && hold[0] != '0';
     // gow3 5 Nov 2026: breadcrumbs with GOW3_GPU_BREADCRUMBS=1, or with GOW3_GPU_CHECKPOINTS on a
     // card that has no NVIDIA checkpoints (the same reports for every vendor).
     const char* crumbs = std::getenv("GOW3_GPU_BREADCRUMBS");
