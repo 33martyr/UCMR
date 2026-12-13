@@ -57,6 +57,7 @@ std::vector<Attr> read_format(const Pak &p, uint32_t pg, uint64_t fmt);
 // prec: the nominal bit depth of a 0x0N attribute (background blocks, block_prec), < 0 = none
 Mat decode_attr(const Pak &p, uint32_t pg, uint64_t fmt, const Attr &a, uint32_t data_pg, uint64_t data_off, uint32_t nv, int prec = -1);
 std::map<int, int> block_prec(const std::vector<Attr> &attrs);
+std::map<int, int> block_prec(const Pak &p, uint32_t pg, uint64_t fmt, const std::vector<Attr> &attrs);
 std::vector<std::array<uint32_t, 3>> decode_indices(const uint8_t *raw, size_t len, uint32_t ntris);
 using Influence = std::vector<std::pair<uint32_t, uint32_t>>;   // (joint, weight), ascending weight
 std::vector<Influence> decode_skin(const Pak &p, uint32_t page, uint64_t info, uint32_t nverts);

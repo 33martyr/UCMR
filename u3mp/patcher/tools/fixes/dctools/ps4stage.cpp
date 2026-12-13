@@ -260,7 +260,7 @@ Block decode_block3(const Pak &p, const Ref &blk, const std::vector<std::pair<OR
     out.nv = p.pu32(cnt.first, cnt.second);
     const Ref f = bg::need(p, pg, bo + 0x28), s = bg::need(p, pg, bo);
     const std::vector<bg::Attr> attrs = bg::read_format(p, f.first, f.second);
-    const std::map<int, int> prec = bg::block_prec(attrs);
+    const std::map<int, int> prec = bg::block_prec(p, f.first, f.second, attrs);
     for (const bg::Attr &a : attrs) out.order.push_back(a.id);
     for (size_t ai = 0; ai < attrs.size(); ai++) {
         const bg::Attr &a = attrs[ai];
@@ -290,7 +290,7 @@ Block decode_block3(const Pak &p, const Ref &blk, const std::vector<std::pair<OR
         bool lm = false;
         if (ifmt) {
             const std::vector<bg::Attr> iattrs = bg::read_format(p, ifmt->first, ifmt->second);
-            const std::map<int, int> iprec = bg::block_prec(iattrs);
+            const std::map<int, int> iprec = bg::block_prec(p, ifmt->first, ifmt->second, iattrs);
             uint32_t k = 0;
             for (const bg::Attr &a : iattrs) {
                 if (!inst_attr(a.id)) continue;
@@ -1987,6 +1987,21 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                         const std::string bp = "g_colorBrightness" + std::to_string(tl);
                         for (MatParam &mp : mw.rec.params)
                             if (mp.name == bp) set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) * v));
+                        break;
+                    }
+                // U3: lost post-blend '-detail' grime map (dc.colour empty, e.g. Ruins' streaks-002-detail with high
+                // g_colorBrightness1/2) on a template without a tint-only layer: scale each diffuse colour layer's
+                // g_colorBrightness<c> by the detail's linear mean so the surface does not overexpose
+                if (!g_u2 && scaled.empty() && tl <= 0)
+                    for (const fp::DetailOnColour &dc : fp::detail_on_colour(progs, n)) {
+                        if (!dc.colour.empty() || !bound(leaf(dc.detail)).empty()) continue;
+                        const double v = fp::channel_mean(p, dc.detail, dc.chan, dc.gamma);
+                        if (!std::isfinite(v) || v <= 0) continue;
+                        for (int c : {1, 2}) {
+                            const std::string bp = "g_colorBrightness" + std::to_string(c);
+                            for (MatParam &mp : mw.rec.params)
+                                if (mp.name == bp) set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) * v));
+                        }
                         break;
                     }
                 // U3: the detail kept in a mask slot but the tint of its layer lost: see grime_tint

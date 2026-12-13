@@ -3,6 +3,7 @@
 
 #include "u3fix.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -157,6 +158,66 @@ std::map<int, int> block_prec(const std::vector<Attr> &attrs) {
             out[a.id] = std::max(1, std::min(t == TYPE_BITS.end() ? 8 : t->second, P));
         }
     for (const Attr &a : attrs)   // instance constant (iconst, 0x4e): its own widest field
+        if (a.id == 0x4e && (a.fmt & 0xf0) == 0) {
+            int m = 0;
+            bool any = false;
+            for (int k = 0; k < std::min(a.n(), 4); k++) { m = any ? std::max<int>(m, a.w[k]) : a.w[k]; any = true; }
+            out[0x4e] = std::max(1, any ? m : 1);
+        }
+    return out;
+}
+
+std::map<int, int> block_prec(const Pak &p, uint32_t pg, uint64_t fmt, const std::vector<Attr> &attrs) {
+    if (g_u2) return block_prec(attrs);
+    static const std::map<int, int> TYPE_BITS = {{2, 10}, {3, 10}, {0x15, 8}};
+    int P = 0;
+    for (const Attr &a : attrs) {
+        if ((a.fmt & 0xf0) != 0 || a.id == 0x15 || a.id == 0x4c || a.id == 0x4e) continue;
+        int m = 0;
+        for (int k = 0; k < std::min(a.n(), 4); k++)
+            if (a.w[k] > 1) m = std::max<int>(m, a.w[k]);
+        P = std::max(P, m);
+    }
+    // U3: when normals (0x02) and tangents (0x03) are bounding-box affine encoded (0x60 / 0x40), there is no 0x0N
+    // normal/tangent to read the block's quantization precision P from, and defaulting P = 8 halves 7-bit vertex colours
+    // (0..127 decoded as 0..0.498 on Yemen's cobblestone and concrete streets). Recover P from the affine normal/tangent
+    // step size 2 / (2^P - 1) stored in A[c] for the xyz components.
+    if (!P) {
+        const uint64_t b = p.pbase(pg);
+        for (const Attr &a : attrs) {
+            if (a.id != 2 && a.id != 3) continue;
+            const int kind = a.fmt & 0xf0;
+            if (kind != 0x60 && kind != 0x40) continue;
+            for (int c = 0; c < std::min(a.n(), 3); c++) {
+                if (a.w[c] == 0) continue;
+                const uint64_t ao = b + fmt + a.off + 4ull * c;
+                if (ao + 4 > p.d.size()) continue;
+                const double A = std::fabs(double(bef32(p, ao)));
+                const double step = A * (kind == 0x60 ? 4.0 * 0x1p-23 : 0x1p-21);
+                if (step <= 0.0) continue;
+                const double q = 2.0 / step;
+                for (int bits = 4; bits <= 12; bits++) {
+                    if (std::fabs(q - double((1 << bits) - 1)) < 0.5) {
+                        P = std::max(P, bits);
+                        break;
+                    }
+                }
+            }
+        }
+        if (P > 0) {
+            for (const Attr &a : attrs)
+                if ((a.fmt & 0xf0) == 0 && a.id != 0x4c && a.id != 0x4e)
+                    for (int k = 0; k < std::min(a.n(), 4); k++) P = std::max<int>(P, a.w[k]);
+        }
+    }
+    if (!P) P = 8;   // colour-only block: bytes
+    std::map<int, int> out;
+    for (const Attr &a : attrs)
+        if ((a.fmt & 0xf0) == 0) {
+            auto t = TYPE_BITS.find(a.id);
+            out[a.id] = std::max(1, std::min(t == TYPE_BITS.end() ? 8 : t->second, P));
+        }
+    for (const Attr &a : attrs)
         if (a.id == 0x4e && (a.fmt & 0xf0) == 0) {
             int m = 0;
             bool any = false;
