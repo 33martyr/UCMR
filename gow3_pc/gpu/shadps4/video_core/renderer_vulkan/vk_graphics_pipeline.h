@@ -13,6 +13,7 @@
 #include "video_core/amdgpu/regs_depth.h"
 #include "video_core/amdgpu/regs_primitive.h"
 #include "video_core/renderer_vulkan/vk_pipeline_common.h"
+#include "video_core/renderer_vulkan/vk_render_pass_merges.h"
 
 namespace VideoCore {
 class BufferCache;
@@ -23,6 +24,14 @@ namespace Vulkan {
 
 static constexpr u32 MaxShaderStages = static_cast<u32>(Shader::SwStage::NumLogicalStages);
 static constexpr u32 MaxVertexBufferCount = 32;
+
+/// gow3 (GOW3_COLORLESS_JOIN, see RenderPassMergeEnabled): a draw that writes no colour joins the
+/// open render pass of the draw before it, with a pipeline variant that has that pass's colour
+/// formats and write mask 0 (Rasterizer::DrawRecord, PipelineCache::ColorJoinVariant).
+inline bool ColorlessJoinEnabled() {
+    static const bool on = RenderPassMergeEnabled("GOW3_COLORLESS_JOIN");
+    return on;
+}
 
 class Instance;
 class Scheduler;
@@ -133,6 +142,11 @@ public:
 
 private:
     void BuildDescSetLayout(bool preloading);
+
+public:
+    /// gow3 (GOW3_COLORLESS_JOIN): what a variant with other colour formats is built from.
+    std::array<Shader::RuntimeInfo, MaxShaderStages> join_runtime_infos{};
+    std::array<vk::ShaderModule, MaxShaderStages> join_modules{};
 
 private:
     GraphicsPipelineKey key;

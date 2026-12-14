@@ -313,6 +313,8 @@ private:
                       Shader::Backend::Bindings& binding, u32& write_index, bool& barrier,
                       bool on_helper = false);
     bool BindResources(const Pipeline* pipeline);
+    bool TryColorlessJoin(const GraphicsPipeline*& pipeline, RenderState& state);
+    void NoteJoinSource(const GraphicsPipeline* pipeline, const RenderState& state, bool joined);
     void BindSamplers(const Shader::Info& stage, const PreparedStage* prepared,
                       Shader::Backend::Bindings& binding, u32& write_index);
     /// gow3: a stage's resolved textures remembered by its prepared T# hashes
@@ -446,6 +448,11 @@ private:
     boost::container::static_vector<vk::DescriptorBufferInfo, Shader::NUM_BUFFERS> buffer_infos;
     using BoundImageList = boost::container::static_vector<VideoCore::ImageId, MaxImageDescriptors>;
     BoundImageList bound_images;
+    // gow3 (GOW3_COLORLESS_JOIN): the open render pass a draw without colour may join.
+    RenderState join_state{};
+    const GraphicsPipeline* join_pipeline = nullptr;
+    std::array<VideoCore::ImageId, AmdGpu::NUM_COLOR_BUFFERS> join_color_ids{};
+    std::array<u64, 7> join_counts{};
     struct BoundBuffer {
         const VideoCore::Buffer* buffer;
         u64 offset;

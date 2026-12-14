@@ -29,6 +29,7 @@
 #include "common/thread.h"
 #include "imgui/renderer/texture_manager.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_render_pass_merges.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "gow3_threads.h"
 
@@ -147,8 +148,48 @@ static vk::PipelineStageFlags2 SharedAttachmentStages(const RenderState& a, cons
     return stages;
 }
 
+// gow3 14 Dec 2026 (GOW3_KEEP_CLEARED_PASS, see RenderPassMergeEnabled): a pass that began with a
+// clear, followed by the same attachments without the clear. Ending it there and beginning again
+// stores every attachment and loads it straight back (on a tile-based GPU, two full copies of
+// each).
+// The open pass already holds the cleared contents the next draws expect, so it continues.
+static bool KeepClearedPass() {
+    static const bool on = RenderPassMergeEnabled("GOW3_KEEP_CLEARED_PASS");
+    return on;
+}
+
+// True when `next` equals `open` once the clears `open` began with, and `next` does not ask
+// for, are left out.
+static bool SameWithoutDoneClears(const RenderState& open, const RenderState& next) {
+    RenderState merged = open;
+    const auto drop = [](RenderAttachment& kept, const RenderAttachment& wanted, bool cleared,
+                         bool clears) {
+        if (cleared && !clears && kept.image_view == wanted.image_view &&
+            kept.image_layout == wanted.image_layout) {
+            kept = wanted;
+        }
+    };
+    for (u32 i = 0; i < open.num_color_attachments && i < merged.color_attachments.size(); ++i) {
+        drop(merged.color_attachments[i], next.color_attachments[i],
+             open.color_attachments[i].is_clear != 0, next.color_attachments[i].is_clear != 0);
+    }
+    const auto& open_ds = open.depth_stencil_attachment;
+    const auto& next_ds = next.depth_stencil_attachment;
+    if (open_ds.has_depth == next_ds.has_depth && open_ds.has_stencil == next_ds.has_stencil) {
+        drop(merged.depth_stencil_attachment, next_ds,
+             open_ds.depth_clear || open_ds.stencil_clear,
+             next_ds.depth_clear || next_ds.stencil_clear);
+    }
+    return merged == next;
+}
+
 void Scheduler::BeginRendering(const RenderState& new_state) {
     if (is_rendering && render_state == new_state) {
+        return;
+    }
+    if (is_rendering && KeepClearedPass() && SameWithoutDoneClears(render_state, new_state)) {
+        // Remembered without the clears, so a pass begun again later from it never clears again.
+        render_state = new_state;
         return;
     }
     const vk::PipelineStageFlags2 shared =

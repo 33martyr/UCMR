@@ -155,6 +155,14 @@ public:
     const GraphicsPipeline* GetGraphicsPipeline(const DrawIndirectParams params = {},
                                                 const PreparedDraw* prepared = nullptr);
 
+    /// gow3 (GOW3_COLORLESS_JOIN): `base` with the colour formats of `colors` and write mask 0, so
+    /// it can draw inside the render pass `colors` opened. Built on first use; null if refused.
+    const GraphicsPipeline* ColorJoinVariant(const GraphicsPipeline& base,
+                                             const GraphicsPipeline& colors);
+    u32 join_variants_built = 0;
+    u32 join_no_stage_data = 0;
+    u64 join_variant_ns = 0;
+
     /// gow3: worker side of draw preparation: selects the pipeline key for `sel.regs` without
     /// creating anything. False when a program or permutation does not exist yet.
     bool PrepareGraphicsPipeline(PipelineSelection& sel);
@@ -290,6 +298,8 @@ private:
     const PreparedDraw* used_prepared = nullptr;
     tsl::robin_map<ComputePipelineKey, std::unique_ptr<ComputePipeline>> compute_pipelines;
     tsl::robin_map<GraphicsPipelineKey, std::unique_ptr<GraphicsPipeline>> graphics_pipelines;
+    tsl::robin_map<GraphicsPipelineKey, std::unique_ptr<GraphicsPipeline>> join_variants;
+    tsl::robin_map<GraphicsPipelineKey, std::shared_ptr<AsyncGraphicsCompilation>> join_pending;
     PipelineSelection sel{}; ///< GPU thread selection state
     ComputePipelineKey compute_key{};
     u32 num_new_pipelines{}; // new pipelines added to the cache since the game start

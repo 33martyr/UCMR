@@ -94,6 +94,12 @@ GraphicsPipeline::GraphicsPipeline(
     const auto started = Clock::now();
     const vk::Device device = instance.GetDevice();
     std::ranges::copy(infos, stages.begin());
+    if (ColorlessJoinEnabled()) {
+        std::ranges::copy(runtime_infos, join_runtime_infos.begin());
+        for (size_t i = 0; i < modules.size() && i < join_modules.size(); ++i) {
+            join_modules[i] = modules[i];
+        }
+    }
     BuildDescSetLayout(preloading);
     const auto debug_str = GetDebugString();
 

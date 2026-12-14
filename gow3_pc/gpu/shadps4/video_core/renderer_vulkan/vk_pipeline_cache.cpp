@@ -1237,6 +1237,112 @@ const GraphicsPipeline* PipelineCache::TryPreparedPipeline(const PreparedDraw& p
     return it != graphics_pipelines.end() && !it->second->Failed() ? it->second.get() : nullptr;
 }
 
+const GraphicsPipeline* PipelineCache::ColorJoinVariant(const GraphicsPipeline& base,
+                                                        const GraphicsPipeline& colors) {
+    const auto& color_key = colors.GetGraphicsKey();
+    GraphicsPipelineKey key = base.GetGraphicsKey();
+    // Only what Vulkan compares between a pipeline and the render pass changes: the colour
+    // formats and sample counts. Nothing is written to them (write mask 0, no blending).
+    key.num_color_attachments = color_key.num_color_attachments;
+    for (u32 i = 0; i < AmdGpu::NUM_COLOR_BUFFERS; ++i) {
+        key.color_buffers[i] = {};
+        key.blend_controls[i] = {};
+        key.write_masks[i] = {};
+        key.color_samples[i] = 0;
+        if (i < color_key.num_color_attachments) {
+            key.color_buffers[i].data_format = color_key.color_buffers[i].data_format;
+            key.color_buffers[i].num_format = color_key.color_buffers[i].num_format;
+            key.color_samples[i] = color_key.color_samples[i];
+        }
+    }
+    if (const auto found = join_variants.find(key); found != join_variants.end()) {
+        return found->second && !found->second->Failed() ? found->second.get() : nullptr;
+    }
+    if (!base.join_modules[u32(SwStage::Vertex)]) {
+        ++join_no_stage_data; // built before the switch kept its stage data (never joins)
+        return nullptr;
+    }
+    const auto stages = base.GetStages();
+    if (AsyncCompilation()) {
+        // Built in the background like any new pipeline; the draw splits the pass until then.
+        if (const auto pending = join_pending.find(key); pending != join_pending.end()) {
+            auto build = pending->second;
+            if (!build->job.Poll()) {
+                if (build->job.Failed()) {
+                    join_variants.emplace(key, nullptr);
+                    join_pending.erase(pending);
+                }
+                return nullptr;
+            }
+            build->pipeline->PublishStages(build->live_infos);
+            const auto* result = build->pipeline->Failed() ? nullptr : build->pipeline.get();
+            join_variants.emplace(key, std::move(build->pipeline));
+            join_pending.erase(pending);
+            ++join_variants_built;
+            return result;
+        }
+        if (!compiler->HasCapacity()) {
+            return nullptr;
+        }
+        auto build = std::make_shared<AsyncGraphicsCompilation>();
+        auto& s = build->selection;
+        s.graphics_key = key;
+        s.runtime_infos = base.join_runtime_infos;
+        s.modules = base.join_modules;
+        if (base.GetFetchShader()) {
+            s.fetch_shader.emplace(*base.GetFetchShader());
+        }
+        for (u32 i = 0; i < stages.size() && i < MaxShaderStages; ++i) {
+            // Copied with this draw's user data (its V# tables are in per-frame memory), on the
+            // record thread, which reads the same infos to bind this draw's resources.
+            build->live_infos[i] = stages[i];
+            if (stages[i]) {
+                build->infos[i] = std::make_unique<Shader::Info>(*stages[i]);
+                build->user_data[i].assign(stages[i]->user_data.begin(), stages[i]->user_data.end());
+                build->infos[i]->user_data = build->user_data[i];
+                s.infos[i] = build->infos[i].get();
+                // Not Capture(): it parses the fetch shader from guest memory, which this record
+                // thread can reach after the game has freed it (seen at the lobby -> match load).
+                // The base pipeline's parsed copy is the code this draw is bound with.
+                auto& snapshot = build->fetch[i];
+                snapshot.info = build->infos[i].get();
+                if (i == u32(SwStage::Vertex) && base.GetFetchShader()) {
+                    snapshot.fetch.emplace(*base.GetFetchShader());
+                    for (const auto& attribute : snapshot.fetch->attributes) {
+                        snapshot.buffers.push_back(attribute.GetSharp(*snapshot.info));
+                    }
+                }
+            }
+        }
+        const bool queued = build->job.Start(*compiler, [this, build] {
+            Shader::Gcn::ScopedFetchShaderSnapshot snapshot{build->fetch[u32(SwStage::Vertex)]};
+            auto& sel_ = build->selection;
+            build->pipeline = std::make_unique<GraphicsPipeline>(
+                instance, scheduler, desc_heap, profile, sel_.graphics_key,
+                *worker_pipeline_caches[AsyncCompiler::WorkerIndex()], sel_.infos,
+                sel_.runtime_infos, sel_.fetch_shader, sel_.modules, build->data, false);
+            return build;
+        });
+        if (queued) {
+            join_pending.emplace(key, std::move(build));
+        }
+        return nullptr;
+    }
+    std::array<const Shader::Info*, MaxShaderStages> infos{};
+    std::ranges::copy(stages, infos.begin());
+    const auto start = std::chrono::steady_clock::now();
+    GraphicsPipeline::SerializationSupport sdata{};
+    auto pipeline = std::make_unique<GraphicsPipeline>(
+        instance, scheduler, desc_heap, profile, key, *pipeline_cache, infos,
+        base.join_runtime_infos, base.GetFetchShader(), base.join_modules, sdata, false);
+    join_variant_ns += u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                               std::chrono::steady_clock::now() - start).count());
+    ++join_variants_built;
+    const auto* result = pipeline->Failed() ? nullptr : pipeline.get();
+    join_variants.emplace(key, std::move(pipeline));
+    return result;
+}
+
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
                                                            const PreparedDraw* prepared) {
     SeedWorkerCaches();

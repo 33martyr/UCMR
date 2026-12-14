@@ -23,6 +23,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_low_vram.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
+#include "video_core/renderer_vulkan/vk_render_pass_merges.h"
 
 #include <vk_mem_alloc.h>
 
@@ -1198,6 +1199,7 @@ void Instance::CollectDeviceParameters() {
         property_chain.get<vk::PhysicalDeviceDriverProperties>();
 
     driver_id = driver.driverID;
+    g_driver_is_moltenvk.store(driver_id == vk::DriverId::eMoltenvk, std::memory_order_relaxed);
     vendor_name = driver.driverName.data();
 
     const std::string model_name{GetModelName()};

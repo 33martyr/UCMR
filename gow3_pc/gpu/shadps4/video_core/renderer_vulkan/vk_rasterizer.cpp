@@ -89,6 +89,23 @@ bool DepthFeedbackGeneral() {
     }();
     return enabled;
 }
+// gow3 (GOW3_DEPTH_READ_SHARED, see RenderPassMergeEnabled): a depth image that a draw samples
+// through a depth-aspect view while it is the same draw's depth/stencil attachment with depth
+// writes off and the stencil test on stays in DepthReadOnlyStencilAttachmentOptimal for both
+// uses, with one access mask. Vulkan allows sampling the depth aspect in that layout; only the
+// stencil aspect is written. Consecutive such draws (Uncharted 3's deferred lights) then need no
+// barrier between them, so they stay in one render pass, and the descriptor names the layout the
+// image is in.
+constexpr vk::PipelineStageFlags2 DepthReadSharedStages =
+    vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests |
+    vk::PipelineStageFlagBits2::eAllGraphics;
+constexpr vk::AccessFlags2 DepthReadSharedAccess = vk::AccessFlagBits2::eShaderRead |
+                                                   vk::AccessFlagBits2::eDepthStencilAttachmentRead |
+                                                   vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
+bool DepthReadShared() {
+    static const bool enabled = RenderPassMergeEnabled("GOW3_DEPTH_READ_SHARED");
+    return enabled;
+}
 // gow3 21 Oct 2026 (GOW3_CPU_TRIMS=1, low-end CPUs): small savings on the GPU command thread's
 // per-draw path that change no result (each one names this switch).
 bool CpuTrims() {
@@ -3013,7 +3030,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         ResetBindings(false); // as after a recorded draw
         return;
     }
-    const auto state = BeginRendering(pipeline);
+    auto state = BeginRendering(pipeline);
+    const bool joined = TryColorlessJoin(pipeline, state);
 
     if (!inputs_resolved) {
         ResolveVertexBuffers(pipeline, draw_prepared);
@@ -3190,6 +3208,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     UpdateDynamicState(pipeline, is_indexed);
     MarkPass(pipeline, state);
     scheduler.BeginRendering(state);
+    NoteJoinSource(pipeline, state, joined);
 
     const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
     const auto& fetch_shader = pipeline->GetFetchShader();
@@ -3401,7 +3420,8 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         type == AmdGpu::PrimitiveType::PatchPrimitive) {
         Gow3Stats::tessellated_draws.fetch_add(1, std::memory_order_relaxed);
     }
-    const auto state = BeginRendering(pipeline);
+    auto state = BeginRendering(pipeline);
+    const bool joined = TryColorlessJoin(pipeline, state);
 
     BindVertexBuffers(pipeline);
     if (is_indexed) {
@@ -3459,6 +3479,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         FrameCapture::Note(note);
     }
     scheduler.BeginRendering(state);
+    NoteJoinSource(pipeline, state, joined);
 
     ASSERT(stride == (is_indexed ? sizeof(VkDrawIndexedIndirectCommand)
                                  : sizeof(VkDrawIndirectCommand)));
@@ -7214,6 +7235,20 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                         &image, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eAllCommands,
                         vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,
                         desc.view_info.range);
+                } else if (// GOW3_DEPTH_READ_SHARED (DepthReadShared): only a depth-aspect view of
+                           // this draw's own depth target, depth writes off (view not storage),
+                           // stencil test on. With GOW3_DEPTH_FEEDBACK_GENERAL on, the general
+                           // layout above is chosen first, here and in BeginRenderingFull.
+                           DepthReadShared() &&
+                           image.info.props.is_depth && image.info.props.has_stencil &&
+                           binding.is_target && db_desc.first == image_id &&
+                           !db_desc.second.view_info.is_storage &&
+                           Regs().depth_control.stencil_enable &&
+                           LiverpoolToVK::IsFormatDepthCompatible(image_view.info.format) &&
+                           !LiverpoolToVK::IsFormatStencilCompatible(image_view.info.format)) {
+                    barrier |= runtime.Transit(
+                        &image, vk::ImageLayout::eDepthReadOnlyStencilAttachmentOptimal,
+                        DepthReadSharedStages, DepthReadSharedAccess, desc.view_info.range);
                 } else {
                     const auto new_layout = image.info.props.is_depth
                                                 ? vk::ImageLayout::eDepthStencilReadOnlyOptimal
@@ -7230,6 +7265,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             }
 
             vk::ImageView view = *image_view.image_view;
+            // The layout the Transit above left the image in (GOW3_DEPTH_READ_SHARED relies on it).
             vk::ImageLayout layout = image.backing->state.layout;
             if (upscaler->Enabled()) {
                 // gow3: the display pass reads the upscaled frame (scaled presets).
@@ -7475,6 +7511,107 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
     }
     (void)first_image_idx;
     return true;
+}
+
+bool Rasterizer::TryColorlessJoin(const GraphicsPipeline*& pipeline, RenderState& state) {
+    // gow3 (GOW3_COLORLESS_JOIN): a draw that writes no colour (Uncharted's
+    // deferred lights mark their volume in stencil first, with no colour target bound) joins
+    // the render pass the draw before it opened on the same depth/stencil view, instead of
+    // ending it and opening another: on a tile-based GPU each pass loads and stores all its
+    // attachments. It draws with a variant of its pipeline that has the open pass's colour
+    // formats and write mask 0, so no colour value changes.
+    bool joined = false;
+    if (ColorlessJoinEnabled() && join_pipeline) {
+        // 0 tried, 1 joined, 2 pass closed, 3 has colour, 4 other depth/area/samples,
+        // 5 samples a colour target of the pass, 6 no variant
+        auto& counts = join_counts;
+        bool colorless = true;
+        for (u32 i = 0; i < state.num_color_attachments; ++i) {
+            colorless &= !state.color_attachments[i].image_view;
+        }
+        if (colorless) {
+            ++counts[0];
+            const auto& key = pipeline->GetGraphicsKey();
+            const auto& join_key = join_pipeline->GetGraphicsKey();
+            bool feedback = attachment_feedback_loop;
+            for (const auto id : bound_images) {
+                for (const auto color_id : join_color_ids) {
+                    feedback |= id && id == color_id;
+                }
+            }
+            if (!scheduler.IsRenderingWith(join_state)) {
+                ++counts[2];
+            } else if (!state.depth_stencil_attachment.image_view ||
+                       // Its own clear would be lost (the joined state clears nothing).
+                       state.depth_stencil_attachment.depth_clear ||
+                       state.depth_stencil_attachment.stencil_clear ||
+                       std::memcmp(&state.depth_stencil_attachment,
+                                   &join_state.depth_stencil_attachment,
+                                   sizeof(RenderAttachment)) != 0 ||
+                       state.width != join_state.width || state.height != join_state.height ||
+                       state.num_layers != join_state.num_layers ||
+                       key.num_samples != join_key.num_samples ||
+                       key.depth_samples != join_key.depth_samples) {
+                ++counts[4];
+            } else if (feedback) {
+                ++counts[5];
+            } else if (const auto* variant =
+                           pipeline_cache.ColorJoinVariant(*pipeline, *join_pipeline)) {
+                ++counts[1];
+                pipeline = variant;
+                state = join_state;
+                joined = true;
+            } else {
+                ++counts[6];
+            }
+        }
+        // GOW3_FRAME_STATS=1: what the switch did, every 5 s.
+        static auto report = std::chrono::steady_clock::now();
+        if (const auto now = std::chrono::steady_clock::now();
+            Gow3Stats::enabled && now - report >= std::chrono::seconds(5)) {
+            report = now;
+            std::printf("Colorless join (5 s): %llu colourless draws with a pass open before, "
+                        "%llu joined; not joined: pass closed %llu, other depth/area/samples "
+                        "%llu, samples a target %llu, no variant yet %llu; variants %u (%.1f ms), "
+                        "refused for a pipeline without kept stage data %u (since start)\n",
+                        (unsigned long long)counts[0], (unsigned long long)counts[1],
+                        (unsigned long long)counts[2], (unsigned long long)counts[4],
+                        (unsigned long long)counts[5], (unsigned long long)counts[6],
+                        pipeline_cache.join_variants_built,
+                        double(pipeline_cache.join_variant_ns) / 1e6, pipeline_cache.join_no_stage_data);
+            std::fflush(stdout);
+            counts = {};
+        }
+    }
+    return joined;
+}
+
+
+void Rasterizer::NoteJoinSource(const GraphicsPipeline* pipeline, const RenderState& state,
+                                bool joined) {
+    if (!ColorlessJoinEnabled() || joined) {
+        return;
+    }
+    // A pass with colour attachments that a following colourless draw may join. Not one that
+    // began with a clear: if it ends before the joined draw records, BeginRendering(join_state)
+    // would open a new pass with that clear again and wipe what was drawn. join_pipeline stays
+    // valid: graphics pipelines are only destroyed with the cache (PipelineCache::ReplaceShader,
+    // which erases some, has no caller). Only the record path (DrawRecord, DrawIndirectRecord,
+    // on the draw pipe's thread with GOW3_DRAW_PIPE=1) touches join_state and join_pipeline.
+    bool has_color = false, clears = false;
+    for (u32 i = 0; i < state.num_color_attachments; ++i) {
+        has_color |= bool(state.color_attachments[i].image_view);
+        clears |= state.color_attachments[i].is_clear != 0;
+    }
+    clears |= state.depth_stencil_attachment.depth_clear || state.depth_stencil_attachment.stencil_clear;
+    join_pipeline = has_color && !clears && !attachment_feedback_loop ? pipeline : nullptr;
+    if (join_pipeline) {
+        join_state = state;
+        for (u32 cb = 0; cb < join_color_ids.size(); ++cb) {
+            join_color_ids[cb] = cb < state.num_color_attachments ? cb_descs[cb].first
+                                                                  : VideoCore::ImageId{};
+        }
+    }
 }
 
 RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
@@ -7804,6 +7941,10 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         if (!reduced && DepthFeedbackGeneral() && image.binding.is_bound) {
             needs_barrier |= runtime.Transit(&image, DepthFeedbackLayout, DepthFeedbackStages,
                                              DepthFeedbackAccess);
+        } else if (!reduced && DepthReadShared() &&
+                   new_layout == vk::ImageLayout::eDepthReadOnlyStencilAttachmentOptimal) {
+            needs_barrier |= runtime.Transit(&image, new_layout, DepthReadSharedStages,
+                                             DepthReadSharedAccess, desc.view_info.range);
         } else if (!reduced) needs_barrier |= runtime.Transit(&image, new_layout,
                                          vk::PipelineStageFlagBits2::eEarlyFragmentTests |
                                              vk::PipelineStageFlagBits2::eLateFragmentTests,
