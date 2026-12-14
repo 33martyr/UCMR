@@ -2193,6 +2193,11 @@ void Rasterizer::RetireSubmission() {
     }
 }
 
+void Rasterizer::NoteGameWait() {
+    static constexpr u8 none = 0;
+    RunInOrder([](Rasterizer& self, const u8*) { self.runtime.NoteGameWait(); }, &none, 0);
+}
+
 bool Rasterizer::RunInOrder(OrderedTask task, const void* data, u32 size, u64 toggle) {
     // gow3 18 Oct 2026: the ring has one producer, the GPU command thread. On the draw recording
     // thread (an EOP flip: SignalFlip -> SubmitFlipInternal queues the flip from there) every
@@ -5899,7 +5904,7 @@ void Rasterizer::ResetBindings(bool is_compute) {
         const auto write_flag =
             is_written ? vk::AccessFlagBits2::eShaderWrite : vk::AccessFlagBits2::eNone;
         runtime.AccessBuffer(buffer, offset, size, dst_stage,
-                             vk::AccessFlagBits2::eShaderRead | write_flag);
+                             vk::AccessFlagBits2::eShaderRead | write_flag, is_compute);
     }
     for (const auto* arena : dma_read_arenas) {
         runtime.AccessBuffer(arena, 0, arena->SizeBytes(),
@@ -6788,8 +6793,13 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                         }
                     } else {
                         Gow3Ab::Count(Gow3Ab::tracked_binds);
-                        hazard = runtime.IsBufferAccessed(buffer, bound_buffers.back().offset,
-                                                          bound_buffers.back().size, desc.is_written);
+                        // A write of the game's compute dispatch waits only for what the game
+                        // orders it after (Runtime::IsDispatchWriteHazard).
+                        hazard = desc.is_written && compute_stage
+                                     ? runtime.IsDispatchWriteHazard(buffer, bound_buffers.back().offset,
+                                                                     bound_buffers.back().size)
+                                     : runtime.IsBufferAccessed(buffer, bound_buffers.back().offset,
+                                                                bound_buffers.back().size, desc.is_written);
                     }
                     needs_barrier |= hazard;
                     if (reads_new_cloth && !desc.is_written) {

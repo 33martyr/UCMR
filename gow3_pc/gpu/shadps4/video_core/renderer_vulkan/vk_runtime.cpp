@@ -919,15 +919,40 @@ bool Runtime::IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 
         .range_start = offset,
         .range_end = offset + size - 1,
     };
-    bool has_access = barrier_tracker.FindRange(range, Access::Write);
+    bool has_access = barrier_tracker.FindRange(range, Access::Write) ||
+                      dispatch_tracker.FindRange(range, Access::Write);
     if (check_read_access && !has_access) {
-        has_access |= barrier_tracker.FindRange(range, Access::Read);
+        has_access = barrier_tracker.FindRange(range, Access::Read) ||
+                     dispatch_tracker.FindRange(range, Access::Read);
     }
     return has_access;
 }
 
+static bool UnorderedDispatches() {
+    static const bool enabled = [] {
+        const char* env = std::getenv("GOW3_UNORDERED_DISPATCHES");
+        return !(env && env[0] == '0');
+    }();
+    return enabled;
+}
+
+bool Runtime::IsDispatchWriteHazard(const VideoCore::Buffer* handle, u64 offset, u64 size) const {
+    const AddressRange range = {
+        .resource = reinterpret_cast<u64>(handle),
+        .range_start = offset,
+        .range_end = offset + size - 1,
+    };
+    if (barrier_tracker.FindRange(range, Access::Write) ||
+        barrier_tracker.FindRange(range, Access::Read)) {
+        return true;
+    }
+    return dispatch_window_closed && (dispatch_tracker.FindRange(range, Access::Write) ||
+                                      dispatch_tracker.FindRange(range, Access::Read));
+}
+
 void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size,
-                           vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access) {
+                           vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access,
+                           bool game_dispatch) {
     AddressRange range = {
         .resource = reinterpret_cast<u64>(handle),
         .range_start = offset,
@@ -954,22 +979,27 @@ void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size
         range.range_start &= ~u64{0xFFF};
         range.range_end |= 0xFFF;
     }
+    // The game's dispatches go to their own tracker (IsDispatchWriteHazard), while the game has
+    // not waited since the first of them; after a wait they count like any other access.
+    const bool unordered = game_dispatch && !dispatch_window_closed && UnorderedDispatches();
+    auto& tracker = unordered ? dispatch_tracker : barrier_tracker;
     const auto insert = [&](Access access) {
         if (Gow3Toggle::Disabled(Gow3Toggle::AccessMemo)) {
-            barrier_tracker.InsertRange(range, access);
+            tracker.InsertRange(range, access);
             return;
         }
         u64 hash = range.resource ^ range.range_start * 0x9E3779B97F4A7C15ull ^
-                   range.range_end << 13 ^ u64(access) << 61;
+                   range.range_end << 13 ^ u64(access) << 61 ^ u64(unordered) << 60;
         hash = (hash ^ hash >> 31) * 0xFF51AFD7ED558CCDull;
         auto& memo = access_memo[(hash ^ hash >> 29) % access_memo.size()];
         if (memo.epoch == access_epoch && memo.resource == range.resource &&
             memo.start == range.range_start && memo.end == range.range_end &&
-            memo.access == u32(access)) {
+            memo.access == (u32(access) | u32(unordered) << 4)) {
             return;
         }
-        barrier_tracker.InsertRange(range, access);
-        memo = {range.resource, range.range_start, range.range_end, access_epoch, u32(access)};
+        tracker.InsertRange(range, access);
+        memo = {range.resource, range.range_start, range.range_end, access_epoch,
+                u32(access) | u32(unordered) << 4};
     };
     if (src_access & WRITE_MASK) {
         insert(Access::Write);
@@ -1059,6 +1089,8 @@ void Runtime::FlushBarriers() {
 
     image_barriers.clear();
     barrier_tracker.Clear();
+    dispatch_tracker.Clear();
+    dispatch_window_closed = false;
     ++access_epoch;
 }
 
@@ -1079,6 +1111,8 @@ void Runtime::FlushBarriersForDispatch() {
     memory_barrier.srcStageMask = vk::PipelineStageFlagBits2::eNone;
     memory_barrier.srcAccessMask = vk::AccessFlagBits2::eNone;
     barrier_tracker.Clear();
+    dispatch_tracker.Clear();
+    dispatch_window_closed = false;
     ++access_epoch;
 }
 

@@ -127,6 +127,9 @@ public:
     /// Returns true when the task was handed to the recording thread (not run yet).
     bool RunInOrder(OrderedTask task, const void* data, u32 size,
                     u64 toggle = Gow3Toggle::PipelinedTasks);
+    /// gow3 14 Dec 2026: the game made the GPU wait (a wait on memory, an event, a cache acquire, a
+    /// new command buffer); in order with the draws (Runtime::IsDispatchWriteHazard).
+    void NoteGameWait();
     /// Stage A: the draw pipe position after the last handed-over packet, and whether the
     /// recording thread has run everything before a position.
     [[nodiscard]] u64 DrawPipeHead() const {

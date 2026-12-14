@@ -1634,6 +1634,11 @@ static s64 SteadyNs() {
 Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<const u32> ccb,
                                            u64 seq) {
     FIBER_ENTER(dcb_task_name);
+    // gow3 14 Dec 2026: the GPU waits for the work before a new command buffer, an event, a cache
+    // acquire or a wait on memory (Runtime::IsDispatchWriteHazard).
+    if (rasterizer) {
+        rasterizer->NoteGameWait();
+    }
     static const s64 start_delay_ns = [] {
         const char* env = std::getenv("GOW3_GFX_START_DELAY_US");
         return env ? std::atoll(env) * 1000 : 0;
@@ -2097,6 +2102,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 break;
             }
             case PM4ItOpcode::EventWrite: {
+                if (rasterizer) {
+                    rasterizer->NoteGameWait(); // as at the start of ProcessGraphics
+                }
                 const auto* event = reinterpret_cast<const PM4CmdEventWrite*>(header);
                 LOG_DEBUG(Render, "Encountered EventWrite: event_type = {}, event_index = {}",
                           magic_enum::enum_name(event->event_type.Value()),
@@ -2183,6 +2191,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 break;
             }
             case PM4ItOpcode::MemSemaphore: {
+                if (rasterizer) {
+                    rasterizer->NoteGameWait(); // as at the start of ProcessGraphics
+                }
                 const auto* mem_semaphore = reinterpret_cast<const PM4CmdMemSemaphore*>(header);
                 if (mem_semaphore->IsSignaling()) {
                     mem_semaphore->Signal();
@@ -2195,6 +2206,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 break;
             }
             case PM4ItOpcode::AcquireMem: {
+                if (rasterizer) {
+                    rasterizer->NoteGameWait(); // as at the start of ProcessGraphics
+                }
                 // const auto* acquire_mem = reinterpret_cast<PM4CmdAcquireMem*>(header);
                 break;
             }
@@ -2209,6 +2223,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 break;
             }
             case PM4ItOpcode::WaitRegMem: {
+                if (rasterizer) {
+                    rasterizer->NoteGameWait(); // as at the start of ProcessGraphics
+                }
                 const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
                 // ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
                 // gow3 diagnostics (GOW3_WAIT_TRACE=1): graphics waits on memory, 5 s statistics
@@ -2335,6 +2352,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 break;
             }
             case PM4ItOpcode::IndirectBuffer: {
+                if (rasterizer) {
+                    rasterizer->NoteGameWait(); // as at the start of ProcessGraphics
+                }
                 const auto* indirect_buffer = reinterpret_cast<const PM4CmdIndirectBuffer*>(header);
                 auto task = ProcessGraphics(
                     {indirect_buffer->Address<const u32>(), indirect_buffer->ib_size}, {});
@@ -2436,6 +2456,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
 template <bool is_indirect>
 Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
     FIBER_ENTER(acb_task_name[vqid]);
+    if (rasterizer) {
+        rasterizer->NoteGameWait(); // as in ProcessGraphics
+    }
     auto& queue = asc_queues[{vqid}];
 
     struct IndirectPatch {
@@ -2539,6 +2562,9 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             break;
         }
         case PM4ItOpcode::IndirectBuffer: {
+            if (rasterizer) {
+                rasterizer->NoteGameWait(); // as at the start of ProcessGraphics
+            }
             const auto* indirect_buffer = reinterpret_cast<const PM4CmdIndirectBuffer*>(header);
             auto task = ProcessCompute<true>(
                 {indirect_buffer->Address<const u32>(), indirect_buffer->ib_size}, vqid);
@@ -2598,6 +2624,9 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             break;
         }
         case PM4ItOpcode::AcquireMem: {
+            if (rasterizer) {
+                rasterizer->NoteGameWait(); // as at the start of ProcessGraphics
+            }
             break;
         }
         case PM4ItOpcode::Rewind: {
@@ -2701,6 +2730,9 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             break;
         }
         case PM4ItOpcode::MemSemaphore: {
+            if (rasterizer) {
+                rasterizer->NoteGameWait(); // as at the start of ProcessGraphics
+            }
             const auto* mem_semaphore = reinterpret_cast<const PM4CmdMemSemaphore*>(header);
             if (mem_semaphore->IsSignaling()) {
                 mem_semaphore->Signal();
@@ -2713,6 +2745,9 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             break;
         }
         case PM4ItOpcode::WaitRegMem: {
+            if (rasterizer) {
+                rasterizer->NoteGameWait(); // as at the start of ProcessGraphics
+            }
             const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
             ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
             if (FewerDrains()) {
@@ -2758,6 +2793,9 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             break;
         }
         case PM4ItOpcode::EventWrite: {
+            if (rasterizer) {
+                rasterizer->NoteGameWait(); // as at the start of ProcessGraphics
+            }
             // const auto* event = reinterpret_cast<const PM4CmdEventWrite*>(header);
             break;
         }

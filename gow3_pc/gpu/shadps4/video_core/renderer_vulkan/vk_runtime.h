@@ -101,11 +101,35 @@ public:
 
     void SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool copy_backing = true);
 
+    /// gow3 14 Dec 2026: game_dispatch marks the buffer bindings of the game's own compute
+    /// dispatches (see IsDispatchWriteHazard).
     void AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size,
-                      vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access);
+                      vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access,
+                      bool game_dispatch = false);
 
     bool IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 size,
                           bool check_read_access = false);
+
+    /// gow3 14 Dec 2026: whether a buffer range written by one of the game's compute dispatches
+    /// must wait for the accesses before it. On the PS4 the command processor starts a dispatch
+    /// without waiting for the ones before it to finish: two dispatches run in order only when
+    /// the game makes the GPU wait between them (a wait on memory, an event, a cache acquire, a
+    /// new command buffer: NoteGameWait). Between waits the game itself keeps their writes apart,
+    /// so a write that only overlaps earlier accesses of such dispatches needs no barrier. Every
+    /// other access (draws, copies, uploads, emulator passes), and every read of the current
+    /// dispatch, still waits as before. Uncharted 3's skinning shaders (cs 9bd0e806, 308607aa)
+    /// write ~135 times a frame into the same output buffers, each dispatch its own slice:
+    /// without the barriers 73 -> 83 FPS at 1600p (FSR 3.1 Performance), 61 -> 66 FPS at 1600p
+    /// (FSR 3.1 Quality) on an M5 Pro (macOS, MoltenVK). GOW3_UNORDERED_DISPATCHES=0: off.
+    bool IsDispatchWriteHazard(const VideoCore::Buffer* handle, u64 offset, u64 size) const;
+
+    /// gow3 14 Dec 2026: the game made the GPU wait; the dispatches before it count as ordered
+    /// (IsDispatchWriteHazard). Runs in order with the recorded commands.
+    void NoteGameWait() {
+        if (!dispatch_tracker.Empty()) {
+            dispatch_window_closed = true;
+        }
+    }
 
     void FlushBarriers();
     /// gow3 12 Dec 2026: FlushBarriers() in front of a compute dispatch. A barrier that only makes
@@ -114,7 +138,7 @@ public:
     void FlushBarriersForDispatch();
     /// gow3: ranges the barrier tracker holds since the last barrier.
     size_t BarrierTrackerSize() const {
-        return barrier_tracker.Size();
+        return barrier_tracker.Size() + dispatch_tracker.Size();
     }
     /// gow3: advances at every barrier flush that recorded a barrier.
     u32 AccessEpoch() const {
@@ -141,6 +165,10 @@ private:
     std::unique_ptr<VideoCore::BlitHelper> blit_helper;
     StagingBufferPool staging_pool;
     BarrierTracker barrier_tracker;
+    // gow3 14 Dec 2026: the accesses of the game's compute dispatches since the last barrier, while
+    // the game has not waited since the first of them (IsDispatchWriteHazard).
+    BarrierTracker dispatch_tracker;
+    bool dispatch_window_closed = false;
     VideoCore::Image::Barriers image_barriers;
     vk::MemoryBarrier2 memory_barrier{};
     // gow3: ranges inserted into barrier_tracker since its last Clear(); re-inserting a
