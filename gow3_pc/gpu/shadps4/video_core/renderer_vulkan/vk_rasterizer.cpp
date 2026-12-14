@@ -8294,9 +8294,9 @@ bool OnDrawRecordingThread() noexcept {
     return DrawPipe::OnStageB();
 }
 
-void Rasterizer::ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks) {
+void Rasterizer::ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks, VAddr address) {
     DrainDrawPipe();
-    buffer_cache.ReleaseStuckPage(page, is_write, assume_locks);
+    buffer_cache.ReleaseStuckPage(page, is_write, assume_locks, address);
 }
 
 // gow3 18 Oct 2026: a fault handled while a pending readback still read-protects the page would
@@ -8304,6 +8304,39 @@ void Rasterizer::ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks) 
 void Rasterizer::LandWatchedReadback(VAddr addr, bool assume_locks, std::source_location caller) {
     if (!page_manager.IsReadWatched(addr)) {
         return;
+    }
+    const VAddr page = Common::AlignDown(addr, VAddr{4096});
+    // gow3 13 Dec 2026 (Apple M5 Pro, MoltenVK; see BufferCache::ReleaseStuckPage): the handled
+    // access was at the game's own data, in the same 4 KiB as the bytes of a readback still on its
+    // way. Landing that readback made the command thread wait for the GPU (Uncharted 3
+    // multiplayer: about 140 waits and 340 ms per 5 s). There is nothing to wait for: the page
+    // stops being protected, as after a read that only shares it; the readback lands later and
+    // its landing keeps the lines the game changed. An access that may touch the readback's own
+    // bytes, and a page that is still protected afterwards, land it as before.
+    if (VideoCore::SharedPageFaultsEnabled()) {
+        bool released = false;
+        const auto release = [this, page, addr, &released] {
+            buffer_cache.PollReadbacksNow();
+            if (!buffer_cache.TouchesWatchedPiece(page, addr)) {
+                buffer_cache.StopWatchingSharedPage(page);
+                released = true;
+            }
+        };
+        if (assume_locks) {
+            release();
+        } else {
+            liverpool->SendCommand<true>(release, AmdGpu::Liverpool::CommandKind::Readback);
+        }
+        if (released && !page_manager.IsReadWatched(addr)) {
+            static std::atomic<u32> shared{0};
+            if (const u32 n = shared.fetch_add(1, std::memory_order_relaxed); n < 8 || (n & (n - 1)) == 0) {
+                std::printf("Readback watch: a fault at %#llx only shares its page with a pending "
+                            "readback: the page stops being protected (%u so far)\n",
+                            static_cast<unsigned long long>(addr), n + 1);
+                std::fflush(stdout);
+            }
+            return;
+        }
     }
     static std::atomic<u32> landed{0};
     Gow3Stats::readback_watch_landings.fetch_add(1, std::memory_order_relaxed);
@@ -8313,7 +8346,6 @@ void Rasterizer::LandWatchedReadback(VAddr addr, bool assume_locks, std::source_
                     static_cast<unsigned long long>(addr), n + 1);
         std::fflush(stdout);
     }
-    const VAddr page = Common::AlignDown(addr, VAddr{4096});
     if (assume_locks) {
         buffer_cache.LandReadbacksWatching(page, caller);
         return;

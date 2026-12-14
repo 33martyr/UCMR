@@ -97,6 +97,9 @@ enum ReadbackKind : u32 {
     ReadbackEop = 16,        ///< ray-cast results / 6a6422a9 copies (fence waits)
 };
 bool ReadbackStatsEnabled();
+/// gow3 13 Dec 2026: a faulting access that only shares its page with a pending readback's bytes
+/// stops the page's protection instead of waiting for the GPU (GOW3_SHARED_PAGE_FAULTS=0: off).
+bool SharedPageFaultsEnabled();
 void NoteReadbackKind(VAddr address, u64 size, u32 kind);
 
 /// gow3: GPU-to-guest downloads done by this thread (fault statistics, page_manager.cpp).
@@ -161,8 +164,18 @@ public:
     /// gow3: a guest write fault at `device_addr` was handled; unprotect its neighbourhood.
     void ExtendWriteFault(VAddr device_addr);
     /// gow3: a guest instruction keeps faulting on `page` (PageManager counts the repeats): the
-    /// pending readbacks that read-protect it land now (polled, or waited for).
-    void ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks);
+    /// pending readbacks that read-protect it land now (polled, or waited for). When the access at
+    /// `address` (0: not known) only shares the page with their bytes, the page stops being
+    /// protected instead (SharedPageFaultsEnabled).
+    void ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks, VAddr address = 0);
+    /// gow3 13 Dec 2026: an access at `address` may touch bytes of a pending readback that
+    /// read-protects `page` (FaultAccessReach bytes from the address: the fault gives no size).
+    [[nodiscard]] bool TouchesWatchedPiece(VAddr page, VAddr address) const;
+    /// gow3 13 Dec 2026: `page` stops being read-protected, as after a read that only shared it:
+    /// now, and for 10 seconds for the readbacks that follow noisy_pages (end-of-pipe readbacks
+    /// protect their pages every time, so they protect it again). The readbacks still land; their
+    /// landing keeps the lines the game changed meanwhile (the readback guard).
+    void StopWatchingSharedPage(VAddr page);
 
     /// Flushes any GPU modified buffer in the logical page range back to CPU memory.
     void ReadMemory(VAddr device_addr, u64 size, bool is_write = false, bool assume_locks = false);

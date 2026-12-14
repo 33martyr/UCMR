@@ -183,7 +183,7 @@ struct PageManager::Impl {
             // Only a read-protected page (a readback holds it) can keep an instruction faulting;
             // write faults repeat on hot pages the GPU keeps writing (not stuck).
             fault_repeats = 0;
-            rasterizer->ReleaseStuckPage(fault_page, Common::IsWriteError(context), is_gpu_thread);
+            rasterizer->ReleaseStuckPage(fault_page, Common::IsWriteError(context), is_gpu_thread, addr);
         }
         if (Common::IsWriteError(context)) {
             Gow3Stats::Timer timer{Gow3Stats::t_write_faults};

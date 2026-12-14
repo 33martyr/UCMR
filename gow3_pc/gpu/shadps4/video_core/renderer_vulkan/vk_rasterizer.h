@@ -181,7 +181,7 @@ public:
     /// A guest write hit a protected page.
     bool OnWriteFault(VAddr addr, bool assume_locks);
     /// gow3: a guest instruction keeps faulting on one page (see BufferCache::ReleaseStuckPage).
-    void ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks);
+    void ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks, VAddr address = 0);
     bool ReadMemory(VAddr addr, u64 size, bool assume_locks = false);
     /// gow3: after a fault: lands a buffer readback that still read-protects the page of `addr`.
     /// `caller` (the read or the write fault) names the GPU wait in the GOW3_PERF_DIAG wait

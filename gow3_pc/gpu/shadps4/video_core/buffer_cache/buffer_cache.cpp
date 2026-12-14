@@ -26,6 +26,7 @@
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/buffer_cache.h"
+#include "video_core/buffer_cache/shared_page_fault.h"
 #include "video_core/buffer_cache/memory_tracker.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
@@ -794,7 +795,35 @@ void BufferCache::SmallGuestCopy(const Gow3Copy::Item& item) {
     Gow3Copy::QueueCopy(item);
 }
 
-void BufferCache::ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks) {
+bool SharedPageFaultsEnabled() {
+    static const bool enabled = [] {
+        const char* env = std::getenv("GOW3_SHARED_PAGE_FAULTS");
+        const bool on = !(env && env[0] == '0');
+        std::printf("Readbacks: a fault that only shares its page with a pending readback's bytes "
+                    "stops the page's protection instead of waiting for the GPU%s\n",
+                    on ? " (GOW3_SHARED_PAGE_FAULTS=0: it waits)" : ": off");
+        std::fflush(stdout);
+        return on;
+    }();
+    return enabled;
+}
+
+bool BufferCache::TouchesWatchedPiece(VAddr page, VAddr address) const {
+    for (const auto& readback : pending_readbacks) {
+        if (OverlapsAnyPiece(readback.watched, page, 1) &&
+            OverlapsAnyPiece(readback.pieces, address, FaultAccessReach)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void BufferCache::StopWatchingSharedPage(VAddr page) {
+    noisy_pages[page >> 12] = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    UnwatchPage(page);
+}
+
+void BufferCache::ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks, VAddr address) {
     // gow3 18 Oct 2026: Uncharted 3 froze on the Cartagena rooftops (chapter 2). The game cleared
     // a field of its next ray-cast batch (a read-modify-write) in a page a pending readback still
     // read-protected. The write fault found no GPU bytes under the written ones and returned; the
@@ -804,7 +833,14 @@ void BufferCache::ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks)
     // Shorter versions of the same loop, until the next frame's poll landed the readback, were
     // hitches. Now the readbacks holding the page land at once (polled, or waited for: they are
     // submitted, the GPU finishes them); nothing is dropped.
-    const auto release = [this, page, is_write] {
+    // gow3 13 Dec 2026 (Apple M5 Pro, MoltenVK): nearly every such fault was the game at its own
+    // data in the same 4 KiB as a few bytes of GPU results (Uncharted 3 multiplayer: 4- and 8-byte
+    // pieces at the end of one page, the game's data before them), and each waited for the GPU on
+    // the command thread: 200-400 waits and 420-760 ms per 5 s, the frame-time dips there (1 % low
+    // 33-54 FPS at 59-91 FPS). Such an access has nothing to wait for: the page stops being
+    // protected, as after a read that only shares it (ReadMemory). An access that may touch the
+    // readback's own bytes still lands it first.
+    const auto release = [this, page, is_write, address] {
         const auto holders = [this, page](u64& newest) {
             u32 count = 0;
             newest = 0;
@@ -818,7 +854,7 @@ void BufferCache::ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks)
             }
             return count;
         };
-        static std::atomic<u32> events{0}, landed{0}, waited{0}, unwatched{0}, other{0};
+        static std::atomic<u32> events{0}, landed{0}, waited{0}, unwatched{0}, other{0}, shared{0};
         const u32 event = events.fetch_add(1, std::memory_order_relaxed) + 1;
         Gow3Stats::stuck_faults.fetch_add(1, std::memory_order_relaxed);
         u64 newest = 0;
@@ -829,6 +865,10 @@ void BufferCache::ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks)
             if (!holders(newest)) {
                 outcome = "landed (polled)";
                 landed.fetch_add(1, std::memory_order_relaxed);
+            } else if (address && SharedPageFaultsEnabled() && !TouchesWatchedPiece(page, address)) {
+                StopWatchingSharedPage(page);
+                outcome = "unprotected (the access only shares the page)";
+                shared.fetch_add(1, std::memory_order_relaxed);
             } else if (newest < scheduler.CurrentTick()) {
                 CompleteReadbacks(true, newest);
                 outcome = "landed (waited for the GPU)";
@@ -844,9 +884,10 @@ void BufferCache::ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks)
         }
         if (event <= 12 || event % 500 == 0) {
             std::printf("Stuck fault %u: %s of page %#llx, %u readbacks held it: %s (so far: %u "
-                        "polled, %u waited, %u unprotected, %u other)\n",
+                        "polled, %u waited, %u unprotected, %u other, %u sharing the page only)\n",
                         event, is_write ? "write" : "read", static_cast<unsigned long long>(page),
-                        held, outcome, landed.load(), waited.load(), unwatched.load(), other.load());
+                        held, outcome, landed.load(), waited.load(), unwatched.load(), other.load(),
+                        shared.load());
             std::fflush(stdout);
         }
     };
@@ -1970,8 +2011,7 @@ void BufferCache::LandGuarded(PendingReadback& readback, size_t piece, VAddr lo,
         const u64 m = line_end - line;
         // Changed since the readback was queued, and not to the GPU's value: the game wrote it
         // after the GPU (its fence was out by then), so the game's value is the newer one.
-        if (std::memcmp(pre.data() + k, before + k, m) != 0 &&
-            std::memcmp(pre.data() + k, data + k, m) != 0) {
+        if (GameChangedLine(pre.data() + k, before + k, data + k, m)) {
             if (line > cursor) {
                 WriteBackGpuData(cursor, data + (cursor - lo), line - cursor, &readback.rewritten);
             }
