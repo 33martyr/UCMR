@@ -233,6 +233,22 @@ void split_view_camera(unsigned char *image, unsigned char *first, unsigned char
 bool split_view_object_blur();
 // where the heads-up display of a screen is in the image; the frame uses its screen's (-1, one full view: screen 0's)
 uint64_t split_view_hud(int screen);
+// the address of the camera this pad's sticks are measured against: the game's main camera (image 0x16ea550), or in
+// splitscreen the copy kept of the main camera as that pad's screen's last frame left it
+uint64_t split_view_stick_camera(unsigned pad);
+// the screen (0 or 1) the frame being built is drawn for, -1 when it is one full view
+int split_view_built();
+// in splitscreen a player's hurt picture shows in their own view only (split_effects.cpp, issue 31)
+void install_split_effects(unsigned char *image, uint64_t size);
+// once a frame, after the game wrote its settings requests into the frame's render settings (image 0x1b3b4e0):
+// what changed in the copy of the frame's screen (0 or 1; -1: one full view, nothing) goes into them, then both
+// screens' copies are the frame's settings as the game wrote them
+void split_effects_frame(unsigned char *image, int screen);
+// around one run of a screen's hurt picture routine (image 0xc1ccc0): begin puts that screen's smoothed values in
+// place and returns the address the routine's settings requests name (the screen's copy; the frame's settings when the
+// frame is one full view), end keeps the smoothed values for that screen's next run
+uint64_t split_effects_begin(unsigned char *image, int screen);
+void split_effects_end(unsigned char *image, int screen);
 // the game fills its two camera records (image 0xfeb710, given as fill; object: its argument) from the frame's camera;
 // in a splitscreen frame the other screen's record is then put back to what that screen's last frame wrote
 using SplitViewRecords = void(__attribute__((sysv_abi)) *)(unsigned char *object);

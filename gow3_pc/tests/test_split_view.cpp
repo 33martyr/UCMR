@@ -18,6 +18,7 @@ constexpr uint64_t kLayout = 0x18c6280, kObjectBlur = kLayout + 0x1ba, kManagers
 constexpr uint64_t kNetGame = 0x17d5c61, kSplitSwitch = 0x17d7b06, kSecondState = 0x17f2fc0;
 constexpr uint64_t kFrames = 0x1c0a4a0, kFrameSize = 0xa70, kFrameNumber = 0x16e7bb0;
 constexpr uint64_t kRecords = 0x1ae6a00, kRecordSize = 0x90;
+constexpr uint64_t kMainCamera = 0x16ea550, kRotation = 0x10;
 
 std::vector<unsigned char> g_image(0x1d70000);
 unsigned char *image() { return g_image.data(); }
@@ -112,6 +113,35 @@ void records() {
     frame(0x60);
 }
 
+// runs after records(): the last frame built there was one full view
+void sticks() {
+    unsigned char first[8], out[8];
+    const uint64_t main_camera = reinterpret_cast<uint64_t>(image() + kMainCamera);
+    auto frame = [&](unsigned char camera) {   // the game fills the main camera between the two calls
+        u3fix::split_view_camera(image(), first, out, fake_camera);
+        image()[kMainCamera + kRotation] = camera;
+        u3fix::split_view_queued(image(), image() + kFrames);
+    };
+    auto rotation = [](unsigned pad) {
+        return reinterpret_cast<const unsigned char *>(u3fix::split_view_stick_camera(pad))[kRotation];
+    };
+    frame(0xc0);   // one view: every pad's sticks are measured against the game's main camera
+    for (unsigned pad = 0; pad < 4; ++pad) assert(u3fix::split_view_stick_camera(pad) == main_camera);
+    put32(kLayout, 2);
+    frame(0xc1);   // screen 0's frame: pad 0 has its own camera, pad 1 the game's until its first frame
+    assert(u3fix::split_view_stick_camera(0) != main_camera && rotation(0) == 0xc1);
+    assert(u3fix::split_view_stick_camera(1) == main_camera);
+    frame(0xd1);   // screen 1's frame: the main camera is player 2's now, pad 0 keeps player 1's
+    assert(rotation(0) == 0xc1 && u3fix::split_view_stick_camera(1) != main_camera && rotation(1) == 0xd1);
+    assert(u3fix::split_view_stick_camera(0) % 16 == 0 && u3fix::split_view_stick_camera(1) % 16 == 0);
+    frame(0xc2);
+    assert(rotation(0) == 0xc2 && rotation(1) == 0xd1);
+    assert(u3fix::split_view_stick_camera(2) == main_camera && u3fix::split_view_stick_camera(255) == main_camera);
+    put32(kLayout, 1);
+    frame(0xc3);   // one view again
+    for (unsigned pad = 0; pad < 4; ++pad) assert(u3fix::split_view_stick_camera(pad) == main_camera);
+}
+
 void cameras() {
     unsigned char first[8], out[8];
     image()[kObjectBlur] = 1;
@@ -143,6 +173,7 @@ void cameras() {
     u3fix::split_view_camera(image(), first, out, fake_camera);
     assert(g_camera_of == first && g_slot_seen == 0xa2 && u3fix::split_view_object_blur());
     records();
+    sticks();
     // each screen has its own heads-up display; one full view uses screen 0's
     assert(u3fix::split_view_hud(-1) == 0x1805fa0 && u3fix::split_view_hud(0) == 0x1805fa0 &&
            u3fix::split_view_hud(1) == 0x1806210);
@@ -409,10 +440,76 @@ void emblems() {
     static_assert(Gow3SplitView::EmblemSquare(1, 800, 1000) == Gow3SplitView::Square{0, 612, 275});
 }
 
+// a player's hurt picture: each screen's routine has its own copy of the render settings to ask for changes in and its
+// own smoothed values, and a frame takes what changed in its own screen's copy
+void hurt_picture() {
+    constexpr uint64_t kSettings = 0x1b3b4e0, kGrey = 0x898, kOther = 0x100, kSmoothed = 0x1bbb510;
+    unsigned char *settings = image() + kSettings;
+    auto put = [](unsigned char *at, float value) { std::memcpy(at, &value, 4); };
+    auto get = [](const unsigned char *at) {
+        float value;
+        std::memcpy(&value, at, 4);
+        return value;
+    };
+    auto begin = [](int screen) { return reinterpret_cast<unsigned char *>(u3fix::split_effects_begin(image(), screen)); };
+    // the game writes the frame's settings anew (no grey of its own), then its requests: screen 0's player is hurt
+    unsigned char *own0 = nullptr;
+    auto game_writes = [&](float other, bool hurt) {
+        put(settings + kOther, other);
+        put(settings + kGrey, 0.0f);
+        if (hurt) put(own0 + kGrey, 0.6f);
+    };
+    // one full view: the routine's requests name the frame's settings, and nothing is moved
+    put(settings + kOther, 3.0f);
+    u3fix::split_effects_frame(image(), -1);
+    assert(begin(0) == settings && begin(1) == settings);
+    u3fix::split_effects_end(image(), 0);
+    // two views: each screen's routine gets a copy of its own, holding the frame's settings
+    u3fix::split_effects_frame(image(), 0);
+    own0 = begin(0);
+    assert(own0 != settings && get(own0 + kOther) == 3.0f);
+    put(image() + kSmoothed, 0.25f);   // the routine smooths screen 0's amount
+    u3fix::split_effects_end(image(), 0);
+    unsigned char *own1 = begin(1);
+    assert(own1 != settings && own1 != own0 && get(own1 + kOther) == 3.0f);
+    put(image() + kSmoothed, 0.75f);
+    u3fix::split_effects_end(image(), 1);
+    assert(begin(2) == settings && begin(-1) == settings);   // no such screen: as the game does it
+    // screen 1's frame: player 1's grey stays out of it
+    game_writes(4.0f, true);
+    u3fix::split_effects_frame(image(), 1);
+    assert(get(settings + kGrey) == 0.0f && get(settings + kOther) == 4.0f);
+    // the copies are the frame's settings again, and each routine finds its own smoothed amount
+    assert(begin(0) == own0 && get(image() + kSmoothed) == 0.25f && get(own0 + kGrey) == 0.0f && get(own0 + kOther) == 4.0f);
+    u3fix::split_effects_end(image(), 0);
+    assert(begin(1) == own1 && get(image() + kSmoothed) == 0.75f);
+    u3fix::split_effects_end(image(), 1);
+    // screen 0's frame: player 1's grey is in it, the rest is the game's
+    game_writes(5.0f, true);
+    u3fix::split_effects_frame(image(), 0);
+    assert(get(settings + kGrey) == 0.6f && get(settings + kOther) == 5.0f);
+    game_writes(5.0f, true);
+    u3fix::split_effects_frame(image(), 1);
+    assert(get(settings + kGrey) == 0.0f);
+    // the player is well again: the grey leaves their view
+    game_writes(5.0f, false);
+    u3fix::split_effects_frame(image(), 0);
+    assert(get(settings + kGrey) == 0.0f);
+    // one full view again: the game's own way, and the next splitscreen starts without kept amounts
+    put(image() + kSmoothed, 0.5f);
+    u3fix::split_effects_frame(image(), -1);
+    assert(begin(0) == settings && get(image() + kSmoothed) == 0.5f);
+    u3fix::split_effects_frame(image(), 0);
+    assert(begin(0) == own0 && get(image() + kSmoothed) == 0.5f);
+    u3fix::split_effects_end(image(), 0);
+    u3fix::split_effects_frame(image(), -1);
+}
+
 }  // namespace
 
 int main() {
     which_screen();
+    hurt_picture();
     cameras();
     frame_numbers();
     aspect();

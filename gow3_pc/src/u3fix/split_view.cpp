@@ -39,7 +39,16 @@
 // other screen's record is put back to what that screen's last frame wrote, so the two records hold the two players'
 // cameras as on PS3, and neither player's sounds follow the picture's turns.
 //
-// Each player's emblem beside their view: split_emblem.cpp.
+// A player's sticks are turned into directions in the world by one routine per pad (image 0x10c72a0: which way "up"
+// on the stick walks, among others). It measures them against the game's one main camera (image 0x16ea550: position,
+// rotation, then what the picture is drawn with), which the frame's camera goes into, so with the two screens on
+// alternate frames each player's stick was measured against their own view on one frame and the other player's on
+// the next: both walked along the average of the two views' directions. Each screen's main camera is now kept as
+// its last frame left it, and the routine's two places that take the main camera's address (image 0x10c7804 and
+// 0x10c7998) take the kept camera of the pad's own screen instead.
+//
+// Each player's emblem beside their view: split_emblem.cpp. Each player's hurt picture in their own view:
+// split_effects.cpp.
 //
 // Outside splitscreen nothing changes: screen 0's manager every frame, one full view, the game's own motion blur
 // switch. Found by its bytes.
@@ -93,6 +102,15 @@ constexpr unsigned char kRecordSite[] = {0x88, 0x87, 0xe3, 0x07, 0x00, 0x00, 0xe
                                          0xa7, 0x00, 0x48, 0x8d, 0x05, 0x52, 0xd2, 0x47, 0x01};
 constexpr uint64_t kRecordSiteAt = 0x571c44, kRecordCall = 6, kRecordFill = 0xfeb710;
 constexpr uint64_t kRecords = 0x1ae6a00, kRecordSize = 0x90;   // one camera record per screen
+constexpr uint64_t kMainCamera = 0x16ea550, kMainCameraSize = 0x2b0;   // the game's one main camera
+// the pad routine's two places that take the main camera's address (r14: the pad's record, its player's screen at +4):
+// lea rax,[the main camera]; vmovaps xmm0,[rax+0x10] (the rotation)
+constexpr unsigned char kStickSiteA[] = {0x48, 0x8d, 0x05, 0x45, 0x2d, 0x62, 0x00, 0xc5, 0xf8, 0x28, 0x40, 0x10};
+// lea rcx,[the main camera]; vmovaps xmm0,[rcx]; vmovaps [r14+0x20],xmm0 (the position)
+constexpr unsigned char kStickSiteB[] = {0x48, 0x8d, 0x0d, 0xb1, 0x2b, 0x62, 0x00, 0xc5, 0xf8,
+                                         0x28, 0x01, 0xc4, 0xc1, 0x78, 0x29, 0x46, 0x20};
+constexpr uint64_t kStickSiteAAt = 0x10c7804, kStickSiteBAt = 0x10c7998;
+constexpr unsigned kPadNumbers = 256;   // the stubs index by the low byte of the record's screen number
 
 unsigned char *g_image = nullptr;
 SplitViewCamera g_camera = nullptr;
@@ -105,6 +123,11 @@ uint64_t g_hud = 0;
 SplitViewRecords g_record_fill = nullptr;
 unsigned char g_records[2][kRecordSize];   // each screen's camera record as its last frame wrote it
 bool g_records_kept[2] = {false, false};
+// each screen's main camera as its last frame left it (the game reads it 16 bytes at a time, aligned), and per pad
+// number the address of the camera its sticks are measured against: the game's own, or a screen's kept one. Written
+// by the main thread while it builds a frame, read by the game's pad routine afterwards.
+alignas(16) unsigned char g_player_camera[2][kMainCameraSize];
+uint64_t g_stick_camera[kPadNumbers];
 
 // all on the game's main thread
 // float: width / height of what a camera shows. The game's camera set-ups divide the horizontal scale by it, so a
@@ -209,6 +232,10 @@ void split_view_camera(unsigned char *image, unsigned char *first, unsigned char
     camera(g_built == 1 ? manager(image, 1) : first, out);
 }
 
+uint64_t split_view_stick_camera(unsigned pad) { return g_stick_camera[pad % kPadNumbers]; }
+
+int split_view_built() { return g_built; }
+
 long long split_view_frame_number(long long counter, unsigned entry) {
     // the number nearest the counter that picks this ring entry (the frame being built is the counter's or next to it)
     const long long count = kFrameCount;
@@ -217,6 +244,14 @@ long long split_view_frame_number(long long counter, unsigned entry) {
 }
 
 void split_view_queued(const unsigned char *image, const unsigned char *frame) {
+    // the game has filled the main camera from this frame's camera by now, and reads the pads after this: pad
+    // [screen] is that screen's player's
+    if (g_built < 0) {
+        for (uint64_t &pad : g_stick_camera) pad = reinterpret_cast<uint64_t>(image + kMainCamera);
+    } else {
+        std::memcpy(g_player_camera[g_built], image + kMainCamera, kMainCameraSize);
+        g_stick_camera[g_built] = reinterpret_cast<uint64_t>(g_player_camera[g_built]);
+    }
     const uint64_t at = static_cast<uint64_t>(frame - (image + kFrames));
     if (frame < image + kFrames || at % kFrameSize || at / kFrameSize >= kFrameCount) return;   // not a ring entry
     long long counter;
@@ -298,6 +333,45 @@ void install_hud(unsigned char *image, uint64_t size) {
     std::fflush(stdout);
 }
 
+// "lea register,[the main camera]" in the pad routine becomes "register = the camera of this pad's screen" (r14: the
+// pad's record). Nothing but the register changes, the flags included:
+// rax: movzx eax,byte [r14+4]; push rcx; mov rcx,the table; mov rax,[rcx+rax*8]; pop rcx
+// rcx: push rax; movzx eax,byte [r14+4]; mov rcx,the table; mov rcx,[rcx+rax*8]; pop rax
+// then back to the instruction after the lea
+bool stick_stub(unsigned char *image, uint64_t size, uint64_t at, bool into_rcx) {
+    unsigned char *stub = stub_page_near(image, size);
+    if (!stub) return false;
+    unsigned n = 0;
+    const uint64_t table = reinterpret_cast<uint64_t>(g_stick_camera);
+    const uint64_t back = reinterpret_cast<uint64_t>(image + at + kLeaLength);
+    if (into_rcx) stub[n++] = 0x50;
+    for (unsigned char b : {0x41, 0x0f, 0xb6, 0x46, 0x04}) stub[n++] = b;
+    if (!into_rcx) stub[n++] = 0x51;
+    for (unsigned char b : {0x48, 0xb9}) stub[n++] = b;
+    std::memcpy(stub + n, &table, 8);
+    n += 8;
+    for (unsigned char b : {0x48, 0x8b, into_rcx ? 0x0c : 0x04, 0xc1, into_rcx ? 0x58 : 0x59}) stub[n++] = b;
+    for (unsigned char b : {0xff, 0x25, 0x00, 0x00, 0x00, 0x00}) stub[n++] = b;
+    std::memcpy(stub + n, &back, 8);
+    return finish_stub(stub) && jump_to(image, at, kLeaLength, stub);
+}
+
+// each player's sticks are measured against their own view; left alone when the game's bytes are not the expected ones
+void install_sticks(unsigned char *image, uint64_t size) {
+    if (size <= kMainCamera + kMainCameraSize ||
+        find_unique(image, size, kStickSiteA, sizeof kStickSiteA) != kStickSiteAAt ||
+        find_unique(image, size, kStickSiteB, sizeof kStickSiteB) != kStickSiteBAt) {
+        bytes_differ("splitscreen: each player's sticks against their own view");
+        return;
+    }
+    for (uint64_t &pad : g_stick_camera) pad = reinterpret_cast<uint64_t>(image + kMainCamera);
+    const bool done = stick_stub(image, size, kStickSiteAAt, false) && stick_stub(image, size, kStickSiteBAt, true);
+    std::printf(done ? "Uncharted 3: splitscreen: each player's sticks are measured against their own view (%#llx, %#llx)\n"
+                     : "Uncharted 3: splitscreen: no room for the stick change (%#llx, %#llx)\n",
+                static_cast<unsigned long long>(kStickSiteAAt), static_cast<unsigned long long>(kStickSiteBAt));
+    std::fflush(stdout);
+}
+
 }  // namespace
 
 bool install_split_view(unsigned char *image, uint64_t size) {
@@ -352,6 +426,8 @@ bool install_split_view(unsigned char *image, uint64_t size) {
     std::fflush(stdout);
     install_hud(image, size);
     install_records(image, size);
+    install_sticks(image, size);
+    install_split_effects(image, size);
     install_split_emblem(image, size);
     install_split_hud(image, size);
     return true;
