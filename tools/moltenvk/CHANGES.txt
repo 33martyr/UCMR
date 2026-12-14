@@ -2,7 +2,7 @@ MoltenVK in this package: changed from Khronos's MoltenVK 1.4.2
 ================================================================
 
 libMoltenVK.dylib in this package is built from the source of MoltenVK 1.4.2
-(https://github.com/KhronosGroup/MoltenVK, tag v1.4.2, Apache License 2.0, see LICENSE beside this file) with two
+(https://github.com/KhronosGroup/MoltenVK, tag v1.4.2, Apache License 2.0, see LICENSE beside this file) with three
 changes by the UCMR project. The changes are the .patch files beside this file; nothing else differs from Khronos's
 source. tools/build_moltenvk.sh in the UCMR repository builds it.
 
@@ -44,3 +44,24 @@ Why
   is often in the list at that moment. Metal's useResources crashes on the nil entry. Uncharted 1 and 2 crashed this
   way while loading on an Apple M5 Pro. A buffer without memory cannot be reached by any shader, so it needs no
   residency.
+
+
+3. debug-message-handle.patch
+
+The changed files
+  MoltenVK/MoltenVK/GPUObjects/MVKVulkanAPIObject.h
+  MoltenVK/MoltenVK/GPUObjects/MVKInstance.mm
+
+What the change does
+  A message MoltenVK passes to the application's debug callbacks (VK_EXT_debug_utils, VK_EXT_debug_report) names
+  the object it is about by its Vulkan handle. For a dispatchable object (instance, physical device, device, queue,
+  command buffer) that handle is now taken without changing the object. Everything else is as in MoltenVK 1.4.2.
+
+Why
+  MoltenVK 1.4.2 took the handle with getVkHandle(), which writes the loader magic number (ICD_LOADER_MAGIC,
+  0x01CDC0DE) into the handle's first word every time. In a live object the Vulkan loader has put its dispatch table
+  pointer there, so the loader's next call through that handle read 0x01CDC0DE as a pointer and crashed. With the
+  launcher's Performance log on (MVK_CONFIG_PERFORMANCE_TRACKING=1, statistics every 300 frames), MoltenVK reports
+  the device's statistics this way at frame 300: Uncharted 3 crashed on its loading screen on an Apple M1 and an
+  Apple M5 Pro (vkMapMemory and vkSetDebugUtilsObjectNameEXT reading address 0x1cdc0de). Any other message about a
+  device, queue or command buffer did the same.
