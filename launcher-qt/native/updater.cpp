@@ -18,6 +18,7 @@
 
 #include "native.h"
 #include "json.h"
+#include "web.h"
 #ifdef _WIN32
 #include "inflate.h"   // the zip reader (Linux reads its tarball through zlib, whose inflate() would clash with it)
 #endif
@@ -50,7 +51,10 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
+#include <fstream>
 #include <iterator>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -1405,6 +1409,85 @@ void start_apply(const std::wstring &root, const std::wstring &staged) {
 std::vector<long long> version_of(const char *text) { return parse_version(text ? text : ""); }
 
 }  // namespace
+
+// ------------------------------------------------------------------------------------------------ web.h
+
+bool web::get(const std::string &url, std::string &body, std::string &error, uint64_t limit) {
+    body.clear();
+    try {
+        Http http;
+        http.open(widen(url), L"", 30);
+        char buf[1 << 16];
+        while (DWORD got = http.read(buf, sizeof buf)) {
+            body.append(buf, got);
+            if (body.size() > limit) throw std::string("the answer is larger than expected");
+        }
+        return true;
+    } catch (const std::string &e) {
+        error = e;
+        return false;
+    }
+}
+
+bool web::download(const std::string &url, const std::filesystem::path &file, uint64_t size,
+                   const std::function<void(uint64_t, uint64_t)> &progress, std::string &error) {
+    namespace fs = std::filesystem;
+    auto text = [](const fs::path &p) { const auto t = p.u8string(); return std::string(t.begin(), t.end()); };
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    fs::path part = file;
+    part += ".part";
+    uint64_t done = fs::exists(part, ec) ? fs::file_size(part, ec) : 0;
+    if (ec || done > size) {   // an unreadable or too long part: start over
+        fs::remove(part, ec);
+        done = 0;
+    }
+    std::ofstream out(part, std::ios::binary | std::ios::app);
+    if (!out) {
+        error = "This file cannot be written: " + text(part);
+        return false;
+    }
+    int failures = 0;
+    std::vector<char> buf(1 << 16);
+    while (done < size) {
+        const uint64_t start = done;
+        try {
+            Http http;
+            http.open(widen(url), done ? L"Range: bytes=" + std::to_wstring(done) + L"-\r\n" : std::wstring(), 60);
+            if (done && http.status != 206) {   // the whole file came instead of the rest: start over
+                out.close();
+                out.open(part, std::ios::binary | std::ios::trunc);
+                done = 0;
+            }
+            while (DWORD got = http.read(buf.data(), (DWORD)buf.size())) {
+                if (done + got > size) throw std::string("more bytes arrived than the file has");
+                if (!out.write(buf.data(), got)) throw std::string("writing " + text(part) + " failed");
+                done += got;
+                if (progress) progress(done, size);
+            }
+            if (done < size) throw std::string("the connection ended after " + std::to_string(done) + " of " + std::to_string(size) + " bytes");
+        } catch (const std::string &e) {   // time-outs, dropped connections, HTTP error statuses: a new try
+            failures = done - start >= (1u << 20) ? 0 : failures + 1;
+            if (failures >= 8) {
+                error = "The download keeps breaking off (" + e + "). Try again later: it continues where it stopped.";
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::seconds(std::min(2 * failures, 15)));
+        }
+    }
+    out.close();
+    if (!out || fs::file_size(part, ec) != size) {
+        error = "The download of " + text(file.filename()) + " did not arrive whole.";
+        return false;
+    }
+    fs::remove(file, ec);
+    fs::rename(part, file, ec);
+    if (ec) {
+        error = "The download cannot be put in place: " + text(file);
+        return false;
+    }
+    return true;
+}
 
 extern "C" {
 

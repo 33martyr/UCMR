@@ -941,10 +941,23 @@ void rail_page(std::vector<Value> &items, const std::string &p, const std::vecto
         if (e.click) whole.set("click", Value::text(p + e.id));   // the whole line opens it, not only the mark
         left.push_back(std::move(whole));
     }
+    // the open entry's header: Back as an arrow before its title, its other buttons (Check again, Next, Finish) on the
+    // right of the same line
+    Value head = array();
+    for (auto &b : nav.items)
+        if (str_or(b.get("text"), "") == "Back") {
+            Value back = b;
+            back.set("text", Value::text("\xe2\x86\x90"));   // a left arrow
+            head.items.push_back(packed(std::move(back), "left"));
+        }
+    Value title_label = heading(p + "now_title", title, 13);
+    title_label.set("lineh", Value::integer(40));   // centred on the buttons' line
+    head.items.push_back(packed(std::move(title_label), "left"));
+    for (auto &b : nav.items)
+        if (str_or(b.get("text"), "") != "Back") head.items.push_back(packed(b, "right"));
     std::vector<Value> part;
-    part.push_back(heading(p + "now_title", title, 13));
+    part.push_back(box(p + "nav", "h", std::move(head)));
     for (auto &b : body) part.push_back(short_hint(std::move(b)));
-    if (!nav.items.empty()) part.push_back(box(p + "nav", "h", std::move(nav)));
     std::vector<Value> cols;
     cols.push_back(panel(p + "rail_panel", std::move(left), false, true));
     cols.push_back(panel(p + "now_panel", std::move(part), true));
@@ -1769,7 +1782,9 @@ const char *const CREDITS = "An unofficial, non-commercial fan project, not affi
                             "Entertainment LLC; PlayStation, PS3 and PS4 are trademarks of Sony Interactive Entertainment Inc. "
                             "Credits: DLSS and DLAA are powered by NVIDIA DLSS technology; NVIDIA, RTX and DLSS are "
                             "trademarks of NVIDIA Corporation. FSR 3.1 is AMD FidelityFX Super Resolution, made by AMD. The "
-                            "camera motion data used for anti-aliasing follows SuperMedo's Uncharted port.";
+                            "camera motion data used for anti-aliasing follows SuperMedo's Uncharted port. The PS3 package "
+                            "install, RAP licences, EBOOT decryption and DLC licence check follow RPCS3 (GPL v2, "
+                            "github.com/RPCS3/rpcs3), whose key files the launcher uses; thanks to the RPCS3 team.";
 
 // TOOLS' buttons: the launcher action each one runs (the Python side's calls(), by name), and its label
 struct ToolButton { const char *action, *label; };
@@ -2607,22 +2622,27 @@ bool looks_ipv4(const std::string &s) {   // four numbers 0..255 with dots
     return parts == 4;
 }
 
-// the Import box: IMPORT (RE-IMPORT / UPDATE once there was one), Cancel while it runs, the log, the current step
-Value import_box(const std::string &p, const Value &mp, bool again) {
+// the Import step's row: where the files go and the import in one, its buttons side by side: IMPORT (RE-IMPORT /
+// UPDATE once there was one), Cancel while it runs, the files folder's Change and Open (folder: its button key) and the
+// log. The import's current step follows as a line of its own (import_step).
+Value import_row(const std::string &p, const Value &mp, bool again, const std::string &folder, const std::string &hint) {
     Value line = array();
     line.items.push_back(packed(button(p + "import", again ? "RE-IMPORT / UPDATE" : "IMPORT", "primary"), "left"));
     if (const Value *r = mp.get("running"); r && r->truthy())
         line.items.push_back(packed(button(p + "cancel", "Cancel", "secondary"), "left"));
+    line.items.push_back(packed(button(p + folder + ":change", "Change folder", "secondary"), "left"));
+    line.items.push_back(packed(button(p + folder + ":open", "Open folder", "secondary"), "left"));
     line.items.push_back(packed(button(p + "log", "Open import log", "secondary"), "left"));
+    return row(p + "row:import", "Import", hint, box(p + "actions", "h", std::move(line)));
+}
+void import_step(const std::string &p, const Value &mp, std::vector<Value> &setup) {
     const std::string step = mp.get("step") ? text_of(*mp.get("step")) : "";
-    if (!step.empty()) {
-        Value l = label(p + "step", step, MUTED, CARD, 9);
-        l.set("side", Value::text("left"));
-        l.set("fill", Value::text("x"));
-        l.set("expand", Value::boolean(true));
-        line.items.push_back(std::move(l));
-    }
-    return box(p + "actions", "h", std::move(line));
+    if (!step.empty()) setup.push_back(label(p + "step", step, MUTED, CARD, 9));
+}
+// the files folder and, beside it, U3 Data / U2 Data (the update from Sony and the decrypted EBOOT)
+std::string import_folders(const Value &mp, const char *key) {
+    return (mp.get(key) ? text_of(*mp.get(key)) : "") +
+           (mp.get("ps3_data") ? "\nThe update from Sony and the decrypted EBOOT: " + text_of(*mp.get("ps3_data")) : "");
 }
 
 std::string joined(const Value *list, size_t first, const char *sep) {
@@ -2816,12 +2836,18 @@ Value mp_wizard(const State &state, const char *page, const std::string &game, c
         return false;
     };
     std::vector<Value> body;
-    for (auto &r : rows) {
-        const std::string id = str_or(r.get("id"), "");
-        bool mine = false;
-        if (step.ids.empty()) mine = std::string(step.check) == "import" && !claimed(id) && !id.empty();
-        else for (auto &k : step.ids) mine = mine || id == p + k;
-        if (!mine) continue;
+    std::vector<const Value *> mine;   // in the step's own order (the import step: the page's)
+    if (step.ids.empty()) {
+        for (auto &r : rows) {
+            const std::string id = str_or(r.get("id"), "");
+            if (std::string(step.check) == "import" && !claimed(id) && !id.empty()) mine.push_back(&r);
+        }
+    } else
+        for (auto &k : step.ids)
+            for (auto &r : rows)
+                if (str_or(r.get("id"), "") == p + k) mine.push_back(&r);
+    for (const Value *rp : mine) {
+        const Value &r = *rp;
         Value row_copy = r;   // the full page numbers its rows ("1b. ..."); the steps number themselves
         for (const char *field : {"title", "text"}) {
             const std::string t = str_or(r.get(field), "");
@@ -2831,8 +2857,9 @@ Value mp_wizard(const State &state, const char *page, const std::string &game, c
         }
         body.push_back(std::move(row_copy));
     }
-    // the step's check: the reason, green or red
-    const Value *check = checks && std::string(step.check) != "import" && step.check[0] ? checks->get(step.check) : nullptr;
+    // the step's check: the reason, green or red (the import step: its files folder's, "data")
+    const Value *check = !checks ? nullptr : std::string(step.check) == "import" ? checks->get("data")
+                         : step.check[0] ? checks->get(step.check) : nullptr;
     if (check) {
         const std::string st = str_or(check->get("state"), "none");
         Value line = array();
@@ -2913,11 +2940,11 @@ bool act_mp_wizard(const State &state, const char *page, const std::vector<MpSte
 const std::vector<MpStep> &u3_steps() {
     static const std::vector<MpStep> s = {
         {"PS4 update 1.02", "update", {"row:update", "line:update"}},   // update_rows; the campaigns play without it
-        {"Game folder", "disc", {"row:disc"}},
-        {"RPCS3 folder", "rpcs3", {"row:rpcs3"}},
-        {"EBOOT", "elf", {"row:ps3_elf", "line:ps3_elf"}},
-        {"Files", "data", {"row:data", "line:data"}},
-        {"Import", "import", {}},
+        // the game folder, or a package with its RAP (its update from Sony and the EBOOT come at Import: core.cpp
+        // ps3_prepare)
+        {"Game folder", "disc", {"row:disc", "line:pkg"}},
+        {"DLC files", "rpcs3", {"row:rpcs3", "line:dlcpkg"}},   // the DLC map packs: optional
+        {"Import", "import", {}},   // where the files go and the import, one row (import_row)
     };
     return s;
 }
@@ -2925,10 +2952,8 @@ const std::vector<MpStep> &u2_steps() {
     static const std::vector<MpStep> s = {
         {"PS4 update 1.02", "update", {"row:update", "line:update"}},   // update_rows; the campaigns play without it
         {"Game folder", "ps3", {"row:ps3", "line:ps3"}},
-        {"RPCS3 folder", "rdata", {"row:data", "line:data", "line:dlc"}},
-        {"EBOOT", "elf", {"row:ps3_elf", "line:ps3_elf"}},
-        {"Files", "data", {"row:dir", "line:dir"}},
-        {"Import", "import", {}},
+        {"DLC files", "rdata", {"row:data", "line:data", "line:dlc", "line:dlcpkg"}},
+        {"Import", "import", {}},   // where the files go and the import, one row (import_row)
     };
     return s;
 }
@@ -3352,6 +3377,29 @@ Value mp_layout(const State &state, const std::string &p, const std::string &gam
     return page;
 }
 
+// Steps 2 and 3's other way: a PS3 package (.pkg) with its RAP licence, the game (step 2) or a DLC map pack (step 3),
+// installed by the launcher (core.cpp ps3_install) with the keys from RPCS3's key files. A package is installed only
+// with its RAP, except the game's own update (no licence); without a RAP the folders stay the way. Its buttons sit beside
+// the folder's (game_buttons); this is the line of what is chosen ("" when nothing). prefix: "u3mp_" or "u2mp_"; which:
+// "ps3" (step 2) or "dlc" (step 3) (config <prefix><which>_pkg and <prefix><which>_rap).
+std::string pkg_line(const State &state, const std::string &prefix, const std::string &which = "ps3") {
+    const std::string pkg = config_set(state, prefix + which + "_pkg"), rap = config_set(state, prefix + which + "_rap");
+    if (pkg.empty() && rap.empty()) return "";
+    return "Package: " + (pkg.empty() ? std::string("none chosen") : pkg) + "\nRAP licence: " +
+           (rap.empty() ? std::string("none chosen") : rap);
+}
+// steps 2 and 3's buttons side by side: the folder's (each "<key>:<action>"), then the package's (key "pkg" for the
+// game, "dlc" for a DLC)
+Value game_buttons(const std::string &p, std::initializer_list<std::pair<const char *, const char *>> folder,
+                   const std::string &key = "pkg") {
+    Value line = array();
+    for (auto &b : folder) line.items.push_back(packed(button(p + b.first, b.second, "secondary"), "left"));
+    for (auto &b : std::initializer_list<std::pair<const char *, const char *>>{
+             {":choose", "Choose PKG"}, {":rap", "Choose RAP"}, {":install", "Install"}})
+        line.items.push_back(packed(button(p + key + b.first, b.second, "secondary"), "left"));
+    return box(p + "buttons:" + key, "h", std::move(line));
+}
+
 Value page_u3mp(const State &state) {
     const std::string p = "native:u3mp:";
     const Value &mp = mp_of(state, "u3");
@@ -3391,19 +3439,13 @@ Value page_u3mp(const State &state) {
                           : looks_ipv4(dns_clean) ? "Set: the import downloads the game data when your folders don't have it."
                                                   : "Not an IPv4 address (four numbers with dots, e.g. 10.0.0.1).",
                           DIM, CARD, 9));
-    setup.push_back(row(p + "row:ps3_elf", "2. Choose the decrypted EBOOT (update 1.19)",
-                        "Required: the decrypted EBOOT.elf of your own copy of the game.",
-                        buttons_box(p, "ps3_elf", {{"choose", "Choose file"}, {"clear", "Clear"}})));
-    std::string elf = config_set(state, "u3mp_ps3_elf");
-    if (elf.empty()) elf = str_or(s.get("ps3_elf"), "");
-    setup.push_back(label(p + "line:ps3_elf", elf.empty() ? "Not chosen: looked for in your PS3 folders." : elf, DIM, CARD, 9));
-    setup.push_back(row(p + "row:data", "3. Choose where the files go",
-                        "The multiplayer data folder: the converted files (about 9 GB).",
-                        buttons_box(p, "data", {{"change", "Change"}, {"open", "Open"}})));
-    setup.push_back(label(p + "line:data", mp.get("data") ? text_of(*mp.get("data")) : "", DIM, CARD, 9));
-    setup.push_back(bold_label(p + "import_title", "4. Import", TEXT));
-    setup.push_back(import_box(p, mp, status == "imported" || status == "partial" || status == "failed" ||
-                                      status == "running" || status == "image-only"));
+    setup.push_back(import_row(p, mp,
+                               status == "imported" || status == "partial" || status == "failed" || status == "running" ||
+                                   status == "image-only",
+                               "data", "The converted files (about 9 GB) go into the first folder below, the update from Sony and "
+                                       "the decrypted EBOOT into the second."));
+    setup.push_back(label(p + "line:data", import_folders(mp, "data"), DIM, CARD, 9));
+    import_step(p, mp, setup);
     setup.push_back(progress_bar(p + "bar", mp));
 
     // the import's state in one line (u3mp_refresh)
@@ -3458,15 +3500,18 @@ Value page_u3mp(const State &state) {
                     const std::string id = str_or(v.get("id"), "");
                     return id == p + "row:ps3_u3" || id == p + "line:ps3_u3" || id == p + "row:dns" || id == p + "line:dns";
                 }), setup.end());
-    setup.push_back(row(p + "row:disc", "Your PS3 game disc",
-                        "Your own disc dump of Uncharted 3: its PS3_GAME/USRDIR folder (it holds "
-                        "build/main/pak23.psarc). A Game of the Year disc also holds the four DLC map packs.",
-                        buttons_box(p, "disc", {{"choose", "Choose folder"}})));
-    setup.push_back(row(p + "row:rpcs3", "RPCS3's game folder",
-                        "RPCS3's dev_hdd0/game: it holds update 1.19 (e.g. BCES01670) and the DLC map packs you "
-                        "have, from any region's release. Map packs that are not there are left out: their maps "
-                        "stay off.",
-                        buttons_box(p, "rpcs3", {{"choose", "Choose folder"}})));
+    setup.push_back(row(p + "row:disc", "Your PS3 game",
+                        "Your own disc dump's PS3_GAME/USRDIR folder (it holds build/main/pak23.psarc), or a package "
+                        "(.pkg) of your own copy with its RAP licence.",
+                        game_buttons(p, {{"disc:choose", "Choose folder"}})));
+    if (!pkg_line(state, "u3mp_").empty()) setup.push_back(label(p + "line:pkg", pkg_line(state, "u3mp_"), DIM, CARD, 9));
+    setup.push_back(row(p + "row:rpcs3", "Your DLC",
+                        "Optional: RPCS3's dev_hdd0/game folder, or a DLC package (.pkg) with its RAP licence, for the "
+                        "DLC map packs you have from any region (the import looks in your game folder first, and leaves "
+                        "out the map packs it does not find).",
+                        game_buttons(p, {{"rpcs3:choose", "Choose folder"}}, "dlc")));
+    if (!pkg_line(state, "u3mp_", "dlc").empty())
+        setup.push_back(label(p + "line:dlcpkg", pkg_line(state, "u3mp_", "dlc"), DIM, CARD, 9));
     for (auto &r : update_rows(state, p)) setup.push_back(std::move(r));
     Value wizard = mp_wizard(state, "u3mp", "Uncharted 3", mp, setup, u3_steps(), ready, running, status == "failed");
     (void)voice;   // on AUDIO now
@@ -3486,12 +3531,15 @@ Value page_u2mp(const State &state) {
 
     // the same steps as Uncharted 3's page (page_u3mp), for Uncharted 2's import
     std::vector<Value> setup;
-    setup.push_back(row(p + "row:ps3", "1. Choose your PS3 Uncharted 2 folder",
-                        "Your Game of the Year copy (e.g. NPUA80698): the folder with USRDIR, or USRDIR itself.",
-                        buttons_box(p, "ps3", {{"choose", "Choose folder"}, {"clear", "Clear"}})));
+    setup.push_back(row(p + "row:ps3", "Your PS3 Uncharted 2",
+                        "Your Game of the Year copy (e.g. NPUA80698) or disc dump: the folder with USRDIR, or a package "
+                        "(.pkg) of your own copy with its RAP licence.",
+                        game_buttons(p, {{"ps3:choose", "Choose folder"}, {"ps3:clear", "Clear"}})));
     std::string ps3 = config_set(state, "u2mp_ps3");
     if (ps3.empty()) ps3 = config_set(state, "u3mp_ps3_u2");   // the folder chosen for Uncharted 3's import
-    setup.push_back(label(p + "line:ps3", ps3.empty() ? "None chosen yet." : ps3, DIM, CARD, 9));
+    const std::string pkg = pkg_line(state, "u2mp_");
+    setup.push_back(label(p + "line:ps3", (ps3.empty() ? std::string("No folder chosen yet.") : ps3) + (pkg.empty() ? "" : "\n" + pkg),
+                          DIM, CARD, 9));
     // 1b: the Uncharted 2 community server DNS (config u2mp_dns; Uncharted 3's page has its own, u3mp_dns)
     const std::string dns = config_set(state, "u2mp_dns");
     const std::string dns_clean = strip_spaces(dns);
@@ -3505,10 +3553,10 @@ Value page_u2mp(const State &state) {
                           : looks_ipv4(dns_clean) ? "Set: the import downloads the game data."
                                                   : "Not an IPv4 address (four numbers with dots, e.g. 10.0.0.1).",
                           DIM, CARD, 9));
-    setup.push_back(row(p + "row:data", "1c. RPCS3's game data folder",
-                        "Not needed with the community server DNS. RPCS3's dev_hdd0/game: it holds the game data Uncharted 2 "
-                        "downloads when it goes online (NPUA80698DATA2). Found by itself when your game folder is inside it.",
-                        buttons_box(p, "data", {{"choose", "Choose folder"}, {"clear", "Clear"}})));
+    setup.push_back(row(p + "row:data", "Your DLC",
+                        "Optional: RPCS3's dev_hdd0/game folder, or a DLC package (.pkg) with its RAP licence, for the "
+                        "DLC map packs (and, without the community server DNS, the game data NPUA80698DATA2).",
+                        game_buttons(p, {{"data:choose", "Choose folder"}, {"data:clear", "Clear"}}, "dlc")));
     const std::string found = mp.get("found") ? text_of(*mp.get("found")) : "";
     setup.push_back(label(p + "line:data",
                           found.empty() ? "Not found: with no community server DNS, start Uncharted 2 GOTY once in RPCS3 and enter "
@@ -3519,19 +3567,13 @@ Value page_u2mp(const State &state) {
     const std::string dlc = mp.get("dlc") ? text_of(*mp.get("dlc")) : "";
     setup.push_back(label(p + "line:dlc", dlc.empty() ? "DLC map packs: not found." : "DLC map packs: found in " + dlc + ".",
                           DIM, CARD, 9));
-    setup.push_back(row(p + "row:ps3_elf", "2. Choose the decrypted EBOOT",
-                        "Required: the decrypted EBOOT.elf of your own copy of the game.",
-                        buttons_box(p, "ps3_elf", {{"choose", "Choose file"}, {"clear", "Clear"}})));
-    const std::string elf = config_set(state, "u2mp_ps3_elf");
-    setup.push_back(label(p + "line:ps3_elf", elf.empty() ? "Not chosen: looked for as EBOOT.elf in your PS3 folder's USRDIR." : elf,
-                          DIM, CARD, 9));
-    setup.push_back(row(p + "row:dir", "3. Choose where the files go",
-                        "The U2 Multiplayer folder: the converted files and the import's caches (about 1.1 GB, "
-                        "2.2 GB with the DLC map packs).",
-                        buttons_box(p, "dir", {{"change", "Change"}, {"open", "Open"}})));
-    setup.push_back(label(p + "line:dir", mp.get("dir") ? text_of(*mp.get("dir")) : "", DIM, CARD, 9));
-    setup.push_back(bold_label(p + "import_title", "4. Import", TEXT));
-    setup.push_back(import_box(p, mp, imported || status == "failed" || status == "running"));
+    if (!pkg_line(state, "u2mp_", "dlc").empty())
+        setup.push_back(label(p + "line:dlcpkg", pkg_line(state, "u2mp_", "dlc"), DIM, CARD, 9));
+    setup.push_back(import_row(p, mp, imported || status == "failed" || status == "running", "dir",
+                               "The converted files (about 1.1 GB, 2.2 GB with the DLC map packs) go into the first folder "
+                               "below, the update from Sony and the decrypted EBOOT into the second."));
+    setup.push_back(label(p + "line:dir", import_folders(mp, "dir"), DIM, CARD, 9));
+    import_step(p, mp, setup);
     setup.push_back(progress_bar(p + "bar", mp));
     std::string text;
     const char *colour;
@@ -3635,9 +3677,11 @@ bool act_mp(const State &state, const char *page, const std::vector<std::string>
     return false;
 }
 
-const std::vector<std::string> U3MP_BUTTONS = {"ps3_u3:add", "ps3_u3:clear", "disc:choose", "rpcs3:choose", "ps3_elf:choose", "ps3_elf:clear",
+const std::vector<std::string> U3MP_BUTTONS = {"ps3_u3:add", "ps3_u3:clear", "disc:choose", "rpcs3:choose",
+                                               "pkg:choose", "pkg:rap", "pkg:install", "dlc:choose", "dlc:rap", "dlc:install",
                                                "data:change", "data:open", "import", "cancel", "log"};
-const std::vector<std::string> U2MP_BUTTONS = {"ps3:choose", "ps3:clear", "data:choose", "data:clear", "ps3_elf:choose", "ps3_elf:clear",
+const std::vector<std::string> U2MP_BUTTONS = {"ps3:choose", "ps3:clear", "data:choose", "data:clear",
+                                               "pkg:choose", "pkg:rap", "pkg:install", "dlc:choose", "dlc:rap", "dlc:install",
                                                "dir:change", "dir:open",
                                                "import", "cancel", "log"};
 
