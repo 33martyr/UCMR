@@ -42,6 +42,9 @@ public:
     Q_INVOKABLE void capture(const QString &key, const QString &mouse);
     Q_INVOKABLE void close();
     Q_INVOKABLE QString fileUrl(const QString &path) const;
+    // the folder the launcher writes to (its own, or the package's data folder: port.h data_root); "" before the
+    // launcher core has loaded
+    QString dataFolder() const { return m_data; }
     // a text box of the page has the focus (true) or lost it (false): while one has, a new page of the same tab
     // waits, so the box being typed in is not rebuilt after each letter; it is shown when the box loses the focus
     Q_INVOKABLE void setEditing(bool editing);
@@ -103,6 +106,7 @@ private:
     QVariantMap m_native;   // what native pages are built from, as the Python side sends it with each model:
                             // {config (launcher.json), ini (the game's settings file), gpu, game_dir}
     QString m_root;         // the launcher's folder
+    QString m_data;         // where it writes (dataFolder)
     QVariantList m_pythonPage;   // the shown tab's page from the Python side: added after a native page
     QVariantMap m_ui;       // the shown native page's ui state (un_page_act returns it; reset with the tab or game)
     QTimer m_padPoll;       // a CONTROLS controller slot waiting: the controller read every 30 ms

@@ -995,6 +995,10 @@ void stepper(std::vector<Value> &items, const std::string &p, const std::vector<
     const std::string title = other ? other_title
                                     : "Step " + std::to_string(now) + " of " + std::to_string(steps.size()) + "  \xc2\xb7  " +
                                           steps[now - 1].title;
+    // in a step its rows have no title of their own (the step's heading names it): only the description, in its place
+    if (!other)
+        for (auto &b : body)
+            if (str_or(b.get("t"), "") == "row") b.set("title", Value::text(""));
     rail_page(items, p, rail, title, std::move(body), std::move(nav));
 }
 
@@ -1027,9 +1031,9 @@ std::vector<Value> update_rows(const State &state, const std::string &p) {
     for (auto &b : SETUP_UPDATE)
         line.items.push_back(packed(button(std::string("native:tools:") + b.action, b.label, "secondary"), "left"));
     rows.push_back(row(p + "row:update", "Your update 1.02 folder (when needed)",
-                       "The port's fixes need the game's update 1.02. If your game folder already has it (the "
-                       "update installed into the dump), it is found by itself; else choose your own extracted "
-                       "update 1.02 folder. Its version, region and files are checked.",
+                       "Choose your own extracted update 1.02 folder, only if your game folder does not hold update 1.02 "
+                       "already (the port's fixes need it; installed into the dump, it is found by itself). Its "
+                       "version, region and files are checked.",
                        box(p + "buttons:update", "h", std::move(line))));
     if (const Value *t = state.tools.get("update"))
         if (!text_of(*t).empty()) rows.push_back(label(p + "line:update", text_of(*t), DIM, CARD, 9));
@@ -1076,8 +1080,8 @@ Value page_setup(const State &state) {
     };
     auto game_step = [&](std::vector<Value> &items) {
         items.push_back(row(p + "row:game", "Your game folder",
-                            "Your own dump of Uncharted: The Nathan Drake Collection from your PS4 or PS5: the folder "
-                            "that holds eboot.bin and sce_sys. The launcher checks its title and every game file "
+                            "Choose your own dump of Uncharted: The Nathan Drake Collection from your PS4 or PS5: the "
+                            "folder that holds eboot.bin and sce_sys. The launcher checks its title and every game file "
                             "against the retail listing, so a dump that is short a file is caught now, not in "
                             "chapter 8.",
                             setup_buttons("game", SETUP_GAME)));
@@ -3442,7 +3446,7 @@ Value page_u3mp(const State &state) {
     setup.push_back(import_row(p, mp,
                                status == "imported" || status == "partial" || status == "failed" || status == "running" ||
                                    status == "image-only",
-                               "data", "The converted files (about 9 GB) go into the first folder below, the update from Sony and "
+                               "data", "Import converts your copy: the files (about 9 GB) go into the first folder below, the update from Sony and "
                                        "the decrypted EBOOT into the second."));
     setup.push_back(label(p + "line:data", import_folders(mp, "data"), DIM, CARD, 9));
     import_step(p, mp, setup);
@@ -3501,13 +3505,13 @@ Value page_u3mp(const State &state) {
                     return id == p + "row:ps3_u3" || id == p + "line:ps3_u3" || id == p + "row:dns" || id == p + "line:dns";
                 }), setup.end());
     setup.push_back(row(p + "row:disc", "Your PS3 game",
-                        "Your own disc dump's PS3_GAME/USRDIR folder (it holds build/main/pak23.psarc), or a package "
-                        "(.pkg) of your own copy with its RAP licence.",
+                        "Choose your own Uncharted 3 disc dump's PS3_GAME/USRDIR folder (it holds build/main/pak23.psarc), "
+                        "or install a package (.pkg) of your own copy with its RAP licence.",
                         game_buttons(p, {{"disc:choose", "Choose folder"}})));
     if (!pkg_line(state, "u3mp_").empty()) setup.push_back(label(p + "line:pkg", pkg_line(state, "u3mp_"), DIM, CARD, 9));
     setup.push_back(row(p + "row:rpcs3", "Your DLC",
-                        "Optional: RPCS3's dev_hdd0/game folder, or a DLC package (.pkg) with its RAP licence, for the "
-                        "DLC map packs you have from any region (the import looks in your game folder first, and leaves "
+                        "Optional: choose RPCS3's dev_hdd0/game folder, or install a DLC package (.pkg) with its RAP "
+                        "licence, for the DLC map packs you have from any region (the import looks in your game folder first, and leaves "
                         "out the map packs it does not find).",
                         game_buttons(p, {{"rpcs3:choose", "Choose folder"}}, "dlc")));
     if (!pkg_line(state, "u3mp_", "dlc").empty())
@@ -3532,8 +3536,8 @@ Value page_u2mp(const State &state) {
     // the same steps as Uncharted 3's page (page_u3mp), for Uncharted 2's import
     std::vector<Value> setup;
     setup.push_back(row(p + "row:ps3", "Your PS3 Uncharted 2",
-                        "Your Game of the Year copy (e.g. NPUA80698) or disc dump: the folder with USRDIR, or a package "
-                        "(.pkg) of your own copy with its RAP licence.",
+                        "Choose your own Uncharted 2 Game of the Year copy (e.g. NPUA80698) or disc dump, the folder with "
+                        "USRDIR, or install a package (.pkg) of your own copy with its RAP licence.",
                         game_buttons(p, {{"ps3:choose", "Choose folder"}, {"ps3:clear", "Clear"}})));
     std::string ps3 = config_set(state, "u2mp_ps3");
     if (ps3.empty()) ps3 = config_set(state, "u3mp_ps3_u2");   // the folder chosen for Uncharted 3's import
@@ -3554,8 +3558,8 @@ Value page_u2mp(const State &state) {
                                                   : "Not an IPv4 address (four numbers with dots, e.g. 10.0.0.1).",
                           DIM, CARD, 9));
     setup.push_back(row(p + "row:data", "Your DLC",
-                        "Optional: RPCS3's dev_hdd0/game folder, or a DLC package (.pkg) with its RAP licence, for the "
-                        "DLC map packs (and, without the community server DNS, the game data NPUA80698DATA2).",
+                        "Optional: choose RPCS3's dev_hdd0/game folder, or install a DLC package (.pkg) with its RAP "
+                        "licence, for the DLC map packs (and, without the community server DNS, the game data NPUA80698DATA2).",
                         game_buttons(p, {{"data:choose", "Choose folder"}, {"data:clear", "Clear"}}, "dlc")));
     const std::string found = mp.get("found") ? text_of(*mp.get("found")) : "";
     setup.push_back(label(p + "line:data",
@@ -3570,8 +3574,8 @@ Value page_u2mp(const State &state) {
     if (!pkg_line(state, "u2mp_", "dlc").empty())
         setup.push_back(label(p + "line:dlcpkg", pkg_line(state, "u2mp_", "dlc"), DIM, CARD, 9));
     setup.push_back(import_row(p, mp, imported || status == "failed" || status == "running", "dir",
-                               "The converted files (about 1.1 GB, 2.2 GB with the DLC map packs) go into the first folder "
-                               "below, the update from Sony and the decrypted EBOOT into the second."));
+                               "Import converts your copy: the files (about 1.1 GB, 2.2 GB with the DLC map packs) go into the "
+                               "first folder below, the update from Sony and the decrypted EBOOT into the second."));
     setup.push_back(label(p + "line:dir", import_folders(mp, "dir"), DIM, CARD, 9));
     import_step(p, mp, setup);
     setup.push_back(progress_bar(p + "bar", mp));

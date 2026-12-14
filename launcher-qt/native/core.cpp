@@ -1468,6 +1468,12 @@ std::string ps3_prep_status(const std::string &game);
 void ps3_prepare(const std::string &game, std::function<void()> then);
 std::vector<std::string> ps3_found_installs(const std::vector<std::string> &chosen);
 std::string u3_elf_path(const std::string &chosen, const std::vector<std::string> &folders);
+// an EBOOT.elf named in launcher.json (chosen by hand before 0.86.039) or in an import's state; "" once that file is
+// gone, so the launcher looks for one in the game folder again or decrypts it at Import
+std::string elf_named(const Value &from, const char *key) {
+    const std::string path = text(from, key);
+    return !path.empty() && is_file(path) ? path : std::string();
+}
 std::string u2_elf_path(const std::string &chosen, const std::string &ps3);
 std::vector<std::string> u3_import_args(const std::string &game, const std::vector<std::string> &folders, const std::string &data,
                                         bool server = false) {
@@ -1481,7 +1487,7 @@ std::vector<std::string> u3_import_args(const std::string &game, const std::vect
             all.push_back(t);
     for (auto &f : u3_import_folders(all)) { cmd.push_back("--ps3-u3"); cmd.push_back(f); }   // GOTY disc first
     if (!text(g.config, "u3mp_ps3_u2").empty()) { cmd.push_back("--ps3-u2"); cmd.push_back(text(g.config, "u3mp_ps3_u2")); }
-    std::string elf = text(g.config, "u3mp_ps3_elf");
+    std::string elf = elf_named(g.config, "u3mp_ps3_elf");
     if (elf.empty()) {   // else one the launcher decrypted itself (the import finds the player's own EBOOT.elf by itself)
         const std::string own = u3_elf_path("", folders);
         if (known_builds::bytes_of(port::path_utf8(own)) == known_builds::U3_PS3_119_ELF) elf = own;
@@ -1944,7 +1950,7 @@ std::vector<std::string> u2_import_args(const std::string &ps3, bool server = fa
     // (u2mp_dns, the one under Uncharted 2's RPCN online play)
     const std::string dns = server ? u2_dns() : std::string();
     if (!dns.empty()) { cmd.push_back("--dns"); cmd.push_back(dns); }
-    std::string elf = text(g.config, "u2mp_ps3_elf");   // else the import looks for USRDIR/EBOOT.elf
+    std::string elf = elf_named(g.config, "u2mp_ps3_elf");   // else the import looks for USRDIR/EBOOT.elf
     if (elf.empty()) {   // or the one the launcher decrypted itself
         const std::string own = u2_elf_path("", ps3);
         const uint64_t n = known_builds::bytes_of(port::path_utf8(own));
@@ -2535,7 +2541,7 @@ const Value *game_by_exe(const std::string &exe) {
 // start (before an update can replace that image) and before every game start.
 void u3_session_value() {
     const Value s = u3_state();
-    const std::string eboots = text(g.config, "u3mp_ps3_elf") + "\n" + text(s, "ps3_elf") + "\n" +
+    const std::string eboots = elf_named(g.config, "u3mp_ps3_elf") + "\n" + text(s, "ps3_elf") + "\n" +
                                join(join(join(u3_data(), "ps3-kept"), "elf"), "EBOOT.elf");
     const Value *image = s.get("image");
     un_u3_session_value(port::arg(join(g.user_dir, "data")).c_str(), port::arg(eboots).c_str(),
@@ -3273,14 +3279,14 @@ Ps3Plan ps3_plan(const std::string &game) {
     if (p.u3) {
         for (auto &f : list_of(g.config.get("u3mp_ps3_u3")).items)
             if (!text(&f).empty()) (u3_disc_folder(text(&f)) ? p.chosen : look_in).push_back(text(&f));
-        p.chosen_elf = text(g.config, "u3mp_ps3_elf");
+        p.chosen_elf = elf_named(g.config, "u3mp_ps3_elf");
         p.sizes = {known_builds::U3_PS3_119_ELF};
     } else {
         std::string ps3 = text(g.config, "u2mp_ps3");
         if (ps3.empty()) ps3 = text(g.config, "u3mp_ps3_u2");
         if (!ps3.empty()) p.chosen.push_back(ps3);
         if (!text(g.config, "u2mp_ps3_data").empty()) look_in.push_back(text(g.config, "u2mp_ps3_data"));
-        p.chosen_elf = text(g.config, "u2mp_ps3_elf");
+        p.chosen_elf = elf_named(g.config, "u2mp_ps3_elf");
         p.own = p.chosen;   // Uncharted 2's game folder counts whatever its title id
         p.sizes = {known_builds::U2_PS3_110_ELF, known_builds::U2_PS3_109_ELF};
     }
@@ -3697,8 +3703,8 @@ Value u3_checks(const Value &state) {
     StepCheck disc, rpcs3;
     std::string disc_at, update_at, missing;
     bool data2 = false;
-    std::string chosen_elf = text(g.config, "u3mp_ps3_elf");
-    if (chosen_elf.empty()) chosen_elf = text(state, "ps3_elf");
+    std::string chosen_elf = elf_named(g.config, "u3mp_ps3_elf");
+    if (chosen_elf.empty()) chosen_elf = elf_named(state, "ps3_elf");
     // a release the launcher does not list counts when its update install holds update 1.19 (dlc-patch18.psarc) and the
     // decrypted EBOOT has 1.19's exact size (known_builds.h)
     const bool elf_119 = known_builds::bytes_of(port::path_utf8(u3_elf_path(chosen_elf, folders))) == known_builds::U3_PS3_119_ELF;
@@ -3738,8 +3744,8 @@ Value u3_checks(const Value &state) {
     c.set("disc", step_value(disc));
     c.set("rpcs3", step_value(rpcs3));
     c.set("dns", step_value(dns_check("u3mp_dns", data2)));
-    std::string elf = text(g.config, "u3mp_ps3_elf");
-    if (elf.empty()) elf = text(state, "ps3_elf");
+    std::string elf = elf_named(g.config, "u3mp_ps3_elf");
+    if (elf.empty()) elf = elf_named(state, "ps3_elf");
     StepCheck elf_step = elf_check(u3_elf_path(elf, folders), elf, "Uncharted 3");
     kept_ok(disc, state);
     kept_ok(rpcs3, state);
@@ -3758,7 +3764,7 @@ Value u2_checks() {
     const std::vector<std::string> titles = ps3_titles(ps3);   // Uncharted 2's own install folders count, no other game's
     // a listed release, or one whose decrypted EBOOT has the exact size of 1.10 or 1.09 (known_builds.h: another
     // region's copy)
-    const uint64_t u2_elf = known_builds::bytes_of(port::path_utf8(u2_elf_path(text(g.config, "u2mp_ps3_elf"), ps3)));
+    const uint64_t u2_elf = known_builds::bytes_of(port::path_utf8(u2_elf_path(elf_named(g.config, "u2mp_ps3_elf"), ps3)));
     const bool u2_title =
         std::any_of(titles.begin(), titles.end(), [](const std::string &t) { return title_of(t, ps3titles::u2_ids()); }) ||
         (!titles.empty() && (u2_elf == known_builds::U2_PS3_110_ELF || u2_elf == known_builds::U2_PS3_109_ELF));
@@ -3780,7 +3786,7 @@ Value u2_checks() {
     c.set("ps3", step_value(folder));
     c.set("rdata", step_value(rdata));
     c.set("dns", step_value(dns_check("u2mp_dns", !found.empty())));
-    StepCheck elf_step = elf_check(u2_elf_path(text(g.config, "u2mp_ps3_elf"), ps3), text(g.config, "u2mp_ps3_elf"), "Uncharted 2");
+    StepCheck elf_step = elf_check(u2_elf_path(elf_named(g.config, "u2mp_ps3_elf"), ps3), elf_named(g.config, "u2mp_ps3_elf"), "Uncharted 2");
     const Value kept_state = u2_state();
     kept_ok(folder, kept_state);
     kept_ok(elf_step, kept_state);
@@ -4103,7 +4109,7 @@ Value ps4pkg_request() {
     if (ps3.items.empty())
         if (const Value *folders = g.config.get("u3mp_ps3_u3")) ps3 = *folders;
     r.set("ps3_folders", ps3);
-    r.set("ps3_elf", Value::text(!chosen("ps3_elf").empty() ? chosen("ps3_elf") : text(g.config, "u3mp_ps3_elf")));
+    r.set("ps3_elf", Value::text(!chosen("ps3_elf").empty() ? chosen("ps3_elf") : elf_named(g.config, "u3mp_ps3_elf")));
     r.set("out", Value::text(ps4pkg_out()));
     r.set("u3_data", Value::text(u3_data()));
     r.set("u2_data", Value::text(u2_dir()));
@@ -4154,7 +4160,7 @@ void ps4pkg_make() {
     std::filesystem::create_directories(port::path_utf8(files), ec);
     {
         const Value s = u3_state();
-        const std::string eboots = text(g.config, "ps4pkg_ps3_elf") + "\n" + text(g.config, "u3mp_ps3_elf") + "\n" + text(s, "ps3_elf") +
+        const std::string eboots = text(g.config, "ps4pkg_ps3_elf") + "\n" + elf_named(g.config, "u3mp_ps3_elf") + "\n" + text(s, "ps3_elf") +
                                    "\n" + join(join(join(u3_data(), "ps3-kept"), "elf"), "EBOOT.elf");
         un_u3_session_value(port::arg(files).c_str(), port::arg(eboots).c_str(), port::arg("").c_str());
         const std::string values = read_file(join(join(join(join(u3_data(), "recipe"), "work"), "ps3-values"), "u3-ps3-values.bin"));
@@ -4199,13 +4205,13 @@ std::string ps3pkg_elf(const std::string &game) {
     std::string elf = ps3pkg_chosen(game, "elf");
     if (!elf.empty()) return elf;
     if (game == "u3") {
-        elf = text(g.config, "u3mp_ps3_elf");
-        if (elf.empty()) elf = text(u3_state(), "ps3_elf");
+        elf = elf_named(g.config, "u3mp_ps3_elf");
+        if (elf.empty()) elf = elf_named(u3_state(), "ps3_elf");
         const std::string kept = join(join(join(u3_data(), "ps3-kept"), "elf"), "EBOOT.elf");
         if (elf.empty() && is_file(kept)) elf = kept;
         return elf;
     }
-    elf = text(g.config, "u2mp_ps3_elf");
+    elf = elf_named(g.config, "u2mp_ps3_elf");
     const std::string game_folder = text(g.config, "u2mp_ps3");
     if (elf.empty() && !game_folder.empty()) {   // as the import looks for it: EBOOT.elf in the game folder's USRDIR
         const std::string guess = join(join(as_path(game_folder), "USRDIR"), "EBOOT.elf");
@@ -4334,12 +4340,14 @@ void ps3pkg_make(const std::string &game) {
     std::error_code ec;
     std::filesystem::create_directories(port::path_utf8(out), ec);
     if (ec || !is_dir(out)) return tell("error", "The folder " + out + " can't be written to.");
-    // the request, in a folder only this user may open (it holds the RPCN password)
+    // the request, in a folder only this user may open (it holds the RPCN password), inside the launcher's own folder
+    // (nothing goes to the system's temporary folder); removed when the package is made
     ps3pkg_forget_request(r);
     const auto stamp = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    const std::filesystem::path dir = std::filesystem::temp_directory_path(ec) / ("ucmr-ps3pkg-" + game + "-" + std::to_string(stamp));
-    if (ec || !std::filesystem::create_directory(dir, ec) || ec)
-        return tell("error", "The PS3 package maker's request can't be written to the temporary folder.");
+    const std::filesystem::path dir = port::path_utf8(g.user_dir) / ("ps3pkg-" + game + "-" + std::to_string(stamp));
+    std::filesystem::create_directories(dir.parent_path(), ec);
+    if (!std::filesystem::create_directory(dir, ec) || ec)
+        return tell("error", "The PS3 package maker's request can't be written to " + g.user_dir + ".");
     std::filesystem::permissions(dir, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, ec);
     r.request_dir = port::utf8(dir);
     const auto server = ps3pkg_server(game);

@@ -135,16 +135,20 @@ QQuickRectangle *sectionCard(QQuickItem *parent, const QVariantMap &node)
 }
 
 // One setting: its name and explanation, and its control on the right, or under the text when the control is too wide
-// to sit beside it (a long row of choices in a narrow card).
+// to sit beside it (a long row of choices in a narrow card). A row with no name (a setup step's: the step's heading
+// names it) shows only its explanation, in the name's place and in the text colour.
 QQuickItem *settingRow(QQuickItem *parent, const QVariantMap &node)
 {
     auto *r = item(parent);
     auto *texts = column(r, 3);
-    auto *title = text(texts, textOf(node, "title"), theme::text, theme::fontRowTitle, sansSemi);
-    title->setWrapMode(QQuickText::Wrap);
+    QQuickText *title = nullptr;
+    if (!textOf(node, "title").isEmpty()) {
+        title = text(texts, textOf(node, "title"), theme::text, theme::fontRowTitle, sansSemi);
+        title->setWrapMode(QQuickText::Wrap);
+    }
     QQuickText *hint = nullptr;
     if (has(node, "hint")) {
-        hint = text(texts, textOf(node, "hint"), theme::muted, theme::fontSmall);
+        hint = text(texts, textOf(node, "hint"), title ? theme::muted : theme::text, theme::fontSmall);
         hint->setWrapMode(QQuickText::Wrap);
         hint->setLineHeight(1.15);
     }
@@ -161,7 +165,8 @@ QQuickItem *settingRow(QQuickItem *parent, const QVariantMap &node)
         const qreal tw = stacked ? r->width() : (r->width() - ctl->width()) - 20;
         texts->setX(0);
         texts->setWidth(tw);
-        title->setWidth(tw);
+        if (title)
+            title->setWidth(tw);
         if (hint)
             hint->setWidth(tw);
         const qreal th = texts->implicitHeight(), ch = ctl->height();

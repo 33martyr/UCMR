@@ -6,7 +6,9 @@
 #include "page.h"
 #include "theme.h"
 
+#include <QDir>
 #include <QGuiApplication>
+#include <QQuickGraphicsConfiguration>
 #include <QImageReader>
 #include <QKeyEvent>
 #include <QLinearGradient>
@@ -463,6 +465,18 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
     setColor(theme::bg);
     setTitle(QStringLiteral("UCMR"));
     setFlags(flags() | Qt::FramelessWindowHint);   // the title buttons are the window's own (buildTitleButtons)
+    // Qt Quick's shader pipeline cache: in the launcher's own folder, never Qt's default place in the user's profile
+    // (%LOCALAPPDATA%, ~/.cache, ~/Library/Caches); without a data folder there is no cache on disk at all
+    {
+        QQuickGraphicsConfiguration config = graphicsConfiguration();
+        config.setAutomaticPipelineCache(false);
+        if (!backend->dataFolder().isEmpty()) {
+            const QString cache = QDir(backend->dataFolder()).filePath("analysis/uncharted-user/pipeline-cache.bin");
+            config.setPipelineCacheLoadFile(cache);
+            config.setPipelineCacheSaveFile(cache);
+        }
+        setGraphicsConfiguration(config);
+    }
     // 1180 x 640, or the screen's free area when that is smaller (a 1280 x 800 screen at 125%: the title buttons and
     // PLAY stay on the screen; this window has no system frame to fall back on)
     if (QScreen *s = screen())

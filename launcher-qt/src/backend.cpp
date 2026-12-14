@@ -108,6 +108,7 @@ void Backend::start()
         data = given;
 #endif
     QDir(data).mkpath("analysis/uncharted-user");
+    m_data = data;
     // The launcher is portable (GitHub #66) and its window has no QML any more: the compiled-QML caches earlier
     // versions left (in the launcher's folder, and before that in %LOCALAPPDATA%\Uncharted Launcher\Uncharted Launcher,
     // which Qt alone wrote) are removed.
