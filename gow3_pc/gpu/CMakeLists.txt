@@ -684,7 +684,7 @@ target_compile_options(page-state-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 # small renderer rules over plain numbers: HTILE clears of a grown depth image, stencil-plane copies, DMA windows of
 # all shader stages, the low video memory rule, large staging buffer reuse and trimming
 add_executable(gpu-rules-test EXCLUDE_FROM_ALL ../tests/test_gpu_rules.cpp)
-target_include_directories(gpu-rules-test PRIVATE shadps4)
+target_include_directories(gpu-rules-test PRIVATE shadps4 shim)
 target_compile_options(gpu-rules-test PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wno-missing-field-initializers)
 # the stub space near the guest image (src/near_reserve.cpp): its piece cursor and its memory on this system
 add_executable(near-reserve-test EXCLUDE_FROM_ALL ../tests/test_near_reserve.cpp ../src/near_reserve.cpp)

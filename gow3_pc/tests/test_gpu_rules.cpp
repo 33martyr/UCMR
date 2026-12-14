@@ -128,13 +128,15 @@ void TestStencilPlaneCopy() {
 void TestDmaWindowBases() {
     // dword pairs: low 32 bits, then the high bits in the low 16 bits of the next dword
     const std::vector<uint32_t> vertex = {0x1234'5678, 0x0010, 0xdead'beef, 0x0000, 0x0000'0100, 0x0020};
-    const std::vector<uint32_t> pixel = {0x1234'5abc, 0x0010, 0x0000'0000, 0x0030, 0x7777'7000, 0xffff'002f};
+    const std::vector<uint32_t> pixel = {0x1234'5abc, 0x0010, 0x0000'0000, 0x00fc, 0x7777'7000, 0xffff'002f,
+                                         0x3c76'1234, 0x0070};
     std::vector<uint64_t> bases;
     Vulkan::AddDmaWindowBases(vertex, bases);
     Vulkan::AddDmaWindowBases(pixel, bases);
-    // 0x10'1234'5678 and 0x10'1234'5abc share a page (once); 0x20'0000'0100; 0x30'0000'0000 is outside the range;
-    // the top 16 bits of a high dword are not part of the address (0x2f'7777'7000)
-    const std::vector<uint64_t> expected = {0x10'1234'5000, 0x20'0000'0000, 0x2f'7777'7000};
+    // 0x10'1234'5678 and 0x10'1234'5abc share a page (once); 0x20'0000'0100; 0xfc'0000'0000 is outside the range;
+    // the top 16 bits of a high dword are not part of the address (0x2f'7777'7000); guest memory on macOS on
+    // Apple silicon starts at 0x70'0000'0000 (0x70'3c76'1234)
+    const std::vector<uint64_t> expected = {0x10'1234'5000, 0x20'0000'0000, 0x2f'7777'7000, 0x70'3c76'1000};
     assert(bases == expected);
     // the same stages again add nothing, in the same order
     Vulkan::AddDmaWindowBases(pixel, bases);

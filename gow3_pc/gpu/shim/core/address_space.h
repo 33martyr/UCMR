@@ -2,6 +2,7 @@
 // runtime's VMA table (runtime_memory.c).
 #pragma once
 #include <boost/icl/interval_set.hpp>
+#include "core/user_address_range.h"
 #include "common/enum.h"
 #include "common/types.h"
 
