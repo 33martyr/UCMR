@@ -1318,6 +1318,29 @@ static size_t lea_rax_disp(const unsigned char *p, int reg, uint32_t disp) {
     memcpy(&d,p+n,4);
     return d==disp ? n+4 : 0;
 }
+/* Uncharted 1 also writes its areas' start into its offset pointer table: entry 1 covers 2 GiB from 0x1000000000,
+ * and the game turns pointers into 31-bit offsets from that start and back (entry 0 covers the first 2 GiB). Found
+ * by its "mov qword [rcx+8], 0x7fffffff; movabs rdx, start; mov [rcx+0x10], rdx; mov qword [rcx+0x18], 0x7fffffff"
+ * with the old area base as the start; the start becomes the new base, so the table covers the moved areas.
+ * Without it, pointers into the areas match no entry and the offsets made from them point below the new base
+ * (a fault, on the job stacks first). Returns 1 when it moved a table. */
+static int fit_offset_table(unsigned char *image, uint64_t size, uint64_t old_base) {
+    static const unsigned char head[]={0x48,0xc7,0x41,0x08,0xff,0xff,0xff,0x7f,0x48,0xba};
+    static const unsigned char tail[]={0x48,0x89,0x51,0x10,0x48,0xc7,0x41,0x18,0xff,0xff,0xff,0x7f};
+    for (uint64_t at=0; at+sizeof(head)+8+sizeof(tail)<=size; ++at) {
+        unsigned char *p=image+at;
+        if (memcmp(p,head,sizeof(head)) || memcmp(p+sizeof(head)+8,tail,sizeof(tail))) continue;
+        uint64_t start;
+        memcpy(&start,p+sizeof(head),8);
+        if (start!=old_base) continue;
+        memcpy(p+sizeof(head),&user_floor,8);
+        printf("Runtime: the game's offset pointer table starts at 0x%llx instead of 0x%llx (code at image offset "
+               "0x%llx)\n",(unsigned long long)user_floor,(unsigned long long)old_base,(unsigned long long)at);
+        fflush(stdout);
+        return 1;
+    }
+    return 0;
+}
 /* The games' memory areas ask for fixed bases from one global (Uncharted 1, 2 and 3, 0x1000000000 on PS4): each area
  * reads it into a register (r12 in Uncharted 2 and 3, rbx in Uncharted 1), takes the next 0x10000000-aligned base and
  * writes it back, and the game then checks that the area ends below 0xfc00000000 (shr 34, below 0x3f). Found by
@@ -1353,6 +1376,7 @@ int runtime_memory_fit_areas(unsigned char *image, uint64_t size) {
         printf("Runtime: the game's memory areas start at 0x%llx instead of 0x%llx (area base at image offset 0x%llx)\n",
                (unsigned long long)user_floor,(unsigned long long)base,(unsigned long long)global);
         fflush(stdout);
+        fit_offset_table(image,size,base);   /* Uncharted 1 only; the other games have no such table */
         return 1;
     }
     fprintf(stderr,"Runtime: the game's memory area base was not found; its areas may not fit above 0x%llx\n",
