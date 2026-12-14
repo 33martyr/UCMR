@@ -3,9 +3,10 @@
 #
 # NOTES.md (kept outside this repository) holds the release description: only what is new in this version. The
 # script puts X.Y.Z in tools/VERSION and commits it as "Release X.Y.Z", brings in what is on GitHub (rebase), pushes
-# main and the annotated tag vX.Y.Z whose message is NOTES.md. The tag starts .github/workflows/build-windows.yml,
-# which builds the package and publishes the release with the tag message as its notes; launchers of earlier versions
-# then offer the update.
+# main and the annotated tag vX.Y.Z whose message is NOTES.md. The tag starts the three build workflows:
+# .github/workflows/build-windows.yml makes the release as a draft with the tag message as its notes, every package
+# job adds its files, and the job that adds the last one publishes it (tools/ci_release_files.sh); launchers of earlier
+# versions then offer the update. A release whose build failed stays a draft: re-run the failed job.
 # While a remote named `legacy` exists (the old fidalgojoao/UCMR, which launchers before 0.10.156 ask for updates),
 # main and the tag go there too, so its build publishes the same release.
 set -euo pipefail
@@ -44,4 +45,4 @@ if git remote get-url legacy > /dev/null 2>&1; then
     git push -q legacy main || { echo "the old repository has commits main lacks: bring them over first" >&2; exit 1; }
     git push -q legacy "$tag"
 fi
-echo "$tag pushed: the build publishes the release when it is done."
+echo "$tag pushed: the builds publish the release when all of them are done."

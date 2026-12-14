@@ -570,8 +570,10 @@ jobs:
           path: .ccache
           key: linux-package-ccache-v1-${{ github.sha }}
 
-      # A release: the Windows build makes it (build-windows.yml, with the tag's notes); this adds the Linux package
-      # once it is there. GitHub records the file's SHA-256, which the launcher's update checks before installing.
+      # A release: the Windows build makes it as a draft (build-windows.yml, with the tag's notes); this adds the Linux
+      # package once it is there, and publishes the release if those were the last files it waited for
+      # (tools/ci_release_files.sh). GitHub records the file's SHA-256, which the launcher's update checks before
+      # installing.
       - name: Release
         if: env.IS_RELEASE == 'true'
         env:
@@ -588,7 +590,7 @@ jobs:
           # the x64 names only. Launchers before 0.10.182 look for the old names and skip releases without them, so
           # they update to 0.10.182 (the bridge: it carries both names, keep it), whose launcher takes the x64 names
           cp dist/UCMR_linux.tar.gz dist/UCMR_linux_x64.tar.gz && cp dist/UCMR_linux.AppImage dist/UCMR_linux_x64.AppImage
-          gh release upload "$TAG" dist/UCMR_linux_x64.tar.gz dist/UCMR_linux_x64.AppImage dist/UCMR_linux_x64.AppImage.zsync
+          bash tools/ci_release_files.sh dist/UCMR_linux_x64.tar.gz dist/UCMR_linux_x64.AppImage dist/UCMR_linux_x64.AppImage.zsync
 
   # The package on other distributions: each container gets only what a desktop install of that system has for sure
   # (its GL / EGL stack with Mesa, X11 / xcb, xkbcommon, fontconfig / freetype, GLib, D-Bus), not the rarer libraries
@@ -935,15 +937,14 @@ jobs:
           path: .ccache
           key: linux-arm64-ccache-v1-${{ github.sha }}
 
-      # A release: the x64 package job (which this job waits for) found it there; this adds the arm64 files
+      # A release: the x64 package job (which this job waits for) found its draft there; this adds the arm64 files,
+      # and publishes the release if those were the last files it waited for
       - name: Release
         if: env.IS_RELEASE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: |
-          gh release view "$TAG" > /dev/null 2>&1 || { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
-          gh release upload "$TAG" dist/UCMR_linux_arm64.tar.gz dist/UCMR_linux_arm64.AppImage dist/UCMR_linux_arm64.AppImage.zsync
+        run: bash tools/ci_release_files.sh dist/UCMR_linux_arm64.tar.gz dist/UCMR_linux_arm64.AppImage dist/UCMR_linux_arm64.AppImage.zsync
 
   # The arm64 package on other distributions (arm64 containers, the same desktop libraries as distro-check). Arch Linux
   # has no official arm64 image (Arch Linux ARM is a project of its own), so it is not in the list.

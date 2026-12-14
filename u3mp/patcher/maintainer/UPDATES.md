@@ -39,7 +39,8 @@ changed.
 * **Release**: write the notes (only what is new in this version) in a file outside this repository and run
   `tools/release.sh X.Y.Z NOTES.md`: it sets `tools/VERSION`, commits, pushes `main` and the annotated tag vX.Y.Z
   whose message is the notes. `.github/workflows/build-windows.yml` builds the package with
-  `tools/package_windows.sh` and publishes the release with the tag message as its notes.
+  `tools/package_windows.sh` and makes the release as a draft with the tag message as its notes; the release is
+  published when the Windows, Linux and macOS builds have all added their packages (`tools/ci_release_files.sh`).
   Launchers of earlier versions then offer it under UPDATE.
 
 ## Notes

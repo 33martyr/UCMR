@@ -620,8 +620,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci_wait_job.sh 'Game runtime and unit tests'
 
-      # A release: the Windows build makes it (build-windows.yml, with the tag's notes); this adds the macOS package
-      # once it is there. GitHub records each file's SHA-256, which the launcher's update checks before installing.
+      # A release: the Windows build makes it as a draft (build-windows.yml, with the tag's notes); this adds the macOS
+      # package once it is there, and publishes the release if those were the last files it waited for
+      # (tools/ci_release_files.sh). GitHub records each file's SHA-256, which the launcher's update checks before
+      # installing.
       - name: Release
         if: env.IS_RELEASE == 'true'
         env:
@@ -638,7 +640,7 @@ jobs:
           # the x64 names only. Launchers before 0.10.182 look for the old names and skip releases without them, so
           # they update to 0.10.182 (the bridge: it carries both names, keep it), whose launcher takes the x64 names
           cp dist/UCMR_macos.dmg dist/UCMR_macos_x64.dmg && cp dist/UCMR_macos.zip dist/UCMR_macos_x64.zip
-          gh release upload "$TAG" dist/UCMR_macos_x64.dmg dist/UCMR_macos_x64.zip
+          bash tools/ci_release_files.sh dist/UCMR_macos_x64.dmg dist/UCMR_macos_x64.zip
 
   # Apple silicon natively: the same sources built for arm64 on the runner's arm64 Mac, UCMR_macos_arm64.dmg / .zip. The
   # game runtime runs the PS4's x86-64 code directly, so it stays x86-64 and Rosetta 2 runs it (macOS starts it so); it
@@ -874,15 +876,14 @@ jobs:
           path: .ccache
           key: macos-arm64-ccache-v1-${{ github.sha }}
 
-      # A release: the x64 package job (which this job waits for) found it there; this adds the arm64 files
+      # A release: the x64 package job (which this job waits for) found its draft there; this adds the arm64 files,
+      # and publishes the release if those were the last files it waited for
       - name: Release
         if: env.IS_RELEASE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: |
-          gh release view "$TAG" > /dev/null 2>&1 || { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
-          gh release upload "$TAG" dist/UCMR_macos_arm64.dmg dist/UCMR_macos_arm64.zip
+        run: bash tools/ci_release_files.sh dist/UCMR_macos_arm64.dmg dist/UCMR_macos_arm64.zip
 
       # The x64 app under Rosetta 2 (this job's arm64 Mac), after the release step so a release adds the arm64 files
       # whether or not it passes, as when it was a job of its own: the launcher must start and the game runtime must answer,

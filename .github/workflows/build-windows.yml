@@ -1,6 +1,7 @@
 # The Windows build: the game runtime and the launcher with MSYS2 CLANG64, then the player package (no game files).
-# Every push and pull request builds it; a pushed tag vX.Y.Z also publishes the package as that release, with the
-# tag's annotation as the notes (tools/release.sh puts them there).
+# Every push and pull request builds it; a pushed tag vX.Y.Z also makes that release, with the tag's annotation as the
+# notes (tools/release.sh puts them there). The release is a draft until the Windows, Linux and macOS builds have all
+# added their packages (tools/ci_release_files.sh): the job that adds the last one publishes it.
 name: Build Windows
 
 on:
@@ -272,11 +273,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # A release: the tag has to equal tools/VERSION (the launcher's updates compare the two). GitHub records the
-      # zip's SHA-256, which the launcher checks before installing. The zip goes up as UCMR_windows_x64.zip only.
-      # Launchers before 0.10.182 look only for UCMR_windows.zip and skip releases without it, so they update to
-      # 0.10.182 (the bridge: it carries both names, keep it), whose launcher takes the x64 name.
-      - name: Release
+      # A release: the tag has to equal tools/VERSION (the launcher's updates compare the two). This job makes it, as
+      # a draft with the tag's notes: players and the launcher's update see it only once all the package jobs of the
+      # three build workflows have added their files (tools/ci_release_files.sh, the step below, publishes it then).
+      # A draft left by an earlier attempt of this job is kept.
+      - name: Release draft
         if: env.IS_RELEASE == 'true'
         shell: pwsh
         env:
@@ -290,8 +291,23 @@ jobs:
           $text = (git for-each-ref "refs/tags/$env:TAG" --format="%(contents)") -join "`n"
           if (-not $text.Trim()) { throw "The tag $env:TAG has no release notes (an annotated tag made by tools/release.sh)" }
           Set-Content -Path $notes -Value $text -Encoding utf8
-          Copy-Item dist/UCMR_windows.zip dist/UCMR_windows_x64.zip
-          gh release create $env:TAG dist/UCMR_windows_x64.zip --verify-tag --title "UCMR $version" --notes-file $notes --latest
+          gh release view $env:TAG --json isDraft 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG --draft --verify-tag --title "UCMR $version" --notes-file $notes
+          }
+
+      # GitHub records the zip's SHA-256, which the launcher checks before installing. The zip goes up as
+      # UCMR_windows_x64.zip only. Launchers before 0.10.182 look only for UCMR_windows.zip and skip releases without
+      # it, so they update to 0.10.182 (the bridge: it carries both names, keep it), whose launcher takes the x64 name.
+      - name: Release
+        if: env.IS_RELEASE == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cp dist/UCMR_windows.zip dist/UCMR_windows_x64.zip
+          bash tools/ci_release_files.sh dist/UCMR_windows_x64.zip
 
       - name: Keep the runtime's build log
         if: failure()
@@ -485,11 +501,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci_wait_job.sh windows
 
-      # A release: the x64 job made it (with the tag's notes); this adds the arm64 zip
+      # A release: the x64 job made its draft (with the tag's notes); this adds the arm64 zip, and publishes the
+      # release if that was the last file it waited for
       - name: Release
         if: env.IS_RELEASE == 'true'
-        shell: pwsh
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release upload $env:TAG dist/UCMR_windows_arm64.zip
+        run: bash tools/ci_release_files.sh dist/UCMR_windows_arm64.zip
