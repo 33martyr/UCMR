@@ -1,0 +1,15 @@
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index 9772757..b2279c2 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -4603,7 +4603,9 @@ static uint32_t mvkGetEntryProperty(io_registry_entry_t entry, CFStringRef prope
+ void MVKDevice::encodeGPUAddressableBuffers(MVKUseResourceHelper& resources, MVKResourceUsageStages stage) {
+ 	lock_guard<mutex> lock(_rezLock);
+ 	for (auto& buff : _gpuAddressableBuffers) {
+-		resources.add(buff->getMTLBuffer(), stage, true);
++		// A buffer whose memory is not bound yet has no MTLBuffer. No shader can reach it, so it needs no
++		// residency, and a nil entry in the list would crash useResources.
++		if (id<MTLBuffer> mtlBuff = buff->getMTLBuffer()) { resources.add(mtlBuff, stage, true); }
+ 	}
+ }
+ 

@@ -2,9 +2,12 @@ MoltenVK in this package: changed from Khronos's MoltenVK 1.4.2
 ================================================================
 
 libMoltenVK.dylib in this package is built from the source of MoltenVK 1.4.2
-(https://github.com/KhronosGroup/MoltenVK, tag v1.4.2, Apache License 2.0, see LICENSE beside this file) with one
-change by the UCMR project. The change is the file concurrent-dispatch.patch beside this file; nothing else differs
-from Khronos's source. tools/build_moltenvk.sh in the UCMR repository builds it.
+(https://github.com/KhronosGroup/MoltenVK, tag v1.4.2, Apache License 2.0, see LICENSE beside this file) with two
+changes by the UCMR project. The changes are the .patch files beside this file; nothing else differs from Khronos's
+source. tools/build_moltenvk.sh in the UCMR repository builds it.
+
+
+1. concurrent-dispatch.patch
 
 The changed file
   MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
@@ -21,3 +24,23 @@ Why
   dispatch only after the one before it has finished. Uncharted 3's multiplayer records several hundred small
   dispatches in a row each frame (skinning of characters and effects, one per object); one after another they took
   3 to 6 ms of each frame on an Apple M5 Pro while most of the GPU was idle. Side by side that time is gone.
+
+
+2. unbound-buffer-residency.patch
+
+The changed file
+  MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+
+What the change does
+  When a shader that reads memory through buffer device addresses is bound, MoltenVK makes every buffer created
+  with VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT resident with useResources. A buffer in that list whose memory is
+  not bound yet has no Metal buffer; it is now left out of the list instead of being passed on as nil. All other
+  buffers are passed on as in MoltenVK 1.4.2.
+
+Why
+  The list holds every such buffer of the device, also the ones another thread has just created and not bound yet.
+  With asynchronous queue submission (MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0, which the macOS package uses) the
+  command buffer is encoded on MoltenVK's own queue while the game keeps creating buffers, so a new, unbound buffer
+  is often in the list at that moment. Metal's useResources crashes on the nil entry. Uncharted 1 and 2 crashed this
+  way while loading on an Apple M5 Pro. A buffer without memory cannot be reached by any shader, so it needs no
+  residency.
