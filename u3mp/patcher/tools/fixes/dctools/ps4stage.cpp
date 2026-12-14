@@ -1356,6 +1356,54 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 auto it = own.find(r);
                 return it == own.end() || it->second.empty() ? nullptr : &it->second;
             };
+            // U3: when a material lists multiple '-normal' textures, pass 0 (main lighting pass) may list a
+            // normal map only read for its .z specular mask (e.g. Lab maps: des-vil-stucco-002-normal.tga in pass 0,
+            // lab-concrete-001-normal.tga in pass 1 G-buffer normal pass). Put pass 1's normal map(s) first so
+            // g_tNdFetchNormal1Map binds the actual surface normal map.
+            if (!g_u2 && opt.fixes && !pe->twin && own.count("normal") && own["normal"].size() >= 2) {
+                const auto mts_ = p.items_of("MATERIAL_TABLE_1");
+                if (!mts_.empty()) {
+                    const uint32_t pg_ = mts_[0].page;
+                    const uint64_t b_ = mts_[0].data_off();
+                    const uint32_t nmat_ = p.pu32(pg_, b_ + 0xc);
+                    const ORef ma_ = bg::res(p, pg_, b_ + 0x20), th_ = bg::res(p, pg_, b_ + 0x18);
+                    static const std::regex HASHTAIL_(R"(/[0-9A-F]{16}\.ndb(\.error)?$)");
+                    std::vector<std::string> p1n;
+                    for (uint32_t i_ = 0; i_ < nmat_ && ma_ && th_ && p1n.empty(); i_++) {
+                        const ORef m_ = bg::res(p, ma_->first, ma_->second + 4 * i_);
+                        if (!m_) continue;
+                        const ORef nmr_ = bg::res(p, m_->first, m_->second);
+                        if (!nmr_ || p.pstr(nmr_->first, nmr_->second) != n) continue;
+                        const ORef pl_ = bg::res(p, m_->first, m_->second + 0x10);
+                        const uint32_t c_ = p.pu32(m_->first, m_->second + 0xc);
+                        const uint32_t np_ = c_ > 0 && c_ <= 32 ? std::min<uint32_t>(c_, 8u) : 8u;
+                        for (uint32_t k_ = 0; pl_ && k_ < np_; k_++) {
+                            const ORef ps_ = bg::res(p, pl_->first, pl_->second + 4 * k_);
+                            if (!ps_ || p.pu32(ps_->first, ps_->second) != 0 || p.pu32(ps_->first, ps_->second + 8) != 1) continue;
+                            const ORef nd_ = bg::res(p, ps_->first, ps_->second + 0x10);
+                            const ORef tl_ = nd_ ? bg::res(p, nd_->first, nd_->second + 0x18) : std::nullopt;
+                            for (uint64_t y_ = 0; tl_ && y_ < 0x100; y_ += 0x10) {
+                                const ORef r_ = bg::res(p, tl_->first, tl_->second + y_);
+                                if (!(r_ && r_->first == th_->first && th_->second <= r_->second && r_->second < th_->second + 4ull * texs3.size())) break;
+                                const std::string s3_ = std::regex_replace(short_of(texs3[(r_->second - th_->second) / 4].name), HASHTAIL_, "");
+                                if (tex_role_final(s3_) == "normal" && std::find(p1n.begin(), p1n.end(), s3_) == p1n.end())
+                                    p1n.push_back(s3_);
+                            }
+                        }
+                    }
+                    if (!p1n.empty()) {
+                        auto &nv_ = own["normal"];
+                        if (std::find(p1n.begin(), p1n.end(), nv_[0]) == p1n.end()) {
+                            std::vector<std::string> reord;
+                            for (const std::string &x_ : p1n)
+                                if (std::find(nv_.begin(), nv_.end(), x_) != nv_.end()) reord.push_back(x_);
+                            for (const std::string &x_ : nv_)
+                                if (std::find(reord.begin(), reord.end(), x_) == reord.end()) reord.push_back(x_);
+                            nv_ = std::move(reord);
+                        }
+                    }
+                }
+            }
             // the PS3 material's overlay layers (stageplan overlay_pairs; colour + mask, both sampled with the second UV
             // set, f[TEX0].zw, by the PS3 program): never a colour layer or a transparency slot of the template. PS4 counts
             // UV sets from 0: a template's UVn reads vertex set 0 (stream slot 1) unless UV_n_USE_SET_1 moves it to set 1
@@ -1610,7 +1658,12 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                         e = texture_for_short((*own_get(*tr))[used_role[*tr]++]);
                 }
                 if (!e && b.param == "g_tNdFetchTransparencyMap") e = glass_alpha();
-                if (!e) e = flat_texture(((opt.sky || opt.fixes) && detail_layer) || diffuse_mask_slot ? std::optional<std::string>("white") : role, b.param);
+                // U3: a PS3 material without a colour map that sets g_colorTint1 (the Lab block-mesh materials
+                // lab-multi-*, and Ruins' lava surface) multiplies 1.0 * g_colorTint1 on PS3; flat-color (128/255 sRGB
+                // = 0.215 linear) darkened every block ~5x near black. Bind flat-white (1.0) so g_colorTint1 stays exact.
+                const bool tinted_no_color = !g_u2 && opt.fixes && !pe->twin && b.param == "g_tNdFetchColor1Map" &&
+                                             !own_get("color") && bg::param(pe->ps3params, "g_colorTint1") != nullptr;
+                if (!e) e = flat_texture(((opt.sky || opt.fixes) && detail_layer) || diffuse_mask_slot || tinted_no_color ? std::optional<std::string>("white") : role, b.param);
                 mw.binds.push_back({b.param, b.shrt, b.full, e});
             }
             if ((opt.sky || opt.fixes)) own_leak = own;
