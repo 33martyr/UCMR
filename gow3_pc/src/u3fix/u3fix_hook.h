@@ -249,6 +249,11 @@ void split_effects_frame(unsigned char *image, int screen);
 // frame is one full view), end keeps the smoothed values for that screen's next run
 uint64_t split_effects_begin(unsigned char *image, int screen);
 void split_effects_end(unsigned char *image, int screen);
+// for a settings request of that screen's routine (the address of the setting it names, the setting's size): when it
+// names a setting in the screen's copy, where the value is that the frame's settings last had for it; nullptr
+// otherwise. The game writes the first request for an address as it is and mixes each later one in by its weight, so
+// the copy's setting gets one request with this value before the routine's.
+const unsigned char *split_effects_base(int screen, uint64_t destination, uint32_t size);
 // the game fills its two camera records (image 0xfeb710, given as fill; object: its argument) from the frame's camera;
 // in a splitscreen frame the other screen's record is then put back to what that screen's last frame wrote
 using SplitViewRecords = void(__attribute__((sysv_abi)) *)(unsigned char *object);

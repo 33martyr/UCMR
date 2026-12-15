@@ -6,6 +6,7 @@
 #include "u3fix/u3fix.h"
 #include "u3fix/u3fix_hook.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -440,10 +441,35 @@ void emblems() {
     static_assert(Gow3SplitView::EmblemSquare(1, 800, 1000) == Gow3SplitView::Square{0, 612, 275});
 }
 
+// the game's settings requests, as far as the hurt picture needs them: the requests for one address are written in
+// the order of their priority, the first as it is and each later one mixed into what is there by its weight
+struct SettingRequest {
+    unsigned char *to;
+    int priority;
+    float weight, value;
+};
+void write_requests(std::vector<SettingRequest> requests) {
+    std::stable_sort(requests.begin(), requests.end(), [](const SettingRequest &x, const SettingRequest &y) {
+        return x.to != y.to ? x.to < y.to : x.priority < y.priority;
+    });
+    const unsigned char *last = nullptr;
+    for (const SettingRequest &request : requests) {
+        float now = request.value;
+        if (request.to == last) {
+            std::memcpy(&now, request.to, 4);
+            now = (1.0f - request.weight) * now + request.weight * request.value;
+        }
+        std::memcpy(request.to, &now, 4);
+        last = request.to;
+    }
+}
+
 // a player's hurt picture: each screen's routine has its own copy of the render settings to ask for changes in and its
-// own smoothed values, and a frame takes what changed in its own screen's copy
+// own smoothed values; its requests are mixed in there by their weight, over the value the frame's settings had; and a
+// frame takes what changed in its own screen's copy
 void hurt_picture() {
     constexpr uint64_t kSettings = 0x1b3b4e0, kGrey = 0x898, kOther = 0x100, kSmoothed = 0x1bbb510;
+    constexpr float kLevelGrey = 0.25f, kHurtGrey = 1.0f;   // the level's own black-and-white amount, the routine's
     unsigned char *settings = image() + kSettings;
     auto put = [](unsigned char *at, float value) { std::memcpy(at, &value, 4); };
     auto get = [](const unsigned char *at) {
@@ -452,53 +478,113 @@ void hurt_picture() {
         return value;
     };
     auto begin = [](int screen) { return reinterpret_cast<unsigned char *>(u3fix::split_effects_begin(image(), screen)); };
-    // the game writes the frame's settings anew (no grey of its own), then its requests: screen 0's player is hurt
-    unsigned char *own0 = nullptr;
-    auto game_writes = [&](float other, bool hurt) {
-        put(settings + kOther, other);
-        put(settings + kGrey, 0.0f);
-        if (hurt) put(own0 + kGrey, 0.6f);
+    auto address = [](const unsigned char *at) { return reinterpret_cast<uint64_t>(at); };
+    // a screen's routine runs: it smooths its amount and, when its player is hurt, asks for the grey with the amount
+    // as the weight; the runtime puts the request with the frame's value before it
+    std::vector<SettingRequest> asked;
+    auto routine = [&](int screen, float smoothed, float hurt) {
+        unsigned char *own = begin(screen);
+        put(image() + kSmoothed, smoothed);
+        if (hurt > 0.0f) {
+            asked.push_back({own + kGrey, 0x65, hurt, kHurtGrey});
+            if (const unsigned char *base = u3fix::split_effects_base(screen, address(own + kGrey), 4))
+                asked.push_back({own + kGrey, 0x40, 1.0f, get(base)});
+        }
+        u3fix::split_effects_end(image(), screen);
+        return own;
     };
-    // one full view: the routine's requests name the frame's settings, and nothing is moved
+    // the game writes the frame's settings anew: the level's requests, then the routines'
+    auto game_writes = [&](float other) {
+        put(settings + kOther, other);
+        std::vector<SettingRequest> requests = asked;
+        requests.push_back({settings + kGrey, 0, 1.0f, kLevelGrey});
+        requests.push_back({settings + kGrey, 11, 1.0f, kLevelGrey});
+        write_requests(requests);
+        asked.clear();
+    };
+    const auto mixed = [&](float hurt) { return (1.0f - hurt) * kLevelGrey + hurt * kHurtGrey; };
+    // one full view: the routine's requests name the frame's settings, nothing is put before them, nothing is moved
     put(settings + kOther, 3.0f);
+    put(settings + kGrey, kLevelGrey);
     u3fix::split_effects_frame(image(), -1);
     assert(begin(0) == settings && begin(1) == settings);
+    assert(u3fix::split_effects_base(0, address(settings + kGrey), 4) == nullptr);
     u3fix::split_effects_end(image(), 0);
     // two views: each screen's routine gets a copy of its own, holding the frame's settings
     u3fix::split_effects_frame(image(), 0);
-    own0 = begin(0);
-    assert(own0 != settings && get(own0 + kOther) == 3.0f);
-    put(image() + kSmoothed, 0.25f);   // the routine smooths screen 0's amount
-    u3fix::split_effects_end(image(), 0);
-    unsigned char *own1 = begin(1);
+    unsigned char *own0 = routine(0, 0.25f, 0.0f);
+    assert(own0 != settings && get(own0 + kOther) == 3.0f && get(own0 + kGrey) == kLevelGrey);
+    unsigned char *own1 = routine(1, 0.75f, 0.0f);
     assert(own1 != settings && own1 != own0 && get(own1 + kOther) == 3.0f);
-    put(image() + kSmoothed, 0.75f);
-    u3fix::split_effects_end(image(), 1);
     assert(begin(2) == settings && begin(-1) == settings);   // no such screen: as the game does it
-    // screen 1's frame: player 1's grey stays out of it
-    game_writes(4.0f, true);
+    // a request gets one before it only when it names a setting in its own screen's copy
+    const unsigned char *base = u3fix::split_effects_base(0, address(own0 + kGrey), 4);
+    assert(base && base != own0 + kGrey && base != settings + kGrey && get(base) == kLevelGrey);
+    assert(u3fix::split_effects_base(1, address(own1 + kGrey), 4) == base);
+    assert(u3fix::split_effects_base(0, address(own1 + kGrey), 4) == nullptr);
+    assert(u3fix::split_effects_base(1, address(own0 + kGrey), 4) == nullptr);
+    assert(u3fix::split_effects_base(0, address(settings + kGrey), 4) == nullptr);
+    assert(u3fix::split_effects_base(2, address(own0 + kGrey), 4) == nullptr);
+    assert(u3fix::split_effects_base(0, address(own0 + 0xc4c), 4) && !u3fix::split_effects_base(0, address(own0 + 0xc4d), 4));
+    assert(!u3fix::split_effects_base(0, address(own0 + 0xc50), 4) && !u3fix::split_effects_base(0, address(own0) - 4, 4));
+    // screen 0's player is a little hurt. Screen 1's frame: player 1's grey stays out of it
+    routine(0, 0.25f, 0.5f);
+    routine(1, 0.75f, 0.0f);
+    game_writes(4.0f);
     u3fix::split_effects_frame(image(), 1);
-    assert(get(settings + kGrey) == 0.0f && get(settings + kOther) == 4.0f);
+    assert(get(settings + kGrey) == kLevelGrey && get(settings + kOther) == 4.0f);
     // the copies are the frame's settings again, and each routine finds its own smoothed amount
-    assert(begin(0) == own0 && get(image() + kSmoothed) == 0.25f && get(own0 + kGrey) == 0.0f && get(own0 + kOther) == 4.0f);
+    assert(begin(0) == own0 && get(image() + kSmoothed) == 0.25f && get(own0 + kGrey) == kLevelGrey && get(own0 + kOther) == 4.0f);
     u3fix::split_effects_end(image(), 0);
     assert(begin(1) == own1 && get(image() + kSmoothed) == 0.75f);
     u3fix::split_effects_end(image(), 1);
-    // screen 0's frame: player 1's grey is in it, the rest is the game's
-    game_writes(5.0f, true);
+    // screen 0's frame: player 1's grey is in it at the strength of how hurt they are (not at the routine's full
+    // value), the rest is the game's
+    routine(0, 0.25f, 0.5f);
+    routine(1, 0.75f, 0.0f);
+    game_writes(5.0f);
     u3fix::split_effects_frame(image(), 0);
-    assert(get(settings + kGrey) == 0.6f && get(settings + kOther) == 5.0f);
-    game_writes(5.0f, true);
+    assert(get(settings + kGrey) == mixed(0.5f) && get(settings + kGrey) < kHurtGrey && get(settings + kOther) == 5.0f);
+    routine(0, 0.25f, 0.125f);
+    routine(1, 0.75f, 0.0f);
+    game_writes(5.0f);
     u3fix::split_effects_frame(image(), 1);
-    assert(get(settings + kGrey) == 0.0f);
-    // the player is well again: the grey leaves their view
-    game_writes(5.0f, false);
+    assert(get(settings + kGrey) == kLevelGrey);
+    // more hurt, less hurt: the grey follows, in player 1's view only
+    for (const float hurt : {0.125f, 0.75f, 1.0f}) {
+        routine(0, 0.25f, hurt);
+        routine(1, 0.75f, 0.0f);
+        game_writes(5.0f);
+        u3fix::split_effects_frame(image(), 0);
+        assert(get(settings + kGrey) == mixed(hurt));
+        routine(0, 0.25f, hurt);
+        routine(1, 0.75f, 0.0f);
+        game_writes(5.0f);
+        u3fix::split_effects_frame(image(), 1);
+        assert(get(settings + kGrey) == kLevelGrey);
+    }
+    // both hurt: each view at its own player's strength
+    routine(0, 0.25f, 0.25f);
+    routine(1, 0.75f, 0.75f);
+    game_writes(5.0f);
+    u3fix::split_effects_frame(image(), 1);
+    assert(get(settings + kGrey) == mixed(0.75f));
+    routine(0, 0.25f, 0.25f);
+    routine(1, 0.75f, 0.75f);
+    game_writes(5.0f);
     u3fix::split_effects_frame(image(), 0);
-    assert(get(settings + kGrey) == 0.0f);
+    assert(get(settings + kGrey) == mixed(0.25f));
+    // the players are well again: the grey leaves their views
+    routine(0, 0.25f, 0.0f);
+    routine(1, 0.75f, 0.0f);
+    game_writes(5.0f);
+    u3fix::split_effects_frame(image(), 0);
+    assert(get(settings + kGrey) == kLevelGrey);
     // one full view again: the game's own way, and the next splitscreen starts without kept amounts
     put(image() + kSmoothed, 0.5f);
     u3fix::split_effects_frame(image(), -1);
     assert(begin(0) == settings && get(image() + kSmoothed) == 0.5f);
+    assert(u3fix::split_effects_base(0, address(own0 + kGrey), 4) == nullptr);
     u3fix::split_effects_frame(image(), 0);
     assert(begin(0) == own0 && get(image() + kSmoothed) == 0.5f);
     u3fix::split_effects_end(image(), 0);
