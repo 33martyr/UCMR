@@ -1869,7 +1869,8 @@ std::string u2_data_folder() {
 }
 
 // The Uncharted 2 map packs the GOTY copy lacks (u2import --ps3-dlc): RPCS3 installs every Uncharted 2 release's DLC in
-// dev_hdd0/game/<title id>/USRDIR/build/main (dlc-map1.psarc, dlc-map2.psarc, as archives or unpacked folders). The game
+// dev_hdd0/game/<title id>/USRDIR/build/main (dlc-map1.psarc, dlc-map2.psarc, as archives or unpacked folders; a store
+// copy's "All DLC" package installs both as all-dlc.psarc). The game
 // folder first (the player's Uncharted 2 game folder, then its own title's install), then every release's install
 // (ps3titles.h: the player's PS3 folders, up to five levels above them, and their dev_hdd0/game; title ids in the fixed
 // U2 order, US first). The map pack archives are byte-identical in every region's install; the import checks every file
@@ -1892,7 +1893,7 @@ U2Dlc u2_dlc_source() {
             const std::string part = "dlc-map" + std::to_string(k);
             if (is_file(join(main, part + ".psarc")) || is_dir(join(main, part))) n |= k;
         }
-        return n;
+        return is_file(join(main, "all-dlc.psarc")) ? 3 : n;   // a store copy's "All DLC" archive: both packs
     };
     // the game folder's own title id: the folder's name, or its [BCUS98123]-style tag
     std::string own;

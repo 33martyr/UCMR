@@ -1,8 +1,8 @@
 // importer/sources.cpp: where each file of the Uncharted 2 import comes from.
 //
 // PS3: the player's GOTY copy (build/main: the base archives, the speech archives, pak22.txt; USRDIR/all-patches.psarc)
-// and an optional DLC folder (dlc-map1/2 as archives or unpacked folders; its title updates dlc-patch2/3/5/7 and speech
-// update archives only for group F and the maintainers' twin validation).
+// and an optional DLC folder (dlc-map1/2 as archives or unpacked folders, or a store copy's all-dlc.psarc holding both;
+// its title updates dlc-patch2/3/5/7 and speech update archives only for group F and the maintainers' twin validation).
 // Precedence as the PS3 game mounts them, newest first: dlc-patch7 > 5 > 3 > 2 > patch > dlc-map2 > dlc-map1 > base.
 // A member's key is its path under build/main without the dlc folder; a member without a folder gets the archive's
 // folder ('actor27.psarc' -> 'actor27/'). Keys compare lower-case; the member's own spelling names the output.
@@ -125,6 +125,14 @@ PS3::PS3(const std::string &base, const std::string &dlc, bool title_updates) {
             } else
                 continue;
             if (starts(tag, "dlc-map")) map_packs.insert(tag);
+        }
+        // A store copy's "All DLC" package installs both map packs as one archive, all-dlc.psarc: every file of
+        // dlc-map1 and dlc-map2 once, map pack 2's where both packs have one (as the game mounts them). Mounted at map
+        // pack 2's place, so it sits between the base archives and the update as the two packs do.
+        if (map_packs.empty() && isfile(dm / "all-dlc.psarc")) {
+            add_arc(dm / "all-dlc.psarc", "dlc-map2", "");
+            map_packs = {"dlc-map1", "dlc-map2"};
+            found++;
         }
         if (!found) log("note: no dlc-map / dlc-patch archives under " + dlc);
         const fs::path dsp = dm / "sound1" / "speech";   // the disc copy's speech update archives: DLC character lines
