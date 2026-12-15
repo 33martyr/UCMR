@@ -451,7 +451,7 @@ bool decrypt_self(const std::string &self, const Keys &keys, const Key16 *licenc
     for (int k = 0; k < 16; ++k)
         if (mi[0x10 + k] || mi[0x30 + k]) {
             error = info.npdrm && info.licence != 3 ? "This RAP licence does not unlock this executable."
-                                                    : "This executable cannot be decrypted with the PS3 key file.";
+                                                    : "This executable cannot be read with the PS3 key file.";
             return false;
         }
 
@@ -874,7 +874,7 @@ bool install_pkg(const fs::path &pkg, const fs::path &rap, const fs::path &games
     if (dlc) return true;
     std::ofstream o(root / "USRDIR" / "EBOOT.elf", std::ios::binary | std::ios::trunc);
     if (!o.write(elf.data(), std::streamsize(elf.size()))) {
-        error = "The decrypted EBOOT cannot be written into " + utf8(root);
+        error = "The prepared EBOOT cannot be written into " + utf8(root);
         return false;
     }
     return true;

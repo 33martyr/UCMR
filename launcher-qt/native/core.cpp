@@ -1464,6 +1464,9 @@ std::vector<std::string> u3_import_folders(const std::vector<std::string> &roots
 // downloaded and converted in the game when the player plays online.
 std::string ps3_data(const std::string &game);
 std::string ps3_games(const std::string &game);
+void settings_export();   // LAUNCHER: Settings (below)
+void settings_import();
+void settings_pending();
 bool ps3_preparing(const std::string &game);
 std::string ps3_prep_status(const std::string &game);
 void ps3_prepare(const std::string &game, std::function<void()> then);
@@ -1877,7 +1880,7 @@ std::string u2_data_folder() {
 // U2 order, US first). The map pack archives are byte-identical in every region's install; the import checks every file
 // it takes by the import list's SHA-1 and reads only the map packs from that folder (never its region's title updates).
 // A folder with both packs wins; else the first with one of them (that pack is imported, the other one's maps stay off).
-struct U2Dlc { std::string id, folder; };   // empty when none is found
+struct U2Dlc { std::string id, folder; int packs = 0; };   // empty when none is found; packs: 1, 2 or 3 = both
 U2Dlc u2_dlc_source() {
     const std::string game = text(g.config, "u2mp_ps3");
     std::vector<port::fs::path> roots;
@@ -1913,7 +1916,7 @@ U2Dlc u2_dlc_source() {
     for (const auto &[id, folder] : ps3titles::find(roots, ids)) cands.push_back({id, port::utf8(folder)});
     for (int want : {3, 1, 2})   // both packs first, then any folder with one of them
         for (const auto &[id, folder] : cands)
-            if ((packs(folder) & want) == want) return {id, folder};
+            if ((packs(folder) & want) == want) return {id, folder, packs(folder)};
     return {};
 }
 
@@ -3498,7 +3501,7 @@ void ps3_prepare(const std::string &game, std::function<void()> then) {
                 }
                 // installed into <data>/installing first, moved into game/ when complete: an install that stopped
                 // halfway never counts as installed
-                say("Installing " + what + " and decrypting its EBOOT...");
+                say("Installing " + what + " and preparing its EBOOT...");
                 const auto staging = port::path_utf8(join(plan.data, "installing"));
                 std::error_code ec;
                 std::filesystem::remove_all(staging, ec);
@@ -3520,12 +3523,12 @@ void ps3_prepare(const std::string &game, std::function<void()> then) {
             // an EBOOT.elf of a version the import reads (one of another version does not count)
             const auto have_elf = [&] { return wanted_size(elf_found(plan.folders, plan.data, plan.sizes, plan.found.elves), plan.sizes); };
             if (need_elf && !have_elf()) {
-                say("Decrypting the EBOOT...");
+                say("Preparing the EBOOT...");
                 // the game folder's own EBOOT (a store copy's with its RAP licence when it is there), else Sony's free
                 // update, whose EBOOT needs no licence
                 if (auto_elf(plan, keys).empty() && !have_elf() && !plan.fallback.empty() && !install(plan.fallback)) return;
                 if (!have_elf())
-                    *failed = "No EBOOT of the version the import needs could be decrypted from your game folder or "
+                    *failed = "No EBOOT of the version the import needs could be prepared from your game folder or "
                               "Sony's free update.";
             }
         },
@@ -3549,7 +3552,7 @@ StepCheck elf_check(const std::string &path, const std::string &chosen, const ch
     StepCheck c;
     if (path.empty()) {
         c.state = "none";
-        c.reason = std::string("At Import, the launcher decrypts ") + game + "'s EBOOT from your game folder or from the "
+        c.reason = std::string("At Import, the launcher prepares ") + game + "'s EBOOT from your game folder or from the "
                    "game's free update, which it gets from Sony.";
         return c;
     }
@@ -3561,10 +3564,10 @@ StepCheck elf_check(const std::string &path, const std::string &chosen, const ch
         c.reason = "This file cannot be read: " + path;
     } else if (head.compare(0, 4, "\x7f" "ELF") == 0) {
         c.state = "ok";
-        c.reason = "Decrypted EBOOT: " + path + (chosen.empty() ? " (found by itself)" : "");
+        c.reason = "EBOOT ready: " + path + (chosen.empty() ? " (found by itself)" : "");
     } else if (head.compare(0, 3, "SCE") == 0) {
         c.state = "bad";
-        c.reason = "This EBOOT is still encrypted: " + path + ". The launcher decrypts the EBOOT.BIN in your folders "
+        c.reason = "This EBOOT cannot be read as it is: " + path + ". The launcher prepares the EBOOT.BIN in your folders "
                    "itself at Import.";
     } else {
         c.state = "bad";
@@ -3632,6 +3635,8 @@ void ps3_install(const std::string &prefix, const std::string &which) {
                 return;
             }
             const std::string title = join(games, result->title);
+            change_config(prefix + which + "_pkg", Value::text(""));   // installed: the step shows its folder now
+            change_config(prefix + which + "_rap", Value::text(""));
             if (u3) {
                 const Value *old = g.config.get("u3mp_ps3_u3");
                 Value list = old && old->kind == Value::Array ? *old : array();
@@ -3642,7 +3647,7 @@ void ps3_install(const std::string &prefix, const std::string &which) {
             } else if (!result->update && !result->dlc) change_config("u2mp_ps3", Value::text(title));   // the game folder
             g_cache.clear();
             tell("info", result->dlc ? "DLC installed into " + title + ". The import now uses its map packs."
-                                     : "Installed into " + title + ", with its EBOOT decrypted. The import now uses it.");
+                                     : "Installed into " + title + ", with its EBOOT prepared. The import now uses it.");
         });
 }
 StepCheck space_check(const std::string &folder, double need_gb) {
@@ -3717,61 +3722,126 @@ void with_eboot(StepCheck &folder, const StepCheck &elf, const std::string &game
     }
     if (plan.chosen_elf.empty() && !what.empty()) {   // an EBOOT.elf found now is not the one Import makes
         folder.reason += "\nAt Import, update " + what +
-                         (wanted_size(plan.elf, plan.sizes) ? ". The decrypted EBOOT is there: " + plan.elf + "."
-                                                            : ", and its EBOOT decrypted.");
+                         (wanted_size(plan.elf, plan.sizes) ? ". The prepared EBOOT is there: " + plan.elf + "."
+                                                            : ", and its EBOOT prepared.");
         return;
     }
     if (elf.state == "none") {
-        folder.reason += "\nAt Import, the launcher decrypts your game's EBOOT, or the EBOOT of the game's free update "
+        folder.reason += "\nAt Import, the launcher prepares your game's EBOOT, or the EBOOT of the game's free update "
                          "from Sony.";
         return;
     }
     folder.reason += "\n" + elf.reason;
     if (elf.state != "ok") folder.state = "bad";
 }
+// Where a DLC folder is, in the words of steps 2 and 3: the game folder (the player's own game, or a folder inside it),
+// the launcher's install of a package the player chose (ps3_install), or any other folder (its path).
+std::string dlc_place(const std::string &dir, const std::string &game_folder, const std::string &game) {
+    const auto norm = [](const std::string &p) {   // upper case, '/' only, no '/' at the end
+        std::string n;
+        for (char ch : as_path(p)) n += ch == '\\' ? '/' : char(std::toupper((unsigned char)ch));
+        while (n.size() > 1 && n.back() == '/') n.pop_back();
+        return n;
+    };
+    const auto under = [&](std::string top) {
+        if (top.empty()) return false;
+        top = norm(top);
+        if (top.size() > 7 && top.compare(top.size() - 7, 7, "/USRDIR") == 0) top.resize(top.size() - 7);   // its title folder
+        const std::string d = norm(dir);
+        return d == top || (d.size() > top.size() && d.compare(0, top.size(), top) == 0 && d[top.size()] == '/');
+    };
+    if (under(game_folder)) return "your game folder: " + dir;
+    if (under(ps3_games(game))) return "the DLC package you installed: " + dir;
+    return "another folder: " + dir;
+}
+// A package chosen in step 2 or 3 and not installed yet (ps3_install clears the choice once it is in): its line under
+// the step's check. which: "ps3" or "dlc". "" when none is chosen.
+std::string chosen_pkg(const std::string &prefix, const std::string &which) {
+    const std::string pkg = text(g.config, (prefix + which + "_pkg").c_str()), rap = text(g.config, (prefix + which + "_rap").c_str());
+    if (pkg.empty()) return "";
+    return "Package chosen: " + pkg + "\n" +
+           (rap.empty() ? std::string("RAP licence missing: choose it with Choose RAP (only the game's free update needs none), "
+                                      "then press Install.")
+                        : "RAP licence: " + rap + ". Press Install.");
+}
+// Step 3's check for Uncharted 3: where the DLC map packs are, in the order the import takes them (recipe.cpp
+// Inputs::choose_dlc): a Game of the Year disc's goty-dlc.psarc holds all four; else each pack (USRDIR/dlc-map<n>.psarc)
+// from the first Uncharted 3 install that has it (ps3titles::find over the chosen folders), then the chosen folders.
+StepCheck u3_dlc_check(const std::vector<std::string> &folders, const std::string &disc_at) {
+    StepCheck c;
+    c.state = "ok";   // optional: the import runs without them
+    std::string disc_usrdir = disc_at;
+    if (!disc_at.empty() && !ps3_has_disc(disc_at)) disc_usrdir = join(join(disc_at, "PS3_GAME"), "USRDIR");
+    if (!disc_usrdir.empty() && is_file(join(disc_usrdir, "goty-dlc.psarc"))) {
+        c.reason = "All four DLC map packs found in " + dlc_place(disc_usrdir, disc_at, "u3") + " (Game of the Year edition).";
+    } else {
+        std::vector<port::fs::path> roots;
+        for (auto &f : folders) roots.push_back(port::path_utf8(as_path(f)));
+        std::vector<std::string> dirs;
+        for (const auto &[id, folder] : ps3titles::find(roots, ps3titles::u3_ids())) dirs.push_back(join(port::utf8(folder), "USRDIR"));
+        for (auto &f : folders) dirs.push_back(as_path(f));
+        std::vector<std::pair<std::string, std::string>> from;   // (folder, its packs), in the order found
+        for (int n = 1; n <= 4; ++n)
+            for (const std::string &d : dirs) {
+                if (!is_file(join(d, "dlc-map" + std::to_string(n) + ".psarc"))) continue;
+                auto at = std::find_if(from.begin(), from.end(), [&d](const auto &x) { return x.first == d; });
+                if (at == from.end()) from.push_back({d, std::to_string(n)});
+                else at->second += ", " + std::to_string(n);
+                break;
+            }
+        for (auto &[d, packs] : from)
+            c.reason += (c.reason.empty() ? "" : "\n") + std::string("DLC map pack") + (packs.size() > 1 ? "s " : " ") + packs +
+                        " found in " + dlc_place(d, disc_at, "u3") + ".";
+    }
+    if (c.reason.empty()) c.reason = "No DLC found: the import runs without the DLC map packs, and their maps stay off.";
+    const std::string pkg = chosen_pkg("u3mp_", "dlc");
+    if (!pkg.empty()) c.reason += "\n" + pkg;
+    return c;
+}
+// Step 3's check for Uncharted 2: the folder the import takes the map packs from (u2_dlc_source).
+StepCheck u2_dlc_check(const std::string &game_folder) {
+    StepCheck c;
+    c.state = "ok";   // optional: the import runs without them
+    const U2Dlc dlc = u2_dlc_source();
+    if (dlc.folder.empty()) c.reason = "No DLC found: the import runs without the DLC map packs, and their maps stay off.";
+    else
+        c.reason = std::string(dlc.packs == 3 ? "Both DLC map packs" : dlc.packs == 1 ? "DLC map pack 1" : "DLC map pack 2") +
+                   " found in " + dlc_place(dlc.folder, game_folder, "u2") + ".";
+    const std::string pkg = chosen_pkg("u2mp_", "dlc");
+    if (!pkg.empty()) c.reason += "\n" + pkg;
+    return c;
+}
+// Step 2's package line: under a good folder's check, or the step's whole check while only a package is chosen
+void with_pkg(StepCheck &folder, const std::string &prefix) {
+    const std::string pkg = chosen_pkg(prefix, "ps3");
+    if (pkg.empty()) return;
+    if (folder.state == "none") { folder.reason = pkg; return; }
+    folder.reason += "\n" + pkg;
+}
+
 Value u3_checks(const Value &state) {
     std::vector<std::string> folders;
     for (auto &f : list_of(g.config.get("u3mp_ps3_u3")).items) if (!text(&f).empty()) folders.push_back(text(&f));
     StepCheck disc, rpcs3;
-    std::string disc_at, update_at, missing;
+    std::string disc_at, missing;
     bool data2 = false;
-    std::string chosen_elf = elf_named(g.config, "u3mp_ps3_elf");
-    if (chosen_elf.empty()) chosen_elf = elf_named(state, "ps3_elf");
-    // a release the launcher does not list counts when its update install holds update 1.19 (dlc-patch18.psarc) and the
-    // decrypted EBOOT has 1.19's exact size (known_builds.h)
-    const bool elf_119 = known_builds::bytes_of(port::path_utf8(u3_elf_path(chosen_elf, folders))) == known_builds::U3_PS3_119_ELF;
     for (auto &f : folders) {
         if (!exists(f)) { missing = f; continue; }
         if (u3_disc_folder(f) && disc_at.empty()) disc_at = f;
-        for (auto &t : ps3_titles(f)) {   // Uncharted 3's own folders only (another game's update or data is no use)
-            const std::string usrdir = join(t, "USRDIR");
+        for (auto &t : ps3_titles(f))
             if (title_of(t, {"BCES01670DATA2"})) data2 = true;   // the online game data (u3import.cpp DATA2_ID)
-            else if (!u3_disc_folder(f) && is_file(join(usrdir, "EBOOT.BIN")) && update_at.empty() &&
-                     (title_of(t, ps3titles::u3_ids()) || (elf_119 && is_file(join(usrdir, "dlc-patch18.psarc")))))
-                update_at = f;
-        }
     }
     // the disc dump
-    if (!disc_at.empty()) { disc.state = "ok"; disc.reason = "Disc dump found: " + disc_at; }
+    if (!disc_at.empty()) { disc.state = "ok"; disc.reason = "Good copy found: " + disc_at; }
     else if (!missing.empty()) { disc.state = "bad"; disc.reason = "This folder is not there any more: " + missing + ". Choose it again."; }
     else if (!folders.empty()) {
         disc.state = "bad";
         disc.reason = "No Uncharted 3 disc dump in the chosen folders: choose the disc's PS3_GAME/USRDIR (it holds "
                       "build/main/pak23.psarc).";
     } else disc.reason = "Choose your disc dump's PS3_GAME/USRDIR (it holds build/main/pak23.psarc).";
-    // RPCS3's game folder with update 1.19
-    // the import needs no online game data (BCES01670DATA2): the game downloads and converts it when the player plays online
-    if (!update_at.empty()) {
-        rpcs3.state = "ok";
-        rpcs3.reason = "Update found in " + update_at + ". The server's game data is downloaded in the game when you play online.";
-    } else if (folders.size() > (disc_at.empty() ? 0u : 1u)) {
-        rpcs3.state = "ok";
-        rpcs3.reason = "DLC folder chosen: the import uses the DLC map packs it holds.";
-    } else {
-        rpcs3.state = "ok";
-        rpcs3.reason = "Optional: choose RPCS3's dev_hdd0/game, or install a DLC package with its RAP, for your DLC map "
-                       "packs (the import looks in your game folder first). Without DLC the import runs without the map packs.";
-    }
+    // the DLC map packs (optional); the import needs no online game data (BCES01670DATA2): the game downloads and
+    // converts it when the player plays online
+    rpcs3 = u3_dlc_check(folders, disc_at);
     Value c = Value::object();
     c.set("disc", step_value(disc));
     c.set("rpcs3", step_value(rpcs3));
@@ -3783,6 +3853,7 @@ Value u3_checks(const Value &state) {
     kept_ok(rpcs3, state);
     kept_ok(elf_step, state);
     with_eboot(disc, elf_step, "u3");
+    with_pkg(disc, "u3mp_");
     c.set("disc", step_value(disc));
     c.set("rpcs3", step_value(rpcs3));
     c.set("elf", step_value(elf_step));
@@ -3806,15 +3877,12 @@ Value u2_checks() {
              !u2_title) {
         folder.state = "bad";
         folder.reason = "No Uncharted 2 game found here: choose the disc dump's PS3_GAME/USRDIR (it holds EBOOT.BIN).";
-    } else { folder.state = "ok"; folder.reason = "Uncharted 2 found: " + ps3; }
+    } else { folder.state = "ok"; folder.reason = "Good copy found: " + ps3; }
     Value c = Value::object();
-    // RPCS3 game data (dev_hdd0/game): not needed by the import; the game downloads the server's when the player picks
-    // Multiplayer
+    // step 3: the DLC map packs (the RPCS3 game data is not needed by the import: the game downloads the server's when
+    // the player picks Multiplayer)
     const std::string found = u2_data_folder();
-    StepCheck rdata;
-    rdata.state = "ok";
-    rdata.reason = !found.empty() ? "Game data found: " + found
-                                  : "Not needed for the import: the game downloads the server's game data when you play online.";
+    StepCheck rdata = u2_dlc_check(ps3);
     c.set("ps3", step_value(folder));
     c.set("rdata", step_value(rdata));
     c.set("dns", step_value(dns_check("u2mp_dns", !found.empty())));
@@ -3824,6 +3892,7 @@ Value u2_checks() {
     kept_ok(elf_step, kept_state);
     kept_ok(rdata, kept_state);
     with_eboot(folder, elf_step, "u2");
+    with_pkg(folder, "u2mp_");
     c.set("rdata", step_value(rdata));
     c.set("ps3", step_value(folder));
     c.set("elf", step_value(elf_step));
@@ -3856,7 +3925,8 @@ Value mp_state(const std::string &tab) {
         u3.set("why", Value::text(ready.second));
         u3.set("data", Value::text(u3_data()));
         u3.set("ps3_data", Value::text(ps3_data("u3")));   // the update from Sony and the decrypted EBOOT (ps3_prepare)
-        Value checks = cached("u3_checks", config_key({"u3mp_ps3_u3", "u3mp_ps3_elf", "u3mp_data", "u3mp_dns"}) +
+        Value checks = cached("u3_checks", config_key({"u3mp_ps3_u3", "u3mp_ps3_elf", "u3mp_data", "u3mp_dns", "u3mp_ps3_pkg", "u3mp_ps3_rap",
+                                                "u3mp_dlc_pkg", "u3mp_dlc_rap"}) +
                                                json::dump(s, false), 3000, [&] { return u3_checks(s); });
         checks.set("update", step_value(setup_check().update));   // step 1, update 1.02 (kept by setup_check itself)
         u3.set("checks", checks);
@@ -3887,7 +3957,8 @@ Value mp_state(const std::string &tab) {
         u2.set("dir", Value::text(u2_dir()));
         u2.set("ps3_data", Value::text(ps3_data("u2")));
         Value checks = cached("u2_checks", config_key({"u2mp_ps3", "u3mp_ps3_u2", "u2mp_ps3_data", "u2mp_ps3_elf", "u2mp_dir",
-                                                       "u2mp_dns"}), 3000, [] { return u2_checks(); });
+                                                       "u2mp_dns", "u2mp_ps3_pkg", "u2mp_ps3_rap", "u2mp_dlc_pkg",
+                                                       "u2mp_dlc_rap", "u3mp_ps3_u3"}), 3000, [] { return u2_checks(); });
         checks.set("update", step_value(setup_check().update));   // step 1, update 1.02 (kept by setup_check itself)
         u2.set("checks", checks);
         mp.set("u2", u2);
@@ -4117,8 +4188,8 @@ void ps4pkg_input(const std::string &key, bool choose) {
     };
     if (key == "ps3_elf") {
         Value types = array();
-        types.items = {pair("Decrypted PS3 executable", "*.elf"), pair("All files", "*.*")};
-        return ask_path("open", "Pick the decrypted EBOOT.elf (Uncharted 3 update 1.19)", "", types, set);
+        types.items = {pair("PS3 executable (ELF)", "*.elf"), pair("All files", "*.*")};
+        return ask_path("open", "Pick the EBOOT.elf (Uncharted 3 update 1.19)", "", types, set);
     }
     const char *title = key == "ps4_game"     ? "Pick the dumped PS4 game folder"
                         : key == "ps4_update" ? "Pick the dumped PS4 update 1.02 folder"
@@ -4199,7 +4270,7 @@ void ps4pkg_make() {
         if (!values.empty()) write_text_file(join(files, "u3-ps3-values.bin"), values);
     }
     if (!is_file(join(files, "u3-session.key")))
-        return tell("error", "The session value could not be read from the decrypted PS3 EBOOT (update 1.19). Choose it "
+        return tell("error", "The session value could not be read from the PS3 EBOOT.elf (update 1.19). Choose it "
                              "under \"PS4 update: what it is made from\".");
     std::string error;
     close_process(r.run.proc);
@@ -4321,8 +4392,8 @@ void ps3pkg_input(const std::string &game, const std::string &key, bool choose) 
     };
     if (key == "elf") {
         Value types = array();
-        types.items = {pair("Decrypted PS3 executable", "*.elf"), pair("All files", "*.*")};
-        return ask_path("open", "Pick the decrypted EBOOT.elf of " + ps3pkg_title(game) + "'s installed update", "", types, set);
+        types.items = {pair("PS3 executable (ELF)", "*.elf"), pair("All files", "*.*")};
+        return ask_path("open", "Pick the EBOOT.elf of " + ps3pkg_title(game) + "'s installed update", "", types, set);
     }
     ask_path("directory",
              key == "update" ? "Pick " + ps3pkg_title(game) + "'s installed update folder (the one with PARAM.SFO)"
@@ -4357,7 +4428,7 @@ void ps3pkg_make(const std::string &game) {
     if (!is_file(exe) || !is_file(ps3pkg_layer())) return tell("info", "The PS3 package maker is not in this launcher package.");
     const std::string elf = ps3pkg_elf(game), update = ps3pkg_update(game);
     if (elf.empty() || !is_file(elf))
-        return tell("error", "Choose the decrypted EBOOT (ELF) of " + title + "'s installed update under \"PS3 package (" + title +
+        return tell("error", "Choose the EBOOT.elf of " + title + "'s installed update under \"PS3 package (" + title +
                              "): what it is made from\".");
     if (update.empty() || !is_file(join(update, "PARAM.SFO")))
         return tell("error", "Choose " + title + "'s installed update folder (the one with PARAM.SFO, e.g. RPCS3's "
@@ -4511,6 +4582,8 @@ void call(const std::string &name, const Value *value) {
         action(name, which);
     }
     else if (name == "discord_join") port::open_path(port::path_utf8(DISCORD_INVITE));
+    else if (name == "settings_export") settings_export();
+    else if (name == "settings_import") settings_import();
     else if (name == "check_updates") { Value f = Value::object(); f.set("manual", Value::boolean(true)); update_op("check", f); }
     else if (name == "release_notes_again") fetch_release_notes(true);
     else if (name == "reset") reset_settings();
@@ -4784,6 +4857,120 @@ void restore_settings() {   // before the online program and the game read them:
     }
 }
 
+// LAUNCHER's Settings: export every setting launcher.json records (above) to a file, or import such a file. The
+// export leaves out the online accounts' passwords and tokens (they are bound to this PC's user); an import keeps this
+// PC's passwords and tokens for the same accounts. The imported record is written to the files the games and the
+// online section read, then read back like at a start (defaults, migrations).
+bool secret_name(const std::string &key) {
+    std::string k;
+    for (char ch : key) k += char(std::tolower((unsigned char)ch));
+    return k.find("password") != std::string::npos || k.find("token") != std::string::npos;
+}
+void strip_secrets(Value &v) {
+    if (v.is_object()) {
+        v.fields.erase(std::remove_if(v.fields.begin(), v.fields.end(), [](const auto &f) { return secret_name(f.first); }),
+                       v.fields.end());
+        for (auto &f : v.fields) strip_secrets(f.second);
+    } else if (v.kind == Value::Array) {
+        for (auto &i : v.items) strip_secrets(i);
+    }
+}
+// to (imported, no secrets) gets from's (this PC's) secrets back: objects by key, a list's entries by their "user"
+void keep_secrets(Value &to, const Value &from) {
+    if (to.is_object() && from.is_object()) {
+        const bool same_user = text(to, "user") == text(from, "user");
+        for (auto &f : from.fields) {
+            if (secret_name(f.first)) {
+                if (same_user && !to.get(f.first)) to.set(f.first, f.second);
+            } else if (Value *t = to.get(f.first)) {
+                keep_secrets(*t, f.second);
+            }
+        }
+    } else if (to.kind == Value::Array && from.kind == Value::Array) {
+        for (auto &t : to.items)
+            for (auto &f : from.items)
+                if (t.is_object() && f.is_object() && !text(t, "user").empty() && text(t, "user") == text(f, "user")) {
+                    keep_secrets(t, f);
+                    break;
+                }
+    }
+}
+Value settings_types() {
+    Value types = array();
+    types.items = {pair("Launcher settings", "*.json"), pair("All files", "*.*")};
+    return types;
+}
+void settings_export() {
+    record_settings();
+    Value out = g.config;
+    strip_secrets(out);
+    // what this PC found out (its graphics card, the game folder's check, Wine's path), not a choice: it stays here
+    for (const char *k : {"gpu", "setup_verified", "auto_setup_pending", "game_dir_unix"}) out.remove(k);
+    out.set("ucmr_settings", Value::integer(1));   // marks a settings file (an import checks it)
+    ask_path("save", "Save your launcher settings", "", settings_types(), [out](const Value &a) {
+        std::string path = text(&a);
+        if (path.empty()) return;
+        if (port::path_utf8(path).extension().empty()) path += ".json";
+        if (write_text_file(path, json::dump(out, true))) tell("info", "Your launcher settings are saved in " + path + ".");
+        else tell("error", "The settings could not be saved in " + path + ".");
+    });
+}
+// An import waits for the next start (settings_pending), because the running online section keeps its settings in
+// memory and would write them over the imported ones: the file is copied beside launcher.json until then.
+std::string settings_pending_file() { return join(g.data, "settings-import.json"); }
+// At a start, before anything reads the settings: the imported launcher settings over launcher.json (settings the
+// file lacks stay as they are), each game's settings file from its record, and the online settings with this PC's
+// passwords and tokens kept. The start then reads them as usual (defaults, migrations).
+void settings_pending() {
+    const std::string pending = settings_pending_file();
+    if (!is_file(pending)) return;
+    Value imported;
+    const bool ok = json::parse(read_file(pending), imported) && imported.is_object();
+    std::error_code gone;
+    port::fs::remove(port::path_utf8(pending), gone);
+    if (!ok) return;
+    imported.remove("ucmr_settings");
+    if (Value *online = imported.get("online"); online && online->is_object()) {
+        Value mine;   // this PC's online settings: their passwords and tokens stay
+        if (is_file(online_settings_file()) && json::parse(read_file(online_settings_file()), mine)) keep_secrets(*online, mine);
+        write_text_file(online_settings_file(), json::dump(*online, true));
+    }
+    if (const Value *games = imported.get("games"); games && games->is_object())
+        for (const char *game : RECORD_GAMES) {
+            const Value *entry = games->get(game);
+            const Value *runtime = entry && entry->is_object() ? entry->get("runtime") : nullptr;
+            if (runtime && runtime->is_object() && !runtime->fields.empty()) write_ini(game, *runtime);
+        }
+    Value config;
+    if (!is_file(g.config_file) || !json::parse(read_file(g.config_file), config) || !config.is_object()) config = Value::object();
+    for (auto &f : imported.fields) config.set(f.first, f.second);
+    write_text_file(g.config_file, json::dump(config, true));
+}
+void settings_import() {
+    ask_path("open", "Pick a launcher settings file", "", settings_types(), [](const Value &a) {
+        const std::string path = text(&a);
+        if (path.empty()) return;
+        Value imported;
+        if (!json::parse(read_file(path), imported) || !imported.is_object() || (!imported.get("ucmr_settings") && !imported.get("games"))) {
+            tell("error", path + " is not a launcher settings file.");
+            return;
+        }
+        ask("yesno", "Import the settings in " + path + "? They replace your current launcher, game and online settings "
+                     "when the launcher starts again.",
+            [imported](const Value &yes) {
+                if (!yes.truthy()) return;
+                if (!write_text_file(settings_pending_file(), json::dump(imported, true))) {
+                    tell("error", "The settings could not be imported: " + settings_pending_file() + " cannot be written.");
+                    return;
+                }
+                ask("yesno", "The imported settings are used from the next start. Close the launcher now? Then start it again.",
+                    [](const Value &close) {
+                        if (close.truthy()) close_launcher();
+                    });
+            });
+    });
+}
+
 // Logs of earlier runs are kept LOG_DAYS days (log_history.h); at every start the older ones go, also when nothing
 // ran since: the imports' logs (U3, U2, the U3 recipe's) and each game's run copies (attempts), hang reports, hang
 // dumps and memory records
@@ -4898,6 +5085,7 @@ void start(const std::string &root, const Value &args) {
             if (tab != std::string::npos) g.ini_defaults.set(line.substr(0, tab), Value::text(line.substr(tab + 1)));
         }
     }
+    settings_pending();   // settings imported on LAUNCHER: in place before anything reads them
     {
         const port::arg_string cf = port::arg(g.config_file), pf = port::arg(g.prefix_file), ud = port::arg(g.user_dir);
         auto t = text_call([&](char *o, int c) { return un_config_read(cf.c_str(), pf.c_str(), ud.c_str(), g.wine ? 1 : 0, o, c); });

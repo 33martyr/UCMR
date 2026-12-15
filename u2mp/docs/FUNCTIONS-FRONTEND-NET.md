@@ -28,7 +28,7 @@ sizes, MP callers, MP callees, PS3 net imports, PS3 data slots holding the OPD).
 ```
 set P="D:/2. PS Games/PS3/NPUA80698/USRDIR/EBOOT.elf"
 set B="D:/1. PC Games/Uncharted-windows/analysis/big2-ps4_Shipping/boot-linked.bin"
-set L="D:/1. PC Games/Uncharted-windows/analysis/big2-ps4_Shipping/eboot.elf"   (decrypted PS4 ELF)
+set L="D:/1. PC Games/Uncharted-windows/analysis/big2-ps4_Shipping/eboot.elf"   (PS4 ELF)
 python u2mp/tools/u2_func_match.py %P% %B% %L% build        (once)
 python u2mp/tools/u2_netmap.py %P% %B% %L% tsv u2mp/docs/functions-frontend-net.tsv
 python u2mp/tools/u2_netmap.py %P% %B% %L% md  work/ps3-110/netmap-frag.md

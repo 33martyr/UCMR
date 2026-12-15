@@ -82,7 +82,7 @@ ours. Ids are the DC string ids the PS3 function uses.
 | 439df8 | 5ec010 | Playing::Update helper: round-time bookkeeping of the local NetPlayerData (two counters clamped, a deadline from tunables), then the TUS publish | COVERED-INLINED | all five ids `33d2252a d34ac18e 6badead5 7265ff1f be2ca34b` at `0x5ec021..0x5ec05c` (`bf 2a 25 d2 33 e8`); `0x5ec010` is called at `0x5f1700` inside Playing::Update `0x5f14d0` (session.cpp calls the original). The TUS publish (PS3 `0x4c6298`) is PLATFORM (`parity-e` 3.2) |
 | 43a398 | 5f1000 | value lookup by the id pair `9f2aeafb` / `d3b86d60`, used by the lobby-wait / custom-game / matchmaking code | COVERED-INLINED | both ids inside `0x5f1000`; callers: `0x465b70` = PS4 `0x609d00` (`parity-f`), `0x465da0` PLATFORM (`parity-f` F2), `0x4b0a58` ours (frontend3.cpp) |
 | 44421c | 5ea890 | TaskManagerOnline static initializer | COVERED-INLINED | section 2 |
-| 466fe0 | b88ec0 | PS3 transport: decrypt 8-byte blocks, check the 20-byte digest | PLATFORM | our transport (net.cpp / online program) has its own framing |
+| 466fe0 | b88ec0 | PS3 transport: unpack 8-byte blocks, check the 20-byte digest | PLATFORM | our transport (net.cpp / online program) has its own framing |
 | 467160 | b88ec0 | PS3 transport: pad, digest, encrypt | PLATFORM | as above |
 | 468c20 | 634970 | "is this anim id one of the excluded set" (two id ranges and nine single ids) | COVERED-INLINED | range tests `8d 88 06 f5 1c 4b 83 f9 0f` at `0x6350c9` (15 ids from `b4e30afa`) and `0x6350d8`, again at `0x637874` / `0x637fce`; single ids inside `0x634970` |
 | 491d70 | 5f6880 | find a row by id in table `829f99c6` (36-byte rows) | COVERED-INLINED | id inside; `0x5f6880` called at `0x871a7c` |

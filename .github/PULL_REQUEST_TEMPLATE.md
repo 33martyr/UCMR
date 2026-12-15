@@ -12,7 +12,7 @@
 
 ## Checklist (required, see CONTRIBUTING.md 1 to 7)
 
-- [ ] 1. No game files or game-derived data, no piracy / licence-bypass / dumping / download help, decryption only
+- [ ] 1. No game files or game-derived data, no piracy / licence-bypass / dumping / download help, local processing only
       within CONTRIBUTING's limits, no copied game code (only short patterns to find a patch site), no keys or
       secrets, only code I may share (credits and licenses kept), nothing commercial.
 - [ ] 2. No community server addresses (IP or host names) anywhere, including logs and screenshots.

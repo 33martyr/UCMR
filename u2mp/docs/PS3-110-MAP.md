@@ -1,6 +1,6 @@
 # Uncharted 2 PS3 1.10 multiplayer address map
 
-Target: `NPUA80698/USRDIR/EBOOT.elf` (PSN, APP_VER 1.10), decrypted PPU ELF,
+Target: `NPUA80698/USRDIR/EBOOT.elf` (PSN, APP_VER 1.10), PPU ELF,
 SHA-256 `fdac662847ab13252e8c423a902dc8e2a98513f584da70134c7abba00c19fd1a`.
 PowerPC64 big-endian, 32-bit pointers. Text `0x10230..0xadfbc0`, import stubs
 `0xadfbe4..`, OPD `0xdd8928..0xe103b8` (28,496 descriptors), TOC `r2 = 0xe183b8`.

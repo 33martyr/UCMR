@@ -65,12 +65,25 @@ QQuickRectangle *pillButton(QQuickItem *parent, const QString &label, const QStr
     b->setImplicitHeight(big ? 50 : (primary ? 40 : 34));
     roundEnds(b);
     border(b, outline ? theme::gold : (primary ? theme::transparent : theme::line), outline ? 1.5 : 1);
-    auto *t = text(b, label, primary ? theme::ink : (outline ? theme::gold : theme::text),
-                   big || primary ? theme::fontBody : theme::fontSmall, sansSemi);
-    centerIn(t, b);
-    const qreal pad = big ? 44 : 32;
-    b->setImplicitWidth(t->implicitWidth() + pad);
-    QObject::connect(t, &QQuickItem::implicitWidthChanged, b, [b, t, pad] { b->setImplicitWidth(t->implicitWidth() + pad); });
+    if (label == QStringLiteral("←")) {   // a back button (the steps' header): a round button with a drawn arrow
+        b->setImplicitWidth(b->implicitHeight());
+        auto *arrow = new PaintedItem(b, [](QPainter *p, qreal w, qreal h) {
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setPen(QPen(theme::text, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            const qreal x = w / 2, y = h / 2;
+            p->drawLine(QPointF(x - 5.5, y), QPointF(x + 5.5, y));
+            p->drawPolyline(QPolygonF({{x - 0.5, y - 5}, {x - 5.5, y}, {x - 0.5, y + 5}}));
+        });
+        arrow->setSize(QSizeF(20, 20));
+        centerIn(arrow, b);
+    } else {
+        auto *t = text(b, label, primary ? theme::ink : (outline ? theme::gold : theme::text),
+                       big || primary ? theme::fontBody : theme::fontSmall, sansSemi);
+        centerIn(t, b);
+        const qreal pad = big ? 44 : 32;
+        b->setImplicitWidth(t->implicitWidth() + pad);
+        QObject::connect(t, &QQuickItem::implicitWidthChanged, b, [b, t, pad] { b->setImplicitWidth(t->implicitWidth() + pad); });
+    }
     auto *m = mouseArea(b, true, enabled ? Qt::PointingHandCursor : Qt::ArrowCursor);
     auto color = [b, m, primary, outline](bool animated) {
         const bool hover = m->hovered();

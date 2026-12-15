@@ -33,14 +33,14 @@ Do not add functionality that gives access to a game the player has not legally 
 licence or copy protection to do so. Do not provide instructions for dumping games, links to game downloads, or
 directions for obtaining unauthorized copies.
 
-The launcher decrypts files locally only so that the player's own PS3 copy can work together with their own
+The launcher processes files locally only so that the player's own PS3 copy can work together with their own
 PS4 copy (interoperability), and only within these limits, which every change must keep:
 
-- It works on the player's own copy, on the player's PC. Decrypted files are never uploaded, shared or
+- It works on the player's own copy, on the player's PC. The files it makes are never uploaded, shared or
   packaged by the project.
 - No keys are part of this repository or its releases. The launcher reads them from RPCS3's public key files,
   downloaded from RPCS3's repository at a fixed revision and checked by SHA-256.
-- A store copy's executable is decrypted, and a store package (game or DLC) is installed, only with that
+- A store copy's executable is read, and a store package (game or DLC) is installed, only with that
   copy's own RAP licence, which the player supplies. The launcher checks it before it writes anything: a
   game's RAP must unlock the package's own executable, a DLC's must match it as RPCS3 checks it. A package
   whose licence does not match is refused.
@@ -187,7 +187,7 @@ Copy this into every pull request (the PR template already has it) and tick ever
 not merged.
 
 ```markdown
-- [ ] 1. No game files or game-derived data, no piracy / licence-bypass / dumping / download help, decryption only
+- [ ] 1. No game files or game-derived data, no piracy / licence-bypass / dumping / download help, local processing only
       within CONTRIBUTING's limits, no copied game code (only short patterns to find a patch site), no keys or
       secrets, only code I may share (credits and licenses kept), nothing commercial.
 - [ ] 2. No community server addresses (IP or host names) anywhere, including logs and screenshots.

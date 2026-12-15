@@ -276,7 +276,7 @@ int main(int argc, char **argv) {
     check(dialog_field(r, "kind") == "info" && read(user / "savedata" / "2" / "CUSA02320" / "SAVEDATA03P" / "USR-DATA") == "u3 mounted",
           "action: imported into save profile 2", json::dump(r, false));
     r = step(1, Value::text(port::utf8(top / "usb")), Value::object(), user, game);
-    check(dialog_field(r, "kind") == "error" && dialog_field(r, "text").find("still encrypted") != std::string::npos,
+    check(dialog_field(r, "kind") == "error" && dialog_field(r, "text").find("still locked to its console") != std::string::npos,
           "action: explains an encrypted save", json::dump(r, false));
 
     fs::remove_all(top, ec);

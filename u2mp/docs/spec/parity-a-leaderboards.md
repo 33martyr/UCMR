@@ -159,7 +159,7 @@ career roaming (4.1). PS3 behaviour to reproduce then:
   state 0 when all writes succeeded, else 2 (2.7).
 - Storage: **never** PS3's slots 1 and 2 of NPWR00462 in our own format. RPCS3 players on RPCN share that
   communication id; their U2 reads slot 1 (and writes 2) in the PS3 encrypted format. Either use a slot the PS3
-  game never touches, or write the exact PS3 format (needs a spec of PS3 Encrypt/Decrypt `0x4c4df0`/`0x4c4cd8`,
+  game never touches, or write the exact PS3 format (needs a spec of PS3 packet coding functions `0x4c4df0`/`0x4c4cd8`,
   not in this group).
 
 Logs: `progression: account copy read (publish %u)`, `progression: account copy empty: new profile`,

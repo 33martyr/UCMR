@@ -930,9 +930,10 @@ static void paintTabIcon(QPainter *p, const QString &name, const QColor &c)
         p->drawLine(QPointF(6.5, 2.5), QPointF(13.5, 2.5));
         p->drawPolyline(QPolygonF({{8, 2.5}, {8, 8}, {3, 16.5}, {3.5, 17.5}, {16.5, 17.5}, {17, 16.5}, {12, 8}, {12, 2.5}}));
         p->drawLine(QPointF(5.5, 12.5), QPointF(14.5, 12.5));
-    } else if (name == "tools") {   // a wrench
-        p->drawLine(QPointF(3.5, 16.5), QPointF(10, 10));
-        p->drawArc(QRectF(9, 2.5, 8.5, 8.5), 135 * 16, 270 * 16);
+    } else if (name == "tools") {   // an open-end wrench: the handle, the ring, its jaw open away from the handle
+        p->drawLine(QPointF(3.5, 16.5), QPointF(10.25, 9.75));
+        p->drawArc(QRectF(9, 2.5, 8.5, 8.5), 67 * 16, 316 * 16);
+        p->drawPolyline(QPolygonF({{14.91, 2.84}, {12.69, 5.05}, {14.95, 7.31}, {17.16, 5.09}}));
     } else if (name == "u3mp" || name == "multiplayer") {   // two players
         p->drawEllipse(QPointF(7.5, 6.5), 2.8, 2.8);
         p->drawArc(QRectF(2, 11, 11, 10), 0, 180 * 16);

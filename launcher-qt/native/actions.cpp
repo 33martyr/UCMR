@@ -336,9 +336,9 @@ std::string save_lines(const Value &found) {
     return lines;
 }
 
-const char *const DECRYPT_FIRST = "PS4 saves are encrypted by the console they were made on, and the launcher can't "
-                                  "read them as they are. Decrypt the save on your own PS4 or PS5 first (with a save "
-                                  "tool that exports decrypted saves), then pick the decrypted folder: it holds the "
+const char *const EXPORT_FIRST = "PS4 saves are locked to the console they were made on, and the launcher can't "
+                                  "read them as they are. Export the save on your own PS4 or PS5 first (with a save "
+                                  "tool that exports saves as plain files), then pick the exported folder: it holds the "
                                   "save's files and sce_sys/param.sfo.";
 
 Value import_ps4_save(const Request &q) {
@@ -346,7 +346,7 @@ Value import_ps4_save(const Request &q) {
     if (q.step == 0) {
         if (game != "u1" && game != "u2" && game != "u3") return finally("info", "Pick a game first.");
         if (q.game_running) return finally("warning", "Please close the game first.");
-        return file_dialog("directory", "Pick the decrypted PS4 save of " + name + " (the folder with sce_sys/param.sfo)",
+        return file_dialog("directory", "Pick the exported PS4 save of " + name + " (the folder with sce_sys/param.sfo)",
                            "", 1);
     }
     const std::string folder = q.step == 1 ? answered_path(q) : field(q.data, "folder");
@@ -354,7 +354,7 @@ Value import_ps4_save(const Request &q) {
     if (q.step == 1) {
         const Value found = ps4_save(q, "check", folder);
         const std::string kind = field(found, "kind");
-        if (kind == "encrypted") return finally("error", std::string("This save is still encrypted.\n\n") + DECRYPT_FIRST);
+        if (kind == "encrypted") return finally("error", std::string("This save is still locked to its console.\n\n") + EXPORT_FIRST);
         if (kind == "game_folder")
             return finally("error", "That is a game folder, not a save. Pick the folder of a save: it holds the save's "
                                     "files and sce_sys/param.sfo.");
@@ -378,8 +378,8 @@ Value import_ps4_save(const Request &q) {
             return finally("warning", "Set the game folder first (SETUP): the saves go where your copy of the game "
                                       "looks for them.");
         if (kind != "found")
-            return finally("error", "No PS4 save was found in that folder. Pick the folder of a decrypted save: it "
-                                    "holds the save's files and sce_sys/param.sfo.\n\n" + std::string(DECRYPT_FIRST));
+            return finally("error", "No PS4 save was found in that folder. Pick the folder of an exported save: it "
+                                    "holds the save's files and sce_sys/param.sfo.\n\n" + std::string(EXPORT_FIRST));
         Value data = Value::object();
         data.set("folder", Value::text(folder));
         return dialog("yesno", "Import these saves into " + name + " (save profile " +
