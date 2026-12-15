@@ -1,5 +1,5 @@
 # A build run whose only red jobs are ones GitHub never gave a runner (scarce arm64 Macs: "The job was not acquired by
-# Runner") gets those jobs re-run, up to the third attempt (tools/ci_rerun_lost_jobs.sh). Any other failure is left as
+# Runner") gets those jobs re-run, up to the eighth attempt (tools/ci_rerun_lost_jobs.sh). Any other failure is left as
 # it is. It runs from main's copy of this file for every finished build run, pull requests included.
 name: Re-run jobs no runner took
 
