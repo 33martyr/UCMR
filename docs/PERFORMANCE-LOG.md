@@ -74,8 +74,8 @@ folder, and environment values that could hold such data show `<set>`.
   `GOW3_SLOW_WINDOW_LOG=0` turns off `Slow 5 s`. The launcher switch controls the rest.
 - Heavier tools stay opt-in, through `analysis/uncharted-user/test-env.txt`:
   - `GOW3_PROFILE=5` with `GOW3_DUMP_DIR`: per-thread sampling profiles.
-  - `GOW3_GPU_PROFILE=1`: GPU time per pass. It shows nothing on Apple silicon, where timestamps only work at
-    command-buffer ends.
+  - `GOW3_GPU_PROFILE=1`: GPU time per pass. On Apple silicon each timestamp also ends a Metal encoder, so long
+    runs of small dispatches (character skinning) read longer than they take in play.
   - `GOW3_SUBMIT_STATS=1`: submits by caller, Windows only.
   - `GOW3_GPU_CHECKPOINTS=1`: fuller lost-device trace.
   - `MVK_CONFIG_PERFORMANCE_TRACKING=1`: MoltenVK's own timings.

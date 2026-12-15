@@ -2,7 +2,9 @@
 // gow3: GOW3_GPU_PROFILE=1 — GPU time per render pass, dispatch and upscaler run. A timestamp is
 // written where each of them starts (and at the frame end); the time to the next timestamp is
 // charged to its label, barriers and copies recorded in between included. Results are read four
-// frames later and printed every 5 s: GPU ms per frame by label.
+// frames later and printed every 5 s: GPU ms per frame by label. On Apple silicon (MoltenVK) each
+// timestamp also ends the Metal encoder it falls in, so runs of small dispatches that would overlap
+// without it read longer than they take in play.
 
 #pragma once
 
@@ -67,7 +69,7 @@ private:
 
     vk::Device device;
     Scheduler& scheduler;
-    vk::UniqueQueryPool pool;
+    std::array<vk::UniqueQueryPool, NumSlices> pools; ///< one per slice (Metal: at most 4096 each)
     double period_ns = 1.0;
     u32 slice = 0;
     std::array<std::vector<u64>, NumSlices> keys; ///< label of each timestamp but the last
