@@ -588,6 +588,7 @@ struct Core {
     // the launcher's update, TOOLS' lines
     std::string update_button;
     bool update_shown = false;
+    std::string newer;   // a newer launcher release that is out and not installed ("" none): no multiplayer until then
     bool hold_imports = false;   // the launcher's own update goes first (updates.cpp "hold_imports")
     Value update_view;
     Value appimage = Value::object();   // what the AppImage's first start asks (appimage.cpp un_appimage_offer)
@@ -2502,6 +2503,7 @@ void update_op(const char *op, Value fields = Value::object()) {
         g.update_shown = !g.update_button.empty();
     }
     if (const Value *u = reply.get("updating")) g.update_view = *u;
+    if (const Value *n = reply.get("newer")) g.newer = text(n);
     if (const Value *h = reply.get("hold_imports")) g.hold_imports = h->truthy();
     if (truthy(reply.get("stop_staged_imports"))) u3_stop_staged();
     if (const Value *d = reply.get("dialog")) {
@@ -2595,6 +2597,7 @@ void u3_env(std::vector<std::pair<std::string, Value>> &env) {
                           "UNCHARTED_U3MP_SYNC", "UNCHARTED_U3MP_SYNC_DIR", "UNCHARTED_U3MP_SYNC_LOG"})
         env.push_back({k, Value::null()});
     if (!u3_on() || !update_ok()) return;   // multiplayer only with update 1.02, which its image is made from
+    if (!g.newer.empty()) return;   // and only with the newest launcher: every player in a match runs the same version
     u3_session_value();
     u3_ps3_values();
     const Value s = u3_state();
@@ -2778,6 +2781,13 @@ void play(std::function<void(bool)> done = nullptr) {
         state.set("update_dir", Value::text(update_dir()));
         const Value questions = json_call(un_play_questions, state);
         auto list = std::make_shared<std::vector<Value>>(questions.kind == Value::Array ? questions.items : std::vector<Value>{});
+        if (!g.newer.empty() && (u3_on() || u2_usable())) {   // an outdated launcher starts the game without multiplayer
+            Value q = Value::object();
+            q.set("text", Value::text("Launcher version " + g.newer + " is out. Multiplayer stays off until you update: "
+                                      "press UPDATE (your saves and settings stay).\n\nPress OK to play without "
+                                      "multiplayer now."));
+            list->insert(list->begin(), q);
+        }
         auto next = std::make_shared<std::function<void(size_t)>>();
         *next = [list, next, done, fail](size_t i) {
             if (i < list->size()) {
@@ -2801,7 +2811,7 @@ void play(std::function<void(bool)> done = nullptr) {
             write_config();
             // each game's server files first (server_place_commands), then Uncharted 2's menu overlay (its multiplayer
             // needs update 1.02); both can take a moment: made in the background, then the game starts
-            const bool u2mp = u2_usable() && update_ok();
+            const bool u2mp = u2_usable() && update_ok() && g.newer.empty();
             const auto place = server_place_commands();
             if (!u2mp && place.empty()) { start_game(done, ""); return; }
             set_status("Preparing " + game_name() + "...", u2mp ? "Building the Uncharted 2 multiplayer menu." : "Putting the server's game files in place.");
@@ -2888,7 +2898,12 @@ void finished_game(long long code, bool known) {
 
 bool setup_complete();
 // until SETUP's steps are done only SETUP and LAUNCHER open (the side bar shows the others locked)
-bool tab_locked(const std::string &name) { return name != "setup" && name != "launcher" && name != "release_notes" && !setup_complete(); }
+// the UCMR community server (the DISCORD tab's Join button)
+const char *const DISCORD_INVITE = "https://discord.com/invite/T545xWcpSw";
+
+bool tab_locked(const std::string &name) {
+    return name != "setup" && name != "launcher" && name != "release_notes" && name != "discord" && !setup_complete();
+}
 
 void show_tab(std::string name, bool save) {
     if (tab_locked(name)) name = "setup";
@@ -2915,7 +2930,8 @@ void select_game(std::string key, bool save) {
 
 const char *const TABS[][2] = {{"overview", "OVERVIEW"}, {"setup", "SETUP"}, {"graphics", "VIDEO"}, {"audio", "AUDIO"}, {"controls", "CONTROLS"}, {"game", "GAME"},
                                {"cheats", "CHEATS"}, {"experimental", "EXPERIMENTAL"}, {"tools", "TOOLS"},
-                               {"u3mp", "MULTIPLAYER"}, {"multiplayer", "MULTIPLAYER"}, {"release_notes", "RELEASE NOTES"}, {"launcher", "LAUNCHER"}};
+                               {"u3mp", "MULTIPLAYER"}, {"multiplayer", "MULTIPLAYER"}, {"discord", "DISCORD"}, {"release_notes", "RELEASE NOTES"},
+                               {"launcher", "LAUNCHER"}};
 
 Value chrome() {
     Value c = Value::object();
@@ -4494,6 +4510,7 @@ void call(const std::string &name, const Value *value) {
         which.set("profile", Value::text(profile.empty() ? "1" : profile));
         action(name, which);
     }
+    else if (name == "discord_join") port::open_path(port::path_utf8(DISCORD_INVITE));
     else if (name == "check_updates") { Value f = Value::object(); f.set("manual", Value::boolean(true)); update_op("check", f); }
     else if (name == "release_notes_again") fetch_release_notes(true);
     else if (name == "reset") reset_settings();
@@ -4926,8 +4943,7 @@ void start(const std::string &root, const Value &args) {
 #ifndef _WIN32
     after(800, appimage_questions);
 #endif
-    if (truthy(g.config.get("check_updates")) || !g.config.get("check_updates"))
-        if (g.direct.empty()) after(1500, []() { update_op("check"); });
+    if (g.direct.empty()) after(1500, []() { update_op("check"); });   // always: an outdated launcher plays no multiplayer
     if (g.direct.empty()) {   // detect the GPU off-thread (Windows is slow to enumerate) for the Quick Setup suggestion
         auto found = std::make_shared<std::string>();   // and this PC for Auto setup, which a new install runs now
         auto specs = std::make_shared<Value>();

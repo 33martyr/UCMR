@@ -15,6 +15,8 @@
 //       "updating": [done, total] | null the window's banner: busy with a release found (installing, or checking again)
 //       "stop_staged_imports": true      Automatic mode, a found release waits for an import: the launcher stops an
 //                                        Uncharted 3 import update (it builds in its own copy) and the install follows
+//       "newer": version                 in every answer: the newer release found and not installed ("" none); the
+//                                        launcher starts the games without multiplayer while there is one
 //       "hold_imports": bool             in every answer: true while the check runs, and in Automatic mode while a found
 //                                        release waits to install or installs, so the launcher holds back its own
 //                                        automatic import updates (the new launcher brings its own recipe)
@@ -358,6 +360,7 @@ UN_API int un_updates(const char *request_json, char *out, int cap) {
     }
     {
         std::lock_guard<std::mutex> l(g.m);
+        result.set("newer", Value::text(g.release.is_object() ? version_text(g.release) : ""));
         result.set("hold_imports", Value::boolean(g.checking || (h.mode == "auto" && g.release.is_object() &&
                                                                  (g.busy || g.auto_at != 0))));
     }

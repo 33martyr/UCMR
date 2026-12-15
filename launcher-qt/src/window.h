@@ -85,6 +85,9 @@ private:
     void buildCards(const QVariantList &games);
     void buildTabs(const QVariantList &tabs);
     void buildSidebar();
+    void setSidebarFolded(bool folded);   // the side bar's menu button: icons only, or icons with names
+    qreal sidebarWidth() const;
+    void foldSidebar();   // the side bar's parts at m_folded's width
     void buildTitleButtons();
     void buildGrips();
     void buildFooter();
@@ -99,6 +102,8 @@ private:
     PaintedItem *m_picture;
     // the side bar (the tabs, one under the other; LAUNCHER at the bottom) and the window's own title buttons
     QQuickRectangle *m_sidebar;
+    QQuickItem *m_logo = nullptr, *m_logoNames = nullptr, *m_menuButton = nullptr;
+    bool m_folded = false;   // icons only (saved with the window's place)
     QQuickColumn *m_navColumn, *m_navBottom;
     QQuickText *m_heroVersions, *m_heroSub, *m_heroTitle, *m_setupNote;
     QQuickRow *m_titleButtons;

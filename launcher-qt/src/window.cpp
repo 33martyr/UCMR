@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -641,7 +642,7 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
 // top right corner; thin grips along the edges resize the window (none while it is maximized).
 void LauncherWindow::layout()
 {
-    const qreal w = contentItem()->width(), h = contentItem()->height(), s = theme::sidebarWidth;
+    const qreal w = contentItem()->width(), h = contentItem()->height(), s = sidebarWidth();
     m_sidebar->setPosition(QPointF(0, 0));
     m_sidebar->setSize(QSizeF(s, h));
     m_hero->setPosition(QPointF(s, 0));
@@ -797,18 +798,39 @@ void LauncherWindow::buildSidebar()
     connect(m_sidebar, &QQuickItem::heightChanged, edge, [this, edge] { edge->setHeight(m_sidebar->height()); });
 
     auto *logo = item(m_sidebar);
+    m_logo = logo;
     logo->setPosition(QPointF(0, 0));
     logo->setSize(QSizeF(theme::sidebarWidth, 104));
     auto *drag = new WindowDragArea(logo);
     fill(drag, logo);
     auto *names = column(logo, 3);
-    names->setPosition(QPointF(24, 30));
+    m_logoNames = names;
+    names->setPosition(QPointF(64, 30));   // right of the menu button
     auto *name = text(names, QStringLiteral("UCMR"), theme::gold, 34, theme::serif, true);
     QFont spaced = name->font();
     spaced.setLetterSpacing(QFont::AbsoluteSpacing, 3);
     name->setFont(spaced);
     auto *underline = rect(names, QColor("#b98d45"));
-    underline->setSize(QSizeF(theme::sidebarWidth - 48, 1));
+    underline->setSize(QSizeF(theme::sidebarWidth - 88, 1));
+    // the menu button (three lines), left of the name: folds the side bar to its icons and back, for more room
+    auto *menu = rect(logo, theme::transparent);
+    m_menuButton = menu;
+    menu->setSize(QSizeF(32, 32));
+    menu->setRadius(8);
+    menu->setPosition(QPointF(20, 36));
+    auto *lines = new PaintedItem(menu, [](QPainter *p, qreal w, qreal h) {
+        p->setRenderHint(QPainter::Antialiasing);
+        p->setPen(QPen(theme::muted, 2, Qt::SolidLine, Qt::RoundCap));
+        for (int i = -1; i <= 1; ++i) p->drawLine(QPointF(w / 2 - 8, h / 2 + 6 * i), QPointF(w / 2 + 8, h / 2 + 6 * i));
+    });
+    lines->setSize(QSizeF(32, 32));
+    auto *menuMouse = mouseArea(menu, true, Qt::PointingHandCursor);
+    connect(menuMouse, &QQuickMouseArea::hoveredChanged, menu, [menu, menuMouse] {
+        animate(menu, "color", QColor(menuMouse->hovered() ? "#80000000" : "#00000000"), 120, QEasingCurve::Linear, true);
+    });
+    connect(menuMouse, &QQuickMouseArea::clicked, menu, [this] { setSidebarFolded(!m_folded); });
+    navTarget(menu, "sidebar:menu", [this] { setSidebarFolded(!m_folded); });
+    focusRing(menu, 2, 10);
 
     m_navColumn = column(m_sidebar, 4);
     m_navColumn->setPosition(QPointF(12, 118));
@@ -825,9 +847,118 @@ void LauncherWindow::buildSidebar()
     m_setupNote->setX(24);
     connect(m_navColumn, &QQuickItem::implicitHeightChanged, m_setupNote,
             [this] { m_setupNote->setY(m_navColumn->y() + m_navColumn->implicitHeight() + 18); });
+    QSettings saved;
+    m_folded = saved.value(QStringLiteral("window/sidebar_folded"), false).toBool();
+    foldSidebar();   // the rest of the window is placed by layout() later
 }
 
-// One entry per tab. The shown one is gold on a gold-tinted plate with a gold bar at its left edge; a locked one
+// folded: 72 px with the tabs' icons only (the menu button stays, the name and the setup note hide); unfolded: the
+// full side bar. Saved with the window's place.
+qreal LauncherWindow::sidebarWidth() const { return m_folded ? 72 : theme::sidebarWidth; }
+
+void LauncherWindow::foldSidebar()
+{
+    const qreal s = sidebarWidth();
+    m_logo->setWidth(s);
+    m_logoNames->setVisible(!m_folded);
+    m_navColumn->setWidth(s - 24);
+    m_navBottom->setWidth(s - 24);
+    m_setupNote->setVisible(!m_folded);
+}
+
+void LauncherWindow::setSidebarFolded(bool folded)
+{
+    m_folded = folded;
+    foldSidebar();
+    QSettings saved;
+    saved.setValue(QStringLiteral("window/sidebar_folded"), folded);
+    if (!m_tabs.isEmpty()) buildTabs(m_tabs);
+    layout();
+}
+
+// A tab's icon in a 20 x 20 box, drawn in c (the name's colour): line drawings, the same on every system.
+static void paintTabIcon(QPainter *p, const QString &name, const QColor &c)
+{
+    constexpr qreal kPi = 3.14159265358979323846;
+    p->setRenderHint(QPainter::Antialiasing);
+    p->setPen(QPen(c, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p->setBrush(Qt::NoBrush);
+    auto dot = [p, c](qreal x, qreal y, qreal r) {
+        p->save();
+        p->setPen(Qt::NoPen);
+        p->setBrush(c);
+        p->drawEllipse(QPointF(x, y), r, r);
+        p->restore();
+    };
+    if (name == "overview") {   // a house
+        p->drawPolyline(QPolygonF({{2.5, 9.5}, {10, 3}, {17.5, 9.5}}));
+        p->drawPolyline(QPolygonF({{4.5, 8}, {4.5, 17}, {15.5, 17}, {15.5, 8}}));
+        p->drawLine(QPointF(10, 17), QPointF(10, 12.5));
+    } else if (name == "setup") {   // a tick in a circle: the steps
+        p->drawEllipse(QPointF(10, 10), 7.5, 7.5);
+        p->drawPolyline(QPolygonF({{6.5, 10.2}, {9, 12.7}, {13.8, 7.6}}));
+    } else if (name == "graphics") {   // a screen on its stand
+        p->drawRoundedRect(QRectF(2, 3, 16, 11), 1.8, 1.8);
+        p->drawLine(QPointF(10, 14), QPointF(10, 17));
+        p->drawLine(QPointF(6.5, 17), QPointF(13.5, 17));
+    } else if (name == "audio") {   // a speaker with two waves
+        p->drawPolygon(QPolygonF({{2.5, 7.5}, {5.5, 7.5}, {9.5, 4}, {9.5, 16}, {5.5, 12.5}, {2.5, 12.5}}));
+        p->drawArc(QRectF(8.5, 6.5, 6, 7), -50 * 16, 100 * 16);
+        p->drawArc(QRectF(8, 3.5, 10, 13), -55 * 16, 110 * 16);
+    } else if (name == "controls") {   // a game pad
+        p->drawRoundedRect(QRectF(1.5, 5.5, 17, 10), 5, 5);
+        p->drawLine(QPointF(4.5, 10.5), QPointF(8.5, 10.5));
+        p->drawLine(QPointF(6.5, 8.5), QPointF(6.5, 12.5));
+        dot(13, 9.3, 1.1);
+        dot(15, 11.7, 1.1);
+    } else if (name == "game") {   // three sliders: the game's settings
+        for (const auto &[y, x] : {std::pair{4.5, 13.0}, {10.0, 7.0}, {15.5, 11.5}}) {
+            p->drawLine(QPointF(2.5, y), QPointF(17.5, y));
+            p->save();
+            p->setBrush(QColor("#1c1c20"));
+            p->drawEllipse(QPointF(x, y), 2.2, 2.2);
+            p->restore();
+        }
+    } else if (name == "cheats") {   // a star
+        QPolygonF star;
+        for (int i = 0; i < 10; ++i) {
+            const qreal a = -kPi / 2 + i * kPi / 5, r = i % 2 ? 3.4 : 8;
+            star << QPointF(10 + r * std::cos(a), 10.6 + r * std::sin(a));
+        }
+        p->drawPolygon(star);
+    } else if (name == "experimental") {   // a flask
+        p->drawLine(QPointF(6.5, 2.5), QPointF(13.5, 2.5));
+        p->drawPolyline(QPolygonF({{8, 2.5}, {8, 8}, {3, 16.5}, {3.5, 17.5}, {16.5, 17.5}, {17, 16.5}, {12, 8}, {12, 2.5}}));
+        p->drawLine(QPointF(5.5, 12.5), QPointF(14.5, 12.5));
+    } else if (name == "tools") {   // a wrench
+        p->drawLine(QPointF(3.5, 16.5), QPointF(10, 10));
+        p->drawArc(QRectF(9, 2.5, 8.5, 8.5), 135 * 16, 270 * 16);
+    } else if (name == "u3mp" || name == "multiplayer") {   // two players
+        p->drawEllipse(QPointF(7.5, 6.5), 2.8, 2.8);
+        p->drawArc(QRectF(2, 11, 11, 10), 0, 180 * 16);
+        p->drawEllipse(QPointF(14, 7.5), 2.3, 2.3);
+        p->drawArc(QRectF(11.5, 11.5, 7.5, 8), 20 * 16, 140 * 16);
+    } else if (name == "discord") {   // a speech bubble
+        p->drawPolygon(QPolygonF({{3.5, 3.5}, {16.5, 3.5}, {17.5, 4.5}, {17.5, 13}, {16.5, 14}, {9, 14}, {5, 17.5},
+                                  {5.5, 14}, {3.5, 14}, {2.5, 13}, {2.5, 4.5}}));
+        dot(7, 8.8, 1.1);
+        dot(10, 8.8, 1.1);
+        dot(13, 8.8, 1.1);
+    } else if (name == "release_notes") {   // a page with lines
+        p->drawPolygon(QPolygonF({{4, 2.5}, {12.5, 2.5}, {16, 6}, {16, 17.5}, {4, 17.5}}));
+        for (qreal y : {8.0, 11.0, 14.0}) p->drawLine(QPointF(7, y), QPointF(13, y));
+    } else {   // LAUNCHER: a gear
+        for (int i = 0; i < 8; ++i) {
+            const qreal a = i * kPi / 4;
+            p->drawLine(QPointF(10 + 5.6 * std::cos(a), 10 + 5.6 * std::sin(a)),
+                        QPointF(10 + 8 * std::cos(a), 10 + 8 * std::sin(a)));
+        }
+        p->drawEllipse(QPointF(10, 10), 5.6, 5.6);
+        p->drawEllipse(QPointF(10, 10), 2.2, 2.2);
+    }
+}
+
+// One entry per tab, its icon on the left. The shown one is gold on a gold-tinted plate with a gold bar at its left edge; a locked one
 // (until the setup is done) is dim with a small lock and does nothing.
 void LauncherWindow::buildTabs(const QVariantList &tabs)
 {
@@ -844,21 +975,29 @@ void LauncherWindow::buildTabs(const QVariantList &tabs)
         if (shown.isValid() && !shown.isNull() && !truthy(shown))
             continue;
         // RELEASE NOTES sits over LAUNCHER at the bottom, in the accent colour: a gold name on a faint gold plate (shown:
-        // the same as any shown tab, with the gold bar and a stronger plate)
-        const bool accent = name == "release_notes";
+        // the same as any shown tab, with the gold bar and a stronger plate). DISCORD sits over it the same way in
+        // Discord's blue.
+        const bool discord = name == "discord", accent = name == "release_notes" || discord;
         QQuickColumn *list = name == "launcher" || accent ? m_navBottom : m_navColumn;
         auto *plate = rect(list);
-        plate->setSize(QSizeF(theme::sidebarWidth - 24, 42));
+        plate->setSize(QSizeF(sidebarWidth() - 24, 42));
         plate->setRadius(10);
-        auto *bar = rect(plate, theme::gold);   // the shown tab's mark
+        auto *bar = rect(plate, discord ? theme::discord : theme::gold);   // the shown tab's mark
         bar->setSize(QSizeF(3, 20));
         bar->setRadius(1.5);
-        bar->setPosition(QPointF(9, 11));   // inset from the plate's edge
+        bar->setPosition(QPointF(m_folded ? 4 : 9, 11));   // inset from the plate's edge
         bar->setVisible(selected);
+        // the icon: alone and centred while the side bar is folded, else left of the name
+        auto color = std::make_shared<QColor>(theme::muted);
+        auto *icon = new PaintedItem(plate, [name, color](QPainter *p, qreal, qreal) { paintTabIcon(p, name, *color); });
+        icon->setSize(QSizeF(20, 20));
+        icon->setX(m_folded ? (sidebarWidth() - 24 - 20) / 2 : 22);
+        vcenter(icon, plate);
         auto *label = text(plate, titleCase(tab.value("label").toString()), theme::muted, theme::fontRowTitle, sansSemi);
-        left(label, plate, QQuickAnchors::LeftAnchor, 24);
+        left(label, plate, QQuickAnchors::LeftAnchor, 52);
         vcenter(label, plate);
-        if (locked) {   // a small padlock at the right end
+        label->setVisible(!m_folded);
+        if (locked && !m_folded) {   // a small padlock at the right end
             auto *lock = new PaintedItem(plate, [](QPainter *p, qreal w, qreal h) {
                 p->setRenderHint(QPainter::Antialiasing);
                 p->setPen(QPen(theme::dim, 1.4));
@@ -875,14 +1014,24 @@ void LauncherWindow::buildTabs(const QVariantList &tabs)
             vcenter(lock, plate);
         }
         auto *m = mouseArea(plate, true, locked ? Qt::ArrowCursor : Qt::PointingHandCursor);
-        auto look = [plate, label, m, selected, locked, accent](bool animated) {
+        auto look = [plate, label, icon, color, m, selected, locked, accent, discord](bool animated) {
             const bool hover = m->hovered() && !locked;
             // hover: a dark plate (the owner preferred it to grey), fading from and to clear black so no grey shows
+            if (discord) {   // a blue name on a faint blue plate
+                animate(plate, "color", QColor(selected ? "#405865f2" : hover ? "#335865f2" : "#245865f2"), 120,
+                        QEasingCurve::Linear, animated);
+                label->setColor(hover && !selected ? theme::discordHi : theme::discordText);
+                *color = label->color();
+                icon->update();
+                return;
+            }
             const QColor rest = accent ? QColor(hover ? "#1fe8b23e" : "#12e8b23e") : QColor(hover ? "#80000000" : "#00000000");
             animate(plate, "color", selected ? QColor("#26e8b23e") : rest, 120, QEasingCurve::Linear, animated);
             label->setColor(locked ? theme::dim
                             : selected || accent ? (hover && !selected ? theme::goldHi : theme::gold)
                                                  : (hover ? theme::text : theme::muted));
+            *color = label->color();
+            icon->update();
         };
         look(false);
         connect(m, &QQuickMouseArea::hoveredChanged, plate, [look] { look(true); });

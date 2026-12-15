@@ -272,7 +272,6 @@ Value launcher_defaults() {
     d.set("game", Value::text("u1"));
     d.set("diagnostics", Value::boolean(true));
     d.set("game_dir", Value::text(""));
-    d.set("check_updates", Value::boolean(true));
     d.set("language", Value::text("1"));
     d.set("unlock", Value::boolean(false));
     // every other launcher setting with the value it has while unset (2026-11-23: launcher.json records all of them),
@@ -503,6 +502,7 @@ Value read_config(const fs::path &config_file, const fs::path &prefix_file, cons
         const bool u2_empty = !u2 || u2->kind != Value::String || trim(u2->s).empty();
         if (u2_empty && u3 && u3->kind == Value::String && !trim(u3->s).empty()) config.set("u2mp_dns", Value::text(trim(u3->s)));
     }
+    config.remove("check_updates");   // retired: the launcher checks for a new version at every start
     for (auto &d : game_setting_defaults()) config.remove(d.first);
     config.set("version", Value::integer(12));
     // on Wine, store the game folder's Linux path as well, since a different prefix can map that folder to a
