@@ -1838,39 +1838,28 @@ std::string u2_block_reason() {
     return "";   // the server's data: the game syncs it when the player picks Multiplayer (u2_server_command)
 }
 
-// the PS3 game-data folder: the RPCS3 row, else a folder holding <id>DATA2 folders above the chosen ones, else ""
+// a folder that holds a game-data folder (<title id>DATA2, e.g. NPUA80698DATA2)
+bool has_data2(const std::string &folder) {
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(port::path_utf8(folder), ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string n = port::utf8(it->path().filename());
+        std::error_code e;
+        if (it->is_directory(e) && n.size() >= 5 && lower(n.substr(n.size() - 5)) == "data2") return true;
+    }
+    return false;
+}
+// the PS3 game-data folder: the RPCS3 row's folder when it holds <id>DATA2 folders, else a folder holding them above
+// the chosen game folders, else ""
 std::string u2_data_folder() {
     const std::string chosen = text(g.config, "u2mp_ps3_data");
-    if (!chosen.empty() && is_dir(chosen)) return chosen;
+    if (!chosen.empty() && is_dir(chosen) && has_data2(chosen)) return chosen;
     std::vector<std::string> candidates = {text(g.config, "u2mp_ps3")};
     if (const Value *f = g.config.get("u3mp_ps3_u3")) for (auto &x : f->items) candidates.push_back(text(&x));
     for (auto &folder : candidates) {
         if (folder.empty()) continue;
         std::string q = as_path(folder);
         for (int up = 0; up <= 5; ++up) {
-            if (is_dir(q)) {
-                bool found = false;
-#ifndef _WIN32
-                std::error_code ec;
-                for (fs::directory_iterator it(port::path_utf8(q), ec), end; !found && !ec && it != end; it.increment(ec)) {
-                    const std::string n = it->path().filename().string();
-                    std::error_code e;
-                    if (it->is_directory(e) && n.size() >= 5 && lower(n.substr(n.size() - 5)) == "data2") found = true;
-                }
-#else
-                WIN32_FIND_DATAW fd;
-                HANDLE h = FindFirstFileW(wide(join(q, "*")).c_str(), &fd);
-                if (h != INVALID_HANDLE_VALUE) {
-                    do {
-                        const std::string n = utf8(fd.cFileName);
-                        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && n.size() >= 5 &&
-                            lower(n.substr(n.size() - 5)) == "data2") found = true;
-                    } while (!found && FindNextFileW(h, &fd));
-                    FindClose(h);
-                }
-#endif
-                if (found) return q;
-            }
+            if (is_dir(q) && has_data2(q)) return q;
             const std::string p = parent_of(q);
             if (p == q) break;
             q = p;
