@@ -2,7 +2,7 @@
 // player's own PS3 copy and converted to the PS4 format, as an overlay folder.
 //
 //   u2import --ps4 <PS4 game folder> --ps3 <PS3 base folder> [--ps3-dlc <PS3 DLC folder>] --out <folder>
-//            [--ps3-data <PS3 game-data folder>] [--dns <IPv4>] [--groups A,B,C,D,E] [--speech-langs english,...] [--no-dlc-ruins]
+//            [--ps3-data <PS3 game-data folder>] [--dns <IPv4>] [--ticket <file>] [--groups A,B,C,D,E] [--speech-langs english,...] [--no-dlc-ruins]
 //            [--drop-navmesh] [--only REGEX] [--ps3-elf EBOOT.elf] [--objdump PATH] [--ffmpeg PATH] [--force] [--update] [--validate]
 //            [--keep-ps3]
 //        u2import --keep-ps3-only | --keep-ps3-off --out <folder> [--ps3 ... --ps3-dlc ... --ps3-data ... --ps3-elf ...]
@@ -19,6 +19,9 @@
 //   --dns      the Uncharted 2 community server DNS: the online library (u3mp/patcher/online/u3_online.dll,
 //              --fetch-game-data-u2) downloads that game data into <out>/servers/<id>/data2/NPUA80698DATA2 (one folder
 //              per server, u3mp/patcher/importer/servers.hpp), read before --ps3-data
+//   --ticket   a file with the player's NP ticket for that server (the launcher keeps it while the game runs): the download
+//              hands it to the server's ticket check first, as PS3 Uncharted 2 does (a server may serve its game data only
+//              after it); never printed
 //   --server-only  the server phase, no full import: the set of the server the DNS names (its converted net-patch9,
 //              spawn packages and registries, kept in <out>/servers/<id>/out) is put in place, or made first when there
 //              is none or its game data changed (only the steps that read it run again); --no-check: that server's game
@@ -227,7 +230,7 @@ Value sorted_keys(const Value &v) {
 }
 
 struct Args {
-    std::string ps4, ps3, ps3_dlc, ps3_data, out, groups = "A,B,C,D,E", speech_langs, list, only, ffmpeg, ps3_elf, objdump, dns, jobs;   // jobs: conversion threads (default up to 8)
+    std::string ps4, ps3, ps3_dlc, ps3_data, out, groups = "A,B,C,D,E", speech_langs, list, only, ffmpeg, ps3_elf, objdump, dns, ticket, jobs;   // jobs: conversion threads (default up to 8)
     bool dlc_ruins = false, no_dlc_ruins = false, drop_navmesh = false, no_verify = false, update = false, force = false, validate = false;
     bool server_only = false, no_check = false, no_fetch = false;   // --no-fetch (with --server-only): Importer::place   // --server-only: the server phase (servers.hpp); --no-check: checked since the launcher started
     std::string server_data;                      // --server-data-from <folder> (tests): a local game-data folder instead of the download
@@ -1526,6 +1529,10 @@ std::string Importer::fetch_data2(const std::string &elf, const fs::path &target
         cmd.push_back("--same-as");
         cmd.push_back(S(same_as));
     }
+    if (!a.ticket.empty() && isfile(P(a.ticket))) {   // after --same-as: an online library of before reads only that
+        cmd.push_back("--ticket");
+        cmd.push_back(a.ticket);
+    }
     long long files = 0, done = 0, kept = 0, missing = 0;
     int rc;
     std::string why;
@@ -1561,7 +1568,7 @@ std::string Importer::fetch_data2(const std::string &elf, const fs::path &target
             } else if (kind == "missing") {
                 missing++;
                 lg("game data: the server does not have " + rest + ": left out");
-            } else if (kind == "note" || kind == "start" || kind == "done") {
+            } else if (kind == "note" || kind == "start" || kind == "done" || kind == "ticket") {   // ticket <answered|unanswered|none|unusable>
                 lg("game data: " + line);
             }
         }, why);
@@ -3067,7 +3074,7 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
         const std::map<std::string, std::string *> vals = {{"--ps4", &a.ps4},         {"--ps3", &a.ps3},       {"--ps3-dlc", &a.ps3_dlc}, {"--ps3-data", &a.ps3_data},
                                                            {"--out", &a.out},         {"--groups", &a.groups}, {"--speech-langs", &a.speech_langs},
                                                            {"--list", &a.list},       {"--only", &a.only},     {"--ffmpeg", &a.ffmpeg},
-                                                           {"--ps3-elf", &a.ps3_elf}, {"--objdump", &a.objdump},  {"--dns", &a.dns}, {"--jobs", &a.jobs}, {"--server-data-from", &a.server_data}};
+                                                           {"--ps3-elf", &a.ps3_elf}, {"--objdump", &a.objdump},  {"--dns", &a.dns}, {"--ticket", &a.ticket}, {"--jobs", &a.jobs}, {"--server-data-from", &a.server_data}};
         const std::map<std::string, bool *> flags = {{"--dlc-ruins", &a.dlc_ruins}, {"--no-dlc-ruins", &a.no_dlc_ruins}, {"--drop-navmesh", &a.drop_navmesh},
                                                      {"--no-verify", &a.no_verify}, {"--update", &a.update},             {"--force", &a.force},
                                                      {"--validate", &a.validate},   {"--keep-ps3", &a.keep_ps3},           {"--keep-ps3-only", &a.keep_ps3_only},

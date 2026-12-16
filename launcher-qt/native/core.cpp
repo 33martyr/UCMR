@@ -1963,6 +1963,10 @@ std::vector<std::string> u2_server_command() {
     if (ps3.empty() || !is_file(u2import_exe())) return {};
     std::vector<std::string> cmd = u2_import_args(ps3, true);
     cmd.push_back("--server-only");
+    // the player's NP ticket for the server's ticket check: the online library keeps this file while Uncharted 2 runs
+    // and its account is signed in (none otherwise: the download then goes without it)
+    cmd.push_back("--ticket");
+    cmd.push_back(join(g.user_dir, "u2-ticket.bin"));
     return cmd;
 }
 
