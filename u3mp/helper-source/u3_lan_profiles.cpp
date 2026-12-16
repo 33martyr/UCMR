@@ -5883,6 +5883,7 @@ PLX static void pl_rc_reply(RcMem *m,uint32_t sz){
  u3x_link_lookup(p,err,ip,port);   /* v7.253 link: an error (NotFound) = pending without CONNECT; 0.0.0.0 = pending until the peer's packet */
  m->pl_dirty=1;}
 static void srv_retry_tick(RcMem *m);   /* v7.75 rf10 */
+static void srv_again_tick(RcMem *m);   /* v7.316 */
 static void pf_retry_tick(RcMem *m);   /* v7.88 rf22 */
 static void fz_tick(RcMem *m);   /* v7.90 rf24 */
 PLX static void pl_rc_idle(RcMem *m){
@@ -5892,6 +5893,7 @@ PLX static void pl_rc_idle(RcMem *m){
   if(!so_tx_drain(m))return;   /* v7.60 so01: AddFriend / SendMessage / SetPresence the game thread queued */
   pu_tick(m);   /* v7.64 pu01: the saved online profile to the server */
   srv_retry_tick(m);   /* v7.75 rf10 */
+  srv_again_tick(m);   /* v7.316 */
   pf_retry_tick(m);   /* v7.88 rf22 */
   fz_tick(m);   /* v7.90 rf24 */
   ox_tick(m);rpt_tick(m);hb_tick(m);lbs_tick(m);   /* v7.78 rf13; v7.80 heartbeat; v7.81 leaderboards */
@@ -6325,6 +6327,7 @@ PLX static void so_install(OnlineIfaceA *o){
  o->lb_get=lbs_get;o->lb_range=lbs_range;o->lb_update=lbs_update;o->lb_poll=lbs_poll;}   /* v7.81 rf16: the community leaderboard-server */
 /* ===== end so01 ===== */
 static volatile uint8_t rc_srv EXT_BSS;
+static volatile uint8_t srv_again EXT_BSS;   /* v7.316: the server sign-in again for Play Online: 1 asked, 2 running */
 EXT static int rc_srv_ok(void){return rc_srv;}   /* v7.78 rf13 */
 /* v7.58 rc02 (see edits_v758_reconnect_ws_exports.py): rc_relogin = this sign-in is RPCN-only (the server login, profile and
  * session of the last full sign-in are kept); rc_auto = 1 asked by the thread after a drop, 2 waiting until rc_auto_at;
@@ -6507,6 +6510,21 @@ PLX static void srv_retry_tick(RcMem *m){
  if(done){rc_srv=1;rc_ok_sum=rc_cfg_sum();so_note(t_ok,0,(int32_t)srv_try,0);srv_try=0;}
  else so_note(t_no,0,(int32_t)srv_try,0);
  nl_report(m);}
+/* v7.316: the server sign-in again when the player picks Play Online, before the game's live data is downloaded, as
+ * PS3 1.19's NetInit does it there (ticket, net18.bin, ticket-server, then the downloads): a community server may serve
+ * its live data only for a few minutes to an address whose ticket its ticket-server took. The ticket of the sign-in is
+ * used again. A failure goes to the retries above; the download runs either way. */
+PLX static void srv_again_tick(RcMem *m){
+ if(__atomic_load_n(&srv_again,__ATOMIC_ACQUIRE)!=1)return;
+ __atomic_store_n(&srv_again,2,__ATOMIC_RELEASE);
+ if(rc_srv==1&&m->ticket_len){
+  static const char t_ok[]="server sign-in again for Play Online: done",t_no[]="server sign-in again for Play Online: failed";
+  if(rp_st>=11)rp_st=1;
+  int done=nl_login(m);
+  if(done){rc_ok_sum=rc_cfg_sum();so_note(t_ok,0,-1,0);}
+  else{rc_srv=2;srv_try=0;srv_wait=0;so_note(t_no,0,-1,0);}
+  nl_report(m);}
+ __atomic_store_n(&srv_again,0,__ATOMIC_RELEASE);}
 PLAT_THREAD_ATTR static PLAT_THREAD_RET rc_thread(void *arg){
  RcMem *m=(RcMem*)arg;int32_t res=RC_E_LOST;uint32_t rip=0;int rl=rc_relogin,ready=0;   /* v7.58 rc02: rl = RPCN-only sign-in */
  rc_state=RC_CONNECT;m->nfr=0;plat_tls_reset(&m->tls);
@@ -11577,6 +11595,12 @@ U3H const char *u3h_rc_state_name(void){int rs=rc_state;
 U3H int u3h_rp_settings(void){return rp_lh_state==1?1:(rp_val[RP_ID][0]&&rp_val[RP_PASS][0])?2:0;}
 U3H uint32_t u3h_profile_state(int *has){RcMem *pm=rc_m;*has=pm!=0;return pm?__atomic_load_n(&pm->pf_state,__ATOMIC_ACQUIRE):1u;}
 U3H int u3h_rc_server_ready(void){return rc_running&&rc_srv==1;}
+/* v7.316: the server sign-in again for Play Online (srv_again_tick). op 1: ask for it (1 asked, 0 nothing to do: not
+ * signed in to the server); op 0: 1 while it is asked or runs */
+U3H int u3h_srv_again(int op){
+ if(op==1){RcMem *am=rc_m;if(!rc_running||rc_srv!=1||!am||!am->ticket_len)return 0;
+  __atomic_store_n(&srv_again,1,__ATOMIC_RELEASE);return 1;}
+ return rc_running&&__atomic_load_n(&srv_again,__ATOMIC_ACQUIRE)!=0;}
 U3H void u3h_profile_retry(void){__atomic_store_n(&pf_want,1u,__ATOMIC_RELEASE);}
 U3H void u3h_pl_open(uintptr_t base){if(pl_open_fn)pl_open_fn(base);}
 U3H char *u3h_cin_cat(char *o,char *end,const char *t){return cin_cat(o,end,t);}

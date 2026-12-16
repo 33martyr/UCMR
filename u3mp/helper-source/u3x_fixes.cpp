@@ -2678,6 +2678,7 @@ U3H_IMPORT int u3h_srv_retry_pending(void);
 U3H_IMPORT int32_t u3h_rc_state(void);
 U3H_IMPORT uint32_t u3h_profile_state(int *has_memory);
 U3H_IMPORT int u3h_rc_server_ready(void);
+U3H_IMPORT int u3h_srv_again(int op);   // v7.316: the server sign-in again for Play Online (1 ask, 0 running?)
 U3H_IMPORT int u3h_online_cfg_ok(void);
 U3H_IMPORT void u3h_profile_retry(void);
 U3H_IMPORT void u3h_pl_open(uintptr_t base);
@@ -31543,6 +31544,8 @@ U3X_BSS uint32_t ni_index;    // the next entry of the live-data list being walk
 U3X_BSS uint32_t ni_shown;    // v7.310: the highest live step shown this startup
 U3X_BSS uint8_t ni_synced;    // v7.312: this startup's sync is done (or there was none)
 U3X_BSS uint8_t ni_recheck;   // v7.312: the press's sign-in check runs after the sync
+U3X_BSS uint16_t ni_again;    // v7.316: menu frames the server sign-in again has taken (0: not asked yet)
+constexpr uint16_t AGAIN_FRAMES = 900;   // v7.316: at most this long (15 s at 60 frames a second), then the sync anyway
 U3X_BSS uint8_t net_held;     // v7.312: it could not be released: a restart reads it (for the rest of the run)
 U3X_BSS uint8_t net_released; // v7.313: released by this helper, its unload not seen yet (a startup left in NI_UNLOAD)
 U3X_RO const char note_net_held[] =
@@ -31592,6 +31595,15 @@ U3X_FN void netinit_step(uintptr_t base, void *s) {
         if (work_steps_on() && !lan) {
             // v7.312: online, the server's live data first, downloaded and converted by the game, on every Play Online
             if (!ni_synced) {
+                // v7.316: the server sign-in again first (u3h_srv_again), as PS3 signs in to the ticket-server before
+                // it downloads: a server may serve its live data only for a few minutes after that
+                if (!ni_again) {
+                    ni_again = 1;
+                    if (u3h_srv_again(1)) return;
+                } else if (ni_again < AGAIN_FRAMES && u3h_srv_again(0)) {
+                    ni_again++;
+                    return;
+                }
                 ni_synced = 1;
                 u3h_level_sync(2, nullptr, nullptr, 0);   // this helper loads the net script module again (RELOAD)
                 if (u3h_level_sync(0, nullptr, nullptr, 0) == LEVEL_SYNC_RUNNING) {
@@ -31802,6 +31814,7 @@ extern "C" U3X_FN void u3x_begin_startup(uintptr_t base, void *s) {
     ni_index = 0;
     ni_shown = 0;
     ni_synced = 0;   // v7.312: every Play Online syncs again
+    ni_again = 0;    // v7.316: and signs in to the server again first
     if (!u3h_show(base, s, PAGE_CONNECTING, 0)) {
         field<uint32_t>(s, S_PHASE) = PHASE_IDLE;
         field<uint32_t>(s, S_ERROR) = ERR_NO_CONNECTING_PAGE;
