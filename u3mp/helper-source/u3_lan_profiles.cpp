@@ -5739,7 +5739,10 @@ EXT static void smn_report(RcMem *m){
 EXT static void smn_tick(uintptr_t base){
  RcMem *m=rc_m;if(!m)return;int32_t now=loc_now(base);int32_t st=__atomic_load_n(&m->sm_state,__ATOMIC_ACQUIRE);m->sm_base=base;
  if(st==1&&!X.ec[96]){
-  if(!m->sm_next_ping||now-m->sm_next_ping>=0){uint32_t p=325;smn_send(&p,4);m->sm_next_ping=now+30*OL_TICKS_S;if(!m->sm_next_ping)m->sm_next_ping=1;}
+  /* v7.317: the first ping 30 s after the handshake, as PS3 does (RPCS3 capture); some servers reset a session that
+   * pings right after 326 */
+  if(!m->sm_next_ping){m->sm_next_ping=now+30*OL_TICKS_S;if(!m->sm_next_ping)m->sm_next_ping=1;smn_flush(m);}
+  else if(now-m->sm_next_ping>=0){uint32_t p=325;smn_send(&p,4);m->sm_next_ping=now+30*OL_TICKS_S;if(!m->sm_next_ping)m->sm_next_ping=1;}
   else smn_flush(m);
   if(!m->sm_attached&&m->sm_state==1){int r=plat_sock_recv(m->sm_fd,m->sm_rx,(int)sizeof(m->sm_rx),0);   /* PS3 has no socket before NetInit: count what comes */
    if(r>0){m->sm_unsol+=(uint32_t)r;m->sm_rxb+=(uint32_t)r;if(r>=4){uint32_t id=nl_be32(m->sm_rx);if(id>=301&&id<=326)m->sm_rxc[id-300]++;}m->sm_dirty=1;}
