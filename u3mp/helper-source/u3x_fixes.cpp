@@ -55127,6 +55127,7 @@ struct State {
         stagger;       // v7.264: the next search starts after a random pause (set by a lone owner's give-up)
     uint32_t t, wait_start, until, lines, seed, max, min, rtt, conn, kick_t, lobby_t, last_count, playlist,
         guest_t;       // v7.264: a guest's last sign of the owner's start (entry into 0x12, countdown, vote, load)
+    uint32_t level;   // 3.3 / 3.4: this player's level, read at the start (own_level)
     uint32_t row_v[3][5];   // per row: tolerance, same region, max ping, (unused), width
     uint64_t target;
     char owner[ID];
@@ -55433,8 +55434,7 @@ MM_FN bool search(uintptr_t base) {
     *reinterpret_cast<uint32_t *>(ms + 0xf8) = rd<uint32_t>(net, 0x10);
     *reinterpret_cast<uint32_t *>(ms + 0xfc) = rd<uint64_t>(net, 0x10) != 0 ? 1 : 0;
     const uint32_t *r = mm.row_v[mm.row < 3 ? mm.row : 2];
-    const uint8_t *me = own(base);
-    const int32_t level = search_level(me ? me[M_DATA + 0xe] : 0);
+    const int32_t level = search_level(mm.level);
     const int64_t ok = game_call<int64_t>(entry(m, E_SEARCH), m, ms, r[0], r[1] ? 1u : 0u, level,
                                           static_cast<int32_t>(r[4]), static_cast<int32_t>(r[4]),
                                           u3x_cg_content_flag(base));   // A14 3 (v7.268; was fam MM-R1)
@@ -55451,10 +55451,9 @@ MM_FN bool search(uintptr_t base) {
 MM_FN bool host(uintptr_t base) {
     uint8_t *m = manager(base);
     if (!m) return false;
-    const uint8_t *me = own(base);
     mm.wait_start = now(base) + HOST_WAIT;
     const int64_t r = game_call<int64_t>(entry(m, E_CREATE), m, sess(base, MS), mm.max, 0u,
-                                         create_level(me ? me[M_DATA + 0xe] : 0),
+                                         create_level(mm.level),
                                          u3x_cg_content_flag(base));   // A14 3 (v7.268; was fam MM-R1)
     Line l;
     put(l.s(t_create).d(mm.max));
@@ -55718,6 +55717,18 @@ MM_FN void back_out(uintptr_t base, bool by_leader_msg, bool menu) {
 }
 
 // the start of matchmaking on this PC: a leader (or a player alone) after the popup, a member on 0x107
+// 3.3 / 3.4: this player's level, which PS3 1.19 takes from the profile for the search and the room. The PS4 game
+// leaves the level byte of its own member data (+0xe) at 0, so a search went out with no level and a room with level
+// 0xffffffff, where a PS3 sends its player's level in both. The level is the low 16 bits of the profile's rank word (native 21, as
+// the own row's rank badge shows it); the member data byte only when that cannot be read.
+MM_FN uint32_t own_level(uintptr_t base, void *s) {
+    const uintptr_t rank_of_profile = s ? rd<uintptr_t>(s, 936) : 0;   // native 21
+    uint8_t *profile = u3h_player_profile(base);
+    if (rank_of_profile && profile) return game_call<uint32_t>(rank_of_profile, profile) & 0xffffu;
+    const uint8_t *me = own(base);
+    return me ? me[M_DATA + 0xe] : 0;
+}
+
 MM_FN void begin(uintptr_t base, void *s, bool member) {
     const uint32_t keep_seed = mm.seed, keep_next = mm.fail_next;
     Fail keep[FAILS];
@@ -55753,10 +55764,11 @@ MM_FN void begin(uintptr_t base, void *s, bool member) {
     // start; without them the list showed its title only ("Searching for ...") and no rows, in every mode.
     o[5] = 0;        // the list's selected row
     o[6] = mm.max;   // places: the playlist's maximum (2..10)
+    mm.level = own_level(base, s);
     const uint8_t *me = own(base);
     Line l;
     l.s(t_begin).x(mm.playlist, 8).s(t_min).d(mm.min).s(t_max).d(mm.max).s(t_rows).d(mm.rows).s(mm.dc_rows ? t_rows_dc : t_rows_def);
-    l.s(t_lvl).d(me ? me[M_DATA + 0xe] : 0).s(t_nat).d(me ? me[M_NAT] : 0).s(t_party).d(party_size(base));
+    l.s(t_lvl).d(mm.level).s(t_nat).d(me ? me[M_NAT] : 0).s(t_party).d(party_size(base));
     if (member) l.s(t_member);
     put(l);
     if (!member) {
