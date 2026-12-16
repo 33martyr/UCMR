@@ -49,6 +49,7 @@
 // rerun after an update costs about a second). Progress: lines "@U2MP <json>".
 // Nothing is written outside --out.
 #include "u2conv.hpp"
+#include "dcconv.hpp"        // u3mp/patcher/tools/fixes/dctools: aim_settings_convert
 #include "servers.hpp"       // u3mp/patcher/importer: the server sets
 #include "log_history.h"   // launcher-qt/native/log_history.h
 #include "port.h"          // launcher-qt/native/port.h: library names
@@ -766,6 +767,7 @@ private:
     std::optional<fs::path> server_net_pak(std::string &label);
     void net_patch();
     void audio_records();
+    void aim_settings();
     void net_images();
     void particles();
     void registries();
@@ -969,9 +971,10 @@ int Importer::run() {
              particles();
          }, false},
         {"net-spawn-paks", "Level packages of the server's game data (spawn paks, maps)", [this] { net_spawn_paks(); }, false},
-        {"net-patch", "DC modules: net-patch9 (PS3 server live data), audio.bin (PS3 foley falloff)", [this] {
+        {"net-patch", "DC modules: net-patch9 (PS3 server live data), audio.bin (PS3 foley falloff), player-aim-settings.bin (PS3 aim assist)", [this] {
              net_patch();
              audio_records();
+             aim_settings();
          }, false},
         {"registries", "pak22_ps4.txt and banks.txt: the imported levels and banks", [this] { registries(); }, false},
         {"texts", "Text banks with the multiplayer strings", [this] { texts(); }, false},
@@ -2171,6 +2174,41 @@ void Importer::audio_records() {
     }
     write_bytes(out_path(rel), conv);
     record(key, "A", rel, {{"src", str(cands[0]->source)}, {"src_sha1", str(src_sha)}, {"note", str(note)}, {"audio", str(AUDIO_VERSION)}});
+    lg(fmt("ok      %s <- %s (%.1fs) %s", key.c_str(), cands[0]->where().c_str(), seconds_since(t), note.c_str()));
+    save();
+}
+
+// dc1/ps4/player-aim-settings.bin: the game's own PS4 module with the aim-assist presets of PS3 1.10 (the cone around the
+// sight, stick dead zones, top turn speed, distance weights, release rate: dctools/dcconv.cpp aim_settings_convert).
+// PS3: the newest dc1/player-aim-settings.bin of the given copy.
+static const char *const AIM_SETTINGS_VERSION = "u2aim1";
+
+void Importer::aim_settings() {
+    sha1_memo_load(work);
+    const std::string key = "dc1/player-aim-settings.bin", rel = "dc1/ps4/player-aim-settings.bin";
+    const fs::path ps4_aim = ps4->main / "dc1" / "ps4" / "player-aim-settings.bin";
+    const auto cands = ps3->candidates("dc1/player-aim-settings.bin");
+    if (cands.empty() || !isfile(ps4_aim)) {
+        set_item(key, "missing", "A", {{"note", str("no PS3 dc1/player-aim-settings.bin or no PS4 dc1/ps4/player-aim-settings.bin")}});
+        lg("MISSING " + key + ": no PS3 dc1/player-aim-settings.bin or no PS4 dc1/ps4/player-aim-settings.bin: aim assist keeps "
+           "the remaster's presets");
+        return;
+    }
+    const auto t = std::chrono::steady_clock::now();
+    const Bytes d3 = cands[0]->read(), d4 = read_bytes(ps4_aim);
+    const std::string src_sha = sha1_hex(d3) + "+" + sha1_hex(d4);
+    if (done_before(key, src_sha) && text_of(item(key)->get("aim")) == AIM_SETTINGS_VERSION) return;
+    Bytes conv;
+    std::string note;
+    try {
+        conv = u3::dcconv::aim_settings_convert(d4, d3, note);
+    } catch (const std::exception &e) {
+        set_item(key, "failed", "A", {{"src", str(cands[0]->source)}, {"note", str(cut(e.what(), 400))}});
+        lg("FAILED " + key + ": " + cut(e.what(), 300));
+        return;
+    }
+    write_bytes(out_path(rel), conv);
+    record(key, "A", rel, {{"src", str(cands[0]->source)}, {"src_sha1", str(src_sha)}, {"note", str(note)}, {"aim", str(AIM_SETTINGS_VERSION)}});
     lg(fmt("ok      %s <- %s (%.1fs) %s", key.c_str(), cands[0]->where().c_str(), seconds_since(t), note.c_str()));
     save();
 }

@@ -1,6 +1,7 @@
 // Recipe step convert-dc1: the PS3 1.19 DC modules the overlays carry as whole-file conversions (ss-multiplayer state
 // scripts, ai-*, destruction, player-settings, render-settings) converted to PS4 DC with dctools/dcconv.cpp, plus
-// their .dci (the PS3 .dci with the size field set to the PS4 .bin size). Replaces convert_dc1.py.
+// their .dci (the PS3 .dci with the size field set to the PS4 .bin size), and player-aim-settings.bin (the PS4 module with
+// the PS3 aim-assist presets). Replaces convert_dc1.py.
 //   u3fix convert-dc1 --project P --job J --schema S --ps4 D --ps3-disc D --ps3-update D --ps3-data2 D
 //                     [--apply] [--only NAME[,NAME]] [--report FILE] [--force-files] [--all]
 // dc1-convert.tsv (in the job folder): overlay, PS4 path, PS3 layer, the sha256 the converted file must have (the
@@ -127,6 +128,32 @@ int convert_dc1(const std::vector<std::string> &argv) {
             fs::create_directories(dst.parent_path());
             write_file_replace(dst, out);
             put_dci(out.size());
+        }
+    }
+    // dc1/ps4/player-aim-settings.bin is not a whole-file conversion: the player's own PS4 module takes the aim-assist
+    // presets of the newest PS3 module (dctools/dcconv.cpp aim_settings_convert), written whenever the file present differs
+    const std::string aim = "dc1/ps4/player-aim-settings.bin";
+    if (!a.val.count("--only") || a.get("--only", "").find("player-aim-settings") != std::string::npos) {
+        const fs::path src4 = upath(ps4 + "/u3data/build/main/" + aim), dst = upath(project + "/work/overlay-r3/u3data/build/main/" + aim);
+        const auto d3 = idx.read(aim);
+        if (!d3 || !fs::exists(src4)) {
+            count("no-source");
+            rep_lines.push_back("NO-SOURCE " + aim);
+        } else {
+            try {
+                std::string note;
+                const Bytes out = dcconv::aim_settings_convert(read_file(src4), *d3, note);
+                const bool same = fs::exists(dst) && read_file(dst) == out;
+                count(same ? "already" : "aim-presets");
+                rep_lines.push_back("AIM-PRESETS overlay-r3 " + aim + ": " + note);
+                if (a.has("--apply") && !same) {
+                    fs::create_directories(dst.parent_path());
+                    write_file_replace(dst, out);
+                }
+            } catch (const std::exception &e) {
+                count("failed");
+                rep_lines.push_back("FAILED overlay-r3 " + aim + ": " + e.what());
+            }
         }
     }
     std::string d = "{";

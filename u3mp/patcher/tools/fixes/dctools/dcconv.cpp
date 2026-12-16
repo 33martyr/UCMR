@@ -1942,4 +1942,77 @@ Bytes Converter::convert(const Bytes &d3, Counts *rep_) const {
     return out;
 }
 
+// player-aim-settings.bin holds the aim-assist presets. The remaster's module has the same presets as PS3's, with other
+// values in them (a narrower cone around the sight, smaller stick dead zones, a faster top turn speed, other distance
+// weights and release rate), so multiplayer aimed differently from PS3. Each preset is a record of the aim-settings type
+// (its type word right before the record), and the records are chained from a symbol of the module:
+//   PS3 (big endian):    +0 u32 name, +4 u32 preset id, +8 u32 next record, then the fields (4-byte words) from +0xc
+//   PS4 (little endian): +0 u64 name, +8 u32 preset id, +0x10 u64 next record, then the fields from +0x18
+// Uncharted 3 has the same 66 field words on both. Uncharted 2's remaster uses Uncharted 3's record: 54 words where PS3
+// Uncharted 2 has 53, the extra one being the twelfth (a field PS3 Uncharted 2 does not have: it keeps the remaster's
+// value). No field is a pointer. The rule: every PS4 preset whose id PS3 also has takes PS3's field words. Nothing
+// else changes (the module's size, names, pointers, symbols and any preset PS3 lacks).
+namespace {
+
+constexpr uint32_t kAimSettingsType = 0xb967f321;
+
+uint64_t aim_ptr(const Bytes &d, uint64_t o, bool ps3) { return ps3 ? be32(d, o) : rd64le(d, o); }
+uint32_t aim_u32(const Bytes &d, uint64_t o, bool ps3) { return ps3 ? be32(d, o) : rd32le(d, o); }
+
+// preset id -> record offset, for every chain of aim-settings records a symbol starts
+std::map<uint32_t, uint64_t> aim_presets(const Bytes &d, bool ps3) {
+    const char *what = ps3 ? "player-aim-settings.bin (PS3)" : "player-aim-settings.bin (PS4)";
+    if (d.size() < 0x20 || std::string(d.begin(), d.begin() + 4) != (ps3 ? "DC00" : "00CD"))
+        throw std::invalid_argument(std::string(what) + ": not a DC module");
+    // the symbol table: Uncharted 3 {count at 0x14, entries from 0x18}, Uncharted 2 {its offset at 0x10, the count at +4,
+    // entries from +8}; an entry is {id, type, offset} (U3) or {id, offset} (U2), offsets 8 bytes on PS4
+    uint64_t table = 0x10, at_off = 8;
+    size_t entry = ps3 ? 12 : 16;
+    if (g_u2) {
+        table = aim_ptr(d, 0x10, ps3);
+        entry = ps3 ? 8 : 16;
+        at_off = ps3 ? 4 : 8;
+    }
+    const uint32_t count = aim_u32(d, table + 4, ps3);
+    if (count > 4096) throw std::invalid_argument(std::string(what) + ": bad symbol table");
+    std::map<uint32_t, uint64_t> out;
+    for (uint32_t i = 0; i < count; i++) {
+        uint64_t r = aim_ptr(d, table + 8 + entry * i + at_off, ps3);
+        for (int n = 0; n < 4096 && r >= 4 && r + 0x18 <= d.size() && aim_u32(d, r - 4, ps3) == kAimSettingsType; n++) {
+            out.emplace(aim_u32(d, r + (ps3 ? 4 : 8), ps3), r);
+            r = aim_ptr(d, r + (ps3 ? 8 : 0x10), ps3);
+        }
+    }
+    if (out.empty()) throw std::invalid_argument(std::string(what) + ": no aim-assist presets");
+    return out;
+}
+
+}  // namespace
+
+Bytes aim_settings_convert(const Bytes &ps4, const Bytes &ps3, std::string &note) {
+    const auto r4 = aim_presets(ps4, false), r3 = aim_presets(ps3, true);
+    const size_t n3 = g_u2 ? 53 : 66, n4 = g_u2 ? 54 : 66;
+    constexpr size_t kU2Extra = 11;   // Uncharted 2: the field index PS3 does not have
+    Bytes out = ps4;
+    size_t presets = 0, changed = 0;
+    for (const auto &[id, a] : r4) {
+        const auto it = r3.find(id);
+        if (it == r3.end()) continue;
+        if (a + 0x18 + 4 * n4 > ps4.size() || it->second + 0xc + 4 * n3 > ps3.size())
+            throw std::invalid_argument(fmt("player-aim-settings.bin: preset %08x runs past the end", id));
+        ++presets;
+        for (size_t i = 0; i < n4; i++) {
+            if (g_u2 && i == kU2Extra) continue;
+            const size_t j = g_u2 && i > kU2Extra ? i - 1 : i;
+            const uint32_t v = be32(ps3, it->second + 0xc + 4 * j);
+            uint8_t *p = out.data() + a + 0x18 + 4 * i;
+            if (rd32le(p) == v) continue;
+            wr32le(p, v);
+            ++changed;
+        }
+    }
+    note = fmt("%zu presets (PS3 %zu); %zu take PS3's values, %zu fields changed", r4.size(), r3.size(), presets, changed);
+    return out;
+}
+
 }  // namespace u3::dcconv

@@ -29,6 +29,10 @@ namespace u3::dcconv {
 // nullopt for any other module (Converter::convert uses it first)
 std::optional<Bytes> convert_render_settings(const Bytes &ps3);
 
+// dc1/ps4/player-aim-settings.bin for multiplayer: the PS4 module with the aim-assist presets PS3 has (u3::g_u2 picks
+// the game's layout, see dcconv.cpp). Throws std::invalid_argument when a module is not the expected one.
+Bytes aim_settings_convert(const Bytes &ps4, const Bytes &ps3, std::string &note);
+
 // the number of pointer slots of a module (PS3 or PS4)
 size_t slot_count(const Bytes &module);
 

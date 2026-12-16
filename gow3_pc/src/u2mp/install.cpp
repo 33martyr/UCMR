@@ -4,6 +4,7 @@
 #include "u2mp_internal.h"
 #include "progression.h"
 #include "cinema.h"
+#include "../u3fix/u3fix_hook.h"   // install_aim_screen: shared with Uncharted 3
 
 #include <cstdarg>
 #include <cstdio>
@@ -183,6 +184,7 @@ extern "C" int u2mp_install(unsigned char *base, uint64_t size, const uint64_t *
     install_ps3_events(installed);   // after install_events and install_netanim: wraps their slots, needs the PC form
     install_netpatch(installed);   // after install_cinema: only a fallback when cinema's stream hook is absent
     install_tier2(installed);
+    if (u3fix::install_aim_screen(base, size, "Uncharted 2", true)) installed++;   // aim assist in PS3 screen pixels
     log("%d functions restored", installed);
     return installed;
 }
