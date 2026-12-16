@@ -1,0 +1,171 @@
+name: Sync fork with upstream
+
+on:
+  schedule:
+    # Polls every 10 minutes on off-peak minutes (avoids GitHub's :00/:30 queue spikes).
+    # Exits in ~3s via a single lightweight API call whenever upstream has no new commits.
+    - cron: "2,12,22,32,42,52 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-fork-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HAS_PAT: ${{ secrets.SYNC_PAT != '' }}
+    steps:
+      - name: Check for upstream updates
+        id: check
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const branch = 'main';
+            const { data: repoData } = await github.rest.repos.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+            });
+
+            const upstreamOwner = repoData.parent?.owner?.login || 'UC-Resurrected';
+            const upstreamRepo = repoData.parent?.name || 'UCMR';
+            const upstreamBranch = repoData.parent?.default_branch || 'main';
+            const hasPat = process.env.HAS_PAT === 'true';
+
+            const { data: cmp } = await github.rest.repos.compareCommitsWithBasehead({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              basehead: `${branch}...${upstreamOwner}:${upstreamRepo}:${upstreamBranch}`,
+            });
+
+            const aheadBy = cmp.ahead_by || 0;
+            const behindBy = cmp.behind_by || 0;
+            const touchesWorkflows = (cmp.files || []).some((f) =>
+              f.filename.startsWith('.github/workflows/')
+            );
+
+            let needsCleanup = false;
+            if (aheadBy === 0 && hasPat && behindBy > 1) {
+              const { data: headCommit } = await github.rest.repos.getCommit({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                ref: branch,
+              });
+              needsCleanup = (headCommit.parents || []).length > 1;
+            }
+
+            const needsSync = aheadBy > 0 || needsCleanup;
+
+            core.info(`Upstream: ${upstreamOwner}/${upstreamRepo}@${upstreamBranch}`);
+            core.info(`Status: ${cmp.status} | new upstream commits: ${aheadBy} | fork ahead: ${behindBy}`);
+            core.info(`Touches .github/workflows/: ${touchesWorkflows} | SYNC_PAT configured: ${hasPat}`);
+
+            if (!needsSync) {
+              core.info('Fork main is already up to date with upstream. Skipping sync.');
+            }
+
+            core.setOutput('needs_sync', String(needsSync));
+            core.setOutput('upstream_repo', `${upstreamOwner}/${upstreamRepo}`);
+            core.setOutput('upstream_branch', upstreamBranch);
+            core.setOutput('ahead_by', String(aheadBy));
+            core.setOutput('touches_workflows', String(touchesWorkflows));
+
+      - name: Checkout fork (main)
+        if: steps.check.outputs.needs_sync == 'true' && env.HAS_PAT == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Sync main cleanly with upstream (using SYNC_PAT)
+        if: steps.check.outputs.needs_sync == 'true' && env.HAS_PAT == 'true'
+        env:
+          SYNC_PAT: ${{ secrets.SYNC_PAT }}
+          UPSTREAM_REPO: ${{ steps.check.outputs.upstream_repo }}
+          UPSTREAM_BRANCH: ${{ steps.check.outputs.upstream_branch }}
+        run: |
+          set -euo pipefail
+
+          WORKFLOW_PATH=".github/workflows/sync-fork.yml"
+          FORK_HEAD_SHA=$(git rev-parse HEAD)
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --no-tags upstream "$UPSTREAM_BRANCH"
+
+          UPSTREAM_SHA=$(git rev-parse "upstream/${UPSTREAM_BRANCH}")
+          BASE=$(git merge-base "upstream/${UPSTREAM_BRANCH}" HEAD || true)
+
+          if [ -z "$BASE" ]; then
+            echo "::error::No common ancestor between upstream/${UPSTREAM_BRANCH} and HEAD."
+            exit 1
+          fi
+
+          # Check if fork/main has any file changes beyond sync-fork.yml relative to the common ancestor
+          EXTRA_FILES=$(git diff --name-only "$BASE" HEAD -- . ":(exclude)${WORKFLOW_PATH}")
+
+          if [ -z "$EXTRA_FILES" ]; then
+            echo "Resetting cleanly onto upstream/${UPSTREAM_BRANCH} (${UPSTREAM_SHA:0:7}) and keeping ${WORKFLOW_PATH}..."
+            TMP_WF=$(mktemp)
+            cp "$WORKFLOW_PATH" "$TMP_WF"
+
+            git checkout -B main
+            git reset --hard "upstream/${UPSTREAM_BRANCH}"
+            mkdir -p "$(dirname "$WORKFLOW_PATH")"
+            cp "$TMP_WF" "$WORKFLOW_PATH"
+            rm -f "$TMP_WF"
+
+            git add "$WORKFLOW_PATH"
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: sync fork with upstream (${UPSTREAM_SHA:0:7}) [skip ci]"
+            fi
+          else
+            echo "Custom changes detected on main beyond ${WORKFLOW_PATH}:"
+            echo "$EXTRA_FILES"
+            echo "Rebasing onto upstream/${UPSTREAM_BRANCH} (${UPSTREAM_SHA:0:7})..."
+            git checkout -B main
+            git rebase "upstream/${UPSTREAM_BRANCH}"
+          fi
+
+          AUTH=$(printf 'x-access-token:%s' "$SYNC_PAT" | base64 -w0)
+          echo "::add-mask::${AUTH}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH}" \
+            push --force-with-lease="refs/heads/main:${FORK_HEAD_SHA}" origin HEAD:refs/heads/main
+
+          echo "Successfully synced main to upstream ${UPSTREAM_SHA:0:7}."
+
+      - name: Fallback sync via GitHub API (no SYNC_PAT configured)
+        if: steps.check.outputs.needs_sync == 'true' && env.HAS_PAT != 'true'
+        env:
+          TOUCHES_WORKFLOWS: ${{ steps.check.outputs.touches_workflows }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const branch = 'main';
+            if (process.env.TOUCHES_WORKFLOWS === 'true') {
+              core.warning(
+                'Upstream modified .github/workflows/. The default GITHUB_TOKEN cannot update workflow files. ' +
+                'Create a Fine-grained PAT (Contents: Read and write + Workflows: Read and write) for this repo ' +
+                'and save it as the SYNC_PAT secret in Settings -> Secrets and variables -> Actions.'
+              );
+            } else {
+              core.warning(
+                'SYNC_PAT secret is not set. Using fallback mergeUpstream with GITHUB_TOKEN ' +
+                '(creates merge commits and will fail whenever upstream updates .github/workflows/).'
+              );
+            }
+
+            const res = await github.rest.repos.mergeUpstream({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              branch,
+            });
+            core.info(`mergeUpstream result: ${res.data.message || res.status}`);
