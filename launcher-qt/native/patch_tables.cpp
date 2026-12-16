@@ -553,7 +553,8 @@ Patch run_group() {
 // Uncharted 2 and 3 test the switch and the state inline at three places: the je behind the switch test becomes a jmp
 // to the same "no prompt" target the state test also uses. Uncharted 1 asks one function (image 0x3b5310) at its
 // three places; there the call returns "no prompt needed" (mov al, 1); its other three callers keep the function.
-// 1.02 images. UNCHARTED_FRIEND_STATS_PROMPT=1 keeps the prompt.
+// 1.02 images, and the Uncharted 3 multiplayer image (mp_image_patches), from which Uncharted 3 starts whenever
+// multiplayer is set up. UNCHARTED_FRIEND_STATS_PROMPT=1 keeps the prompt.
 Patches friend_stats_prompt(const std::string &exe) {
     const std::string what = "campaign start: no \"Friend Stats are not available when offline\" prompt";
     // U2/U3: cmp byte [rax+0x3a04], 0; je <no prompt>; lea r, [state block]; mov r, [r+8]; or r, 2; cmp r, 2;
@@ -1092,6 +1093,10 @@ Patches mp_image_patches(const std::string &exe) {
     if (env("UNCHARTED_SCOPE_ZOOM_THROW", "1") != "0") patches.push_back(scope_zoom_throw());
     // The multiplayer image has the sleeping job workers built in; the 1 ms limit of their wait goes on top.
     for (Patch &p : job_sleep_wait()) patches.push_back(std::move(p));
+    // Uncharted 3 starts from this image whenever multiplayer is set up, campaign included, so the campaign's
+    // "Friend Stats are not available when offline" prompt is dropped here as in the campaign image.
+    if (env("UNCHARTED_FRIEND_STATS_PROMPT", "0") != "1")
+        for (Patch &p : friend_stats_prompt(exe)) patches.push_back(std::move(p));
     return patches;
 }
 
