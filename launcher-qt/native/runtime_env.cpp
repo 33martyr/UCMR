@@ -648,7 +648,10 @@ Env build(const Inputs &in, std::vector<std::string> &prints, std::string &captu
     if (u2 || u3) env.setdefault("GOW3_TINY_IMAGE_READBACK", "1");
     // GitHub #140 (24 Oct): sunny areas in Uncharted 3 looked washed out. The game renders its bloom into mips 1 and 2
     // of a texture with 7 levels; GOW3_MIP_TARGETS=1 makes those draws land in the texture's own mip levels.
-    if (u3) env.setdefault("GOW3_MIP_TARGETS", "1");
+    // Uncharted 2's .ScreenSpaceSkydome (PS_CalculateSkydomeColor, ps f084b7f7) likewise renders all 7 mip levels (0..6)
+    // of its pow2-padded 480x270 RGBA16F skydome reflection chain; without GOW3_MIP_TARGETS=1 mips 1..6 are rejected as
+    // separate images and ground water puddles sample raw directional float16 data (purple or orange by viewing angle).
+    if (u2 || u3) env.setdefault("GOW3_MIP_TARGETS", "1");
     // GitHub #161/#253 (2 Nov 2026): water in Uncharted 1 showed as flat dark green. Its reflection uses a depth
     // buffer that is cleared solely through HTILE, so clears on depth images that have been freed must survive.
     // Uncharted 2 since 25 Nov 2026: the multiplayer map The Temple (treasure-multi, a retail PS4 pak whose water
