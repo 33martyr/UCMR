@@ -11,8 +11,10 @@
 //   L3 + touchpad click                Quick Menu  (Xbox pad: left stick click + Back;  keyboard: Left Shift + Tab)
 // A bit is set on the frame both buttons are first held together, and the press of Options / the touchpad is taken
 // out of that frame's newly pressed buttons, so code reading those after the manager does not also open the pause
-// menu or the touchpad action. Nothing else changes: with debug mode off the hook is not installed, and the game's
-// own byte is kept (or-ed in). Uncharted 3: joypad = the active joypad (state + 0x7e0 + index * 0x1d8: buttons
+// menu or the touchpad action. Nothing else changes: the game's own byte is kept (or-ed in), and while the game's
+// debug-mode byte is 0 the hook only does the game's own read. Debug mode is a switch that goes on and off while the
+// game runs (the launcher's live switch "cheat_debug", runtime_env.cpp), so the hook goes in whenever the launcher
+// passes that switch. Uncharted 3: joypad = the active joypad (state + 0x7e0 + index * 0x1d8: buttons
 // newly pressed at +0x94, held at +0x9c, the combo byte at +0xad); Uncharted 2: the first joypad (0x1116180 + 0x7d0,
 // the same layout); Uncharted 1: the first joypad (0xa66f10 + 0x608, the same layout). Found by their bytes.
 #include "debug_menus.h"
@@ -143,17 +145,11 @@ constexpr unsigned char kStub1[] = {
     0xff, 0x25, 0, 0, 0, 0};                                           // done: jmp [rip] (back follows)
 constexpr unsigned kHeld1 = 0x32;
 
+// the launcher passes the live switch "cheat_debug" (GOW3_LIVE_POKE: "<name>:<entries>" parts joined by ';')
 bool debug_mode_wanted() {
-    const char *list = std::getenv("UNCHARTED_CHEATS");
+    const char *list = std::getenv("GOW3_LIVE_POKE");
     if (!list) return false;
-    for (const char *p = list; *p;) {
-        while (*p == ',' || *p == ' ') ++p;
-        const char *end = p;
-        while (*end && *end != ',') ++end;
-        if (end - p == 5 && std::strncmp(p, "debug", 5) == 0) return true;
-        p = end;
-    }
-    return false;
+    return std::strncmp(list, "cheat_debug:", 12) == 0 || std::strstr(list, ";cheat_debug:") != nullptr;
 }
 
 bool install(unsigned char *image, uint64_t size, const unsigned char *site, unsigned site_length, unsigned at,

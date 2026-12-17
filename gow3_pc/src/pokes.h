@@ -1,7 +1,8 @@
 /* pokes: values the runtime keeps set in guest memory for the whole session (GOW3_POKE, Windows build).
  *
- * The launcher's cheats, reward unlocks, extra-quality flags and debug mode are switches the games keep in their
- * data; the launcher passes their image offsets in GOW3_POKE and the runtime holds them (pokes.cpp). */
+ * The launcher's reward unlocks and extra-quality flags are switches the games keep in their data; the launcher passes
+ * their image offsets in GOW3_POKE and the runtime holds them (pokes.cpp). Its cheats, debug mode and game speeds are
+ * live switches (GOW3_LIVE_POKE) that the live settings file turns on and off while the game runs. */
 #ifndef GOW3_POKES_H
 #define GOW3_POKES_H
 #include <stdint.h>
@@ -16,6 +17,7 @@ void pokes_start(unsigned char *image);
 #ifdef __cplusplus
 }
 
+#include <string>
 #include <vector>
 
 namespace pokes {
@@ -26,10 +28,17 @@ struct Poke {
     uint64_t add = 0;
     uint32_t value = 1;
     unsigned width = 1;     // 1 or 4 bytes
+    bool has_off = false;   // a live switch's entry gives the value written when it goes off ("=<value>/<off>")
+    uint32_t off = 0;
 };
 
 // The entries of a GOW3_POKE text, in order (see pokes.cpp for the format).
 std::vector<Poke> parse(const char *text);
+
+// Whether the live switch `name` may be held as the settings file `text` asks. The launcher's cheats and game speeds
+// ("cheat_<name>", "game_speed_<value>") need the cheat password's key ("cheat_key=" in the file; launcher-qt/native
+// cheat_lock.h) in a game started with multiplayer; everything else, and every switch without multiplayer, may.
+bool switch_allowed(const std::string &name, const std::string &text, bool multiplayer);
 
 }  // namespace pokes
 #endif

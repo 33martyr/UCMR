@@ -228,25 +228,42 @@ std::string ini_value(const std::string &path, const std::string &key, bool &fou
 
 // ------------------------------------------------------------------------------------------------ tables
 
-// Cheats page of the launcher. Each entry is a built-in switch of the game that the runtime holds on for the whole
-// session through GOW3_POKE. The offsets refer to the update 1.02 image.
+// Cheats page of the launcher: built-in switches of the game that the runtime holds while the live settings file says
+// "cheat_<name>=1" (GOW3_LIVE_POKE, core.cpp write_voice_settings), so they go on and off while the game runs. The
+// offsets refer to the update 1.02 image. The flags are written as 1 while a switch is on and 0 when it goes off (the
+// "=1/0" form: the game sets them only after start-up, so the value found at the first write is not its own); code
+// changes get the game's bytes back.
 // "debug" is the games' own debug-mode switch (a byte of the engine's settings object, set at start-up and cleared
 // again by the retail set-up; Uncharted 1 0x958208 + 0x4844, Uncharted 2 0x1059640 + 0x488c, Uncharted 3 0x17b6368
 // + 0x4bfc). With it on, the game's menu code opens its Dev Menu and Quick Menu, its debug text toggles, and the
 // player can enter the DebugFly state, as in the PS3 versions with RPCS3's "Debug Menu" patch.
-const std::map<std::string, std::vector<std::pair<std::string, std::string>>> &cheats() {
-    static const std::map<std::string, std::vector<std::pair<std::string, std::string>>> t = {
-        {"eboot.bin", {{"invincible", "aa5ff8"}, {"ammo", "ab9c01"}, {"debug", "95ca4c"}}},
-        {"big2-ps4_Shipping.elf", {{"invincible", "104f877"}, {"ammo", "104f84a"}, {"noreload", "104f84b"},
-                                   {"debug", "105decc"}}},
-        {"big3-ps4_Shipping.elf", {{"invincible", "*16e2f80+a7"}, {"ammo", "17faa91"}, {"grenades", "17faa92"},
-                                   {"noreload", "17faa93"}, {"onehit", "17fab94"}, {"debug", "17baf64"}}}};
+// "ammo" in Uncharted 1 and 2: their settings system writes the Infinite Ammo byte again on every frame, so holding the
+// byte does not last. Each reader of the flag (a `cmp byte [flag], 0; jne`) gets its jne turned into a jmp (75 -> eb),
+// as though the flag were on. Drake's Fortune's own Infinite Ammo only keeps the reserve full, and every shot still
+// takes a round from the magazine: the first four bytes of that `dec dword [r14 + rax + 0x440]` become 0f 1f 84 00,
+// which with the four bytes after them is an eight-byte nop. The runtime writes the game's bytes back when it goes off.
+const std::map<std::string, std::vector<std::pair<std::string, std::vector<std::string>>>> &cheats() {
+    static const std::map<std::string, std::vector<std::pair<std::string, std::vector<std::string>>>> t = {
+        {"eboot.bin",
+         {{"invincible", {"aa5ff8=1/0"}},
+          {"ammo", {"ab9c01=1/0", "28d13c=eb", "73348b=eb", "7340ca=eb", "7399fa=eb", "346469=00841f0f"}},
+          {"debug", {"95ca4c=1/0"}}}},
+        {"big2-ps4_Shipping.elf",
+         {{"invincible", {"104f877=1/0"}},
+          {"ammo", {"104f84a=1/0", "956a58=eb", "9584b1=eb", "95b50b=eb", "ae947c=eb", "ae94d9=eb", "ae98ed=eb",
+                    "ae9a88=eb"}},
+          {"noreload", {"104f84b=1/0"}},
+          {"debug", {"105decc=1/0"}}}},
+        {"big3-ps4_Shipping.elf",
+         {{"invincible", {"*16e2f80+a7=1/0"}}, {"ammo", {"17faa91=1/0"}}, {"grenades", {"17faa92=1/0"}},
+          {"noreload", {"17faa93=1/0"}}, {"onehit", {"17fab94=1/0"}}, {"debug", {"17baf64=1/0"}}}}};
     return t;
 }
 // Cheats -> Debug mode -> Game speed: the game's master clock multiplier (Dev Menu, Clock, "Master Clock
 // Multiplier"), a float that only that menu writes and the frame update multiplies the game's frame time by. The
-// choices are the menu's own presets (Uncharted 1's menu has a free 0.01 - 10 slider instead, which covers them); the
-// runtime holds the chosen value like the cheats (a 32-bit poke).
+// choices are the menu's own presets (Uncharted 1's menu has a free 0.01 - 10 slider instead, which covers them); each
+// is a live switch "game_speed_<value>" that holds its value (a 32-bit poke) like the cheats, and writes Normal (1.0)
+// when it goes off.
 const std::map<std::string, std::string> &game_speed_offsets() {
     static const std::map<std::string, std::string> t = {{"eboot.bin", "94c47c"},
                                                          {"big2-ps4_Shipping.elf", "104ec38"},
@@ -469,21 +486,8 @@ Env build(const Inputs &in, std::vector<std::string> &prints, std::string &captu
     Env env = in.original;
     const std::string &exe = in.executable, KEY = upper(in.game_key);
     const bool u1 = exe == "eboot.bin", u2 = exe == "big2-ps4_Shipping.elf", u3 = exe == "big3-ps4_Shipping.elf";
-    // Cheats, reward unlocks, extra-quality flags and the game speed all become GOW3_POKE entries. Their addresses only
-    // exist for update 1.02, so older game versions get none of them.
-    std::vector<std::string> wanted;
-    {
-        std::string list = orig(in, "UNCHARTED_CHEATS"), t;
-        list.erase(std::remove(list.begin(), list.end(), ' '), list.end());
-        size_t start = 0;
-        for (;;) {
-            size_t cut = list.find(',', start);
-            t = list.substr(start, cut == std::string::npos ? std::string::npos : cut - start);
-            if (!t.empty()) wanted.push_back(t);
-            if (cut == std::string::npos) break;
-            start = cut + 1;
-        }
-    }
+    // Reward unlocks and extra-quality flags become GOW3_POKE entries. Their addresses only exist for update 1.02, so
+    // older game versions get none of them.
     const bool rewards = orig(in, "UNCHARTED_UNLOCK_REWARDS", "0") == "1";
     std::vector<std::string> quality;
     auto q = quality_pokes().find(exe);
@@ -491,29 +495,11 @@ Env build(const Inputs &in, std::vector<std::string> &prints, std::string &captu
         if (orig(in, std::string("UNCHARTED_") + upper(name), "0") != "1" || q == quality_pokes().end()) continue;
         for (auto &kv : q->second) if (kv.first == name) { quality.push_back(name); break; }
     }
-    // Game speed: one of the Clock menu's presets other than normal speed, for a game that has the multiplier
-    std::string speed = orig(in, "UNCHARTED_GAME_SPEED", "1");
-    float factor = 1.0f;
-    if (speed == "0.2") factor = 0.2f;
-    else if (speed == "0.5") factor = 0.5f;
-    else if (speed == "1.75") factor = 1.75f;
-    auto s = game_speed_offsets().find(exe);
-    if (factor == 1.0f || s == game_speed_offsets().end()) speed.clear();
     auto fixes = fix_pokes().find(exe);
-    if ((!wanted.empty() || rewards || !quality.empty() || !speed.empty() || fixes != fix_pokes().end()) &&
-        !env.has("GOW3_POKE")) {
+    if ((rewards || !quality.empty() || fixes != fix_pokes().end()) && !env.has("GOW3_POKE")) {
         if (game_version(in.game) >= "01.02") {
-            std::vector<std::string> pokes, named;
+            std::vector<std::string> pokes;
             if (fixes != fix_pokes().end()) pokes = fixes->second;
-            auto c = cheats().find(exe);
-            for (const std::string &w : wanted)
-                if (c != cheats().end())
-                    for (auto &kv : c->second) if (kv.first == w) { pokes.push_back(kv.second); named.push_back(w); break; }
-            if (!wanted.empty()) {
-                std::string line = "Cheats in use: ";
-                for (size_t i = 0; i < named.size(); ++i) line += (i ? ", " : "") + named[i];
-                prints.push_back(line);
-            }
             auto r = reward_pokes().find(exe);
             if (rewards && r != reward_pokes().end() && !r->second.empty()) {
                 pokes.insert(pokes.end(), r->second.begin(), r->second.end());
@@ -526,32 +512,37 @@ Env build(const Inputs &in, std::vector<std::string> &prints, std::string &captu
                 for (size_t i = 0; i < quality.size(); ++i) line += (i ? ", " : "") + quality[i];
                 prints.push_back(line);
             }
-            if (!speed.empty()) {   // eight hex digits: the runtime writes the float's 32 bits
-                uint32_t bits = 0;
-                std::memcpy(&bits, &factor, sizeof bits);
-                char entry[32];
-                std::snprintf(entry, sizeof entry, "%s=%08x", s->second.c_str(), bits);
-                pokes.push_back(entry);
-                prints.push_back("Game speed: " + speed + "x");
-            }
             if (!pokes.empty()) {
                 std::string v;
                 for (size_t i = 0; i < pokes.size(); ++i) v += (i ? "," : "") + pokes[i];
                 env.set("GOW3_POKE", v);
             }
-        } else if (!wanted.empty() || rewards || !quality.empty() || !speed.empty()) {
-            prints.push_back("Cheats, unlocked rewards and game speed skipped: they require update 1.02");
+        } else if (rewards || !quality.empty()) {
+            prints.push_back("Unlocked rewards and extra quality skipped: they require update 1.02");
         }
     }
-    // EXPERIMENTAL -> Gameplay: always passed (update 1.02); the live settings file decides which are on
-    if (auto lp = live_pokes().find(exe); lp != live_pokes().end() && !env.has("GOW3_LIVE_POKE") &&
-                                          game_version(in.game) >= "01.02") {
+    // EXPERIMENTAL -> Gameplay, the cheats and the game speeds: always passed (update 1.02); the live settings file
+    // decides which are on (and the runtime holds a cheat in a game with multiplayer only with the cheat password's key)
+    if (!env.has("GOW3_LIVE_POKE") && game_version(in.game) >= "01.02") {
         std::string v;
-        for (auto &[name, entries] : lp->second) {
+        auto add = [&v](const std::string &name, const std::vector<std::string> &entries) {
             v += (v.empty() ? "" : ";") + name + ":";
             for (size_t i = 0; i < entries.size(); ++i) v += (i ? "," : "") + entries[i];
-        }
-        env.set("GOW3_LIVE_POKE", v);
+        };
+        if (auto lp = live_pokes().find(exe); lp != live_pokes().end())
+            for (auto &[name, entries] : lp->second) add(name, entries);
+        if (auto c = cheats().find(exe); c != cheats().end())
+            for (auto &[name, entries] : c->second) add("cheat_" + name, entries);
+        if (auto s = game_speed_offsets().find(exe); s != game_speed_offsets().end())
+            for (const char *speed : {"0.2", "0.5", "1.75"}) {   // eight hex digits: the runtime writes the float's 32 bits
+                const float factor = std::strtof(speed, nullptr);
+                uint32_t bits = 0;
+                std::memcpy(&bits, &factor, sizeof bits);
+                char entry[32];
+                std::snprintf(entry, sizeof entry, "%s=%08x/3f800000", s->second.c_str(), bits);
+                add(std::string("game_speed_") + speed, {entry});
+            }
+        if (!v.empty()) env.set("GOW3_LIVE_POKE", v);
     }
     // Advanced -> Texture filtering. With GOW3_ANISOTROPY set, sampler.cpp lifts the anisotropy of mipmapped colour
     // textures to at least the chosen ratio. Measured cost in Uncharted 2: about 0% FPS.

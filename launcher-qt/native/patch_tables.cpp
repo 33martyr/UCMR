@@ -655,39 +655,6 @@ Patches rewards(const std::string &exe) {
     return {};
 }
 
-// Cheats from UNCHARTED_CHEATS that need code changes. Uncharted 1 and 2 hold "Infinite Ammo" in their settings system,
-// which writes that byte again on every frame, so a memory poke does not last. Instead, each reader of the flag
-// (a `cmp byte [flag], 0; jne`) is changed to always jump, as though the flag were on. Drake's Fortune's own Infinite Ammo only
-// keeps the reserve full, and every shot still removes a round from the magazine; the cheat removes that decrement as
-// well. All other cheats are memory pokes (runtime_env.cpp).
-Variant ammo_reader(const std::string &pattern, long long jne_at) { return one(pattern, jne_at, B("75"), B("eb")); }
-Patches cheat_patches(const std::string &exe, const std::string &cheat) {
-    if (cheat != "ammo") return {};
-    Patches p;
-    if (exe == "eboot.bin") {
-        const std::pair<const char *, int> readers[] = {{"488d15caca8200 b101 803a00 75", 12}, {"488d0d79673800 803900 75", 10},
-                                                        {"488d0d3a5b3800 803900 75", 10}, {"488d0d0a023800 803900 75", 10}};
-        int n = 1;
-        for (auto &r : readers)
-            p.push_back(patch("Uncharted 1 infinite ammo: flag read " + std::to_string(n++) + " always on",
-                              {ammo_reader(r.first, r.second)}));
-        p.push_back(patch("Uncharted 1 infinite ammo: magazine not decremented",
-                          {one("89f3 4989fe e8???????? 4885c0 741b 83b82801000000 7512 89d8 488d0440 48c1e004 "
-                               "41ff8c0640040000 5b415e5dc3",
-                               34, B("41ff8c0640040000"), B("0f1f840000000000"))}));
-    } else if (exe == "big2-ps4_Shipping.elf") {
-        const std::pair<const char *, int> readers[] = {
-            {"488d0dbc8d6f00 80793a00 75", 11}, {"488d0d63736f00 80793a00 75", 11}, {"488d0d09436f00 80793a00 75", 11},
-            {"488d0d98635600 80793a00 75", 11}, {"488d0d3b635600 80793a00 75", 11}, {"4c8d2d285f5600 41807d3a00 75", 12},
-            {"e8fd3e2600 41807d3a00 75", 10}};
-        int n = 1;
-        for (auto &r : readers)
-            p.push_back(patch("Uncharted 2 infinite ammo: flag read " + std::to_string(n++) + " always on",
-                              {ammo_reader(r.first, r.second)}));
-    }
-    return p;
-}
-
 // ------------------------------------------------------------------------------------------------ ultrawide
 
 // Ultrawide support (GitHub #20). At any aspect ratio the games keep the horizontal field of view of a 16:9 camera and
@@ -954,18 +921,6 @@ Patches image_patches(const std::string &exe) {
     if (env("UNCHARTED_CUE_PRETOUCH", "1") != "0") add(cue_pretouch(exe));
     if (env("UNCHARTED_RUN_GROUP_FIX", "1") != "0") patches.push_back(run_group());
     if (env("UNCHARTED_FRIEND_STATS_PROMPT", "0") != "1") add(friend_stats_prompt(exe));
-    {   // cheats picked under launcher -> Cheats (UNCHARTED_CHEATS)
-        std::string list = env("UNCHARTED_CHEATS", ""), t;
-        list.erase(std::remove(list.begin(), list.end(), ' '), list.end());
-        size_t start = 0;
-        for (;;) {
-            size_t cut = list.find(',', start);
-            t = list.substr(start, cut == std::string::npos ? std::string::npos : cut - start);
-            if (!t.empty()) add(cheat_patches(exe, t));
-            if (cut == std::string::npos) break;
-            start = cut + 1;
-        }
-    }
     // A render size wider than 16:9 (from the launcher's aspect ratio setting) gets the Hor+ view.
     std::string size = env(("UNCHARTED_RESOLUTION_" + upper(game_key(exe))).c_str(), "");
     if (size.empty()) size = env("UNCHARTED_RESOLUTION", "");
