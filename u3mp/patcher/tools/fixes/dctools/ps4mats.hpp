@@ -9,12 +9,13 @@
 //   textures). Page 1: the login table (EFFECT_TABLE, TEXTURE_TABLE, GEOMETRY_1) and the VRAM desc table. VRAM: the PS3
 //   linear DXT texels in the PS4 tiled layout. Colour maps are sRGB unless a material uses them as transparency.
 //
-// wpnmods: weapon skins the MP unlock table sells but a retail PS4 weapon pak lacks, appended as alias materials: a
-//   copy of a retail sibling skin (same shader, features, parameters, effect) named '<dir>:<skin>,<md5 guid>,<shader>'
-//   whose colour bindings point at the PS3 skin's colour texture. Retail pages 0 and 1 are kept byte for byte apart
-//   from the GEOMETRY_1 / TEXTURE_TABLE / EFFECT_TABLE counts and arrays, which move to a new page 2 (retail entries
-//   first); the VRAM desc table is rebuilt at the end of page 1; new textures follow the retail VRAM (top mips cut to
-//   max_tex).
+// wpnmods: every weapon skin of a PS3 weapon pak that the retail PS4 pak lacks, appended as alias materials: a copy of
+//   a retail sibling skin (same shader, features, parameters, effect) named '<dir>:<skin>,<md5 guid>,<shader>' whose
+//   colour bindings point at the PS3 skin's colour texture. A community server's pak comes with `own`, the game's own
+//   PS3 pak of that name: a skin PS4 has too whose colour map the server painted anew gets the server's texture.
+//   Retail pages 0 and 1 are kept byte for byte apart from the GEOMETRY_1 / TEXTURE_TABLE / EFFECT_TABLE counts and
+//   arrays, which move to a new page 2 (retail entries first); the VRAM desc table is rebuilt at the end of page 1; new
+//   textures follow the retail VRAM (top mips cut to max_tex when a retail dictionary streams them).
 #pragma once
 #include "ndpak.hpp"
 
@@ -43,8 +44,8 @@ struct NetOptions {
 };
 
 Bytes convert_net(const fs::path &ps3, const fs::path &menu_ref, const NetOptions &o = {});
-Bytes wpnmods(const fs::path &ps4, const fs::path &ps3, const std::string &src_skin, const std::vector<std::string> &skins, int max_tex,
-              int stream_flags, const fs::path &texdict = {});
+Bytes wpnmods(const fs::path &ps4, const fs::path &ps3, const std::string &src_skin, int max_tex, int stream_flags, const fs::path &texdict,
+              const fs::path &own = {});
 // alias_materials: (name, twin) pairs, both '<dir>:<name>' as a material's name before its first comma. A material the
 //   pak lacks becomes a copy of its retail twin's material and effect entries (same shader, features, parameters and
 //   texture bindings) named '<name>,<md5 guid>,<twin's shader>', so the game finds it by the name's string id. Every

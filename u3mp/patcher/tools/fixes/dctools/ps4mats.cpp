@@ -255,8 +255,8 @@ Bytes convert_net(const fs::path &ps3_path, const fs::path &ref_path, const NetO
 }
 
 // ------------------------------------------------------------------------------------------------ weapon skins
-Bytes wpnmods(const fs::path &ps4, const fs::path &ps3, const std::string &src_skin, const std::vector<std::string> &skins, int max_tex,
-              int stream_flags, const fs::path &texdict) {
+Bytes wpnmods(const fs::path &ps4, const fs::path &ps3, const std::string &src_skin, int max_tex, int stream_flags, const fs::path &texdict,
+              const fs::path &own) {
     const Pak R(ps4), Sp(ps3);
     if (R.ps3 || !Sp.ps3) throw Stop("AssertionError: expected a PS4 pak and a PS3 pak");
     if (R.pages.size() != 2) throw Stop("AssertionError: expects a 2-page retail pak");
@@ -286,29 +286,35 @@ Bytes wpnmods(const fs::path &ps4, const fs::path &ps3, const std::string &src_s
     const M &src = mats[src_idx];
     const std::string head = before(src.name, ',');
     const std::string base_dir = head.substr(0, head.rfind(':')), shader = src.name.substr(src.name.rfind(',') + 1);
-    std::set<std::string> existing;
-    for (const M &m : mats) existing.insert(before(m.name, ','));
-    const uint32_t nbind = R.pu32(mpg, src.off + 0x38);
-    const auto [bpg, boff] = rptr(mpg, src.off + 0x28);
-    struct B {
-        uint64_t off;
-        std::string param, shrt, full;
+    // a material's bindings, and which of them are its colour map (Color1 + Overlay2)
+    struct Binds {
+        uint32_t pg = 0;
+        std::vector<uint64_t> off;
+        std::vector<bool> swap;
+        std::string colour;
     };
-    std::vector<B> binds;
-    for (uint32_t k = 0; k < nbind; k++) {
-        const uint64_t o = boff + 0x28ull * k;
-        binds.push_back({o, rstr(bpg, o), rstr(bpg, o + 8), rstr(bpg, o + 0x10)});
-    }
-    const auto c1 = std::find_if(binds.begin(), binds.end(), [](const B &b) { return b.param == "g_tNdFetchColor1Map"; });
-    if (c1 == binds.end()) throw Stop("AssertionError: sibling has no Color1 binding");
-    const std::string src_color_full = c1->full;
-    std::vector<bool> swap;   // Color1 (+ Overlay2)
-    for (const B &b : binds) swap.push_back(b.full == src_color_full);
+    auto read_binds = [&](const M &m) {
+        Binds b;
+        const uint32_t n = R.pu32(mpg, m.off + 0x38);
+        if (!n) return b;
+        const auto [pg, off] = rptr(mpg, m.off + 0x28);
+        b.pg = pg;
+        std::vector<std::string> full;
+        for (uint32_t k = 0; k < n; k++) {
+            b.off.push_back(off + 0x28ull * k);
+            full.push_back(rstr(pg, b.off[k] + 0x10));
+            if (b.colour.empty() && rstr(pg, b.off[k]) == "g_tNdFetchColor1Map") b.colour = full[k];
+        }
+        for (const std::string &f : full) b.swap.push_back(!b.colour.empty() && f == b.colour);
+        return b;
+    };
+    const Binds src_binds = read_binds(src);
+    if (src_binds.colour.empty()) throw Stop("AssertionError: sibling has no Color1 binding");
     std::vector<uint64_t> gtex;
     for (uint32_t i = 0; i < ntex; i++) gtex.push_back(toff + 0x28ull * i);
     std::optional<uint64_t> src_gtex;
     for (uint64_t o : gtex)
-        if (rstr(tpg, o) == src_color_full) { src_gtex = o; break; }
+        if (rstr(tpg, o) == src_binds.colour) { src_gtex = o; break; }
     if (!src_gtex) throw Stop("AssertionError: sibling colour texture entry not found");
     const uint64_t n_tt = R.u64(R.pbase(0) + tt.data_off());
     const auto [hpg, hoff] = rptr(0, tt.data_off() + 8);
@@ -326,41 +332,72 @@ Bytes wpnmods(const fs::path &ps4, const fs::path &ps3, const std::string &src_s
     if (n_fx != nmat) throw Stop(u3::fmt("AssertionError: effect entries %u != materials %u", n_fx, nmat));
 
     // ---- PS3 skin textures
-    std::vector<Mat3> ms3;
-    std::vector<Tex3> tx3;
-    read_materials(Sp, ms3, tx3);
-    std::vector<std::pair<std::string, PakTexture>> tex3;   // by path (dict: the first position, the last value)
-    for (const PakTexture &t : Sp.textures()) {
-        auto it = std::find_if(tex3.begin(), tex3.end(), [&](const auto &x) { return x.first == t.path; });
-        if (it == tex3.end()) tex3.push_back({t.path, t});
-        else it->second = t;
-    }
-    struct New {
-        std::string skin, shrt, name, full_noext, short_noext;
+    struct Skins {
+        const Pak &p;
+        std::vector<Mat3> mats;
+        std::vector<Tex3> tex;
+        std::map<std::string, PakTexture> by_path;
+        explicit Skins(const Pak &pak) : p(pak) {
+            read_materials(p, mats, tex);
+            for (const PakTexture &t : p.textures()) by_path[t.path] = t;
+        }
+        const PakTexture *colour(const Mat3 &m) const {
+            for (const auto &t : m.textures)
+                if (t && !tex.at(*t).name.empty() && has(tex.at(*t).name, "-color"))
+                    for (const auto &[path, x] : by_path)
+                        if (ends_with(path, tex.at(*t).name)) return &x;
+            return nullptr;
+        }
+        Bytes texels(const PakTexture &t) const { return p.vram_bytes(t.vramOffset, t.vramSize); }
+    };
+    const Skins S3(Sp);
+    std::optional<Pak> Op;
+    std::optional<Skins> O3;
+    if (!own.empty()) O3.emplace(Op.emplace(own));
+    struct New {   // a new texture
+        std::string shrt, full_noext, short_noext;
         uint32_t hash, fmt, w, h, mips;
         Bytes tiled;
         std::shared_ptr<PakWItem> desc;
     };
+    struct Use {   // a material that shows it
+        size_t tex;
+        std::string skin, name;
+        std::optional<size_t> retail;   // the retail material itself; none: an alias of the sibling
+    };
     std::vector<New> nw;
-    for (const std::string &skin : skins) {
-        const Mat3 *m3 = nullptr;
-        for (const Mat3 &m : ms3)
-            if (m.name == base_dir + "/" + skin) { m3 = &m; break; }
-        if (!m3) throw Stop("AssertionError: PS3 material " + base_dir + "/" + skin + " not found");
-        if (existing.count(base_dir + ":" + skin)) continue;   // retail already has it
-        std::vector<std::string> cols;
-        for (const auto &t : m3->textures)
-            if (t && !tx3.at(*t).name.empty() && has(tx3.at(*t).name, "-color")) cols.push_back(tx3.at(*t).name);
-        if (cols.empty()) throw Stop("AssertionError: no colour texture for " + skin);
-        const PakTexture *tp = nullptr;
-        for (const auto &[path, x] : tex3)
-            if (ends_with(path, cols[0])) { tp = &x; break; }
-        if (!tp) throw Stop("IndexError: list index out of range");
+    std::vector<Use> uses;
+    std::set<std::string> seen;
+    for (const Mat3 &m3 : S3.mats) {
+        const size_t sl = m3.name.rfind('/');
+        if (sl == std::string::npos || !seen.insert(m3.name).second) continue;
+        const std::string dir = m3.name.substr(0, sl), skin = m3.name.substr(sl + 1);
+        const PakTexture *tp = S3.colour(m3);
+        if (!tp) continue;
         const PakTexture &t = *tp;
+        Use use{0, skin, "", std::nullopt};
+        for (size_t i = 0; i < mats.size() && !use.retail; i++)
+            if (before(mats[i].name, ',') == dir + ":" + skin) use.retail = i;
+        Bytes texels = S3.texels(t);
+        if (use.retail) {   // PS4 has the skin: its texture stays unless the server painted the skin anew
+            if (!O3) continue;
+            const auto o = std::find_if(O3->mats.begin(), O3->mats.end(), [&](const Mat3 &x) { return x.name == m3.name; });
+            const PakTexture *ot = o == O3->mats.end() ? nullptr : O3->colour(*o);
+            if (!ot || O3->texels(*ot) == texels || read_binds(mats[*use.retail]).colour.empty()) continue;
+        } else if (dir != base_dir)
+            continue;
         const std::string shrt = short_of(t.path);
+        if (!use.retail) {
+            const std::string key = u8(base_dir + ":" + skin);
+            const std::string hx = md5_hex(Bytes(key.begin(), key.end()));
+            use.name = base_dir + ":" + skin + "," + hx.substr(0, 8) + "-" + hx.substr(8, 4) + "-" + hx.substr(12, 4) + "-" + hx.substr(16, 4) + "-" +
+                       hx.substr(20, 12) + "," + shader;
+        }
+        for (use.tex = 0; use.tex < nw.size() && nw[use.tex].shrt != shrt;) use.tex++;
+        uses.push_back(use);
+        if (use.tex < nw.size()) continue;
         const auto f3 = tc::ps3_format(t);
         if (!f3) throw Stop("TypeError: cannot unpack non-iterable NoneType object");
-        Bytes texels = Sp.vram_bytes(t.vramOffset, t.vramSize);
         uint32_t tw = t.width, th = t.height, tm = t.mips;
         // only a texture a retail dictionary streams drops its top mips (as in actor::convert)
         const bool streamed = max_tex && actor::texdict_streams(texdict, cook_prefix() + shrt);
@@ -378,19 +415,15 @@ Bytes wpnmods(const fs::path &ps4, const fs::path &ps3, const std::string &src_s
         else if (f3->kind == "DXT3") n.fmt = 0x4b;
         else throw Stop("KeyError: '" + f3->kind + "'");
         if (sidu(shrt) != t.hash) throw Stop("AssertionError: texture hash scheme mismatch for " + shrt);
-        const std::string key = u8(base_dir + ":" + skin);
-        const std::string hx = md5_hex(Bytes(key.begin(), key.end()));
-        const std::string guid = hx.substr(0, 8) + "-" + hx.substr(8, 4) + "-" + hx.substr(12, 4) + "-" + hx.substr(16, 4) + "-" + hx.substr(20, 12);
-        n.skin = skin;
         n.shrt = shrt;
         n.hash = t.hash;
         n.w = tw;
         n.h = th;
         n.mips = tm;
-        n.name = base_dir + ":" + skin + "," + guid + "," + shader;
         nw.push_back(std::move(n));
     }
     if (nw.empty()) throw Stop("wpnmods: nothing to add");
+    const size_t added = size_t(std::count_if(uses.begin(), uses.end(), [](const Use &u) { return !u.retail; }));
 
     // ---- build
     PakWriter w;
@@ -490,47 +523,58 @@ Bytes wpnmods(const fs::path &ps4, const fs::path &ps3, const std::string &src_s
         gt->relocs.push_back({st, strs, S_(n.full_noext)});
         for (int k = 0; k < 4; k++) gt->b[st + 8 + size_t(k)] = uint8_t(n.hash >> (8 * k));
     }
-    // materials: retail entries + aliases with private binding arrays
+    // materials: retail entries + aliases; a new colour map comes with a private binding array
     auto mb = std::make_shared<Blob>("materials");
     std::vector<std::shared_ptr<Blob>> bblobs;
-    for (const M &m : mats) copy_words(*mb, mpg, m.off, 0x48);
-    for (const New &n : nw) {
-        auto bb = std::make_shared<Blob>("bindings-" + n.skin);
-        for (size_t k = 0; k < binds.size(); k++) {
-            const size_t st = bb->size();
-            copy_words(*bb, bpg, binds[k].off, 0x28);
-            if (swap[k]) {
-                bb->relocs.erase(std::remove_if(bb->relocs.begin(), bb->relocs.end(), [&](const Blob::Reloc &r) { return r.pos == st + 8 || r.pos == st + 0x10; }),
+    auto own_binds = [&](size_t st, const Binds &from, const Use &u) {   // the material at mb + st gets a copy of `from` with the texture of u
+        const New &n = nw[u.tex];
+        auto bb = std::make_shared<Blob>("bindings-" + u.skin);
+        for (size_t k = 0; k < from.off.size(); k++) {
+            const size_t b = bb->size();
+            copy_words(*bb, from.pg, from.off[k], 0x28);
+            if (from.swap[k]) {
+                bb->relocs.erase(std::remove_if(bb->relocs.begin(), bb->relocs.end(), [&](const Blob::Reloc &r) { return r.pos == b + 8 || r.pos == b + 0x10; }),
                                  bb->relocs.end());
-                bb->relocs.push_back({st + 8, strs, S_(n.short_noext)});
-                bb->relocs.push_back({st + 0x10, strs, S_(n.full_noext)});
-                for (int q = 0; q < 4; q++) bb->b[st + 0x18 + size_t(q)] = 0xff;
-                for (int q = 0; q < 4; q++) bb->b[st + 0x1c + size_t(q)] = 0;
+                bb->relocs.push_back({b + 8, strs, S_(n.short_noext)});
+                bb->relocs.push_back({b + 0x10, strs, S_(n.full_noext)});
+                for (int q = 0; q < 4; q++) bb->b[b + 0x18 + size_t(q)] = 0xff;
+                for (int q = 0; q < 4; q++) bb->b[b + 0x1c + size_t(q)] = 0;
             }
         }
         bblobs.push_back(bb);
+        mb->relocs.erase(std::remove_if(mb->relocs.begin(), mb->relocs.end(), [&](const Blob::Reloc &r) { return r.pos == st + 0x28; }), mb->relocs.end());
+        mb->relocs.push_back({st + 0x28, bb, 0});
+    };
+    for (size_t i = 0; i < mats.size(); i++) {
+        const size_t st = mb->size();
+        copy_words(*mb, mpg, mats[i].off, 0x48);
+        for (const Use &u : uses)
+            if (u.retail == i) own_binds(st, read_binds(mats[i]), u);
+    }
+    for (const Use &u : uses) {
+        if (u.retail) continue;
         const size_t st = mb->size();
         copy_words(*mb, mpg, src.off, 0x48);
-        mb->relocs.erase(std::remove_if(mb->relocs.begin(), mb->relocs.end(), [&](const Blob::Reloc &r) { return r.pos == st || r.pos == st + 0x28; }), mb->relocs.end());
-        mb->relocs.push_back({st, strs, S_(n.name)});
-        mb->relocs.push_back({st + 0x28, bb, 0});
+        mb->relocs.erase(std::remove_if(mb->relocs.begin(), mb->relocs.end(), [&](const Blob::Reloc &r) { return r.pos == st; }), mb->relocs.end());
+        mb->relocs.push_back({st, strs, S_(u.name)});
+        own_binds(st, src_binds, u);
     }
     // effect table entries: retail + copies of the sibling's entry
     auto eb = std::make_shared<Blob>("fxentries");
     for (uint32_t i = 0; i < n_fx; i++) copy_words(*eb, epg, eoff + 0x18ull * i, 0x18);
-    for (size_t i = 0; i < nw.size(); i++) copy_words(*eb, epg, eoff + 0x18ull * src_idx, 0x18);
+    for (size_t i = 0; i < added; i++) copy_words(*eb, epg, eoff + 0x18ull * src_idx, 0x18);
     for (const auto &b : {strs, hb, nb, dbl, gt, mb, eb}) pg2.item("RAW_DATA", b);
     for (const auto &b : bblobs) pg2.item("RAW_DATA", b);
     // the retail page-0 fields
     pg0.set_u64(gb + 0x38, ntex + nw.size());
     pg0.redirect(gb + 0x40, gt);
-    pg0.set_u64(gb + 0x48, nmat + nw.size());
+    pg0.set_u64(gb + 0x48, nmat + added);
     pg0.redirect(gb + 0x50, mb);
     pg0.set_u64(tt.data_off(), rows.size());
     pg0.redirect(tt.data_off() + 8, hb);
     pg0.redirect(tt.data_off() + 0x10, nb);
     pg0.redirect(tt.data_off() + 0x18, dbl);
-    pg0.set_u32(et.data_off(), uint32_t(n_fx + nw.size()));
+    pg0.set_u32(et.data_off(), uint32_t(n_fx + added));
     pg0.redirect(et.data_off() + 8, eb);
     Bytes out = w.build();
     for (const auto &pg : w.pages)   // break the self-reference cycles

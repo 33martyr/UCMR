@@ -109,6 +109,43 @@ uint32_t le32(const Bytes &b, uint64_t o) { return rd32le(&b[size_t(o)]); }
 
 }  // namespace
 
+// weapon skin tables: a PS3 module with two long-gun rows and one pistol row, a PS4 one with one old row each
+Bytes skin_module(int ps) {
+    Build m{ps};
+    auto text = [&](const char *s) {
+        const uint64_t at = m.here();
+        for (const char *p = s; *p; p++) m.data.push_back(uint8_t(*p));
+        m.data.push_back(0);
+        while (m.data.size() % 8) m.data.push_back(0);
+        return at;
+    };
+    const uint64_t cls = text("hk416"), plain = text(""), jade = text("objects/weapons/hk416/hk416-mod/jade");
+    struct Row { uint32_t sid, weapon, f1, f2; uint64_t a, b; };
+    auto table = [&](uint32_t sym, const std::vector<Row> &rows) {
+        const uint64_t at = m.here();
+        for (const Row &r : rows) {
+            m.u32(r.sid), m.u32(r.weapon);
+            if (ps == 8) m.u32(0);
+            m.ptr(cls);
+            if (ps == 8) m.u32(0);
+            m.u32(r.f1), m.u32(r.f2), m.ptr(r.a), m.ptr(r.b);
+        }
+        m.syms.push_back({sym, T, m.here()});
+        m.u32(uint32_t(rows.size()));
+        if (ps == 8) m.u32(0);
+        m.ptr(at);
+    };
+    if (ps == 4) {
+        table(0xe77d8fba, {{0x11, 0x77, 2, 0, plain, plain}, {0x12, 0x77, 2, 0x260, jade, plain}});
+        table(0xa94f33c0, {{0x21, 0x88, 0, 0x42, jade, plain}});
+    } else {
+        table(0xe77d8fba, {{0x99, 0x77, 1, 0, plain, plain}});
+        table(0xa94f33c0, {{0x98, 0x88, 1, 0, plain, plain}});
+    }
+    return m.bytes();
+}
+
+
 int main() {
     const Dc base(ps3(false), "base"), server(ps3(true), "server");
     const ServerChanges c = server_changes(base, server);
@@ -137,6 +174,16 @@ int main() {
     Bytes again = pc;
     const CarryReport r2 = carry_server_values(again, base, c);
     check(again == pc && r2.words == 0, "a second run writes nothing");
+
+    // the weapon skin tables become the PS3 file's rows, in its order
+    const Dc s3(skin_module(4), "ps3 skins"), s4(weapon_skin_tables(skin_module(8), s3), "pc skins");
+    const uint64_t lg = s4.bysid.at(0xe77d8fba).second, rows = s4.ptr(lg + 8), pi = s4.bysid.at(0xa94f33c0).second;
+    check(s4.u32(lg) == 2 && s4.u32(pi) == 1, "two long-gun rows and one pistol row");
+    check(s4.u32(rows) == 0x11 && s4.u32(rows + 0x28) == 0x12 && s4.u32(rows + 0x2c) == 0x77, "ids in the PS3 order");
+    check(s4.str_or_empty(s4.ptr(rows + 0x28 + 8)) == "hk416" && s4.u32(rows + 0x28 + 0x14) == 0x260, "class name and words");
+    check(s4.str_or_empty(s4.ptr(rows + 0x28 + 0x18)) == "objects/weapons/hk416/hk416-mod/jade" && s4.ptr(rows + 0x28 + 0x20) &&
+              s4.str_or_empty(s4.ptr(rows + 0x28 + 0x20)).empty(), "the two material names, an empty one kept");
+    check(s4.u32(s4.ptr(pi + 8)) == 0x21, "the pistol row");
     std::printf("%s\n", failed ? "server values: FAILED" : "server values: all checks passed");
     return failed ? 1 : 0;
 }
