@@ -42,14 +42,23 @@ int main() {
     assert(image);
     std::memcpy(image + kAt, kCode, sizeof kCode);
 
-    // debug mode off in the launcher: no hook, the image stays as it is
-    SetTestEnv("UNCHARTED_CHEATS", "invincible");
+    // no debug mode switch from the launcher: no hook, the image stays as it is
+    SetTestEnv("GOW3_LIVE_POKE", "no_camera_shake:94c308=0;cheat_invincible:aa5ff8;cheat_debugx:1");
     assert(debug_menus_install(image, kSize) == 0);
     assert(std::memcmp(image + kAt, kCode, sizeof kCode) == 0);
 
-    SetTestEnv("UNCHARTED_CHEATS", "ammo, debug");
+    SetTestEnv("GOW3_LIVE_POKE", "no_camera_shake:94c308=0;cheat_debug:95ca4c");
     assert(debug_menus_install(image, kSize) == 1);
     assert(image[0xe909e] == 0xe9 && image[0xe90a3] == 0x90);   // jmp rel32 + nop over mov al,[rbx+0x4844]
+
+    image[kDebug] = 0;   // debug mode off: the combos do nothing
+    held() = 0x2 | 0x8;
+    pressed() = 0x8;
+    assert(check() == 0);
+    assert(pressed() == 0x8);
+    held() = 0;
+    pressed() = 0;
+    check();
 
     image[kDebug] = 1;
     // L3 + Options: Dev Menu (bit 4) on the first frame only, and that frame's Options press is taken out

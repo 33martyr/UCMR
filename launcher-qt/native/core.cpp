@@ -27,6 +27,7 @@
 #include "sha1.h"   // the update packages' SHA-1
 #include "web.h"   // RPCS3's key files and the update packages downloaded
 #include "sha256.h"   // the server set id of the DNS (u3_server_list)
+#include "cheat_lock.h"   // the cheat password (CHEATS)
 
 #ifdef _WIN32
 #include <windows.h>
@@ -596,6 +597,7 @@ struct Core {
     // the imports
     Import u3, u2;
     std::string u3_block, u2_block;
+    std::string cheat_typed;   // the cheat password as typed on CHEATS, until Unlock checks it (never saved)
     bool banner = false;
     std::string u3_shipped, u2_shipped;
     bool u3_shipped_known = false, u2_shipped_known = false;
@@ -701,12 +703,30 @@ bool write_text_file(const std::string &path, const std::string &text);
 // changes (gow3_pc u2mp/voice.h SettingsFile). Written when a voice setting changed or the file is missing.
 // EXPERIMENTAL -> Gameplay's switches ride along ("no_camera_shake=0/1"): the runtime holds or releases their game values
 // as they change (gow3_pc pokes.cpp GOW3_LIVE_POKE).
+// CHEATS: every developer switch and the game speed need the cheat password (cheat_lock.h); the two unlocks do not.
+// Once it was given, launcher.json keeps its key (cheat_key).
+const char *const LOCKED_CHEATS[] = {"invincible", "ammo", "noreload", "grenades", "onehit", "debug"};
+const char *const GAME_SPEEDS[] = {"0.2", "0.5", "1.75"};   // the game speeds other than Normal
+bool cheats_unlocked() { return cheat_lock::key_valid(text(g.config, "cheat_key")); }
+bool locked_cheats_on() {
+    for (const char *name : LOCKED_CHEATS) {
+        const Value *v = g.config.get(std::string("cheat_") + name);
+        if (v && v->truthy()) return true;
+    }
+    const std::string speed = text(g.config, "game_speed");
+    return !speed.empty() && speed != "1";
+}
+// A game started now gets no multiplayer, only the campaign (u3_env, u2_env): a locked cheat is on, and the cheat
+// password was never given on this PC. The runtime makes the same check for cheats turned on while a game runs
+// (gow3_pc pokes.cpp).
+bool cheats_block_mp() { return locked_cheats_on() && !cheats_unlocked(); }
+
 std::string voice_settings_file() { return join(g.user_dir, "voice-settings.txt"); }
 void write_voice_settings() {
     static std::string written;
     if (g.user_dir.empty()) return;
     std::string text = "# Settings from the launcher that a running game reads again when they change (voice chat, "
-                       "EXPERIMENTAL -> Gameplay).\n";
+                       "EXPERIMENTAL -> Gameplay, CHEATS).\n";
     for (const char *game : {"u2mp_", "u3mp_"})
         for (const auto &[key, fallback] : {std::pair<const char *, const char *>{"voice", "open"}, {"voice_key", "T"},
                                             {"voice_volume", "1"}}) {
@@ -717,6 +737,16 @@ void write_voice_settings() {
         const Value *v = g.config.get(key);
         text += std::string(key) + "=" + (v && v->truthy() ? "1" : "0") + "\n";
     }
+    // CHEATS: "cheat_<name>=0/1", the game speed as "game_speed_<value>=1", and the cheat password's key when it was
+    // given; the runtime holds a cheat in a game with multiplayer only with that key (gow3_pc pokes.cpp)
+    for (const char *name : LOCKED_CHEATS) {
+        const Value *v = g.config.get(std::string("cheat_") + name);
+        text += std::string("cheat_") + name + "=" + (v && v->truthy() ? "1" : "0") + "\n";
+    }
+    const Value *speed = g.config.get("game_speed");
+    for (const char *s : GAME_SPEEDS)
+        text += std::string("game_speed_") + s + "=" + (speed && speed->kind == Value::String && speed->s == s ? "1" : "0") + "\n";
+    if (cheats_unlocked()) text += "cheat_key=" + g.config.get("cheat_key")->s + "\n";
     text += "end\n";
     const std::string file = voice_settings_file();
     if (text == written && is_file(file)) return;
@@ -823,10 +853,12 @@ void change_game_setting(const std::string &key, const Value &value) {
     settings_chosen();
     write_config();
 }
+void settings_status();
 void change_config(const std::string &key, const Value &value) {
     if (key == "low_vram" || key == "anisotropy") settings_chosen();   // the Video tab's settings kept in launcher.json
     g.config.set(key, value);
     write_config();
+    if (key.compare(0, 6, "cheat_") == 0 || key == "game_speed") settings_status();   // the ready line's multiplayer note
 }
 void change_all_games(const std::string &key, const Value &value) {   // written to all three inis, preset untouched
     settings_chosen();
@@ -836,6 +868,7 @@ void change_all_games(const std::string &key, const Value &value) {   // written
     for (const char *game : GAME_KEYS)
         if (game != game_key()) write_ini(game, u);
     save_ini(u);
+    if (key == "menu_shortcut") settings_status();   // the status line names the shortcut
 }
 
 // ------------------------------------------------------------------------------------------------ folders
@@ -1333,8 +1366,45 @@ bool blocked() {
     return !g.playing && ((game == "u3" && !g.u3_block.empty()) || (game == "u2" && !g.u2_block.empty()));
 }
 // the line under the game while nothing runs: ready, or the setup steps still to do (PLAY stays off until then)
+// The in-game menu's keys as GAME -> In-game menu shortcut sets them, or as the in-game menu itself sets them (gow3_pc
+// gpu/shim/gow3_settings.cpp: menu_shortcut lt_r3 (also when never chosen) / view_menu / keyboard / custom, the
+// custom controller combo menu_pad as SDL button names joined by "+", the keyboard key menu_key, Insert by default).
+std::string menu_keys() {
+    std::string key = text(g.ini, "menu_key");
+    if (key.empty()) key = "Insert";
+    const std::string shortcut = text(g.ini, "menu_shortcut");
+    if (shortcut == "view_menu") return key + " or Select + Start";
+    if (shortcut == "keyboard") return key;
+    if (shortcut == "custom") {
+        static const std::pair<const char *, const char *> names[] = {
+            {"a", "Cross"}, {"b", "Circle"}, {"x", "Square"}, {"y", "Triangle"}, {"back", "Select"}, {"guide", "PS"},
+            {"start", "Start"}, {"leftstick", "L3"}, {"rightstick", "R3"}, {"leftshoulder", "L1"},
+            {"rightshoulder", "R1"}, {"lefttrigger", "L2"}, {"righttrigger", "R2"}, {"dpup", "D-pad up"},
+            {"dpdown", "D-pad down"}, {"dpleft", "D-pad left"}, {"dpright", "D-pad right"}, {"touchpad", "Touchpad"}};
+        const std::string combo = text(g.ini, "menu_pad");
+        std::string shown;
+        for (size_t at = 0; at < combo.size();) {
+            const size_t end = std::min(combo.find('+', at), combo.size());
+            std::string part = combo.substr(at, end - at);
+            for (auto &n : names)
+                if (part == n.first) part = n.second;
+            if (!part.empty()) shown += (shown.empty() ? "" : " + ") + part;
+            at = end + 1;
+        }
+        return shown.empty() ? key : key + " or " + shown;
+    }
+    return key + " or L2 + R3";
+}
+// the line under "ready to play": the menu's keys, and for Uncharted 2 and 3 whether cheats keep multiplayer off
+std::string ready_detail() {
+    std::string d = "During play, " + menu_keys() + " shows the in-game menu.";
+    if ((game_key() == "u2" || game_key() == "u3") && cheats_block_mp())
+        d += " Cheats are on without the cheat password: no multiplayer, only the campaign.";
+    return d;
+}
+std::string playing_detail() { return "In-game menu: " + menu_keys() + ". Press STOP to quit the game."; }
 void ready_status() {
-    if (setup_complete()) set_status(game_name() + " is ready to play.", "During play, Insert or R3 + L2 shows the in-game menu.");
+    if (setup_complete()) set_status(game_name() + " is ready to play.", ready_detail());
     else set_status("Finish the setup steps to play " + game_name() + ".", "SETUP checks your game dump step by step.");
 }
 void gate() {
@@ -2604,6 +2674,7 @@ void u3_env(std::vector<std::pair<std::string, Value>> &env) {
                           "UNCHARTED_U3MP_SYNC", "UNCHARTED_U3MP_SYNC_DIR", "UNCHARTED_U3MP_SYNC_LOG"})
         env.push_back({k, Value::null()});
     if (!u3_on() || !update_ok()) return;   // multiplayer only with update 1.02, which its image is made from
+    if (cheats_block_mp()) return;   // a cheat on without the cheat password: the campaign only
     if (!g.newer.empty()) return;   // and only with the newest launcher: every player in a match runs the same version
     u3_session_value();
     u3_ps3_values();
@@ -2644,7 +2715,7 @@ void u2_env(std::vector<std::pair<std::string, Value>> &env, const std::string &
                           "UNCHARTED_U2MP_RELAY", "UNCHARTED_U2MP_ONLINE_DLL", "UNCHARTED_U2MP_ONLINE_EXE", "UNCHARTED_U2MP_ONLINE_LIB",
                           "UNCHARTED_U2MP_SYNC", "UNCHARTED_U2MP_SYNC_DIR", "UNCHARTED_U2MP_SYNC_LOG"})
         env.push_back({k, Value::null()});
-    if (overlay.empty()) return;
+    if (overlay.empty() || cheats_block_mp()) return;   // no overlay, or a cheat on without the cheat password
     env.push_back({"UNCHARTED_U2MP_OVERLAY", Value::text(overlay + ";" + u2_files())});
     env.push_back({"UNCHARTED_U2MP", Value::text("1")});
     env.push_back({"UNCHARTED_U2MP_NAME", Value::text("Drake")});
@@ -2875,7 +2946,7 @@ void poll_game() {
     }
     if (!g.game_started && now_ms() - g.last_output > 2500) {   // 2.5 s without output: loading is over
         g.game_started = true;
-        set_status("Now playing " + game_name(), "In-game menu: Insert or R3 + L2. Press STOP to quit the game.");
+        set_status("Now playing " + game_name(), playing_detail());
     }
 }
 
@@ -4567,10 +4638,37 @@ void close_launcher() {
 }
 
 // a native page's button or choice that runs a launcher action (pages.cpp says its name)
+// After a setting the status line names changed: the ready line again, or the line while a game runs. Any other
+// status (an import's progress, an error) stays as it is.
+void settings_status() {
+    if (g.status == game_name() + " is ready to play.") ready_status();
+    else if (g.playing && g.game_started && g.status == "Now playing " + game_name())
+        set_status("Now playing " + game_name(), playing_detail());
+}
+
+// CHEATS -> Cheat password, Unlock: the typed password's key (cheat_lock.h, PBKDF2) is kept when it is the right one.
+void cheat_unlock() {
+    const std::string key = cheat_lock::key_of(g.cheat_typed);
+    std::fill(g.cheat_typed.begin(), g.cheat_typed.end(), '\0');
+    g.cheat_typed.clear();
+    if (!cheat_lock::key_valid(key)) {
+        set_status("Wrong cheat password.", "Nothing was changed.");
+        return;
+    }
+    g.config.set("cheat_key", Value::text(key));
+    write_config();
+    set_status("Cheat password accepted.", "Every cheat can be turned on now on this PC, also in a game with multiplayer.");
+}
+
 void call(const std::string &name, const Value *value) {
     const Value v = value ? *value : Value::null();
     if (pkg_call(name, v)) return;   // the console package makers
-    if (name == "desktop_shortcut") make_shortcuts("launcher");
+    if (name == "cheat_password") g.cheat_typed = v.kind == Value::String ? v.s : "";
+    else if (name == "cheat_unlock") cheat_unlock();
+    else if (name == "cheat_locked")
+        set_status("This cheat needs the cheat password.",
+                   "Type it under Cheat password on this page. Unlock all chapters and Unlock all rewards work without it.");
+    else if (name == "desktop_shortcut") make_shortcuts("launcher");
     else if (name == "game_shortcuts") make_shortcuts("games");
     else if (name == "add_to_steam") action("add_to_steam", Value::boolean(false));
     else if (name == "add_games_to_steam") action("add_to_steam", Value::boolean(true));
@@ -5113,7 +5211,7 @@ void start(const std::string &root, const Value &args) {
         g.recommended = text_call([](char *o, int c) { return un_gpu_query("recommend", g.gpu_name.c_str(), -1, o, c); }).second;
     write_config();   // persist any migrations un_config_read applied, even if nothing else changes
     record_settings();
-    g.detail = "During play, Insert or R3 + L2 shows the in-game menu.";
+    g.detail = "During play, " + menu_keys() + " shows the in-game menu.";
     select_game(game_key(), false);
     std::string saved = text(g.config, "tab");
     if (saved == "display" || saved == "performance") saved = "graphics";   // the tabs before 0.10.78

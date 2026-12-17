@@ -118,13 +118,8 @@ Value play_env(const Value &config, const std::wstring &user_dir) {
     set("GOW3_MOVIE_STRETCH", truthy_or(get("movie_stretch"), false) ? "1" : "0");
     set("UNCHARTED_UNLOCK", truthy_or(get("unlock"), false) ? "1" : "0");
     set("UNCHARTED_UNLOCK_REWARDS", truthy_or(get("unlock_rewards"), false) ? "1" : "0");
-    // enabled cheat switches as a comma list (names from system.cpp's CHEATS table)
-    std::string cheats;
-    for (const char *name : {"invincible", "ammo", "noreload", "grenades", "onehit", "debug"})
-        if (truthy_or(config.get(std::string("cheat_") + name), false)) cheats += (cheats.empty() ? "" : ",") + std::string(name);
-    set("UNCHARTED_CHEATS", cheats);
-    // Cheats -> Debug mode -> Game speed: the game's master clock multiplier (runtime_env.cpp); "1" leaves it alone
-    set("UNCHARTED_GAME_SPEED", str_of(get("game_speed"), "1"));
+    // The cheats and the game speed are not passed here: the runtime takes them from the live settings file below
+    // (core.cpp write_voice_settings, runtime_env.cpp cheats), so they also change while the game runs.
     // Multiplayer (U3) -> Voice chat: off | open | ptt, the push-to-talk key and the volume (u3voice reads them)
     set("UNCHARTED_VOICE", str_of(get("u3mp_voice"), "open"));
     set("UNCHARTED_VOICE_PTT_KEY", str_of(get("u3mp_voice_key"), "T"));

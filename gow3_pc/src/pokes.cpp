@@ -9,10 +9,17 @@
 //
 // GOW3_LIVE_POKE=<name>:<entry>[,<entry>...][;<name>:...]: switches the player turns on and off while the game runs.
 // The launcher's live settings file (UNCHARTED_VOICE_SETTINGS, rewritten whenever a setting changes; its time and size
-// looked at every 250 ms) says "<name>=1" while one is on: its entries are then held like GOW3_POKE's. Each value the
-// game had before the first write is kept, and written back once when the switch goes off, so the game's own value
-// returns.
+// looked at every 250 ms) says "<name>=1" while one is on: its entries are then held like GOW3_POKE's. When the switch
+// goes off, each entry is written back once: with the value its "=<value>/<off>" form gives (for game data that the
+// game sets only after start-up, such as a flag or the clock multiplier), else with the value the game had before the
+// first write (code). Switches that go off are handled before those that go on, so two switches on the same address
+// (the game speeds) hand over cleanly.
+// The launcher's cheats and game speeds are live switches as well ("cheat_<name>", "game_speed_<value>"). In a game
+// started with multiplayer (Uncharted 3's multiplayer image, or Uncharted 2's multiplayer, set) they are held only
+// while the file also carries the cheat password's key (switch_allowed); the launcher starts a game in which one is on
+// without it with the campaign only.
 #include "pokes.h"
+#include "../../launcher-qt/native/cheat_lock.h"   // the cheat password's key (shared with the launcher)
 
 #include <chrono>
 #include <cstdio>
@@ -59,6 +66,12 @@ std::vector<Poke> parse(const char *text) {
             k.width = end - (p + 1) > 2 ? 4 : 1;
             if (k.width == 1) k.value &= 0xff;
             p = end;
+            if (*p == '/') {   // the value a live switch writes when it goes off
+                k.has_off = true;
+                k.off = static_cast<uint32_t>(std::strtoul(p + 1, &end, 16));
+                if (k.width == 1) k.off &= 0xff;
+                p = end;
+            }
         }
         list.push_back(k);
         while (*p && *p != ',') ++p;
@@ -175,22 +188,41 @@ std::vector<Live> parse_live(const char *text) {
     return list;
 }
 
-// "<name>=1" (or "on" / "true") among the settings file's lines
-bool switched_on(const std::string &text, const std::string &name) {
+
+// the text after "<name>=" among the settings file's lines ("" when it has none)
+std::string value_of(const std::string &text, const std::string &name) {
     size_t at = 0;
     while (at < text.size()) {
         size_t end = text.find('\n', at);
         if (end == std::string::npos) end = text.size();
         std::string line = text.substr(at, end - at);
         while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
-        if (line.compare(0, name.size() + 1, name + "=") == 0) {
-            const std::string v = line.substr(name.size() + 1);
-            return v == "1" || v == "on" || v == "true";
-        }
+        if (line.compare(0, name.size() + 1, name + "=") == 0) return line.substr(name.size() + 1);
         at = end + 1;
     }
-    return false;
+    return "";
 }
+
+// "<name>=1" (or "on" / "true") among the settings file's lines
+bool switched_on(const std::string &text, const std::string &name) {
+    const std::string v = value_of(text, name);
+    return v == "1" || v == "on" || v == "true";
+}
+
+// a game with multiplayer: the launcher set Uncharted 3's multiplayer image or Uncharted 2's multiplayer
+bool multiplayer_run() {
+    const char *u3 = std::getenv("UNCHARTED_U3MP_IMAGE"), *u2 = std::getenv("UNCHARTED_U2MP");
+    return (u3 && *u3) || (u2 && std::strcmp(u2, "1") == 0);
+}
+
+}  // namespace
+
+bool switch_allowed(const std::string &name, const std::string &text, bool multiplayer) {
+    const bool locked = name.compare(0, 6, "cheat_") == 0 || name.compare(0, 11, "game_speed_") == 0;
+    return !locked || !multiplayer || cheat_lock::key_valid(value_of(text, "cheat_key"));
+}
+
+namespace {
 
 // The live settings file (UNCHARTED_VOICE_SETTINGS; the path in the system's own form), read again when its time or
 // size changed. changed() is true with the text when that differs from the last complete text (its last line "end").
@@ -230,25 +262,36 @@ struct LiveFile {
 
 void hold() {
     LiveFile settings;
+    const bool multiplayer = multiplayer_run();
     for (;;) {
         for (const Poke &k : held) apply(k);
         std::string text;
         if (!live.empty() && settings.changed(text))
-            for (Live &s : live) {
-                const bool on = switched_on(text, s.name);
-                if (on == s.on) continue;
-                s.on = on;
-                if (!on)   // the game's own values back, once
-                    for (size_t i = 0; i < s.entries.size(); ++i) {
-                        if (!s.have_before[i]) continue;
-                        Poke back = s.entries[i];
-                        back.value = s.before[i];
-                        apply(back);
-                        s.have_before[i] = false;
+            for (const bool pass_on : {false, true})   // the switches that go off first, then those that go on
+                for (Live &s : live) {
+                    bool on = switched_on(text, s.name);
+                    if (on && !switch_allowed(s.name, text, multiplayer)) {
+                        on = false;
+                        if (pass_on) {
+                            std::printf("Runtime: %s refused: a game with multiplayer needs the cheat password\n",
+                                        s.name.c_str());
+                            std::fflush(stdout);
+                        }
                     }
-                std::printf("Runtime: %s %s while the game runs\n", s.name.c_str(), on ? "on" : "off");
-                std::fflush(stdout);
-            }
+                    if (on == s.on || on != pass_on) continue;
+                    s.on = on;
+                    if (!on)   // the game's values back, once
+                        for (size_t i = 0; i < s.entries.size(); ++i) {
+                            Poke back = s.entries[i];
+                            if (back.has_off) back.value = back.off;
+                            else if (s.have_before[i]) back.value = s.before[i];
+                            else continue;
+                            apply(back);
+                            s.have_before[i] = false;
+                        }
+                    std::printf("Runtime: %s %s while the game runs\n", s.name.c_str(), on ? "on" : "off");
+                    std::fflush(stdout);
+                }
         for (Live &s : live)
             if (s.on)
                 for (size_t i = 0; i < s.entries.size(); ++i) {

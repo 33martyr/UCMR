@@ -21,6 +21,7 @@
 #include "native.h"
 #include "json.h"
 #include "stick_zones.h"
+#include "cheat_lock.h"   // the cheat password (Cheats page)
 #include "port.h"
 
 #include <algorithm>
@@ -233,14 +234,46 @@ const std::vector<std::pair<std::string, std::string>> GAME_SPEEDS = {
 Value unlocks_section(const State &state);   // defined with ADVANCED's toggles
 std::string config_str(const State &state, const std::string &key, const std::string &fallback);
 std::string text_of(const Value &v);
+Value box(const std::string &id, const char *dir, Value items);
+Value packed_fill(Value item, const char *side, const char *fill);
+
+// Every switch here and the game speed need the cheat password (cheat_lock.h), the unlocks (the right column) do not.
+// Once it was given on this PC, launcher.json holds its key (cheat_key; core.cpp cheat_unlock).
+bool cheats_unlocked(const State &state) { return cheat_lock::key_valid(config_str(state, "cheat_key", "")); }
+
+// the password box: typing goes to the core's memory only (call cheat_password), Enter or Unlock checks it
+Value cheat_password_row() {
+    Value entry = Value::object();
+    entry.set("t", Value::text("entry"));
+    entry.set("id", Value::text("native:cheats:field:password"));
+    entry.set("v", Value::text(""));   // the password is never sent back to the page
+    entry.set("secret", Value::boolean(true));
+    Value button = Value::object();
+    button.set("id", Value::text("native:cheats:unlock"));
+    button.set("text", Value::text("Unlock"));
+    entry.set("button", std::move(button));
+    entry = packed_fill(std::move(entry), "top", "x");
+    entry.set("expand", Value::boolean(true));
+    Value well = array();
+    well.items.push_back(std::move(entry));
+    return row("native:cheats:row:password", "Cheat password",
+               "Every switch here and the game speed need it; Unlock all chapters and Unlock all rewards do not. A game "
+               "started with one of them on without it has no multiplayer, only the campaign.",
+               box("native:cheats:well:password", "v", std::move(well)));
+}
 
 Value page_cheats(const State &state) {
     const Value &config = state.config;
     Value items = array();
     items.items.push_back(label("native:cheats:intro",
-                                "Switches the developers built into the games. They take effect when a game launches and "
-                                "require update 1.02.",
+                                "Switches the developers built into the games. They take effect at once, also in a game "
+                                "that runs, and require update 1.02.",
                                 MUTED, CARD, 9));
+    if (cheats_unlocked(state))
+        items.items.push_back(label("native:cheats:password",
+                                    "The cheat password was given on this PC: every switch can be turned on, also in a "
+                                    "game with multiplayer.",
+                                    MUTED, CARD, 9));
     // one card: the switches, then debug mode and the game speed (the debug section's rows come last)
     std::vector<std::vector<std::string>> cheats = cheat_list();
     std::stable_partition(cheats.begin(), cheats.end(), [](const auto &c) { return c[3] != "debug"; });
@@ -253,19 +286,43 @@ Value page_cheats(const State &state) {
     items.items.push_back(separator());
     items.items.push_back(row("native:cheats:row:game_speed", "Game speed",
                               "Slows the game down or speeds it up, with the presets of the games' own Clock menus. "
-                              "Works without debug mode, in all three games; keep Normal for online play.",
+                              "Works without debug mode, in all three games; needs the cheat password like the "
+                              "switches.",
                               choice("native:cheats:game_speed", Value::text(config_str(state, "game_speed", "1")),
                                      GAME_SPEEDS, "")));
     Value page = array();
+    if (!cheats_unlocked(state)) {
+        items.items.push_back(separator());
+        items.items.push_back(cheat_password_row());
+    }
     page.items.push_back(section("native:cheats", "Developer switches", std::move(items)));
     page.items.push_back(unlocks_section(state));   // the right column
     return page;
 }
 
-// A toggle "native:cheats:cheat_<name>" sets that key; the choice "native:cheats:game_speed" sets game_speed.
-bool act_cheats(const std::string &id, const std::string &kind, const Value &value, Changes &changes) {
+// A toggle "native:cheats:cheat_<name>" sets that key; the choice "native:cheats:game_speed" sets game_speed. Turning
+// one on (a speed other than Normal) needs the cheat password; without it the core says so (call cheat_locked).
+// Turning one off never does. The password box: each edit goes to the core (cheat_password), Enter or the Unlock
+// button checks it (cheat_unlock).
+bool act_cheats(const State &state, const std::string &id, const std::string &kind, const Value &value, Changes &changes) {
+    auto call = [&changes](const char *name, const Value *v = nullptr) {
+        changes.call = Value::object();
+        changes.call.set("name", Value::text(name));
+        if (v) changes.call.set("value", *v);
+        return true;
+    };
+    if (id == "native:cheats:field:password") {
+        if (kind == "entry") {
+            const Value typed = Value::text(value.kind == Value::String ? value.s : "");
+            return call("cheat_password", &typed);
+        }
+        return kind == "enter" && call("cheat_unlock");
+    }
+    if (id == "native:cheats:unlock") return kind == "button" && call("cheat_unlock");
+    const bool unlocked = cheats_unlocked(state);
     if (kind == "choice" && id == "native:cheats:game_speed") {
         const std::string v = text_of(value);
+        if (v != "1" && !unlocked) return call("cheat_locked");
         for (auto &o : GAME_SPEEDS)
             if (o.first == v) {
                 changes.config.set("game_speed", Value::text(v));
@@ -278,6 +335,7 @@ bool act_cheats(const std::string &id, const std::string &kind, const Value &val
     const std::string key = id.substr(std::strlen("native:cheats:"));
     for (auto &cheat : cheat_list())
         if (key == "cheat_" + cheat[0]) {
+            if (value.truthy() && !unlocked) return call("cheat_locked");
             changes.config.set(key, Value::boolean(value.truthy()));
             return true;
         }
@@ -4076,7 +4134,7 @@ UN_API int un_page_act(const char *name, const char *id, const char *kind, const
     if (!json::parse(value_json && *value_json ? value_json : "null", value)) value = Value::null();
     const std::string n = name ? name : "", i = id ? id : "", k = kind ? kind : "";
     Changes changes;
-    if (n == "cheats") act_cheats(i, k, value, changes);
+    if (n == "cheats") act_cheats(state, i, k, value, changes);
     else if (n == "performance") act_performance(i, k, value, changes);
     else if (n == "display") act_display(state, i, k, value, changes);
     else if (n == "overview") act_overview(i, k, changes);
