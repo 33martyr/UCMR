@@ -17,9 +17,8 @@ __pycache__/
 # u2mp research tools stay local (Documents/Uncharted_Collection_MP/u2mp-tools)
 /u2mp/tools/
 
-# never commit a compiled helper or its local build folders (private; older ones held game values)
+# never commit a compiled helper (its link.json is committed: every package carries it)
 u3mp/patcher/build/*/profile-helper.bin
-u3mp/patcher/build/*/link.json
 
 # launcher-qt/native build output (tools/package_windows.sh builds it)
 launcher-qt/native/build/
@@ -44,3 +43,6 @@ u3mp/bin/
 # the console package makers, put here by tools/console_makers.sh in the package builds
 u3mp/patcher/ps4pkg/
 u3mp/patcher/ps3pkg/
+
+# the online libraries (u3mp/online-source/build.sh --install, or the package jobs build them there)
+u3mp/patcher/online/

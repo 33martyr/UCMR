@@ -448,8 +448,8 @@ never bundle `libvulkan`, `libGL`, `libc`, X11/Wayland client libraries.
 
 `windows-latest`, `msys2/setup-msys2@v2` (CLANG64, pacboy packages incl. `qt6-*`, `sdl3`, `opus`, `vulkan-*`,
 `zydis`, `python`, UCRT64 binutils), default shell `msys2 {0}`, two `pwsh` steps (git config; the release step with
-`gh release create`), ccache, the small FFmpeg cache, the private package files step (builds `apply.cpp` with
-`-municode -static -lbcrypt`), `tools/package_windows.sh`, upload of `UCMR_windows.zip`. The release step runs inside
+`gh release create`), ccache, the small FFmpeg cache, the online libraries step (`u3mp/online-source/build.sh`),
+`tools/package_windows.sh`, upload of `UCMR_windows.zip`. The release step runs inside
 the Windows job.
 
 ### 7.4 A Linux job next to it
@@ -494,8 +494,8 @@ The plan:
   SDL3 (build from source if the distro lacks it), fmt, boost, robin-map, xxhash, zydis, opus, Qt 6 (base +
   declarative), libcurl, zlib, X11/Wayland dev headers, binutils.
 - Steps: runtime (`gow3_pc/build.sh`), small FFmpeg (Linux branch), launcher core (`launcher-qt/native/build.sh` →
-  `libuncharted_native.so`), importers (`u3import`, `u3fix`, `u2import`), private package files (the same `apply.cpp`,
-  compiled with `main` on Linux), Qt window (CMake), `tools/package_linux.sh`, tests (`ctest` / the same test
+  `libuncharted_native.so`), importers (`u3import`, `u3fix`, `u2import`), the online libraries (`u3mp/online-source/build.sh`),
+  Qt window (CMake), `tools/package_linux.sh`, tests (`ctest` / the same test
   targets as Windows), upload `UCMR_linux.tar.gz`, `UCMR_linux.AppImage` and its `.zsync`.
 - Both jobs run on every push/PR; the release moves to a third job (`needs: [windows, linux]`) that downloads both
   artifacts and runs `gh release create` once with both assets (bash, no `pwsh`).

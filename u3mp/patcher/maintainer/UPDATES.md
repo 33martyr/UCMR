@@ -31,11 +31,11 @@ changed.
 * **Converter or recipe change**: make the change in `u3mp/patcher/recipe|tools` (C++ for any code: a u3fix
   command, see `recipe/ADDING-A-FIX.md`) and test it with `u3import.exe --recipe ... --only <id>`. Bump
   `recipe/VERSION` when steps change, because the status line shows it. `recipe/CONTENT_ID` is written by the
-  release build (the private files' apply.cpp: `u3import --recipe-fingerprint` gives the same value).
+  package scripts (`tools/package_*.sh`, with `u3import --recipe-fingerprint`).
 * **New multiplayer helper build**: `scratch/u3x-tools/ship_helper.sh` (maintainer tooling, not in this
   repository) moves `u3mp/patcher/build/vX.YZ` along and makes the build's `link.json`
   (`maintainer-tools/link-delta`): the linked image as copies from the menu shell plus the helper build's own bytes,
-  shipped through the private files. The launcher picks the highest version, and the players' image is relinked.
+  committed next to `build.json`. The launcher picks the highest version, and the players' image is relinked.
 * **Release**: write the notes (only what is new in this version) in a file outside this repository and run
   `tools/release.sh X.Y.Z NOTES.md`: it sets `tools/VERSION`, commits, pushes `main` and the annotated tag vX.Y.Z
   whose message is the notes. `.github/workflows/build-windows.yml` builds the package with

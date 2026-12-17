@@ -493,44 +493,14 @@ jobs:
       - name: Small FFmpeg
         run: bash tools/build_ffmpeg.sh
 
-      # The private package files, as in the other builds: a release needs them, other builds go on without them. The
-      # online libraries are built from their source here, so they run on macOS; nothing of that source reaches this
-      # public log.
-      - name: Private package files
-        env:
-          EXTRA_REPO: ${{ vars.PACKAGE_EXTRA_REPO || secrets.PACKAGE_EXTRA_REPO }}
-          EXTRA_TOKEN: ${{ secrets.PACKAGE_EXTRA_TOKEN }}
-        run: |
-          if [[ -z $EXTRA_REPO || -z $EXTRA_TOKEN ]]; then
-            [[ $IS_RELEASE == true ]] && { echo "::error::the private package files are not set up"; exit 1; }
-            echo "no private package files: building without them"
-            echo "PACKAGE_WITHOUT_HELPER=1" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          files=$RUNNER_TEMP/private-files
-          # with their history (file contents fetched as needed): the commit holding this build's helper (pick_private_files.sh)
-          git clone -q --filter=blob:none "https://x-access-token:${EXTRA_TOKEN}@github.com/${EXTRA_REPO}.git" "$files" > /dev/null 2>&1 ||
-            { echo "::error::the private package files could not be fetched"; exit 1; }
-          bash tools/pick_private_files.sh "$files"
-          if ! grep -q '^macos ' "$files/private-files.txt"; then
-            [[ $IS_RELEASE == true ]] && { echo "::error::the private package files have no macOS part yet"; exit 1; }
-            echo "the private package files have no macOS part yet: a test package without them"
-            echo "PACKAGE_WITHOUT_HELPER=1" >> "$GITHUB_ENV"
-            rm -rf "$files"
-            exit 0
-          fi
-          CC=clang CXX=clang++ bash "$files/online-source/build.sh" > /dev/null 2>&1 ||
-            { echo "::error::the online libraries did not build"; exit 1; }
-          install -m 755 "$files/online-source/build/u3_online.dylib" "$files/online-source/build/u2_online.dylib" \
-            "$files/launcher-files/u3mp/patcher/online/"
-          clang++ -std=c++20 -O2 "$files/apply.cpp" -o "$files/apply" > /dev/null 2>&1 ||
-            { echo "::error::the private package files' apply program did not build"; exit 1; }
-          APPLY_FILES="$files" "$files/apply" "$GITHUB_WORKSPACE"
-          rm -rf "$files"
+      # The online libraries (u3mp/online-source), built here so they run on macOS, and installed into
+      # u3mp/patcher/online/ for the package.
+      - name: Online libraries
+        run: CC=clang CXX=clang++ bash u3mp/online-source/build.sh --install
 
       # The console package makers (u3mp/patcher/ps4pkg, ps3pkg; the Multiplayer tabs' Crossplay rows), built here from
-      # their own private repository: the variable PACKAGE_PKG_REPO names it, PACKAGE_PKG_TOKEN (else the private files'
-      # token) reads it. Without them: a package without the makers (a release needs them).
+      # their own private repository: the variable PACKAGE_PKG_REPO names it, PACKAGE_PKG_TOKEN (else the older
+      # PACKAGE_EXTRA_TOKEN) reads it. Without them: a package without the makers (a release needs them).
       - name: Console package makers
         env:
           PKG_REPO: ${{ vars.PACKAGE_PKG_REPO }}
@@ -757,41 +727,17 @@ jobs:
           echo "X64_PACKAGE=$res" >> "$GITHUB_ENV"
 
       # As in the x64 job: u3_online.dylib (the launcher and the importers load it) built from its source here (arm64);
-      # u2_online.dylib is the x64 package's, since the x86-64 game runtime loads it; then the apply program
-      - name: Private package files
-        env:
-          EXTRA_REPO: ${{ vars.PACKAGE_EXTRA_REPO || secrets.PACKAGE_EXTRA_REPO }}
-          EXTRA_TOKEN: ${{ secrets.PACKAGE_EXTRA_TOKEN }}
+      # u2_online.dylib is the x64 package's, since the x86-64 game runtime loads it
+      - name: Online libraries
         run: |
-          if [[ -z $EXTRA_REPO || -z $EXTRA_TOKEN ]]; then
-            [[ $IS_RELEASE == true ]] && { echo "::error::the private package files are not set up"; exit 1; }
-            echo "no private package files: building without them"
-            echo "PACKAGE_WITHOUT_HELPER=1" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          files=$RUNNER_TEMP/private-files
-          git clone -q --filter=blob:none "https://x-access-token:${EXTRA_TOKEN}@github.com/${EXTRA_REPO}.git" "$files" > /dev/null 2>&1 ||
-            { echo "::error::the private package files could not be fetched"; exit 1; }
-          bash tools/pick_private_files.sh "$files"
-          if ! grep -q '^macos ' "$files/private-files.txt"; then
-            [[ $IS_RELEASE == true ]] && { echo "::error::the private package files have no macOS part yet"; exit 1; }
-            echo "PACKAGE_WITHOUT_HELPER=1" >> "$GITHUB_ENV"
-            rm -rf "$files"
-            exit 0
-          fi
-          CC=clang CXX=clang++ bash "$files/online-source/build.sh" > /dev/null 2>&1 ||
-            { echo "::error::the online libraries did not build"; exit 1; }
+          CC=clang CXX=clang++ bash u3mp/online-source/build.sh
           [[ -f $X64_PACKAGE/u3mp/patcher/online/u2_online.dylib ]] || { echo "::error::no u2_online.dylib in the x64 package"; exit 1; }
-          install -m 755 "$files/online-source/build/u3_online.dylib" "$X64_PACKAGE/u3mp/patcher/online/u2_online.dylib" \
-            "$files/launcher-files/u3mp/patcher/online/"
-          clang++ -std=c++20 -O2 "$files/apply.cpp" -o "$files/apply" > /dev/null 2>&1 ||
-            { echo "::error::the private package files' apply program did not build"; exit 1; }
-          APPLY_FILES="$files" "$files/apply" "$GITHUB_WORKSPACE"
-          rm -rf "$files"
+          mkdir -p u3mp/patcher/online
+          install -m 755 u3mp/online-source/build/u3_online.dylib "$X64_PACKAGE/u3mp/patcher/online/u2_online.dylib" u3mp/patcher/online/
 
       # The console package makers (u3mp/patcher/ps4pkg, ps3pkg; the Multiplayer tabs' Crossplay rows), built here from
-      # their own private repository: the variable PACKAGE_PKG_REPO names it, PACKAGE_PKG_TOKEN (else the private files'
-      # token) reads it. Without them: a package without the makers (a release needs them).
+      # their own private repository: the variable PACKAGE_PKG_REPO names it, PACKAGE_PKG_TOKEN (else the older
+      # PACKAGE_EXTRA_TOKEN) reads it. Without them: a package without the makers (a release needs them).
       - name: Console package makers
         env:
           PKG_REPO: ${{ vars.PACKAGE_PKG_REPO }}
@@ -851,12 +797,10 @@ jobs:
           cat window.log
           [[ $status == 0 ]] && grep -q '^Window check: PASS' window.log ||
             { echo "::error title=gow3-probe::the game window does not open under Rosetta 2 ($status)"; exit 1; }
-          if [[ ${PACKAGE_WITHOUT_HELPER:-} != 1 ]]; then
-            ./core_smoke --online "$res/u3mp/patcher/online/u3_online.dylib" ||
-              { echo "::error title=package::the online library does not answer"; exit 1; }
-            lipo -archs "$res/u3mp/patcher/online/u2_online.dylib" | grep -qw x86_64 ||
-              { echo "::error title=package::u2_online.dylib is not x86_64 (the game runtime loads it)"; exit 1; }
-          fi
+          ./core_smoke --online "$res/u3mp/patcher/online/u3_online.dylib" ||
+            { echo "::error title=package::the online library does not answer"; exit 1; }
+          lipo -archs "$res/u3mp/patcher/online/u2_online.dylib" | grep -qw x86_64 ||
+            { echo "::error title=package::u2_online.dylib is not x86_64 (the game runtime loads it)"; exit 1; }
           "$res/u3mp/bin/ffmpeg" -version | head -1 | grep -q '^ffmpeg version 8.1.1' || { echo "::error title=ffmpeg::FFmpeg does not start"; exit 1; }
           OUT=$res bash tools/importer_smoke.sh
 
