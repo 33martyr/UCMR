@@ -1157,6 +1157,7 @@ overlay-r3	u3data/build/main/pak23/ps4/yemen-multi-wide.pak	19012912	1be30ea571d
 overlay-r3	u3data/build/main/pak23/ps4/yemen-multi.pak	73592784	3a48677c404c18ef727b7217664e413165775b2fbeba3bdaf0f609eb9a85d766	1793590748
 overlay-r3	u3data/build/main/sound1/banks/ps4/bat2.bnk	203248	61459337e095e42130c7a19d04253a80de44891f5fbbd0297fe66eea67f2ffea	1793116296
 overlay-r3	u3data/build/main/sound1/banks/ps4/beretta-M92F-silenced.bnk	10608	cce971e27f42bc59e1b36a3ae31c0e75777a24ef82466fc2300adb00d59aa570	1793116296
+overlay-r3	u3data/build/main/sound1/banks/ps4/bullet-impacts.bnk	2037888	209697bcc467b8eaf6319680a73d124f9731e2b0702ef4f84dede95202b88eac	1797538210
 overlay-r3	u3data/build/main/sound1/banks/ps4/car-destruction.bnk	862800	b6c6fcc2773ac68bdb0bf0a81f5543ec47d16fe737c48803dbaf3c16b26314d9	1793116296
 overlay-r3	u3data/build/main/sound1/banks/ps4/cardboard-filing-box.bnk	237056	59f0f5d2d635e1032f959aead9dec8c52e6461a911bce732eaf21ca5c8001abd	1793116296
 overlay-r3	u3data/build/main/sound1/banks/ps4/cave-multi-dlc.bnk	1046927	e2411caf1792974ce76317535cb483d035b18e3ce0c19f921ff95bdfe89a8424	1793116296
@@ -1213,6 +1214,7 @@ overlay-r3	u3data/build/main/sound1/banks/ps4/phys-plate.bnk	48768	8a5d1f31bdcbd
 overlay-r3	u3data/build/main/sound1/banks/ps4/phys-riot-shield.bnk	64896	6378c9602b70d6a0858c8bbddea4e023ad3f4936a6db2e8a2c0d2be8b6182f90	1793116310
 overlay-r3	u3data/build/main/sound1/banks/ps4/phys-rock.bnk	175952	2425f3d89ccec22c11280f74aff1316fc7f87a3465603d83a2a7cc0b99a5e74f	1793117157
 overlay-r3	u3data/build/main/sound1/banks/ps4/phys-wax-thuds.bnk	17168	08febec06a9b7b7d5c68b05601ba9d665bb211a92a8b227d1a057b0d9fac1cf7	1793117157
+overlay-r3	u3data/build/main/sound1/banks/ps4/phys-weldingtank.bnk	603248	888ff6d5cd448076e8799cc8d1d35625a98de4f8457e90b810c60e5c1eb0d309	1797538210
 overlay-r3	u3data/build/main/sound1/banks/ps4/phys-wood-thin.bnk	204768	0031f6f52b1fe030d876c92aec64bad46c6bcdd90098d656ab99e848cc0e52a5	1793117157
 overlay-r3	u3data/build/main/sound1/banks/ps4/physics-computer.bnk	40160	16a11b65357508cd03eb6288bf9864e89ae90759d7abee378cae63f629ebec3e	1793116310
 overlay-r3	u3data/build/main/sound1/banks/ps4/physics-temple-lamp.bnk	50400	c8d1199e2b334ebb32783f9e0f1c795d825d45dca51f3dd828cdf41a1ac0dfa2	1793116310

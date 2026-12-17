@@ -2644,14 +2644,14 @@ void u3_ps3_values() {
 // put it in place just before, server_place_commands); in every other case (no DNS, no set of this server yet, the
 // import's own files) the folder keeps no net18.bin, so no game connects to another server's machines. Called before
 // every game start.
-// the set id of the DNS server now ("" without a DNS): the importer's name for its set (servers.cpp id_of)
-std::string u3_server_id() {
-    const std::string dns = u3_dns();
+// the set id of a DNS server ("" without a DNS): the importers' name for its set (servers.cpp id_of)
+std::string server_id(const std::string &dns) {
     if (dns.empty()) return "";
     sha256::Hash h;
     h.update(dns.data(), dns.size());
     return "s" + h.hex().substr(0, 10);
 }
+std::string u3_server_id() { return server_id(u3_dns()); }
 void u3_server_list() {
     const std::string to = join(join(g.user_dir, "data"), "net18.bin");
     const std::string id = u3_server_id();
@@ -2721,12 +2721,15 @@ void u3_env(std::vector<std::pair<std::string, Value>> &env) {
 void u2_env(std::vector<std::pair<std::string, Value>> &env, const std::string &overlay) {
     for (const char *k : {"UNCHARTED_U2MP_OVERLAY", "UNCHARTED_U2MP", "UNCHARTED_U2MP_NAME", "UNCHARTED_U2MP_JOIN",
                           "UNCHARTED_U2MP_RELAY", "UNCHARTED_U2MP_ONLINE_DLL", "UNCHARTED_U2MP_ONLINE_EXE", "UNCHARTED_U2MP_ONLINE_LIB",
-                          "UNCHARTED_U2MP_SYNC", "UNCHARTED_U2MP_SYNC_DIR", "UNCHARTED_U2MP_SYNC_LOG"})
+                          "UNCHARTED_U2MP_SYNC", "UNCHARTED_U2MP_SYNC_DIR", "UNCHARTED_U2MP_SYNC_LOG", "UNCHARTED_U2MP_SERVER"})
         env.push_back({k, Value::null()});
     if (overlay.empty() || cheats_block_mp()) return;   // no overlay, or a cheat on without the cheat password
     env.push_back({"UNCHARTED_U2MP_OVERLAY", Value::text(overlay + ";" + u2_files())});
     env.push_back({"UNCHARTED_U2MP", Value::text("1")});
     env.push_back({"UNCHARTED_U2MP_NAME", Value::text("Drake")});
+    // the server's set id: each server keeps its own Cinema films (a film holds an index into its server's game list)
+    const std::string server = server_id(u2_dns());
+    if (!server.empty()) env.push_back({"UNCHARTED_U2MP_SERVER", Value::text(server)});
     // Multiplayer: the game checks the server's game data, downloads it and converts it itself on its Connecting page,
     // with the server phase's command (its arguments one per line); not while an import runs here
     if (!u2_running()) {

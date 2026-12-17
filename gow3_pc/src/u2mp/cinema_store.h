@@ -4,7 +4,7 @@
 // feeds the game's replay stream to and from these files, is cinema.cpp. File format and the PS3
 // functions this follows: u2mp/docs/CINEMA.md.
 //
-// File (<user dir>/u2mp/cinema/<yyyymmdd-hhmmss>.u2cinema), all little-endian:
+// File (<user dir>/u2mp/servers/<set id>/cinema/<yyyymmdd-hhmmss>.u2cinema, or u2mp/cinema without a server), all little-endian:
 //   0x000  header, kHeaderSize bytes: the game's cinema header (cinema object +0x1c8), magic first
 //   0x4b0  the replay stream: the game's BitStream words (u32, bit n in word n>>5 under mask
 //          0x80000000 >> (n & 31)), whole words, as the game wrote them:
