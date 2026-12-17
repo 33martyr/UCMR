@@ -10870,7 +10870,7 @@ EXT static void x72_skins(uintptr_t base){
  sr_flush();}
 EXT static void n25_tick(uintptr_t base){
  x72_skins(base);
- u3x_grenade_tri(base);   /* v7.287 r2 S06 4.26: the grenade throw-back triangle (MP: colon-form material; else the program's entry back) */
+ u3x_grenade_tri(base);   /* v7.287 r2 S06 4.26: the grenade throw-back triangle (colon-form material; v7.320: in every mode) */
  if(!*(uint8_t*)(base+0x17d5c61u)){X.ea[63]=0;return;}
  x45_level_tick(base);x61_round_clock(base);
  u3x_rank_popup_tick(base);}   /* r2 S06 */

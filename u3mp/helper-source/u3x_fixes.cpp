@@ -21616,30 +21616,24 @@ extern "C" U3X_FN void u3x_k47_hud(uintptr_t base, void *s, uint32_t *diag) {
     }
 }
 
-// 4.26 (v7.287): the grenade throw-back triangle. The HUD's grenade icon cache entry for it (image 0x1805f38: u32 id,
-// u32 table selector, s32 index) is built from the program's slash-form name, which no PS4 material carries. While
-// multiplayer runs the entry names the colon-form material and its index in the HUD material table (checked every
-// pass); outside multiplayer the program's own entry is put back.
+// 4.26 (v7.287; single player and co-op since v7.320): the grenade throw-back triangle. The HUD's grenade icon cache
+// entry for it (image 0x1805f38: u32 id, u32 table selector, s32 index) is built from the program's slash-form name,
+// which the HUD material table here does not hold, in every mode. The entry names the colon-form material and its
+// index in the HUD material table (checked every pass). Multiplayer sets it even while the table lacks the material
+// (as since v7.287); outside multiplayer it is set only once the table has it, and the program's own entry stays (or
+// is put back) until then.
 namespace s06b {
 U3X_RO const char tri_name[] = "general/hud/buttons/triangle-button:default\0";
 constexpr uintptr_t IMG_TRI_ENTRY = 0x1805f38, IMG_MP = 0x17d5c61, IMG_UI = 0x1b24bc8;
 }  // namespace s06b
-U3X_BSS uint32_t u3x_tri_d[4];   // [0] passes that set the entry, [1] last index (-1: not found), [2] restores
+U3X_BSS uint32_t u3x_tri_d[4];   // [0] multiplayer passes that set the entry, [1] last index (-1: not found),
+                                 // [2] passes outside multiplayer that put the program's entry back, [3] that set it
 
 extern "C" U3X_FN void u3x_grenade_tri(uintptr_t base) {
     using namespace s06b;
     IdPair id[1];
     name_ids(tri_name, id, 1);
     uint32_t *e = &at<uint32_t>(base + IMG_TRI_ENTRY);
-    if (at<uint8_t>(base + IMG_MP) == 0) {
-        if (e[0] == id[0].ps4) {
-            e[0] = id[0].ps3;
-            e[1] = 0;
-            e[2] = 0xffffffffu;
-            u3x_tri_d[2] = u3x_tri_d[2] + 1;
-        }
-        return;
-    }
     if (e[0] != id[0].ps3 && e[0] != id[0].ps4) return;
     int32_t j = -1;
     const uint8_t *ui = at<uint8_t *>(base + IMG_UI);
@@ -21650,11 +21644,21 @@ extern "C" U3X_FN void u3x_grenade_tri(uintptr_t base) {
         for (uint32_t k = 0; k < count; ++k)
             if (rd<uint32_t>(entries, 0x28 * static_cast<uintptr_t>(k) + 8) == id[0].ps4) { j = static_cast<int32_t>(k); break; }
     }
+    u3x_tri_d[1] = static_cast<uint32_t>(j);
+    const bool mp = at<uint8_t>(base + IMG_MP) != 0;
+    if (!mp && j < 0) {
+        if (e[0] == id[0].ps4) {
+            e[0] = id[0].ps3;
+            e[1] = 0;
+            e[2] = 0xffffffffu;
+            u3x_tri_d[2] = u3x_tri_d[2] + 1;
+        }
+        return;
+    }
     e[0] = id[0].ps4;
     e[1] = 0;
     e[2] = static_cast<uint32_t>(j);
-    u3x_tri_d[0] = u3x_tri_d[0] + 1;
-    u3x_tri_d[1] = static_cast<uint32_t>(j);
+    u3x_tri_d[mp ? 0 : 3] = u3x_tri_d[mp ? 0 : 3] + 1;
 }
 
 // 4.23: weapon panel origin from PS4's to PS3 1.19's (32-bit patterns only).
