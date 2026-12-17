@@ -1,10 +1,13 @@
-// Recipe step convert-banks: overlay-r3 sound1/banks/ps4, the 124 PS3 sound banks converted to the PS4 SCREAM format.
+// Recipe step convert-banks: overlay-r3 sound1/banks/ps4, the 124 PS3 sound banks converted to the PS4 SCREAM format, and
+// two PS4 banks with the PS3 sounds they lack added (bullet-impacts, phys-weldingtank).
 // Replaces convert_banks.py and bnkconv.py.
-//   u3fix sound-banks --project P --job J --ps3-disc D --ps3-update D [--out DIR] [--backup DIR] [--only a.bnk,b.bnk]
+//   u3fix sound-banks --project P --job J --ps3-disc D --ps3-update D [--ps4 D] [--out DIR] [--backup DIR] [--only a.bnk,b.bnk]
 //                     [--ffmpeg EXE] [--jobs N] [--force] [--apply]
 // banks_list.json (job folder): output name, archive (disc:build/main/sound1/banks.psarc, disc:goty-dlc.psarc,
-// update:dlc-patch18.psarc), entry, reference sha256. adsr_env.json: the original converter's SPU ADSR -> PS4 envelope
-// table (142 pairs learned from retail bank pairs) with its nearest-pair fallback.
+// update:dlc-patch18.psarc), entry, reference sha256, and "ps4" in a fifth column for a bank written as the PS4 retail
+// bank (--ps4) with the sounds of the converted PS3 bank that it lacks added (sound_bank_add). adsr_env.json: the
+// original converter's SPU ADSR -> PS4 envelope table (142 pairs learned from retail bank pairs) with its nearest-pair
+// fallback.
 //
 // PS3 bank (SBlk v4 / v5, big endian) -> PS4 (SBlk v13, little endian): the sound table (12 -> 0x24 bytes), the grain
 // table (data grains point into the grain data, others keep three u8 params or a u24), the grain data blocks by type
@@ -457,7 +460,193 @@ void clear_u2_stream_chain(Bytes &d) {
     }
 }
 
+// ---- a PS4 bank (SBlk v13) as its parts, to add sounds to it. The layout as the retail PS4 banks have it: file header
+// {3, 2, 0x20, SBlk size, audio offset (16-aligned), audio size, 0, 0}; SBlk words {13, 5, 0, 0, flags, 0x50, grain
+// table, 0, end, names, grain data, names, names end}, u16 sounds, grains, a bank value, 0; then the sounds (0x24 bytes:
+// +8 grain count, +12 byte offset of the first grain), the grains (8 bytes), the grain data, the name table, 48 zero
+// bytes per sound, and {0, 0, 0, 0, 1, 0, 0, 0, 0}. Name table: {0, 0, 0x10, 0x10 + 16 N}, N entries {name offset, id,
+// u16 id % N, u16 next entry of that chain or 0xffff, u16 sound, 0}, then the names in sound order. An entry sits in
+// slot id % N when that slot is free (sounds in order), else, after those, in the lowest free slot at the end of its
+// chain. This rebuilds 397 retail PS4 name tables of both games byte for byte.
+struct Bank13 {
+    uint32_t flags = 0;
+    uint16_t value = 0;
+    std::vector<Bytes> snd, gr;
+    Bytes gd, audio;
+    std::vector<std::pair<uint32_t, std::string>> names;   // per sound: id, name
+};
+Bank13 parse13(const Bytes &d, const std::string &what, bool retail) {   // retail: no padding between the tables (convert pads them to 16)
+    auto need = [&](bool c, const char *why) {
+        if (!c) throw Stop(what + ": not a PS4 bank of the known layout (" + why + ")");
+    };
+    need(d.size() >= 0x70 && rle32(d, 0) == 3 && rle32(d, 4) == 2 && rle32(d, 8) == 0x20 && !std::memcmp(d.data() + 0x20, "SBlk", 4), "header");
+    const size_t s = 0x20;
+    uint32_t w[14];
+    for (int k = 1; k < 14; k++) w[k] = rle32(d, s + 4 * size_t(k));
+    const uint32_t sblk = rle32(d, 12), doff = rle32(d, 16), asz = rle32(d, 20);
+    need(w[1] == 13 && w[2] == 5 && !w[3] && !w[4] && w[6] == 0x50 && !w[8] && w[10] == w[12], "SBlk words");
+    Bank13 b;
+    b.flags = w[5];
+    const uint32_t go = w[7], end = w[9], no = w[10], gdo = w[11], ne = w[13];
+    const uint16_t nsnd = rle16(d, s + 0x38), ngr = rle16(d, s + 0x3a);
+    b.value = rle16(d, s + 0x3c);
+    need((retail ? go == 0x50 + 0x24u * nsnd && gdo == go + 8u * ngr : go >= 0x50 + 0x24u * nsnd && gdo >= go + 8u * ngr) && no >= gdo && ne > no &&
+             end == ne + 48u * nsnd && sblk == end + 9, "table offsets");
+    need(doff == ((0x20 + sblk + 15) & ~15u) && size_t(doff) + asz == d.size(), "audio");
+    for (uint32_t i = 0; i < nsnd; i++) b.snd.push_back(sub(d, s + 0x50 + 0x24ull * i, s + 0x50 + 0x24ull * i + 0x24));
+    for (uint32_t i = 0; i < ngr; i++) b.gr.push_back(sub(d, s + go + 8ull * i, s + go + 8ull * i + 8));
+    b.gd = sub(d, s + gdo, s + no);
+    const Bytes nt = sub(d, s + no, s + ne), tail = sub(d, s + ne, s + end + 9);
+    need(std::all_of(tail.begin(), tail.end() - 9, [](uint8_t c) { return c == 0; }) && Bytes(tail.end() - 9, tail.end()) == Bytes{0, 0, 0, 0, 1, 0, 0, 0, 0}, "tail");
+    need(rle32(nt, 0) == 0 && rle32(nt, 4) == 0 && rle32(nt, 8) == 0x10 && rle32(nt, 12) == 0x10 + 16u * nsnd, "name table header");
+    b.names.resize(nsnd);
+    std::vector<bool> seen(nsnd);
+    for (uint32_t i = 0; i < nsnd; i++) {
+        const size_t p = 0x10 + 16ull * i;
+        const uint16_t k = rle16(nt, p + 12);
+        need(k < nsnd && !seen[k], "name table sounds");
+        seen[k] = true;
+        std::string n;
+        for (size_t c = 0x10 + 16ull * nsnd + rle32(nt, p); c < nt.size() && nt[c]; c++) n += char(nt[c]);
+        b.names[k] = {rle32(nt, p + 4), n};
+    }
+    b.audio = sub(d, doff, d.size());
+    return b;
+}
+Bytes build13(const Bank13 &b) {
+    const uint32_t nsnd = uint32_t(b.snd.size()), ngr = uint32_t(b.gr.size());
+    // name table
+    Bytes str;
+    std::vector<uint32_t> soff(nsnd);
+    for (uint32_t i = 0; i < nsnd; i++) {
+        soff[i] = uint32_t(str.size());
+        str.insert(str.end(), b.names[i].second.begin(), b.names[i].second.end());
+        str.push_back(0);
+    }
+    std::vector<int> at(nsnd, -1), next(nsnd, -1), late;
+    for (uint32_t i = 0; i < nsnd; i++) {
+        const uint32_t h = b.names[i].first % nsnd;
+        if (at[h] < 0) at[h] = int(i);
+        else late.push_back(int(i));
+    }
+    uint32_t fr = 0;
+    for (int i : late) {
+        while (at[fr] >= 0) fr++;
+        at[fr] = i;
+        uint32_t c = b.names[size_t(i)].first % nsnd;
+        while (next[c] >= 0) c = uint32_t(next[c]);
+        next[c] = int(fr);
+    }
+    Bytes nt;
+    for (uint32_t v : {0u, 0u, 0x10u, 0x10u + 16 * nsnd}) le32(nt, v);
+    for (uint32_t k = 0; k < nsnd; k++) {
+        const size_t i = size_t(at[k]);
+        le32(nt, soff[i]);
+        le32(nt, b.names[i].first);
+        le16(nt, b.names[i].first % nsnd);
+        le16(nt, next[k] < 0 ? 0xffff : uint32_t(next[k]));
+        le16(nt, uint32_t(i));
+        le16(nt, 0);
+    }
+    app(nt, str);
+    nt.resize((nt.size() + 15) & ~size_t(15), 0);
+    // SBlk
+    const uint32_t go = 0x50 + 0x24 * nsnd, gdo = go + 8 * ngr, no = gdo + uint32_t(b.gd.size()), ne = no + uint32_t(nt.size()), end = ne + 48 * nsnd;
+    Bytes sb = {'S', 'B', 'l', 'k'};
+    for (uint32_t v : {13u, 5u, 0u, 0u, b.flags, 0x50u, go, 0u, end, no, gdo, no, ne}) le32(sb, v);
+    le16(sb, nsnd);
+    le16(sb, ngr);
+    le16(sb, b.value);
+    le16(sb, 0);
+    sb.resize(0x50, 0);
+    for (const Bytes &x : b.snd) app(sb, x);
+    for (const Bytes &x : b.gr) app(sb, x);
+    app(sb, b.gd);
+    app(sb, nt);
+    sb.resize(sb.size() + 48 * nsnd, 0);
+    for (uint8_t c : {0, 0, 0, 0, 1, 0, 0, 0, 0}) sb.push_back(c);
+    const uint32_t sblk = uint32_t(sb.size()), doff = (0x20 + sblk + 15) & ~15u;
+    Bytes out;
+    for (uint32_t v : {3u, 2u, 0x20u, sblk, doff, uint32_t(b.audio.size()), 0u, 0u}) le32(out, v);
+    app(out, sb);
+    out.resize(doff, 0);
+    app(out, b.audio);
+    return out;
+}
+
 }  // namespace
+
+// The PS4 retail bank `ps4` with the sounds of `ps3conv` (a PS3 bank as convert writes it) whose names the PS4 bank
+// lacks, added after its own sounds, as the PS3 bank has them: their grains, the grain data blocks (sample, envelope
+// and start-sound records), and their samples in the PS3 codecs. A start-sound record (data type 5) that names a sound
+// of the bank by its index gets the sound's index in the new bank. Stops on a grain the sounds would need that this does
+// not know (stream grains and data types 6, 7, 0x2f, 0x32) and on any other bank layout.
+Bytes sound_bank_add(const Bytes &ps4, const Bytes &ps3conv, const std::string &name, std::string &note) {
+    Bank13 r = parse13(ps4, "PS4 " + name, true);
+    const Bank13 f = parse13(ps3conv, "converted PS3 " + name, false);
+    if (build13(r) != ps4) throw Stop("PS4 " + name + ": its name table or layout is not the known one");
+    std::map<std::string, uint32_t> idx;   // name -> sound in the new bank
+    for (uint32_t i = 0; i < r.snd.size(); i++) idx[r.names[i].second] = i;
+    std::vector<uint32_t> add;   // sounds of f to add
+    for (uint32_t i = 0; i < f.snd.size(); i++)
+        if (!idx.count(f.names[i].second)) {
+            idx[f.names[i].second] = uint32_t(r.snd.size() + add.size());
+            add.push_back(i);
+        }
+    // grain data block extents of f
+    std::set<size_t> offs{f.gd.size()};
+    for (const Bytes &g : f.gr)
+        if (DATA_TYPES.count(g[3])) offs.insert(rle32(g, 0) & 0xffffff);
+    std::map<size_t, size_t> blocks, samples;   // f offset -> new offset
+    for (uint32_t i : add) {
+        Bytes so = f.snd[i];
+        const uint32_t n = so[8], g0 = rle32(so, 12);
+        if (g0 % 8 || g0 / 8 + n > f.gr.size()) throw Stop("converted PS3 " + name + ": sound " + f.names[i].second + " has no grains");
+        set32(so, 12, uint32_t(8 * r.gr.size()));
+        r.snd.push_back(so);
+        r.names.push_back(f.names[i]);
+        for (uint32_t k = 0; k < n; k++) {
+            Bytes g = f.gr[g0 / 8 + k];
+            const int t = g[3];
+            if (DATA_TYPES.count(t)) {
+                if (t != 1 && t != 4 && t != 5 && t != 0x30)
+                    throw Stop(fmt("%s: sound %s has a grain of data type %#x, which adding sounds does not handle", name.c_str(), f.names[i].second.c_str(), t));
+                const size_t o = rle32(g, 0) & 0xffffff;
+                auto bl = blocks.find(o);
+                if (bl == blocks.end()) {
+                    Bytes blk = sub(f.gd, o, *offs.upper_bound(o));
+                    if (t == 1) {   // the sample: +68 audio offset, +72 size
+                        if (blk.size() < 80) throw Stop(name + ": short sample grain");
+                        const size_t ao = rle32(blk, 68), as = rle32(blk, 72);
+                        auto sm = samples.find(ao);
+                        if (sm == samples.end()) {
+                            r.audio.resize((r.audio.size() + 15) & ~size_t(15), 0);
+                            sm = samples.emplace(ao, r.audio.size()).first;
+                            app(r.audio, sub(f.audio, ao, ao + as));
+                        }
+                        set32(blk, 68, uint32_t(sm->second));
+                    } else if (t == 5) {   // start sound: +12 the sound's index in this bank, or 0xffffffff (by its name)
+                        if (blk.size() < 20) throw Stop(name + ": short start-sound grain");
+                        const uint32_t s = rle32(blk, 12);
+                        if (s != 0xffffffff) {
+                            if (s >= f.snd.size()) throw Stop(name + ": a start-sound grain names no sound of the bank");
+                            set32(blk, 12, idx.at(f.names[s].second));
+                        }
+                    }
+                    bl = blocks.emplace(o, r.gd.size()).first;
+                    app(r.gd, blk);
+                }
+                if (bl->second > 0xffffff) throw Stop(name + ": grain data too large");
+                set32(g, 0, uint32_t(t) << 24 | uint32_t(bl->second));
+            }
+            r.gr.push_back(g);
+        }
+    }
+    r.audio.resize((r.audio.size() + 15) & ~size_t(15), 0);
+    if (r.snd.size() > 0xffff || r.gr.size() > 0xffff) throw Stop(name + ": too many sounds");
+    note = fmt("PS4 bank + %zu PS3 sounds (%zu samples)", add.size(), samples.size());
+    return add.empty() ? ps4 : build13(r);
+}
 
 // one PS3 bank converted (the Uncharted 2 import): the envelope table from adsr_env.json (read once). Throws Stop.
 // `ffmpeg` is no longer used (MP3 samples stay MP3).
@@ -507,7 +696,7 @@ std::string find_ffmpeg(const std::string &arg) {
 
 
 int sound_banks(const std::vector<std::string> &argv) {
-    const Args a(argv, {"--force", "--apply"}, {"--project", "--job", "--ps3-disc", "--ps3-update", "--out", "--backup", "--only", "--ffmpeg", "--jobs"});
+    const Args a(argv, {"--force", "--apply"}, {"--project", "--job", "--ps3-disc", "--ps3-update", "--ps4", "--out", "--backup", "--only", "--ffmpeg", "--jobs"});
     const std::string project = a.need("--project");
     const fs::path job = upath(a.need("--job"));
     const fs::path outd = a.val.count("--out") ? upath(a.get("--out", "")) : upath(project) / "work" / "overlay-r3" / "u3data" / "build" / "main" / "sound1" / "banks" / "ps4";
@@ -533,7 +722,7 @@ int sound_banks(const std::vector<std::string> &argv) {
     int identical = 0, equivalent = 0, skipped = 0, missing = 0;
     const auto t0 = std::chrono::steady_clock::now();
     struct Job {
-        std::string name, path, entry, ref;
+        std::string name, path, entry, ref, ps4;   // ps4: the PS4 retail bank the PS3 sounds are added to ("" = the converted PS3 bank as it is)
     };
     std::vector<Job> jobs;
     for (const json::Value &r : rows.items) {
@@ -548,7 +737,9 @@ int sound_banks(const std::vector<std::string> &argv) {
             }
         }
         const size_t c = arc.find(':');
-        jobs.push_back({name, utf8(upath(roots.at(arc.substr(0, c))) / upath(arc.substr(c + 1))), entry, ref});
+        std::string ps4;   // a fifth column "ps4": add the PS3 bank's sounds the PS4 bank lacks to the PS4 retail bank
+        if (r.items.size() > 4 && r.items[4].s == "ps4") ps4 = utf8(upath(a.need("--ps4")) / "u3data" / "build" / "main" / "sound1" / "banks" / "ps4" / upath(name));
+        jobs.push_back({name, utf8(upath(roots.at(arc.substr(0, c))) / upath(arc.substr(c + 1))), entry, ref, ps4});
     }
     struct Res {
         Bytes out;
@@ -588,7 +779,12 @@ int sound_banks(const std::vector<std::string> &argv) {
                     data = it->second.first->read(e->second);
                 }
                 try {
-                    res[i].out = convert(data);
+                    if (j.ps4.empty()) res[i].out = convert(data);
+                    else {
+                        if (!fs::is_regular_file(upath(j.ps4))) throw Stop("missing PS4 bank " + win_path(j.ps4));
+                        std::string note;
+                        res[i].out = sound_bank_add(read_file(upath(j.ps4)), convert(data), j.name, note);
+                    }
                     res[i].ok = true;
                 } catch (const std::exception &e) {
                     res[i].fatal = e.what();

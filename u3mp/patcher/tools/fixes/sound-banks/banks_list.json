@@ -18,6 +18,13 @@
 "a15b068a6151091fe20dd19f467f49b44f3815306dd983850e1272132114a982"
 ],
 [
+"bullet-impacts.bnk",
+"disc:build/main/sound1/banks.psarc",
+"bullet-impacts.bnk",
+"209697bcc467b8eaf6319680a73d124f9731e2b0702ef4f84dede95202b88eac",
+"ps4"
+],
+[
 "car-destruction.bnk",
 "disc:build/main/sound1/banks.psarc",
 "car-destruction.bnk",
@@ -352,6 +359,13 @@
 "disc:build/main/sound1/banks.psarc",
 "phys-wax-thuds.bnk",
 "354875782dc6e5714950796c74b614e89dcdafbb9ba1ec0556b6470e71bf0122"
+],
+[
+"phys-weldingtank.bnk",
+"disc:build/main/sound1/banks.psarc",
+"phys-weldingtank.bnk",
+"888ff6d5cd448076e8799cc8d1d35625a98de4f8457e90b810c60e5c1eb0d309",
+"ps4"
 ],
 [
 "phys-wood-thin.bnk",
