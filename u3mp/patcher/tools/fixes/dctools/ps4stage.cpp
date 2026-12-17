@@ -2704,7 +2704,10 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 // also carry +0x24 = 0x101. A blocker drawn in the colour pass is invisible and never reaches the sun's
                 // shadow pass, so the sun floods interiors (London Underground's library): every blocker is shadow-only,
                 // also one whose PS3 instance word +8 has 0x10000 (a lower-case match of the material name; an upper-case
-                // spelling still needs the PS3 word clear)
+                // spelling still needs the PS3 word clear). The PS3 black mask (general/mask-black: its main pass writes
+                // only a constant black) is a sun blocker too: PS3 shows only its shadow (Borneo co-op's dropdown, the one
+                // level that uses it), retail PS4 has no such material, and drawn in the colour pass on a template it
+                // covered the rock behind it as a flat, fogged black slab
                 uint32_t sbf = 0;
                 const std::string &pm = rr.ps3mat;
                 std::string pml = pm;
@@ -2712,6 +2715,8 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 if (has(pm, "ik-only")) sbf = 0x1010000;
                 else if ((has(pml, "shadowblocker") || has(pml, "canopy-shadow")) &&
                          (!(I.x8 & 0x10000) || has(pm, "shadowblocker") || has(pm, "canopy-shadow")))
+                    sbf = 0x10000;
+                else if (!g_u2 && pml.compare(0, 18, "general/mask-black") == 0)
                     sbf = 0x10000;
                 is.st = ist.empty() ? nullptr : streams_blob(ist);
                 is.n = ist.size();
