@@ -202,6 +202,7 @@ bool leaving_seen = false;
 int leaving_cleanup = 0;
 uint8_t sent_rank = 0xff;
 uint8_t sent_team = 0xff;
+int team_default_slot = -1;   // local slot whose custom game team was last set by auto-balance (frame_work)
 std::string sent_tag;   // the clan tag our last kInfo (client) or kTags (host) carried
 double next_rate_log = 0;
 double last_clock = -1;
@@ -2435,13 +2436,17 @@ void frame_work() {
     if (transport.connected()) {
         const int32_t mode = get<int32_t>(g(kNetInfo) + 0x2c4);
         const bool coop = cooperative_match();
+        const int slot = int(transport.local_slot());
         int32_t team;
         if (coop) {
             team = hosting ? local_team() : int32_t(members[0].team);   // slot 0 is the host (3.3)
             if (team != 1 && team != 2) team = 1;
+        } else if (mode == 2 && slot == team_default_slot && local_team() != 0) {
+            team = local_team();   // custom game: the player's own choice on the Team row stays, as PS3
         } else {
-            team = int32_t(transport.local_slot() & 1) + 1;
+            team = int32_t(slot & 1) + 1;   // matchmaking, or a custom game slot just taken: auto-balance
         }
+        if (!coop) team_default_slot = slot;
         if (get<int32_t>(g(kNpd) + 0x114) != team) {
             put<int32_t>(g(kNpd) + 0x114, team);
             log("party: team preference %d for slot %u (%s, mode %d)", int(team),

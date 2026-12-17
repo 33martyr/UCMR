@@ -36,7 +36,8 @@
 // outline, as PS3.
 //
 // Also (install_carousel_hint): the picture carousels (control kind 8) draw no "<>" beside a focused, closed
-// row while a multiplayer session is up, as PS3 (u2mp/docs/MENUS.md 3.2).
+// row while a multiplayer session is up, as PS3 (u2mp/docs/MENUS.md 3.2); and (install_carousel_open) a closed
+// carousel opens only on X there, left / right move the highlight as on PS3.
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -279,6 +280,59 @@ void install_carousel_hint(int &installed) {
     ++installed;
 }
 
+// ---- picture carousels (control kind 8): only X opens a closed box in multiplayer --------------------------
+// Update 0x588360 of the kind-8 control opens its box from the closed state on input events 3 (left: opens and
+// steps back one picture), 4 (right: opens and steps on) and 5 (X: opens): `mov eax,[rbx+8]; add eax,-3;
+// cmp eax,2; ja 0x588711` at 0x5884d7, the open path at 0x5884e6. So pressing left on the Profile page's
+// Matchmaking row moved the focus onto Boosters and opened its box at once (the same for Hero / Villain). On PS3
+// left / right only move the highlight and X opens the box (u2mp/docs/MENUS.md 3.2). The test goes to a stub
+// that, while a multiplayer session is up (NET_SM > 1), lets only event 5 open the box; every other event takes
+// the closed path 0x588711 as before. The campaign's chapter carousel (also kind 8) keeps the PS4 behaviour.
+// eax is not read on either path before it is loaded again.
+constexpr uint64_t kOpenTest = 0x5884da;   // add eax,-3; cmp eax,2; ja 0x588711 (12 bytes)
+constexpr uint64_t kOpenPath = 0x5884e6;
+constexpr uint64_t kClosedPath = 0x588711;
+
+void install_carousel_open(int &installed) {
+    // mov eax,[rbx+8]; add eax,-3; cmp eax,2; ja 0x588711; mov [rbp-0x30],rbx; mov byte [r13+0x24c],1
+    static const unsigned char want[] = {0x8b, 0x43, 0x08, 0x83, 0xc0, 0xfd, 0x83, 0xf8, 0x02, 0x0f, 0x87, 0x2b,
+                                         0x02, 0x00, 0x00, 0x48, 0x89, 0x5d, 0xd0, 0x41, 0xc6, 0x85, 0x4c, 0x02,
+                                         0x00, 0x00, 0x01};
+    static_assert(kOpenTest + 12 == kOpenPath && kOpenPath + 0x22b == kClosedPath, "ja 0x588711 at 0x5884e0");
+    unsigned char *stub = nullptr;
+    if (!image.matches(kOpenTest - 3, want, sizeof want) || !(stub = near_stub(39))) {
+        log("menu draw: carousel update 0x588360 differs, left / right open the box as on PS4");
+        return;
+    }
+    // cmp eax,5; je open; cmp dword [rip+NET_SM],1; jg closed; add eax,-3; cmp eax,2; ja closed; jmp open
+    unsigned char code[39] = {0x83, 0xf8, 0x05, 0x0f, 0x84, 0, 0, 0, 0, 0x83, 0x3d, 0, 0, 0, 0, 0x01,
+                              0x0f, 0x8f, 0, 0, 0, 0, 0x83, 0xc0, 0xfd, 0x83, 0xf8, 0x02, 0x0f, 0x87, 0, 0,
+                              0, 0, 0xe9, 0, 0, 0, 0};
+    int32_t r[5] = {};
+    unsigned char *const b = image.base;
+    if (!rel32(stub + 9, b + kOpenPath, &r[0]) || !rel32(stub + 16, b + kNetSm, &r[1]) ||
+        !rel32(stub + 22, b + kClosedPath, &r[2]) || !rel32(stub + 34, b + kClosedPath, &r[3]) ||
+        !rel32(stub + 39, b + kOpenPath, &r[4])) {
+        log("menu draw: no stub in range for the carousel open test");
+        return;
+    }
+    std::memcpy(code + 5, &r[0], 4);
+    std::memcpy(code + 11, &r[1], 4);
+    std::memcpy(code + 18, &r[2], 4);
+    std::memcpy(code + 30, &r[3], 4);
+    std::memcpy(code + 35, &r[4], 4);
+    std::memcpy(stub, code, sizeof code);
+    int32_t to_stub = 0;
+    if (!rel32(b + kOpenTest + 5, stub, &to_stub)) return;
+    unsigned char *site = b + kOpenTest;
+    site[0] = 0xe9;
+    std::memcpy(site + 1, &to_stub, 4);
+    std::memset(site + 5, 0x90, 7);
+    log("menu draw: picture carousels open only on X in multiplayer, left / right move the highlight (0x%llx -> stub)",
+        (unsigned long long)kOpenTest);
+    ++installed;
+}
+
 // ---- drop-down rows (control kind 13) as PS3 lays them out ---------------------------------------------------------
 // The page lays out each column from the rows' sizes (virtual +0x28 of the control: {width, height}): every row gets
 // the column's x and width (the widest row) and the height its size gives, and a row of height 0 takes no space
@@ -422,6 +476,74 @@ void install_dropdown_rows(int &installed) {
     ++installed;
 }
 
+// ---- Variation drop-down: no empty box when there is nothing to choose ----------------------------------------------
+// The custom game Variation row (condition 59, query 0x656b20; PS3 0x4bb4a0 does the same) offers the games of the
+// chosen type on the chosen map. When the map has only one (Gold Rush on 7 of its 9 maps, the other co-op arena types
+// on most of theirs), the query answers every question with an empty value and leaves the list's bounds at their
+// zero preset (max index op 5 0x65fc20, min index op 6 0x65fb20): a list of one empty row. PS3 kept this row a list
+// row (kind 6). The overlay made it a drop-down (kind 13, MENUS.md 3.2), whose update 0x586f30 opens its box on X
+// (event 5, `cmp eax,5; jne 0x587234` at 0x587180) whatever the list holds, so a box with one blank row came up. The
+// test goes to a stub: for the Variation row, X opens the box only when its list has more than one row (max index,
+// list virtual +0x38, above min index, +0x30: the bounds the controls clamp with); otherwise X is handled as any
+// other closed-state event (0x587234). Other rows are unchanged. eax and the caller-saved registers are not live at
+// either target; rbx (the stack guard pointer on the closed path) is not touched; the calls are made with the
+// function's 16-byte aligned stack (frame of 0x586f30) and 16 more bytes for the saved max.
+constexpr uint64_t kDropdownOpenTest = 0x587180;   // cmp eax,5; jne 0x587234 (9 bytes)
+constexpr uint64_t kDropdownOpen = 0x587189;
+constexpr uint64_t kDropdownClosedEvent = 0x587234;
+constexpr uint32_t kVariationCond = 59;
+
+void install_variation_open(int &installed) {
+    // cmp eax,5; jne 0x587234; mov [rbp-0x58],r15; mov rbx,[r12+0x18]
+    static const unsigned char want[] = {0x83, 0xf8, 0x05, 0x0f, 0x85, 0xab, 0x00, 0x00, 0x00, 0x4c, 0x89, 0x7d,
+                                         0xa8, 0x49, 0x8b, 0x5c, 0x24, 0x18};
+    static_assert(kDropdownOpenTest + 9 == kDropdownOpen && kDropdownOpen + 0xab == kDropdownClosedEvent,
+                  "jne 0x587234 at 0x587183");
+    unsigned char *stub = nullptr;
+    if (!image.matches(kDropdownOpenTest, want, sizeof want) || !(stub = near_stub(0x50))) {
+        log("menu draw: drop-down update 0x586f30 differs, the Variation box opens as on PS4");
+        return;
+    }
+    Code c{stub};
+    c.bytes({0x83, 0xf8, 0x05});                                 // cmp eax,5
+    const size_t not_x = c.jcc8(0x75);                           // jne closed_event
+    c.bytes({0x49, 0x8b, 0x84, 0x24, 0x80, 0x00, 0x00, 0x00});   // mov rax,[r12+0x80]   the menu record
+    c.bytes({0x48, 0x85, 0xc0});                                 // test rax,rax
+    const size_t no_record = c.jcc8(0x74);                       // je open
+    c.bytes({0x81, 0x78, 0x34});                                 // cmp dword [rax+0x34],59   its condition
+    c.u32(kVariationCond);
+    const size_t other_row = c.jcc8(0x75);                       // jne open
+    c.bytes({0x48, 0x83, 0xec, 0x10});                           // sub rsp,16
+    c.bytes({0x49, 0x8b, 0x7c, 0x24, 0x18});                     // mov rdi,[r12+0x18]   the row's list
+    c.bytes({0x48, 0x8b, 0x07});                                 // mov rax,[rdi]
+    c.bytes({0xff, 0x50, 0x38});                                 // call [rax+0x38]      max index
+    c.bytes({0x89, 0x04, 0x24});                                 // mov [rsp],eax
+    c.bytes({0x49, 0x8b, 0x7c, 0x24, 0x18});                     // mov rdi,[r12+0x18]
+    c.bytes({0x48, 0x8b, 0x07});                                 // mov rax,[rdi]
+    c.bytes({0xff, 0x50, 0x30});                                 // call [rax+0x30]      min index
+    c.bytes({0x39, 0x04, 0x24});                                 // cmp [rsp],eax        max - min
+    c.bytes({0x48, 0x8d, 0x64, 0x24, 0x10});                     // lea rsp,[rsp+16]     (flags kept)
+    const size_t one_row = c.jcc8(0x7e);                         // jle closed_event
+    c.land(no_record);
+    c.land(other_row);
+    c.jmp(kDropdownOpen);                                        // open
+    c.land(not_x);
+    c.land(one_row);
+    c.jmp(kDropdownClosedEvent);                                 // closed_event
+    int32_t to_stub = 0;
+    if (!c.ok || !rel32(image.base + kDropdownOpenTest + 5, stub, &to_stub)) {
+        log("menu draw: no stub in range for the Variation drop-down");
+        return;
+    }
+    unsigned char *site = image.base + kDropdownOpenTest;   // 9 bytes: jmp stub, 4 nops
+    site[0] = 0xe9;
+    std::memcpy(site + 1, &to_stub, 4);
+    std::memset(site + 5, 0x90, 4);
+    log("menu draw: the Variation drop-down opens only when there is a variation to choose (0x%llx -> stub)",
+        (unsigned long long)kDropdownOpenTest);
+    ++installed;
+}
+
 // ---- leaderboard list: no white outline -----------------------------------------------------------------------
 // The table control (kind 10, draw 0x58c7a0) asks its list object for named properties (virtual +0x60: row, id).
 // While the answer to 0xffce262d is 0 it draws an opaque white 20-unit outline around the table and its title tab
@@ -460,7 +582,9 @@ void install_leaderboard_outline(int &installed) {
 void install_menudraw(int &installed) {
     install_streams(installed);   // first: more surviving 2D commands need room in the streams
     install_carousel_hint(installed);
+    install_carousel_open(installed);
     install_dropdown_rows(installed);
+    install_variation_open(installed);
     install_leaderboard_outline(installed);
 
     static const unsigned char mov_size[] = {0xbf, 0x00, 0x00, 0x03, 0x00, 0xe8};
