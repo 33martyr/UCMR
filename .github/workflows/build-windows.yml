@@ -86,6 +86,16 @@ jobs:
             sdl3:p fmt:p boost:p robin-map:p xxhash:p opus:p
             qt6-base:p qt6-declarative:p
 
+      # The mingw-w64 C runtime (its program start-up code) of the builds up to 0.86.046. The one in the newer MSYS2
+      # snapshot (r777) changed the start-up code of every program, and from 0.86.047 on Bitdefender's engine (and the
+      # engines that use it) took UCMR_Launcher.exe for "Gen:Variant.Ulise" although its source had not changed.
+      - name: C runtime of the earlier builds
+        shell: msys2 {0}
+        run: |
+          base=https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64
+          pacman -U --noconfirm "$base-crt-14.0.0.r598.ge3d18511f-1-any.pkg.tar.zst" \
+              "$base-headers-14.0.0.r598.ge3d18511f-1-any.pkg.tar.zst"
+
       # The small FFmpeg is built only when tools/build_ffmpeg.sh changes (that script reuses a finished build).
       - name: Reuse the small FFmpeg
         uses: actions/cache@v4
