@@ -180,23 +180,18 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
     cp -r u3mp/patcher "$out/u3mp/patcher"
     rm -rf "$out/u3mp/patcher/maintainer"   # the maintainers' own scripts
     drop_caches "$out/u3mp/patcher"
-    # The package carries the committed build and nothing else. The private files can be ahead of this commit (a newer
-    # helper pushed while a release builds): never let such a folder replace the committed one, and stop when the
-    # helper for the committed build is missing or is not the one its build.json names.
+    # The package carries the committed build and nothing else: stop when its helper link (link.json) is missing or is
+    # not the one its build.json names.
     local builds=$out/u3mp/patcher/build newest=$committed_builds d want have
     for d in "$builds"/v*/; do [[ $(basename -- "$d") == "$newest" ]] || rm -rf -- "$d"; done
     # the helper's link (link.json: its bytes and where they go in the menu shell, made by the helper build)
     want=$(grep -o '"link.json": *"[0-9a-f]*"' "$builds/$newest/build.json" | grep -o '[0-9a-f]\{64\}')
     have=$(sha256sum "$builds/$newest/link.json" 2>/dev/null | cut -c1-64 || true)   # empty when it is missing
-    if [[ -z $have && ${PACKAGE_WITHOUT_HELPER:-} == 1 ]]; then
-        # a pull request's test package (no private files): the helper stays the one the tester already has installed
-        echo "multiplayer helper build $newest: its helper is not in this test package (no private files)"
-    elif [[ -z $want || $want != "$have" ]]; then
-        echo "The helper of build $newest is missing or is not the one its build.json names (private files out of step?)" >&2
+    if [[ -z $want || $want != "$have" ]]; then
+        echo "The helper of build $newest is missing or is not the one its build.json names" >&2
         exit 1
-    else
-        echo "multiplayer helper build in the package: $newest"
     fi
+    echo "multiplayer helper build in the package: $newest"
     cp gow3_pc/LICENSE "$out/u3mp/patcher/LICENSE.txt"
     # u3fix.exe: the recipe steps written in C++ (the list is in tools/fixes/dctools/u3fix.cpp); the steps run it from
     # u3mp/bin, which the importer puts on PATH. Static, no DLL of ours. Without it those steps fail: stop here.
@@ -253,6 +248,8 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
     winres "$dir/winres.o" u3import.exe "UCMR Uncharted 3 multiplayer import"
     "${CXX[@]}" -municode -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp "${objs[@]}" "$dir/winres.o" \
         -lbcrypt -lshell32 -lole32 -luuid -ladvapi32 -o "$out/u3mp/bin/u3import.exe"
+    # the recipe id (recipe/CONTENT_ID: the launcher reads it instead of hashing recipe/ and tools/ at every start)
+    "$out/u3mp/bin/u3import.exe" --recipe-fingerprint | tr -d '\r' > "$out/u3mp/patcher/recipe/CONTENT_ID"
     # ffmpeg (the EULA pages) and, when installed, GNU objdump (the characters' Havok
     # tables; mingw-w64-ucrt-x86_64-binutils: without it the import skips that step)
     local dll

@@ -57,7 +57,7 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         return;
     }
     if (key == "menu_tab") {
-        v.menu_tab = i >= 0 && i <= 3 ? i : 0;
+        v.menu_tab = i >= 0 && i <= 6 ? i : 0;
         return;
     }
     if (key == "pad_map" || key == "key_map" || key == "mouse_map") {

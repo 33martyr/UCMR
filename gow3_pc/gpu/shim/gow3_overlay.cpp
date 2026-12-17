@@ -23,6 +23,7 @@
 #include "gow3_trophies.h"
 #include "gow3_toast.h"
 #include "../../src/uncharted_toast.h"
+#include "../../src/u2mp/friends_menu.h"
 #include "core/emulator_settings.h"
 #include "gow3_graphics.h"
 #include "gow3_perf_stats.h"
@@ -39,6 +40,7 @@ extern "C" void runtime_pad_effective_maps(const char* pad_spec, const char* key
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
+#include <vk_mem_alloc.h>
 
 // DejaVu Sans (Cyrillic), embedded (third_party/fonts, Bitstream Vera license).
 #ifdef _WIN32
@@ -173,6 +175,7 @@ std::atomic<u32> loading_done{0}, loading_total{0};
 std::atomic<u32> background_done{0}, background_total{0};
 bool dirty = false; // settings changed while open: saved on close
 int requested_tab = -1; // switch on the next frame (L1/R1, Q/E, menu opened)
+bool focus_side_bar = false; // put the focus on the chosen section (the menu was opened)
 // The game's text dialog (SetTextEntry), guarded by imgui_mutex.
 bool text_entry_active = false;
 std::string text_entry_prompt, text_entry_text;
@@ -211,6 +214,26 @@ std::atomic<bool> choice_retiring{false};
 std::atomic<bool> trophy_showing{false}; // a popup is up or its texture still to free (Visible)
 float base_scale = 1.0f;
 
+// The menu's background (CaptureBackdrop): the game frame halved again and again with linear blits down to about
+// 1/32 of its size, then doubled back up to a quarter, which leaves it softly blurred. Present thread, imgui_mutex.
+struct BackdropLevel {
+    vk::Image image;
+    VmaAllocation memory = nullptr;
+    vk::ImageView view;
+    u32 width = 0, height = 0;
+};
+struct Backdrop {
+    vk::Format format = vk::Format::eUndefined;
+    u32 width = 0, height = 0; // of the frame the levels were made for
+    std::vector<BackdropLevel> levels;
+    VkDescriptorSet texture = VK_NULL_HANDLE; // the level drawn, as an ImGui texture
+};
+constexpr size_t BackdropShown = 1; // the level drawn: a quarter of the frame's size
+Backdrop backdrop;
+std::vector<std::pair<int, Backdrop>> backdrop_retired; // presents left until freed (frames in flight may use them)
+vk::Format backdrop_refused = vk::Format::eUndefined; // a format that cannot be blitted with filtering
+bool backdrop_fresh = false; // made from this frame: the menu draws it
+
 // Present rate for the FPS counter.
 std::chrono::steady_clock::time_point last_present{};
 float frame_ms_avg = 0.0f;
@@ -227,7 +250,8 @@ void SetOpen(bool value) {
     ImGui::GetIO().MouseDrawCursor = false;
     CancelCapture();
     if (value) {
-        requested_tab = std::clamp(Gow3Settings::Get().menu_tab.load(), 0, 4);
+        requested_tab = std::clamp(Gow3Settings::Get().menu_tab.load(), 0, 6);
+        focus_side_bar = true;
         ReloadControls();
     }
     if (!value && dirty) {
@@ -297,6 +321,30 @@ void Store(std::atomic<T>& target, T value, bool changed) {
         dirty = true;
     }
 }
+
+// The menu's look: the launcher's colours (launcher-qt/src/theme.h, written there as #AARRGGBB) and, because the
+// menu fills the screen, everything larger than the other boxes: text MenuZoom times the base size, and sizes to
+// match. Only the menu (and the lists and tooltips it opens) use it; the other boxes keep the default look.
+namespace look {
+constexpr u32 Bg = 0xff0c0c0e, Panel = 0xa6141417, Card = 0xb0151519, CardLine = 0xff25252c, Field = 0x9c222228,
+              FieldHi = 0xb42c2c34, Line = 0xff2f2f37, Text = 0xfff2efe8, Muted = 0xffa3a09a, Dim = 0xff6c6a70,
+              Gold = 0xffe8b23e, GoldHi = 0xfff7c75e, Ink = 0xff16110a, Green = 0xff5fb36a;
+// #AARRGGBB with its alpha replaced (0..255)
+constexpr u32 Alpha(u32 argb, u32 alpha) {
+    return (argb & 0x00ffffffu) | (alpha << 24);
+}
+ImVec4 Vec(u32 argb) {
+    return ImVec4(float((argb >> 16) & 255) / 255.0f, float((argb >> 8) & 255) / 255.0f, float(argb & 255) / 255.0f,
+                  float(argb >> 24) / 255.0f);
+}
+ImU32 Col(u32 argb) {
+    return ImGui::ColorConvertFloat4ToU32(Vec(argb));
+}
+constexpr float MenuZoom = 1.24f; // the menu's text and sizes against the 760 x 680 window it was before
+// text sizes at 1080p (the UI scale multiplies them)
+constexpr float BodySize = 18.0f * MenuZoom, NavSize = 24.0f, TitleSize = 29.0f, HeadingSize = 37.0f,
+                SmallSize = 18.0f;
+} // namespace look
 
 void Checkbox(const char* label, std::atomic<bool>& value) {
     bool v = value;
@@ -1045,7 +1093,7 @@ void BindingButton(int action, int kind, const std::string& text) {
                                        : text.c_str();
     ImGui::PushID(kind);
     if (waiting) {
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.45f, 0.12f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Button, look::Vec(look::Alpha(look::Gold, 0x66)));
     }
     const std::string label = std::string(shown) + "###binding";
     if (ImGui::Button(label.c_str(), ImVec2(-FLT_MIN, 0.0f)) && capture == CaptureNone) {
@@ -1198,7 +1246,7 @@ void ControlsTab() {
 
     ImGui::SeparatorText("Buttons");
     if (capture != CaptureNone) {
-        ImGui::TextColored(ImVec4(0.85f, 0.72f, 0.45f, 1.0f), "%s: %s  (Escape cancels, Delete clears)",
+        ImGui::TextColored(look::Vec(look::GoldHi), "%s: %s  (Escape cancels, Delete clears)",
                            capture_action == MenuBindingAction ? "Menu shortcut"
                                                                : control_actions[capture_action].label,
                            capture == CapturePad     ? "press a controller button"
@@ -1219,7 +1267,7 @@ void ControlsTab() {
                 if (first == i) {
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
-                    ImGui::TextColored(ImVec4(0.85f, 0.72f, 0.45f, 1.0f), "%s", heading);
+                    ImGui::TextColored(look::Vec(look::GoldHi), "%s", heading);
                 }
             }
             const ControlAction& action = control_actions[i];
@@ -1299,7 +1347,7 @@ void TrophiesTab() {
     }
     const int earned = int(std::count(list.earned.begin(), list.earned.end(), true));
     const int total = int(list.ids.size());
-    ImGui::TextColored(ImVec4(0.85f, 0.72f, 0.45f, 1.0f), "%s", list.game.c_str());
+    ImGui::TextColored(look::Vec(look::GoldHi), "%s", list.game.c_str());
     char progress[64];
     std::snprintf(progress, sizeof(progress), "%d of %d trophies earned", earned, total);
     ImGui::ProgressBar(total ? float(earned) / float(total) : 0.0f, ImVec2(-1.0f, 0.0f), progress);
@@ -1330,29 +1378,313 @@ void TrophiesTab() {
     }
 }
 
+// Pushes the menu's colours and sizes; PopMenuStyle undoes them.
+constexpr int MenuColorCount = 34, MenuVarCount = 17;
+void PushMenuStyle() {
+    using namespace look;
+    const float s = base_scale;
+    const std::pair<ImGuiCol, u32> colors[MenuColorCount] = {
+        {ImGuiCol_WindowBg, 0x00000000},
+        {ImGuiCol_ChildBg, Card},
+        {ImGuiCol_PopupBg, Alpha(Bg, 0xf2)},
+        {ImGuiCol_Border, CardLine},
+        {ImGuiCol_Text, Text},
+        {ImGuiCol_TextDisabled, Muted},
+        {ImGuiCol_FrameBg, Field},
+        {ImGuiCol_FrameBgHovered, FieldHi},
+        {ImGuiCol_FrameBgActive, Alpha(Gold, 0x40)},
+        {ImGuiCol_CheckMark, Gold},
+        {ImGuiCol_CheckboxSelectedBg, Alpha(Gold, 0x38)},
+        {ImGuiCol_SliderGrab, Gold},
+        {ImGuiCol_SliderGrabActive, GoldHi},
+        {ImGuiCol_Button, Field},
+        {ImGuiCol_ButtonHovered, FieldHi},
+        {ImGuiCol_ButtonActive, Alpha(Gold, 0x55)},
+        {ImGuiCol_Header, Alpha(Gold, 0x33)},
+        {ImGuiCol_HeaderHovered, Alpha(Gold, 0x44)},
+        {ImGuiCol_HeaderActive, Alpha(Gold, 0x66)},
+        {ImGuiCol_Separator, Line},
+        {ImGuiCol_SeparatorHovered, Gold},
+        {ImGuiCol_SeparatorActive, GoldHi},
+        {ImGuiCol_ScrollbarBg, 0x00000000},
+        {ImGuiCol_ScrollbarGrab, Line},
+        {ImGuiCol_ScrollbarGrabHovered, Dim},
+        {ImGuiCol_ScrollbarGrabActive, Muted},
+        {ImGuiCol_NavCursor, Gold},
+        {ImGuiCol_PlotHistogram, Gold},
+        {ImGuiCol_TableRowBg, 0x00000000},
+        {ImGuiCol_TableRowBgAlt, 0x0affffff},
+        {ImGuiCol_TableBorderLight, Line},
+        {ImGuiCol_TableBorderStrong, Line},
+        {ImGuiCol_TableHeaderBg, Field},
+        {ImGuiCol_TextSelectedBg, Alpha(Gold, 0x55)},
+    };
+    for (const auto& [index, argb] : colors) {
+        ImGui::PushStyleColor(index, Vec(argb));
+    }
+    const std::pair<ImGuiStyleVar, float> sizes[] = {
+        {ImGuiStyleVar_ChildRounding, 24.0f * s},
+        {ImGuiStyleVar_ChildBorderSize, 1.0f},
+        {ImGuiStyleVar_FrameRounding, 12.0f * s},
+        {ImGuiStyleVar_GrabRounding, 12.0f * s},
+        {ImGuiStyleVar_PopupRounding, 14.0f * s},
+        {ImGuiStyleVar_ScrollbarRounding, 12.0f * s},
+        {ImGuiStyleVar_ScrollbarSize, 14.0f * s},
+        {ImGuiStyleVar_GrabMinSize, 20.0f * s},
+        {ImGuiStyleVar_FrameBorderSize, 0.0f},
+        {ImGuiStyleVar_SeparatorTextBorderSize, 2.0f * s},
+        {ImGuiStyleVar_WindowRounding, 0.0f},
+    };
+    const std::pair<ImGuiStyleVar, ImVec2> pairs[] = {
+        {ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f)},
+        {ImGuiStyleVar_FramePadding, ImVec2(13.0f * s, 7.0f * s)},
+        {ImGuiStyleVar_ItemSpacing, ImVec2(14.0f * s, 12.0f * s)},
+        {ImGuiStyleVar_ItemInnerSpacing, ImVec2(10.0f * s, 8.0f * s)},
+        {ImGuiStyleVar_CellPadding, ImVec2(8.0f * s, 6.0f * s)},
+        {ImGuiStyleVar_SeparatorTextPadding, ImVec2(24.0f * s, 10.0f * s)},
+    };
+    static_assert(std::size(sizes) + std::size(pairs) == MenuVarCount);
+    for (const auto& [index, value] : sizes) {
+        ImGui::PushStyleVar(index, value);
+    }
+    for (const auto& [index, value] : pairs) {
+        ImGui::PushStyleVar(index, value);
+    }
+    ImGui::PushFont(nullptr, BodySize);
+}
+void PopMenuStyle() {
+    ImGui::PopFont();
+    ImGui::PopStyleVar(MenuVarCount);
+    ImGui::PopStyleColor(MenuColorCount);
+}
+
+// A button in the launcher's gold (its main actions), dark text on it.
+bool GoldButton(const char* label, const ImVec2& size) {
+    using namespace look;
+    ImGui::PushStyleColor(ImGuiCol_Button, Vec(Gold));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Vec(GoldHi));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, Vec(GoldHi));
+    ImGui::PushStyleColor(ImGuiCol_Text, Vec(Ink));
+    const bool pressed = ImGui::Button(label, size);
+    ImGui::PopStyleColor(4);
+    return pressed;
+}
+
+// The Friends section (opened with Triangle / Y): the Uncharted 2 friend list while U2 multiplayer is online.
+// The player's RPCN friends (u2mp/friends_menu.h): who is signed in, a field to send a friend request by online id,
+// then each friend with Remove (pressed twice), each request to us with Accept / Decline, each of ours with Cancel.
+void FriendsTab() {
+    using namespace look;
+    namespace on = u2mp::online;
+    static std::vector<on::MenuFriend> rows;
+    static std::string status, confirm; // confirm: the friend whose Remove was pressed once
+    static char add_id[24] = {};
+    const bool ready = on::menu_friends(rows, status);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(Vec(ready ? Muted : Dim), "%s", status.c_str());
+    ImGui::PopTextWrapPos();
+    if (!ready) {
+        return;
+    }
+    ImGui::Dummy(ImVec2(0.0f, 6.0f * base_scale));
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
+    const bool entered = ImGui::InputTextWithHint("##add", "Online ID", add_id, sizeof add_id,
+                                                  ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsNoBlank);
+    ImGui::SameLine();
+    if ((GoldButton("Send friend request", ImVec2(0.0f, 0.0f)) || entered) && add_id[0]) {
+        on::menu_friend_add(add_id);
+        add_id[0] = 0;
+    }
+    ImGui::Dummy(ImVec2(0.0f, 6.0f * base_scale));
+    if (rows.empty()) {
+        ImGui::TextDisabled("No friends yet.");
+        return;
+    }
+    if (!ImGui::BeginTable("##friends", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
+        return;
+    }
+    ImGui::TableSetupColumn("name", ImGuiTableColumnFlags_WidthStretch, 0.36f);
+    ImGui::TableSetupColumn("state", ImGuiTableColumnFlags_WidthStretch, 0.38f);
+    ImGui::TableSetupColumn("actions", ImGuiTableColumnFlags_WidthStretch, 0.26f);
+    const float dot = 6.0f * base_scale;
+    for (const auto& row : rows) {
+        const bool request = row.kind != on::MenuFriend::Friend;
+        ImGui::PushID(row.name.c_str());
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float line = ImGui::GetFrameHeight();
+        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(at.x + dot, at.y + line * 0.5f), dot,
+                                                    Col(row.online ? Green : request ? Gold : Dim));
+        ImGui::Dummy(ImVec2(dot * 2.0f, line));
+        ImGui::SameLine();
+        ImGui::TextUnformatted(row.name.c_str());
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(Vec(request ? GoldHi : row.online ? Text : Muted), "%s", row.state.c_str());
+        ImGui::TableNextColumn();
+        if (row.kind == on::MenuFriend::RequestIn) {
+            if (GoldButton("Accept", ImVec2(0.0f, 0.0f))) {
+                on::menu_friend_add(row.name);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Decline")) {
+                on::menu_friend_remove(row.name);
+            }
+        } else if (row.kind == on::MenuFriend::RequestOut) {
+            if (ImGui::Button("Cancel")) {
+                on::menu_friend_remove(row.name);
+            }
+        } else if (confirm == row.name) {
+            if (ImGui::Button("Press again to remove")) {
+                on::menu_friend_remove(row.name);
+                confirm.clear();
+            }
+        } else if (ImGui::Button("Remove")) {
+            confirm = row.name;
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
+}
+
+// The players met in recent matches (Uncharted 3 and 2) who are not friends yet, newest first, each with Add friend.
+void RecentTab() {
+    using namespace look;
+    namespace on = u2mp::online;
+    static std::vector<on::MenuRecent> rows;
+    static std::string status;
+    static std::vector<std::string> asked; // Add friend pressed: gone from the list at once (the request shows in Friends)
+    const bool ready = on::menu_recent_players(rows, status);
+    std::erase_if(rows, [&](const on::MenuRecent& r) { return std::find(asked.begin(), asked.end(), r.name) != asked.end(); });
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(Vec(ready ? Muted : Dim), "%s", status.c_str());
+    ImGui::PopTextWrapPos();
+    if (!ready) {
+        return;
+    }
+    ImGui::Dummy(ImVec2(0.0f, 6.0f * base_scale));
+    if (rows.empty()) {
+        ImGui::TextDisabled("Nobody new yet: the players you meet in matches show up here.");
+        return;
+    }
+    if (!ImGui::BeginTable("##recent", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
+        return;
+    }
+    ImGui::TableSetupColumn("name", ImGuiTableColumnFlags_WidthStretch, 0.36f);
+    ImGui::TableSetupColumn("met", ImGuiTableColumnFlags_WidthStretch, 0.38f);
+    ImGui::TableSetupColumn("actions", ImGuiTableColumnFlags_WidthStretch, 0.26f);
+    for (const auto& row : rows) {
+        ImGui::PushID(row.name.c_str());
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(row.name.c_str());
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(Vec(Muted), "%s, %s", row.game.c_str(), row.when.c_str());
+        ImGui::TableNextColumn();
+        if (ImGui::Button("Add friend")) {
+            on::menu_friend_add(row.name);
+            asked.push_back(row.name);
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
+}
+
+// The controller's top face button as the game shows it: a dark round button with the green triangle (PlayStation
+// prompts) or the yellow Y (Xbox prompts), following the prompts setting and the controller in use.
+void DrawTopButtonSign(ImDrawList* draw, ImVec2 centre, float size, ImU32 /*colour*/) {
+    const float r = size * 0.62f, line = 2.0f * base_scale;
+    draw->AddCircleFilled(centre, r, IM_COL32(18, 22, 20, 255));
+    draw->AddCircle(centre, r, IM_COL32(58, 66, 62, 255), 0, line);
+    if (PlayStationController()) {
+        const float t = r * 0.58f;
+        const ImVec2 top(centre.x, centre.y - t), right(centre.x + t * 0.92f, centre.y + t * 0.6f),
+            left(centre.x - t * 0.92f, centre.y + t * 0.6f);
+        draw->AddTriangleFilled(top, right, left, IM_COL32(20, 70, 44, 255));
+        draw->AddTriangle(top, right, left, IM_COL32(64, 222, 128, 255), line * 1.1f);
+        return;
+    }
+    ImGui::PushFont(nullptr, look::SmallSize);
+    const ImVec2 text = ImGui::CalcTextSize("Y");
+    draw->AddText(ImVec2(centre.x - text.x * 0.5f, centre.y - text.y * 0.5f), IM_COL32(255, 194, 14, 255), "Y");
+    ImGui::PopFont();
+}
+
+// One section in the side bar: the selected one tinted gold with a bar at its left edge; `top_button` shows the
+// controller's top face button at its right (the section's shortcut).
+bool SectionButton(const char* label, bool selected, bool top_button = false) {
+    using namespace look;
+    const float s = base_scale;
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const ImVec2 size(ImGui::GetContentRegionAvail().x, 53.0f * s);
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, 0u); // no outer frame: the button draws its own focus ring below
+    const bool pressed = ImGui::InvisibleButton(label, size, ImGuiButtonFlags_EnableNav);
+    ImGui::PopStyleColor();
+    const bool lit = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 end(at.x + size.x, at.y + size.y);
+    if (selected) {
+        draw->AddRectFilled(at, end, Col(Alpha(Gold, lit ? 0x38 : 0x26)), 16.0f * s);
+        draw->AddRectFilled(ImVec2(at.x + 8.0f * s, at.y + size.y * 0.26f), ImVec2(at.x + 13.0f * s, at.y + size.y * 0.74f),
+                            Col(Gold), 3.0f * s);
+    } else if (lit) {
+        draw->AddRectFilled(at, end, Col(FieldHi), 16.0f * s);
+    }
+    if (ImGui::IsItemFocused() && GImGui->NavCursorVisible) { // the controller / keyboard focus
+        draw->AddRect(at, end, Col(Gold), 16.0f * s, 0, 2.0f * s);
+    }
+    ImGui::PushFont(nullptr, NavSize);
+    const float text_height = ImGui::GetFontSize();
+    const ImU32 colour = Col(selected ? GoldHi : lit ? Text : Muted);
+    draw->AddText(ImVec2(at.x + 30.0f * s, at.y + (size.y - text_height) * 0.5f), colour, label);
+    ImGui::PopFont();
+    if (top_button) {
+        DrawTopButtonSign(draw, ImVec2(end.x - 34.0f * s, at.y + size.y * 0.5f), 24.0f * s, colour);
+    }
+    return pressed;
+}
+
+// The settings menu: the whole screen over the blurred game, the sections in a side bar on the left, the chosen one
+// in a card on the right with the notes and the restart line at its foot.
 void Menu() {
+    using namespace look;
     auto& s = Gow3Settings::Get();
+    const float sc = base_scale;
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
-                                   viewport->WorkPos.y + viewport->WorkSize.y * 0.5f),
-                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(760.0f * base_scale, viewport->WorkSize.x * 0.95f),
-                                    std::min(680.0f * base_scale, viewport->WorkSize.y * 0.9f)),
-                             ImGuiCond_Appearing);
+    {
+        ImDrawList* back = ImGui::GetBackgroundDrawList();
+        const ImVec2 lo = viewport->Pos, hi(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y);
+        if (backdrop_fresh && backdrop.texture) {
+            back->AddImage((ImTextureID)backdrop.texture, lo, hi);
+            back->AddRectFilled(lo, hi, Col(Alpha(Bg, 0x8c))); // darker, so the text stays readable
+        } else {
+            back->AddRectFilled(lo, hi, Col(Alpha(Bg, 0xf0)));
+        }
+    }
+    ImGui::SetNextWindowPos(viewport->Pos);
+    ImGui::SetNextWindowSize(viewport->Size);
+    PushMenuStyle();
     bool keep_open = true;
-    // gow3: the game's own title (param.sfo), not a fixed one.
-    static const std::string heading = [] {
-        const std::string_view title = Common::ElfInfo::Instance().Title();
-        return std::string(title.empty() ? "UCMR" : title);
-    }();
-    // The shortcut can change in the Controls tab: the title shows it; "###" keeps the window's id.
-    const std::string window_title = heading + "  (" + ShortcutText() + ")###gow3_menu";
-    if (!ImGui::Begin(window_title.c_str(), &keep_open, ImGuiWindowFlags_NoCollapse)) {
+    if (!ImGui::Begin("###gow3_menu", nullptr,
+                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                          ImGuiWindowFlags_NoBackground)) {
         ImGui::End();
+        PopMenuStyle();
         return;
     }
     footer_help = nullptr;
-    constexpr int TabCount = 5;
+    // The sections by their saved number (Gow3Settings::menu_tab), and the order the side bar lists them in.
+    constexpr int TabCount = 7, FriendsSection = 5, RecentSection = 6;
+    static const char* const tabs[TabCount] = {"Image",   "Performance", "Overlay",       "Controls",
+                                               "Trophies", "Friends",    "Recent players"};
+    static constexpr int order[TabCount] = {FriendsSection, RecentSection, 0, 1, 2, 3, 4};
+    const auto place = [](int section) {
+        return int(std::find(std::begin(order), std::end(order), section) - std::begin(order)) % TabCount;
+    };
     const ImGuiIO& io = ImGui::GetIO();
     if (!io.WantTextInput && capture == CaptureNone) {
         const int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
@@ -1360,67 +1692,194 @@ void Menu() {
                              ? -1
                              : 0;
         if (step) {
-            requested_tab = (s.menu_tab + step + TabCount) % TabCount;
+            requested_tab = order[(place(s.menu_tab) + step + TabCount) % TabCount];
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) { // Triangle / Y: Friends
+            requested_tab = FriendsSection;
         }
     }
-    const float footer = ImGui::GetFrameHeightWithSpacing() * 2.0f + ImGui::GetTextLineHeightWithSpacing() * 2.0f;
-    if (ImGui::BeginTabBar("##tabs")) {
-        static const char* const tabs[TabCount] = {"Image", "Performance", "Overlay", "Controls", "Trophies"};
-        for (int tab = 0; tab < TabCount; ++tab) {
-            const ImGuiTabItemFlags flags = requested_tab == tab ? ImGuiTabItemFlags_SetSelected : 0;
-            if (!ImGui::BeginTabItem(tabs[tab], nullptr, flags)) {
-                continue;
-            }
-            if (s.menu_tab != tab && requested_tab < 0) {
-                s.menu_tab = tab;
+    // Moving around: the side bar and the options are two panels. Up and Down move inside the panel; moving in the side
+    // bar picks that section. Right goes from the side bar into the options; Left, when no option lies further left, and
+    // Circle / B go back to the side bar, onto the chosen section. Where the focus was is known from the previous frame,
+    // as ImGui's own handling of a press (leaving a slider, closing a list) has already run in this one.
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    static ImGuiWindow *side_window = nullptr, *section_window = nullptr;
+    static bool busy_before = false; // an item held or a list open last frame
+    const bool free = !io.WantTextInput && capture == CaptureNone && !busy_before;
+    const bool in_side_bar = g.NavWindow && g.NavWindow == side_window;
+    const bool in_options = g.NavWindow && section_window && g.NavWindow->RootWindowForNav == section_window;
+    // Circle / B / Escape: ImGui leaves the panel for the menu window itself; the menu just opened is there too.
+    // Then the focus goes onto the chosen section, right after its item is drawn.
+    static bool enter_options_next = false;
+    bool focus_now = std::exchange(focus_side_bar, false) || (g.NavWindow && g.NavWindow == ImGui::GetCurrentWindow());
+    bool enter_now = std::exchange(enter_options_next, false); // set right after the options panel begins
+    ImGuiID chosen_item = 0;
+    if (requested_tab >= 0) {
+        if (requested_tab != s.menu_tab) { // L1 / R1, Triangle: the focus stays in the panel it was in
+            (in_options ? enter_now : focus_now) = true;
+        }
+        s.menu_tab = requested_tab;
+        dirty = true;
+        requested_tab = -1;
+    }
+    const int tab = std::clamp(s.menu_tab.load(), 0, TabCount - 1);
+
+    // One box over the whole screen: the side bar at the left, the chosen section filling the rest, a line between.
+    const float gap = 0.0f, side_width = 360.0f * sc;
+    ImGui::SetCursorScreenPos(viewport->Pos);
+
+    // The side bar: the game, the menu's shortcut, the sections, and Close at the foot.
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(34.0f * sc, 44.0f * sc));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f); // square: it meets the screen's edges
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, Vec(Panel));
+    if (ImGui::BeginChild("##side", ImVec2(side_width, viewport->Size.y),
+                          ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
+                          ImGuiWindowFlags_NoScrollbar)) {
+        side_window = ImGui::GetCurrentWindow();
+        ImGui::PushFont(nullptr, TitleSize);
+        ImGui::TextUnformatted("UCMR");
+        ImGui::PopFont();
+        ImGui::PushFont(nullptr, SmallSize);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("Menu: %s", ShortcutText().c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopFont();
+        ImGui::Dummy(ImVec2(0.0f, 22.0f * sc));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 8.0f * sc));
+        for (int i = 0; i < TabCount; ++i) {
+            const int section = order[i];
+            if (SectionButton(tabs[section], section == tab, section == FriendsSection) && section != tab) {
+                s.menu_tab = section;
                 dirty = true;
             }
-            if (ImGui::BeginChild("##body", ImVec2(0, -footer))) {
-                switch (tab) {
-                case 0: ImageTab(); break;
-                case 1: PerformanceTab(); break;
-                case 2: OverlayTab(); break;
-                case 3: ControlsTab(); break;
-                default: TrophiesTab(); break;
+            if (section == tab) {
+                chosen_item = ImGui::GetItemID();
+                if (focus_now) {
+                    ImGui::SetFocusID(chosen_item, ImGui::GetCurrentWindow());
+                    ImGui::SetNavCursorVisible(true);
                 }
+            } else if (g.NavJustMovedToId != 0 && g.NavJustMovedToId == ImGui::GetItemID()) { // moved onto it
+                s.menu_tab = section;
+                dirty = true;
             }
-            ImGui::EndChild();
-            ImGui::EndTabItem();
         }
-        if (requested_tab >= 0) {
-            s.menu_tab = requested_tab;
-            dirty = true;
-            requested_tab = -1;
+        ImGui::PopStyleVar();
+        // the foot: how to switch sections, then Close
+        static const char* const hint = "L1 / R1 or Q / E: switch sections";
+        ImGui::PushFont(nullptr, SmallSize);
+        const float hint_height = ImGui::CalcTextSize(hint, nullptr, false, ImGui::GetContentRegionAvail().x).y;
+        ImGui::PopFont();
+        const float close_height = 50.0f * sc;
+        const float foot = hint_height + ImGui::GetStyle().ItemSpacing.y + close_height;
+        ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(),
+                                      ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y - foot));
+        ImGui::PushFont(nullptr, SmallSize);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("%s", hint);
+        ImGui::PopTextWrapPos();
+        ImGui::PopFont();
+        if (GoldButton("Close", ImVec2(-FLT_MIN, close_height))) {
+            keep_open = false;
         }
-        ImGui::EndTabBar();
     }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
 
-    ImGui::Separator();
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled("%s", footer_help ? footer_help : "L1 / R1 or Q / E: switch tabs. The launcher keeps the same settings.");
-    ImGui::PopTextWrapPos();
-    if (const int changes = RestartChanges()) {
-        ImGui::TextColored(ImVec4(0.85f, 0.72f, 0.45f, 1.0f), "%d change%s need%s a restart (unsaved progress is lost).",
-                           changes, changes == 1 ? "" : "s", changes == 1 ? "s" : "");
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!std::getenv("GOW3_RESTART_COMMAND"));
-        if (ImGui::Button("Apply and restart")) {
-            // The new launch confirms the options once the game shows; run.py restores the
-            // previous ones if it never does (restart_unconfirmed).
-            s.restart_unconfirmed = true;
-            Gow3Settings::Save();
-            runtime_restart();
+    // The chosen section, a box like the side bar.
+    ImGui::SetCursorScreenPos(ImVec2(viewport->Pos.x + side_width + gap, viewport->Pos.y));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(48.0f * sc, 44.0f * sc));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f); // square like the side bar (its own panels stay round)
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, Vec(Panel));    // the same box as the side bar
+    const bool section_open = ImGui::BeginChild("##section", ImVec2(viewport->Size.x - side_width - gap, viewport->Size.y),
+                                                ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
+                                                ImGuiWindowFlags_NoScrollbar);
+    ImGui::PopStyleVar(); // the rounding
+    ImGui::PopStyleColor();
+    if (section_open) {
+        section_window = ImGui::GetCurrentWindow();
+        ImGui::PushFont(nullptr, HeadingSize);
+        ImGui::TextUnformatted(tabs[tab]);
+        ImGui::PopFont();
+        {
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + 56.0f * sc, at.y + 4.0f * sc), Col(Gold),
+                                                      2.0f * sc);
+            ImGui::Dummy(ImVec2(0.0f, 18.0f * sc));
         }
-        ImGui::EndDisabled();
-    } else {
-        ImGui::NewLine();
+        // the foot: the note for the focused setting (two lines), the restart line and its button
+        ImGui::PushFont(nullptr, SmallSize);
+        const float note_height = ImGui::GetTextLineHeightWithSpacing() * 2.0f;
+        ImGui::PopFont();
+        const float foot = note_height + ImGui::GetFrameHeightWithSpacing() + 26.0f * sc;
+        ImGui::PushID(tab); // each section keeps its own scroll position
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+        if (ImGui::BeginChild("##body", ImVec2(0, -foot), ImGuiChildFlags_NavFlattened)) {
+            if (enter_now) { // its first option, or the one last used here
+                ImGui::FocusWindow(ImGui::GetCurrentWindow());
+                ImGui::NavInitWindow(ImGui::GetCurrentWindow(), false);
+                ImGui::SetNavCursorVisible(true);
+            }
+            // the lists and notes the settings open get a normal padding, not the card's
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * sc, 12.0f * sc));
+            switch (tab) {
+            case 0: ImageTab(); break;
+            case 1: PerformanceTab(); break;
+            case 2: OverlayTab(); break;
+            case 3: ControlsTab(); break;
+            case FriendsSection: FriendsTab(); break;
+            case RecentSection: RecentTab(); break;
+            default: TrophiesTab(); break;
+            }
+            ImGui::PopStyleVar();
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+        ImGui::PopID();
+
+        ImGui::Separator();
+        ImGui::PushFont(nullptr, SmallSize);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("%s", footer_help ? footer_help : "The launcher keeps the same settings.");
+        ImGui::PopTextWrapPos();
+        ImGui::PopFont();
+        ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(),
+                                      ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y -
+                                          ImGui::GetFrameHeight()));
+        if (const int changes = RestartChanges()) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(Vec(GoldHi), "%d change%s need%s a restart (unsaved progress is lost).", changes,
+                               changes == 1 ? "" : "s", changes == 1 ? "s" : "");
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!std::getenv("GOW3_RESTART_COMMAND"));
+            if (GoldButton("Apply and restart", ImVec2(0.0f, 0.0f))) {
+                // The new launch confirms the options once the game shows; run.py restores the
+                // previous ones if it never does (restart_unconfirmed).
+                s.restart_unconfirmed = true;
+                Gow3Settings::Save();
+                runtime_restart();
+            }
+            ImGui::EndDisabled();
+        } else {
+            ImGui::Dummy(ImVec2(0.0f, ImGui::GetFrameHeight()));
+        }
     }
-    const float close_width = ImGui::CalcTextSize("Close").x + ImGui::GetStyle().FramePadding.x * 2;
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - close_width);
-    if (ImGui::Button("Close")) {
-        keep_open = false;
+    ImGui::EndChild();
+    ImGui::PopStyleVar(); // the cards' padding
+    // Left / Right between the panels: ImGui has scored every item of the panel by now; a move that found nothing in
+    // its panel crosses to the other one.
+    if (free && g.NavMoveSubmitted && !g.NavMoveResultLocal.ID && !g.NavMoveResultOther.ID) {
+        if (in_options && g.NavMoveDir == ImGuiDir_Left) {
+            ImGui::NavMoveRequestCancel();
+            focus_side_bar = true;
+        } else if (in_side_bar && g.NavMoveDir == ImGuiDir_Right) {
+            ImGui::NavMoveRequestCancel();
+            enter_options_next = true;
+        }
     }
+    busy_before = ImGui::IsAnyItemActive() || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
     ImGui::End();
+    PopMenuStyle();
     if (!keep_open) {
         SetOpen(false);
     }
@@ -1439,7 +1898,7 @@ void TextEntryBox() {
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                      ImGuiWindowFlags_NoFocusOnAppearing);
-    ImGui::TextColored(ImVec4(0.85f, 0.72f, 0.45f, 1.0f), "%s", text_entry_prompt.c_str());
+    ImGui::TextColored(look::Vec(look::GoldHi), "%s", text_entry_prompt.c_str());
     ImGui::Separator();
     ImGui::SetWindowFontScale(1.4f);
     ImGui::Text("%s_", text_entry_text.c_str());
@@ -1462,7 +1921,7 @@ void ChoiceBox() {
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                      ImGuiWindowFlags_NoFocusOnAppearing);
-    ImGui::TextColored(ImVec4(0.85f, 0.72f, 0.45f, 1.0f), "%s", choice_title.c_str());
+    ImGui::TextColored(look::Vec(look::GoldHi), "%s", choice_title.c_str());
     ImGui::Separator();
     // Save pictures are 228x128; rows without one keep the text aligned when others have one.
     const bool pictures = std::any_of(choice_textures.begin(), choice_textures.end(),
@@ -1729,7 +2188,170 @@ void BackgroundLoading() {
     ImGui::End();
 }
 
+void FreeBackdrop(Backdrop& b) {
+    const vk::Device device = overlay_instance->GetDevice();
+    if (b.texture) {
+        ImGui_ImplVulkan_RemoveTexture(b.texture);
+    }
+    for (BackdropLevel& level : b.levels) {
+        if (level.view) {
+            device.destroyImageView(level.view);
+        }
+        if (level.image) {
+            vmaDestroyImage(overlay_instance->GetAllocator(), level.image, level.memory);
+        }
+    }
+    b = {};
+}
+
+// The blur levels for frames of this size and format (the current ones are retired); false when the format cannot
+// be shrunk with filtering, or an image could not be made.
+bool MakeBackdrop(vk::Format format, u32 width, u32 height) {
+    constexpr vk::FormatFeatureFlags needed =
+        vk::FormatFeatureFlagBits::eBlitSrc | vk::FormatFeatureFlagBits::eBlitDst |
+        vk::FormatFeatureFlagBits::eSampledImage | vk::FormatFeatureFlagBits::eSampledImageFilterLinear;
+    const vk::FormatProperties props = overlay_instance->GetPhysicalDevice().getFormatProperties(format);
+    if ((props.optimalTilingFeatures & needed) != needed) {
+        backdrop_refused = format;
+        std::printf("Overlay: %s cannot be blurred, the menu has a plain background\n", vk::to_string(format).c_str());
+        return false;
+    }
+    if (!backdrop.levels.empty()) {
+        backdrop_retired.emplace_back(8, std::move(backdrop));
+        backdrop = {};
+    }
+    Backdrop b{.format = format, .width = width, .height = height};
+    const vk::Device device = overlay_instance->GetDevice();
+    u32 w = width, h = height;
+    while (b.levels.size() < 6 && h > 40 && w > 40) {
+        w = std::max(w / 2, 1u);
+        h = std::max(h / 2, 1u);
+        BackdropLevel level{.width = w, .height = h};
+        const vk::ImageCreateInfo image_info{
+            .imageType = vk::ImageType::e2D,
+            .format = format,
+            .extent = {w, h, 1},
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .usage = vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst |
+                     vk::ImageUsageFlagBits::eSampled,
+        };
+        const VkImageCreateInfo raw_info = static_cast<VkImageCreateInfo>(image_info);
+        VmaAllocationCreateInfo alloc{};
+        alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        VkImage image = VK_NULL_HANDLE;
+        if (vmaCreateImage(overlay_instance->GetAllocator(), &raw_info, &alloc, &image, &level.memory, nullptr) !=
+            VK_SUCCESS) {
+            FreeBackdrop(b);
+            return false;
+        }
+        level.image = vk::Image{image};
+        b.levels.push_back(level); // freed with the others from here on
+        auto view = device.createImageView(vk::ImageViewCreateInfo{
+            .image = level.image,
+            .viewType = vk::ImageViewType::e2D,
+            .format = format,
+            // opaque whatever alpha the game left in its frame (the menu's drawing blends by it)
+            .components = {.a = vk::ComponentSwizzle::eOne},
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        });
+        if (view.result != vk::Result::eSuccess) {
+            FreeBackdrop(b);
+            return false;
+        }
+        b.levels.back().view = view.value;
+    }
+    if (b.levels.size() <= BackdropShown + 1) { // a tiny window: not worth a blur
+        FreeBackdrop(b);
+        return false;
+    }
+    b.texture = ImGui_ImplVulkan_AddTexture(b.levels[BackdropShown].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    backdrop = std::move(b);
+    return true;
+}
+
 } // namespace
+
+void CaptureBackdrop(vk::CommandBuffer cmdbuf, vk::Image image, vk::Format format, u32 width, u32 height) {
+    if (!initialized || !menu_open) {
+        return;
+    }
+    std::scoped_lock lock{imgui_mutex};
+    for (auto it = backdrop_retired.begin(); it != backdrop_retired.end();) {
+        if (--it->first <= 0) {
+            FreeBackdrop(it->second);
+            it = backdrop_retired.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (format == backdrop_refused || width < 2 || height < 2) {
+        return;
+    }
+    if ((backdrop.format != format || backdrop.width != width || backdrop.height != height) &&
+        !MakeBackdrop(format, width, height)) {
+        return;
+    }
+    const vk::ImageSubresourceRange color{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+    const auto barrier = [&](vk::Image target, vk::ImageLayout from, vk::ImageLayout to, vk::AccessFlags src,
+                             vk::AccessFlags dst, vk::PipelineStageFlags src_stage, vk::PipelineStageFlags dst_stage) {
+        cmdbuf.pipelineBarrier(src_stage, dst_stage, {}, {}, {},
+                               vk::ImageMemoryBarrier{
+                                   .srcAccessMask = src,
+                                   .dstAccessMask = dst,
+                                   .oldLayout = from,
+                                   .newLayout = to,
+                                   .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                   .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                   .image = target,
+                                   .subresourceRange = color,
+                               });
+    };
+    const auto blit = [&](vk::Image from, u32 from_w, u32 from_h, const BackdropLevel& to) {
+        const vk::ImageSubresourceLayers layers{vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+        const vk::ImageBlit region{
+            .srcSubresource = layers,
+            .srcOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{s32(from_w), s32(from_h), 1}},
+            .dstSubresource = layers,
+            .dstOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{s32(to.width), s32(to.height), 1}},
+        };
+        cmdbuf.blitImage(from, vk::ImageLayout::eTransferSrcOptimal, to.image, vk::ImageLayout::eTransferDstOptimal,
+                         region, vk::Filter::eLinear);
+    };
+    const std::vector<BackdropLevel>& levels = backdrop.levels;
+    // Down: each level from the one before (the first from the frame). The previous frame's reads of a level are
+    // finished before it is written again (the barrier's first scope covers earlier submissions on the queue).
+    for (size_t i = 0; i < levels.size(); ++i) {
+        barrier(levels[i].image, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal, {},
+                vk::AccessFlagBits::eTransferWrite,
+                vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eTransfer,
+                vk::PipelineStageFlagBits::eTransfer);
+        if (i == 0) {
+            blit(image, width, height, levels[0]);
+        } else {
+            blit(levels[i - 1].image, levels[i - 1].width, levels[i - 1].height, levels[i]);
+        }
+        barrier(levels[i].image, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eTransferSrcOptimal,
+                vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eTransferRead,
+                vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer);
+    }
+    // Up: from the smallest back to the level drawn, each doubled with filtering.
+    for (size_t i = levels.size() - 1; i-- > BackdropShown;) {
+        barrier(levels[i].image, vk::ImageLayout::eTransferSrcOptimal, vk::ImageLayout::eTransferDstOptimal,
+                vk::AccessFlagBits::eTransferRead, vk::AccessFlagBits::eTransferWrite,
+                vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer);
+        blit(levels[i + 1].image, levels[i + 1].width, levels[i + 1].height, levels[i]);
+        barrier(levels[i].image, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eTransferSrcOptimal,
+                vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eTransferRead,
+                vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer);
+    }
+    barrier(levels[BackdropShown].image, vk::ImageLayout::eTransferSrcOptimal,
+            vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits::eTransferWrite,
+            vk::AccessFlagBits::eShaderRead, vk::PipelineStageFlagBits::eTransfer,
+            vk::PipelineStageFlagBits::eFragmentShader);
+    backdrop_fresh = true;
+}
 
 void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) {
     std::scoped_lock lock{imgui_mutex};
@@ -1741,6 +2363,11 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr; // window positions are not kept
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    // gow3: no window switcher (holding Square / X, or Ctrl + Tab): the menu is one window, and the switcher only
+    // showed its unnamed panels.
+    ImGuiContext& nav_context = *ImGui::GetCurrentContext();
+    nav_context.ConfigNavWindowingWithGamepad = false;
+    nav_context.ConfigNavWindowingKeyNext = nav_context.ConfigNavWindowingKeyPrev = 0;
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
     io.BackendPlatformName = "gow3";
 
@@ -2174,11 +2801,17 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
         frame_ms_avg = frame_ms_avg == 0.0f ? ms : frame_ms_avg * 0.95f + ms * 0.05f;
     }
     ConfirmRestart();
+    // The menu's link to RPCN for the Friends section and friend requests, once the game has shown ten seconds of
+    // frames after loading (Uncharted 2's own online code has the link by then when it runs).
+    static u32 friends_link_frames = 0;
+    if (friends_link_frames <= 600 && initialized && !loading && ++friends_link_frames > 600) {
+        u2mp::online::menu_link_start();
+    }
     // GOW3_MENU_AT_START=<tab> (tests and screenshots): opens the menu on that tab once the game
     // has shown ten seconds of frames after loading.
     static int menu_at_start = [] {
         const char* env = std::getenv("GOW3_MENU_AT_START");
-        return env && *env ? std::clamp(std::atoi(env), 0, 4) : -1;
+        return env && *env ? std::clamp(std::atoi(env), 0, 6) : -1;
     }();
     static u32 shown_frames = 0;
     if (menu_at_start >= 0 && initialized && !loading && ++shown_frames > 600) {
@@ -2199,7 +2832,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
         std::scoped_lock lock{imgui_mutex};
         if (!menu_open) {
             const char* comma = std::strchr(std::getenv("GOW3_TEST_MENU_TOGGLE"), ',');
-            Gow3Settings::Get().menu_tab = comma ? std::clamp(std::atoi(comma + 1), 0, 4) : 0;
+            Gow3Settings::Get().menu_tab = comma ? std::clamp(std::atoi(comma + 1), 0, 6) : 0;
         }
         SetOpen(!menu_open);
     }
@@ -2277,6 +2910,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     if (menu_open) {
         Menu();
     }
+    backdrop_fresh = false; // CaptureBackdrop makes it again before the next game frame
     if (close_hold_since != 0) {
         CloseCountdown();
     }

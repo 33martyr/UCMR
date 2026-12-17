@@ -36,6 +36,11 @@ void SetBackgroundLoading(u32 done, u32 total);
 /// Whether anything is drawn this frame (menu open or FPS counter on).
 bool Visible();
 
+/// Present thread, after the game frame was copied to the swapchain image: while the menu is open, a blurred copy
+/// of that frame for the menu's background (a few linear blits on the GPU). `image` is `width` x `height` in
+/// `format` and in layout TransferSrcOptimal; it stays there.
+void CaptureBackdrop(vk::CommandBuffer cmdbuf, vk::Image image, vk::Format format, u32 width, u32 height);
+
 /// Present thread: draws into `view` (layout ColorAttachmentOptimal).
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent);
 

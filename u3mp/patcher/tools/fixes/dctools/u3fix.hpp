@@ -76,6 +76,19 @@ int music_streams(const std::vector<std::string> &argv);       // tools/fixes/mu
 int actors_hk(const std::vector<std::string> &argv);           // tools/fixes/actor33/actors_hk.cpp
 // the PS4 vox-mp.bin with the Fort co-op entries of PS3 1.19 added and checked (tools/fixes/coop-vo/apply_vo.cpp)
 Bytes fort_vox_mp(const std::string &ps4, const std::string &ps3_update, const std::string &speech_english);
+// a character voice module (dc1/vox-mp/characters/*.bin, dc1/vox/characters/*.bin): PS3 -> PS4, and the line names of
+// either (tools/fixes/coop-vo/apply_vo.cpp)
+Bytes char_vox_ps4(const Bytes &ps3);
+std::vector<std::string> char_vox_lines(const Bytes &module);
+// the character voice modules of the PS3 1.19 update whose lines the PS4 module lacks (or that PS4 does not have), as
+// PS4 modules (name without .bin, data), every line checked for its speech stream; and the PS3 modules.bin
+struct CharVoxSet {
+    std::vector<std::pair<std::string, Bytes>> modules;
+    std::optional<Bytes> ps3_modules;
+};
+CharVoxSet char_vox_modules(const std::string &ps4, const std::string &ps3_update, const std::string &speech_english);
+// modules.bin with the size words of those modules, and an entry (as PS3 1.19 has it) for each one it lacks
+Bytes modules_with_char_vox(const Bytes &modules, const CharVoxSet &set);
 int coop_voice2(const std::vector<std::string> &argv);         // tools/fixes/coop-voice2/apply_coop_vox.cpp
 int elim_pic(const std::vector<std::string> &argv);            // tools/fixes/dctools/net_edits.cpp
 int classic(const std::vector<std::string> &argv);             // tools/fixes/dctools/net_edits.cpp

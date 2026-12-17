@@ -164,7 +164,9 @@ Recording is on unless `UNCHARTED_U2MP_CINEMA=0`.
 
 - Event 6 = per-frame update for page handlers (inferred from PAGE_MULTIPLAYER_CONNECTING and
   PAGE_PROGRESS); if it were "back", the PAGE_CINEMA no-op would trap the page.
-- ShowPage pushes; our PAGE_PROGRESS pops itself before showing the list.
+- ShowPage pushes. Our PAGE_PROGRESS shows the next page without popping first, as PS3 `0x4336e4` (it pops only when
+  there is no next page). Popping first re-entered PAGE_MULTIPLAYER (event 1 sets the net mode to 0) and left the
+  list empty (fixed 2026-12-17).
 - Whether the list control moves its cursor through query op 9 (we also load on LIST_CINEMA).
 - PS3 `0x443e40` = ShowResults::Enter (matched by role: it finishes the recording and PS4's
   ShowResults::Enter is a ret stub).

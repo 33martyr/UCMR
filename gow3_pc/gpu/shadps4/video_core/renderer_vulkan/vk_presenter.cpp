@@ -1412,6 +1412,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         if (is_game_frame && !frame->is_hdr && picture_slot_free && Gow3Thumbnail::Wanted()) {
             CopySavePicture(cmdbuf, frame);
         }
+        // gow3: the menu's blurred background, from this frame while it is still a transfer source.
+        Gow3Overlay::CaptureBackdrop(cmdbuf, frame->image, swapchain.GetSurfaceFormat().format, frame->width,
+                                     frame->height);
         // gow3: the settings menu / FPS counter over the frame, at display resolution.
         const bool overlay = Gow3Overlay::Visible();
         const std::array post_barriers{

@@ -450,8 +450,11 @@ U2MP_GUEST void page_progress(int32_t *event) {
     }
     refresh();
     if (req.load_first) load(0);
-    pop_page();
+    // As PS3's progress page: a next page replaces it directly; only without one does the page go back. Going back
+    // first would re-enter PAGE_MULTIPLAYER, whose entry sets the net mode to 0, and the cinema list query answers
+    // nothing outside mode 3 (an empty list).
     if (req.next_page) show_page(req.next_page);
+    else pop_page();
     if (list_count() == 0) no_files_message();
 }
 

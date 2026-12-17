@@ -291,6 +291,13 @@ static void lc1_expected(std::vector<std::string> &r) {
             if (l == m.first) l = m.second;
 }
 
+// E10 event 6 with a next page now shows it without going back first (as PS3's progress page): the old record's
+// pop_page right before the list page is dropped before the comparison.
+static void progress_expected(std::vector<std::string> &r) {
+    for (size_t i = 0; i + 1 < r.size(); ++i)
+        if (r[i].rfind("pop_page ", 0) == 0 && r[i + 1] == "show_page 0x735c4dbe") r.erase(r.begin() + long(i));
+}
+
 // ---- state dumps -----------------------------------------------------------------------------------------------
 static void dump(const char *tag, Side &S) {
     TStream *s = gs();
@@ -506,6 +513,7 @@ static void run(const char *name, const Body &body, const std::function<void()> 
     }
     scenarios++;
     lc1_expected(r[0]);
+    progress_expected(r[0]);
     if (hx::same(name, r[0], r[1], &img[0], &img[1])) {
         passed++;
         std::printf("PASS %s (%zu records)\n", name, r[0].size());

@@ -1,7 +1,7 @@
 // core_smoke.cpp - a first check of a built launcher core, for the CI: loads the library and calls functions that
 // answer the same on every system (no game, no window, no network).
 //   core_smoke <libuncharted_native.so | uncharted_native.dll> <the launcher's folder>
-//   core_smoke --online <u3_online.so | .dylib | .dll>: the online library (private files) loads and answers "hello"
+//   core_smoke --online <u3_online.so | .dylib | .dll>: the online library (u3mp/online-source) loads and answers "hello"
 // Prints one line per check; the exit code is the number of checks that failed.
 #include "native.h"
 #include "json.h"

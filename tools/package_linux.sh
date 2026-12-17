@@ -182,15 +182,14 @@ u3_patcher() {   # the Uncharted 3 recipe and tools, and the newest multiplayer 
     for d in "$builds"/v*/; do [[ $(basename -- "$d") == "$newest" ]] || rm -rf -- "$d"; done
     want=$(grep -o '"link.json": *"[0-9a-f]*"' "$builds/$newest/build.json" | grep -o '[0-9a-f]\{64\}')
     have=$(sha256sum "$builds/$newest/link.json" 2>/dev/null | cut -c1-64 || true)
-    if [[ -z $have && ${PACKAGE_WITHOUT_HELPER:-} == 1 ]]; then
-        echo "multiplayer helper build $newest: its helper is not in this test package (no private files)"
-    elif [[ -z $want || $want != "$have" ]]; then
-        echo "The helper of build $newest is missing or is not the one its build.json names (private files out of step?)" >&2
+    if [[ -z $want || $want != "$have" ]]; then
+        echo "The helper of build $newest is missing or is not the one its build.json names" >&2
         exit 1
-    else
-        echo "multiplayer helper build in the package: $newest"
     fi
+    echo "multiplayer helper build in the package: $newest"
     cp gow3_pc/LICENSE "$out/u3mp/patcher/LICENSE.txt"
+    # the recipe id (recipe/CONTENT_ID: the launcher reads it instead of hashing recipe/ and tools/ at every start)
+    "$out/u3mp/bin/u3import" --recipe-fingerprint > "$out/u3mp/patcher/recipe/CONTENT_ID"
 }
 
 launcher_core() {   # the launcher's native code: its core and the game starter

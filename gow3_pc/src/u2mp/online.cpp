@@ -36,11 +36,18 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <atomic>
 #include <map>
+#include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
+#include "../runtime.h"
 #include "cinema.h"
+#include "friends_menu.h"
 #include "frontend3.h"
 #include "gamenet.h"
 #include "online.h"
@@ -1164,6 +1171,33 @@ int friend_group(const U2oFriend &f) {
     return f.same_game || std::strncmp(f.title, kPresenceTitle, sizeof f.title) == 0 ? 0 : 1;
 }
 
+// The in-game menu reads the rows on its own thread: a copy, made whenever the list changes (friends_menu.h).
+std::mutex menu_friends_mutex;
+std::vector<MenuFriend> menu_friend_rows;
+bool menu_friends_ready = false;
+std::string menu_friends_status = "Connecting to RPCN...";
+
+void publish_menu_friends() {
+    std::vector<MenuFriend> rows;
+    const bool ready = friends_loaded && link_state == U2O_READY;
+    if (ready) {
+        for (const U2oFriend &f : friend_list) {
+            const char *state = !f.online ? "Offline" : f.same_game && f.status[0] ? f.status : f.title[0] ? f.title : "Online";
+            const size_t limit = state == f.status ? sizeof f.status : state == f.title ? sizeof f.title : 16;
+            rows.push_back({npid_text(f.npid), std::string(state, strnlen(state, limit)), f.online != 0, MenuFriend::Friend});
+        }
+        for (const std::string &name : requests_in) rows.push_back({name, "Friend request", false, MenuFriend::RequestIn});
+        for (const std::string &name : requests_out) rows.push_back({name, "Request sent", false, MenuFriend::RequestOut});
+    }
+    const std::string status = ready ? (online_name.empty() ? std::string("Signed in to RPCN") : "Signed in as " + online_name)
+                               : link_state == U2O_FAILED ? "RPCN cannot be reached right now."
+                                                          : "Connecting to RPCN...";
+    std::scoped_lock lock{menu_friends_mutex};
+    menu_friend_rows = std::move(rows);
+    menu_friends_ready = ready;
+    menu_friends_status = status;
+}
+
 void refresh_friends() {
     if (!api.friends) return;
     friends_dirty = false;
@@ -1183,6 +1217,7 @@ void refresh_friends() {
         api.friend_requests(in, names, int(sizeof names));
         for (const char *p = names; *p && p < names + sizeof names && v.size() < size_t(kMaxRequests); p += std::strlen(p) + 1) v.push_back(p);
     }
+    publish_menu_friends();
 }
 
 // The room a friend of our build can be joined in (`r`; false none). A PC friend names it (old data: in a party /
@@ -2060,6 +2095,7 @@ void on_event(const U2oEvent &e) {
         sent_presence.clear();
         presence_req = 0;
         friends_loaded = false;
+        publish_menu_friends();
         party_list = PartyList{};
         party_list_req = 0;
         if (migrating) {
@@ -2402,8 +2438,8 @@ void on_event(const U2oEvent &e) {
         case U2O_FRIEND_OFFLINE: log("online: friends: %s went offline", who.c_str()); break;
         case U2O_FRIEND_PRESENCE: break;   // frequent: not logged
         case U2O_FRIEND_REQUEST:
-            log("online: friends: friend request from %s (accept it in the launcher)", who.c_str());
-            notice(who + " sent you a friend request. Accept it in the launcher.");
+            log("online: friends: friend request from %s", who.c_str());
+            uncharted_toast(("You have received a friend request from: " + who).c_str());
             break;
         default: break;
         }
@@ -2633,7 +2669,17 @@ net::Link *start() {
 
 bool active() { return started; }
 
+// the menu's friends link (below)
+void run_menu_commands();
+extern std::mutex link_mutex;
+extern std::atomic<bool> game_has_link;
+
 void frame() {
+    // the menu's friends thread ends: from now on the link is used here only. A link it already brought up gives the
+    // player the RPCN name here too, as when it comes up below.
+    const bool handover = !game_has_link.exchange(true);
+    std::scoped_lock link_lock{link_mutex};
+    if (handover && link_opened && link_state == U2O_READY && !online_name.empty()) session::set_local_name(online_name);
     clan_tag_check_frame();   // runs online and on LAN alike (NET_SM > 1), with or without the online library
     if (!api.on || !link_opened) return;
     const double t = now();
@@ -2643,7 +2689,10 @@ void frame() {
         log("online: link %s -> %s (%s)", link_name(link_state), link_name(st), st == U2O_READY ? text : (*text ? text : "-"));
         if (link_state == U2O_READY) fail_pending_now();   // no answer comes over a link that went down
         link_state = st;
-        if (st != U2O_READY) friends_loaded = false;
+        if (st != U2O_READY) {
+            friends_loaded = false;
+            publish_menu_friends();
+        }
         if (st == U2O_READY) {   // the RPCN online name is this player's name everywhere (PS3: NP online id)
             char npid[20] = {}, name[52] = {};
             if (api.identity(npid, name) && *name) {
@@ -2672,6 +2721,7 @@ void frame() {
     }
     expire_requests(t);
     board_expire();
+    run_menu_commands();
     if (friends_dirty) refresh_friends();
     publish_presence(t);
     expire_invites(t);
@@ -3198,6 +3248,163 @@ bool friend_view(int i, FriendView &v) {
 }
 
 bool friend_list_ready() { return api.on && link_state == U2O_READY && friends_loaded; }
+
+bool menu_friends(std::vector<MenuFriend> &rows, std::string &status) {
+    std::scoped_lock lock{menu_friends_mutex};
+    rows = menu_friend_rows;
+    status = menu_friends_status;
+    return menu_friends_ready;
+}
+
+// The recent players files: one line per player met, "YYYY-MM-DDTHH:MM:SSZ<tab>online id" (the Uncharted 3 helper's
+// u3-recent-players.txt in the game's /data; Uncharted 2's is the one UNCHARTED_U2MP_RECENT names). Read again every
+// 5 s on the menu's thread (only it calls this).
+bool menu_recent_players(std::vector<MenuRecent> &rows, std::string &status) {
+    std::vector<MenuFriend> friends;
+    const bool ready = menu_friends(friends, status);
+    rows.clear();
+    if (!ready) return false;
+    static std::vector<MenuRecent> met;
+    static double read_at = -1e9;
+    if (now() - read_at >= 5) {
+        read_at = now();
+        std::map<std::string, std::pair<std::string, std::string>> newest;   // name: (time, game)
+        auto read = [&](const std::string &file, const char *game) {
+            std::ifstream in{std::filesystem::path(std::u8string(file.begin(), file.end()))};
+            for (std::string line; std::getline(in, line);) {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                const size_t tab = line.find('\t');
+                if (tab < 10 || tab + 1 >= line.size()) continue;
+                const std::string time = line.substr(0, tab), name = line.substr(tab + 1);
+                auto &n = newest[name];
+                if (time > n.first) n = {time, game};
+            }
+        };
+        if (const char *user = runtime_file_user_dir(); user && *user) read(std::string(user) + "/data/u3-recent-players.txt", "Uncharted 3");
+        if (const char *u2 = std::getenv("UNCHARTED_U2MP_RECENT"); u2 && *u2) read(u2, "Uncharted 2");
+        met.clear();
+        for (const auto &[name, n] : newest) met.push_back({name, n.second, n.first.substr(0, 10)});
+        std::stable_sort(met.begin(), met.end(), [&](const MenuRecent &a, const MenuRecent &b) {
+            return newest[a.name].first > newest[b.name].first;
+        });
+    }
+    for (const MenuRecent &r : met) {
+        const bool known = std::any_of(friends.begin(), friends.end(), [&](const MenuFriend &f) { return f.name == r.name; });
+        if (!known) rows.push_back(r);
+    }
+    return true;
+}
+
+// ---- the menu's friends link -------------------------------------------------------------------------------------
+// The in-game menu's commands (friends_menu.h), by online id: run by whoever uses the link (frame() in Uncharted 2,
+// else the menu's own thread).
+std::mutex menu_commands_mutex;
+std::vector<std::pair<bool, std::string>> menu_commands;   // add (true) or remove (false)
+
+void menu_friend_add(const std::string &online_id) {
+    std::scoped_lock lock{menu_commands_mutex};
+    menu_commands.push_back({true, online_id});
+}
+void menu_friend_remove(const std::string &online_id) {
+    std::scoped_lock lock{menu_commands_mutex};
+    menu_commands.push_back({false, online_id});
+}
+void run_menu_commands() {
+    std::vector<std::pair<bool, std::string>> todo;
+    {
+        std::scoped_lock lock{menu_commands_mutex};
+        todo.swap(menu_commands);
+    }
+    if (link_state != U2O_READY) return;   // dropped: the menu shows no list (and no buttons) without the link
+    // One request per player while the game runs: a press repeated (or a second row sliding under the same button)
+    // sends nothing more. Accepting a request to us and removing are not limited.
+    static std::vector<std::string> asked;
+    for (const auto &[add, id] : todo) {
+        if (id.empty() || id.size() > 16) continue;   // an RPCN online id has 3 to 16 characters
+        if (add) {
+            const bool theirs = std::find(requests_in.begin(), requests_in.end(), id) != requests_in.end();
+            const bool friend_now = std::any_of(friend_list.begin(), friend_list.end(),
+                                                [&](const U2oFriend &f) { return npid_text(f.npid) == id; });
+            const bool pending = std::find(requests_out.begin(), requests_out.end(), id) != requests_out.end();
+            if (friend_now || pending || (!theirs && std::find(asked.begin(), asked.end(), id) != asked.end())) continue;
+            if (!theirs) asked.push_back(id);
+        } else {   // a request cancelled (or a friend removed) can be sent again
+            asked.erase(std::remove(asked.begin(), asked.end(), id), asked.end());
+        }
+        const uint64_t r = add ? (api.add_friend ? api.add_friend(id.c_str()) : 0)
+                               : (api.remove_friend ? api.remove_friend(id.c_str()) : 0);
+        log("online: friends (menu): %s %s (request %llu)", add ? "add" : "remove", id.c_str(), (unsigned long long)r);
+        if (!r) uncharted_toast("That did not work.");
+        friends_dirty = true;
+    }
+}
+
+// frame() and the menu's thread: one of them uses the link at a time. Once Uncharted 2's frame() runs, it has the
+// link (and everything the link read) from then on, and the menu's thread ends.
+std::mutex link_mutex;
+std::atomic<bool> game_has_link{false};
+
+// One step of the menu's link: the link up (again), the friend news, the list. Nothing of the game: no presence,
+// rooms, invites or messages (Uncharted 1 and 3 have no use for Uncharted 2's).
+void menu_link_tick() {
+    const double t = now();
+    static double next_open = 0;
+    if ((!link_opened || link_state == U2O_FAILED || link_state == U2O_OFF) && t >= next_open) {
+        next_open = t + 30;
+        open_link();
+    }
+    char text[128] = {};
+    const int32_t st = api.state(text, int(sizeof text));
+    if (st != link_state) {
+        log("online: friends link %s -> %s (%s)", link_name(link_state), link_name(st), st == U2O_READY ? "-" : (*text ? text : "-"));
+        link_state = st;
+        friends_loaded = false;
+        if (st == U2O_READY) {
+            char npid[20] = {}, name[52] = {};
+            if (api.identity(npid, name)) {
+                online_name = std::string(name, strnlen(name, sizeof name));
+                if (my_npid.empty()) my_npid = npid_text(npid);
+            }
+            refresh_friends();
+        } else {
+            publish_menu_friends();
+        }
+    }
+    U2oEvent e;
+    for (int guard = 0; guard < 256; ++guard) {
+        std::memset(&e, 0, sizeof e);
+        if (api.poll(&e) <= 0) break;
+        if (e.kind != U2O_EV_FRIEND) continue;
+        friends_dirty = true;
+        if (int32_t(e.state) == U2O_FRIEND_REQUEST) {
+            const std::string who = npid_text(e.npid);
+            log("online: friends: friend request from %s", who.c_str());
+            uncharted_toast(("You have received a friend request from: " + who).c_str());
+        }
+    }
+    run_menu_commands();
+    if (friends_dirty && link_state == U2O_READY) refresh_friends();
+}
+
+void menu_link_start() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        if (game_has_link) return;
+        if (!load()) {
+            std::scoped_lock lock{menu_friends_mutex};
+            menu_friends_status = "Sign in to RPCN in the launcher to see your friends here.";
+            return;
+        }
+        std::thread([] {
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                std::scoped_lock lock{link_mutex};
+                if (game_has_link) return;
+                menu_link_tick();
+            }
+        }).detach();
+    });
+}
 
 bool is_friend(const std::string &npid) {
     if (!friend_list_ready()) return false;
