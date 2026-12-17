@@ -7,6 +7,8 @@
 #define _GNU_SOURCE
 #endif
 #include <time.h>
+#include <filesystem>
+#include <string>
 #include "runtime.h"
 #include "../gpu/shim/gow3_perf_log.h"   /* file reads for the performance log's loading lines */
 #include "uncharted_host.h"   /* UNCHARTED_HOST_PATH: the U3 helper's host function table */
@@ -137,6 +139,29 @@ void runtime_file_configure(const char *app0,const char *user) {
         char guest[32]; snprintf(guest,sizeof(guest),"/%s",writable[i]);
         runtime_file_mount(guest,path);
     }
+    runtime_file_mount_server_films(user);
+}
+/* Uncharted 3's Cinema films, one folder per community server. A film keeps only the index of its match in the net
+ * game list, and each server's game data (the importer's set <data>/servers/<id>) has its own list, so a film made
+ * on one server shows another map on a server whose list differs. PS3 had a single server and one film folder; here
+ * the launcher passes the server's set id (UNCHARTED_U3MP_SERVER, "s" + 10 hex digits, as the importer names the set)
+ * and the game's film folder /data/cinema14 becomes <user>/data/servers/<id>/cinema14. Without the id (LAN, no DNS)
+ * the films stay in <user>/data/cinema14. */
+void runtime_file_mount_server_films(const char *user) {
+    const char *id=getenv("UNCHARTED_U3MP_SERVER");
+    if (!id || !*id) return;
+    for (size_t n=0;id[n];++n) if (n>=32 || !((id[n]>='a' && id[n]<='z') || (id[n]>='0' && id[n]<='9'))) {
+        printf("Runtime: Cinema films: server id not usable, films stay in the shared folder\n");
+        return;
+    }
+    const std::string host=std::string(user)+"/data/servers/"+id+"/cinema14";
+    std::error_code made;
+    std::filesystem::create_directories(host,made);   /* an existing folder or a failure is judged next */
+    if (!std::filesystem::is_directory(host,made) || runtime_file_mount("/data/cinema14",host.c_str())) {
+        printf("Runtime: Cinema films: cannot use the folder of server %s, films stay in the shared folder\n",id);
+        return;
+    }
+    printf("Runtime: Cinema films: server %s, folder data/servers/%s/cinema14\n",id,id);
 }
 /* Update layers over /app0 and /hostapp (--app0-overlay, the first added wins). A game update
  * (1.02) holds only the files it changes: those are read from the update and everything else

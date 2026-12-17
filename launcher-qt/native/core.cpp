@@ -2644,14 +2644,19 @@ void u3_ps3_values() {
 // put it in place just before, server_place_commands); in every other case (no DNS, no set of this server yet, the
 // import's own files) the folder keeps no net18.bin, so no game connects to another server's machines. Called before
 // every game start.
+// the set id of the DNS server now ("" without a DNS): the importer's name for its set (servers.cpp id_of)
+std::string u3_server_id() {
+    const std::string dns = u3_dns();
+    if (dns.empty()) return "";
+    sha256::Hash h;
+    h.update(dns.data(), dns.size());
+    return "s" + h.hex().substr(0, 10);
+}
 void u3_server_list() {
     const std::string to = join(join(g.user_dir, "data"), "net18.bin");
-    const std::string dns = u3_dns();
+    const std::string id = u3_server_id();
     std::string from;
-    if (!dns.empty()) {
-        sha256::Hash h;
-        h.update(dns.data(), dns.size());
-        const std::string id = "s" + h.hex().substr(0, 10);   // the importer's set id (servers.cpp id_of)
+    if (!id.empty()) {
         const std::string folder = join(u3_data(), "servers");
         const Value a = read_json(join(folder, "active.json"));
         if (text(a, "id") == id && text(a, "state") == "active")
@@ -2671,7 +2676,7 @@ void u3_server_list() {
 // the game's environment beyond the launcher's settings: Uncharted 3's multiplayer image and overlays
 void u3_env(std::vector<std::pair<std::string, Value>> &env) {
     for (const char *k : {"UNCHARTED_U3MP_IMAGE", "UNCHARTED_U3MP_IMAGE_SHA256", "UNCHARTED_U3MP_OVERLAYS", "UNCHARTED_U3MP_VERSION",
-                          "UNCHARTED_U3MP_SYNC", "UNCHARTED_U3MP_SYNC_DIR", "UNCHARTED_U3MP_SYNC_LOG"})
+                          "UNCHARTED_U3MP_SYNC", "UNCHARTED_U3MP_SYNC_DIR", "UNCHARTED_U3MP_SYNC_LOG", "UNCHARTED_U3MP_SERVER"})
         env.push_back({k, Value::null()});
     if (!u3_on() || !update_ok()) return;   // multiplayer only with update 1.02, which its image is made from
     if (cheats_block_mp()) return;   // a cheat on without the cheat password: the campaign only
@@ -2682,6 +2687,9 @@ void u3_env(std::vector<std::pair<std::string, Value>> &env) {
     if (u3_running() && !truthy(s.get("staging"))) return;   // the files are being made: Uncharted 3 starts without them
     if (!u3_ready(s).first) return;
     u3_server_list();
+    // the Cinema keeps each server's films apart (runtime_file.cpp): a film names its map by the server's own list
+    const std::string server = u3_server_id();
+    if (!server.empty()) env.push_back({"UNCHARTED_U3MP_SERVER", Value::text(server)});
     const Value &image = *s.get("image");
     env.push_back({"UNCHARTED_U3MP_IMAGE", Value::text(text(image, "path"))});
     const std::string file_sha = text(image, "file_sha256");
