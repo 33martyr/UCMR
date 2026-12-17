@@ -4,10 +4,14 @@
 // aligned script word that is a vox entry id) that vox.bin lacks are copied from vox-mp.bin into the overlay's vox.bin,
 // which the lookup searches first, and the 'vox' size word of modules.bin follows. Replaces apply_coop_vox.py.
 // vox-mp.bin itself is first completed with the Fort co-op entries of PS3 1.19 (fort_vox_mp, coop-vo/apply_vo.cpp).
+// The character voice modules (vox-mp/characters, vox/characters) of PS3 1.19 that name lines the PS4 module lacks, or
+// that PS4 does not have, are converted (char_vox_modules) and modules.bin gets their size words and, for a new module,
+// its entry as PS3 1.19 has it (modules_with_char_vox).
 //   u3fix coop-voice2 --project P --job J --ps4 D --ps3-update D [--apply | --restore]
-// Builds <job>/build/vox-mp.bin, vox.bin and modules.bin and checks them (old entries and pointer slots moved, every
-// copied entry parses back); --apply backs the three up once to work/backup-coop-voice2 and installs them; --restore
-// puts the backups back.
+// Builds <job>/build/vox-mp.bin, vox.bin, modules.bin and the character modules and checks them (old entries and
+// pointer slots moved, every copied entry parses back); --apply backs up once what the overlay had to
+// work/backup-coop-voice2 and installs them; --restore puts the backups back and removes the character modules the
+// overlay did not have.
 #include "proc.hpp"
 #include "u3fix.hpp"
 
@@ -256,6 +260,15 @@ int coop_voice2(const std::vector<std::string> &argv) {
             copy2(upath(b), upath(OVL + name));
             std::printf("restored %s from %s\n", (OVL + name).c_str(), b.c_str());
         }
+        for (const char *dir : {"vox-mp/characters", "vox/characters"}) {   // the character modules: back, or removed
+            if (!fs::is_directory(upath(OVL + dir))) continue;
+            for (const auto &f : fs::directory_iterator(upath(OVL + dir))) {
+                const std::string name = std::string(dir) + "/" + utf8(f.path().filename());
+                if (fs::exists(upath(BAK + name))) copy2(upath(BAK + name), f.path());
+                else fs::remove(f.path());
+                std::printf("restored %s\n", (OVL + name).c_str());
+            }
+        }
         return 0;
     }
     const Bytes c = read_file(upath(dst));
@@ -389,18 +402,40 @@ int coop_voice2(const std::vector<std::string> &argv) {
             return 1;
         }
     }
+    std::printf("modules.bin: vox size word %u -> %zu\n", oldsize, res.size());
+    // the character voice modules of PS3 1.19 with lines the PS4 ones lack (Eddy's and Flynn's co-op and Game of the
+    // Year lines, the 1.19 DLC character's whole voice), with their modules.bin size words and entries
+    CharVoxSet chars;
+    try {
+        chars = char_vox_modules(a.need("--ps4"), a.need("--ps3-update"), P + "work/overlay-r3/u3data/build/main/sound1/streams/speech/english/");
+        mod = modules_with_char_vox(mod, chars);
+    } catch (const Stop &e) {
+        std::fprintf(stderr, "%s\n", e.what());
+        return 1;
+    }
     write_file_replace(out / "modules.bin", mod);
-    std::printf("modules.bin: vox size word %u -> %zu, written build/modules.bin\n", oldsize, res.size());
+    std::printf("modules.bin: %zu character voice modules, written build/modules.bin\n", chars.modules.size());
+    std::vector<std::pair<std::string, const Bytes *>> install{{"vox-mp.bin", &vm}, {"vox.bin", &res}, {"modules.bin", &mod}};
+    for (const auto &[name, data] : chars.modules) {
+        fs::create_directories((out / upath(name)).parent_path());
+        write_file_replace(out / upath(name + ".bin"), data);
+        install.push_back({name + ".bin", &data});
+    }
     if (!a.has("--apply")) {
         std::printf("dry run: nothing installed\n");
         return 0;
     }
     fs::create_directories(upath(BAK));
-    for (const auto &[name, data] : std::vector<std::pair<std::string, const Bytes *>>{{"vox-mp.bin", &vm}, {"vox.bin", &res}, {"modules.bin", &mod}}) {
-        if (!fs::exists(upath(BAK + name)) && fs::exists(upath(OVL + name))) {
+    // a character module is backed up only on the first --apply (later the overlay holds this step's own copy)
+    const bool first = !fs::exists(upath(BAK + "modules.bin"));
+    for (const auto &[name, data] : install) {
+        const bool sub = name.find('/') != std::string::npos;
+        if (!fs::exists(upath(BAK + name)) && fs::exists(upath(OVL + name)) && (first || !sub)) {
+            fs::create_directories(upath(BAK + name).parent_path());
             copy2(upath(OVL + name), upath(BAK + name));
             std::printf("backup %s\n", (BAK + name).c_str());
         }
+        fs::create_directories(upath(OVL + name).parent_path());
         write_file_replace(upath(OVL + name), *data);
         std::printf("installed %s\n", (OVL + name).c_str());
     }
