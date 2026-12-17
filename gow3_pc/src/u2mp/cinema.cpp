@@ -140,9 +140,21 @@ bool in_range(int32_t i) { return i >= 0 && i < list_count(); }
 uint8_t *local_entry(int32_t i) { return g_local + size_t(i) * cinema::kEntrySize; }
 std::string entry_name(int32_t i) { return reinterpret_cast<const char *>(local_entry(i) + cinema::entry::kName); }
 
+// A film keeps only the index of its match in the net game list, and each community server's game data (the
+// importer's set <data>/servers/<id>) has its own list, so a film made on one server shows another map on a server
+// whose list differs. The launcher passes the server's set id (UNCHARTED_U2MP_SERVER, "s" + 10 hex digits), and
+// each server keeps its films in <user dir>/u2mp/servers/<id>/cinema. Without it (no DNS) they stay in
+// <user dir>/u2mp/cinema. PS3 had a single server and one film folder.
+std::string store_rel() {   // the film folder below the user dir
+    const char *id = std::getenv("UNCHARTED_U2MP_SERVER");
+    bool usable = id && *id;
+    for (size_t n = 0; usable && id[n]; ++n)
+        usable = n < 32 && ((id[n] >= 'a' && id[n] <= 'z') || (id[n] >= '0' && id[n] <= '9'));
+    return usable ? std::string("u2mp/servers/") + id + "/cinema" : std::string("u2mp/cinema");
+}
 std::string store_dir() {
     const char *user = runtime_file_user_dir();
-    return std::string(user && *user ? user : ".") + "/u2mp/cinema";
+    return std::string(user && *user ? user : ".") + "/" + store_rel();
 }
 
 void clear_buffer() { std::memset(g_buffer, 0, sizeof g_buffer); }
@@ -784,7 +796,8 @@ void install_cinema(int &installed) {
 
     if (patch_list_query()) ++installed;
 
-    log("cinema: recording %s; files in <user dir>/u2mp/cinema", g_can_record && g_record_enabled ? "on" : "off");
+    log("cinema: recording %s; files in <user dir>/%s", g_can_record && g_record_enabled ? "on" : "off",
+        store_rel().c_str());
 }
 
 }  // namespace u2mp
