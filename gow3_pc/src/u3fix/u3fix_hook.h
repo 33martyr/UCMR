@@ -277,11 +277,17 @@ struct HudPlace {
 };
 // PS3's placement of a part in a splitscreen view, from its anchor in the 1280 x 720 layout
 HudPlace split_hud_place(float across, float down);
-// the placement of a part whose pictures and text lie in the box (layout units); false when the part covers most of
-// the layout and is left as it is
-bool split_hud_place_of(float x0, float y0, float x1, float y1, HudPlace *place);
+// the placement of the part this request starts (where it returns to in the image), whose pictures and letters lie in
+// the box (layout units); false when the part covers most of the layout and is left as it is
+bool split_hud_place_of(uint64_t request, float x0, float y0, float x1, float y1, HudPlace *place);
 // one queued 2D command (a picture, a list of pictures or a text) placed
 void split_hud_command(unsigned char *command, const HudPlace &place);
+// letters placed: the vertices from first to end, screen positions
+void split_hud_letters(unsigned char *first, const unsigned char *end, const HudPlace &place);
+// the game is about to draw its queued 2D (pass), or a part asks for its viewport (no pass): the part before it ends
+void split_hud_draw(unsigned char *image, const unsigned char *pass, uint64_t request);
+// the game is about to add a letter to this font's buffer
+void split_hud_letter(const unsigned char *font);
 void install_split_emblem(unsigned char *image, uint64_t size);
 // where the GPU keeps pixel (x, y) of a texture that is width pixels wide and stored in small tiles (8 x 8)
 unsigned split_emblem_tiled_index(unsigned x, unsigned y, unsigned width);

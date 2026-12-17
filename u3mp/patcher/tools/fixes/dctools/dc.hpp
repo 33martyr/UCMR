@@ -93,7 +93,8 @@ private:
 
 class DcEdit {
 public:
-    explicit DcEdit(const fs::path &path);
+    explicit DcEdit(const fs::path &path) : DcEdit(read_file(path), utf8(path)) {}
+    DcEdit(Bytes data, const std::string &name);
 
     Bytes orig;
     Bytes d;                                    // [0, reloc) of the original, then appended data

@@ -43,4 +43,9 @@ struct CarryReport {
 // words cannot be placed, none is written.
 CarryReport carry_server_values(Bytes &pc, const Dc &base, const ServerChanges &c);
 
+// The weapon skin tables (long guns, pistols) of the PC net.bin as the PS3 file has them, row by row: the game sends a
+// skin as its row number, so every console of a match needs the same rows in the same order, and a server can have more
+// skins than the PS3 1.19 file. Returns the new file; the rows are new data at its end.
+Bytes weapon_skin_tables(const Bytes &pc, const Dc &ps3);
+
 }  // namespace u3

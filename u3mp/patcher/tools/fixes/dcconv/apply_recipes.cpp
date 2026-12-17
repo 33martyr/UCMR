@@ -14,7 +14,8 @@
 // files where it can be placed exactly (dcconv/server_values.hpp); the log names the symbols it could not place. The server's
 // maps, modes and playlists reach net.bin in the steps that read net18.bin by its symbols (netgame-order-119 and the
 // others), whatever its layout; the few words only a server's file has (ids and names of its Lab maps and modes) are
-// zero in the recipe's net.bin and are filled in there.
+// zero in the recipe's net.bin and are filled in there. The weapon skin tables of overlay-r3's net.bin are the server's
+// (or the PS3 1.19 file's) rows in their order (server_values.hpp weapon_skin_tables): the game sends a skin as its row.
 // Dry run by default; files already at the recorded hash are left alone.
 #include "inflate.h"
 #include "json.h"
@@ -170,6 +171,7 @@ int coop_look_colours(Bytes &looks, const Bytes &store_bytes) {
 // still hold the PS3 1.13 value, else the rule throws (the caller then leaves the file as the recipe builds it). Single
 // player reads another table. Returns the words changed.
 const char *NAL_KEY = "overlay-r3/dc1/ps4/net-always-loaded.bin";
+const char *NET_KEY = "overlay-r3/dc1/ps4/net.bin";   // the one the game loads
 // the net.bin files the server-values rule (server_values.hpp) writes into: built from the PS3 1.19 net.bin, so a
 // community server's net18.bin (that file with the server's changes) is carried into each
 bool net_key(const std::string &k) {
@@ -301,11 +303,15 @@ int dc_recipes(const std::vector<std::string> &argv) {
     };
     std::vector<const std::pair<std::string, json::Value> *> recs;
     for (const auto &f : R.fields) recs.push_back(&f);
-    std::stable_sort(recs.begin(), recs.end(), [](const auto *x, const auto *y) { return x->first < y->first; });
+    // by name, modules.bin last: it holds the sizes of the looks.bin and net.bin this step builds
+    std::stable_sort(recs.begin(), recs.end(), [](const auto *x, const auto *y) {
+        return std::pair(x->first == MODULES_KEY, x->first) < std::pair(y->first == MODULES_KEY, y->first);
+    });
     const std::string only = a.get("--only", "");
     uint64_t looks_size = 0;   // the looks.bin this step built (its modules.bin size word)
+    uint64_t net_size = 0;     // and the net.bin
     // the server-values rule: the server's net18.bin (--ps3-data2) against the PS3 1.19 net.bin, compared once
-    std::optional<Dc> net119;
+    std::optional<Dc> net119, net18;
     std::optional<ServerChanges> server;
     std::string no_server;   // why the rule does not run
     bool server_read = false;
@@ -320,7 +326,8 @@ int dc_recipes(const std::vector<std::string> &argv) {
         else if (const Bytes s = read_file(f); s == *n) no_server = "the server's net18.bin is the PS3 1.19 net.bin";
         else {
             net119.emplace(*n, "PS3 1.19 net.bin");
-            server = server_changes(*net119, Dc(s, "net18.bin"));
+            net18.emplace(s, "net18.bin");
+            server = server_changes(*net119, *net18);
         }
         return server ? &*server : nullptr;
     };
@@ -387,12 +394,25 @@ int dc_recipes(const std::vector<std::string> &argv) {
                     std::printf("%s: server values skipped, the file stays as the recipe builds it (%s)\n", what.c_str(), ex.what());
                 }
             }
+            if (key == NET_KEY) {
+                const std::optional<Bytes> n119 = src("ps3/patch18:dc1/ps4/net.bin");
+                try {
+                    if (!net18 && !n119) throw Fail("the PS3 1.19 net.bin not found");
+                    out = weapon_skin_tables(out, net18 ? *net18 : Dc(*n119, "PS3 1.19 net.bin"));
+                } catch (const std::exception &ex) {
+                    std::printf("net.bin: the weapon skin tables stay as the recipe builds them (%s)\n", ex.what());
+                }
+                net_size = out.size();
+            }
             if (key == MODULES_KEY) {   // the looks module's size word: the looks.bin this step writes
                 if (!looks_size) {
                     const fs::path lk = upath(project + "/work/overlay-r3/u3data/build/main/dc1/ps4/looks.bin");
                     if (fs::exists(lk)) looks_size = fs::file_size(lk);
                 }
                 if (looks_size) wr64le(&out[module_size_slot(Dc(out, "modules.bin"), "looks")], looks_size);
+                if (const fs::path nb = upath(project + "/work/overlay-r3/u3data/build/main/dc1/ps4/net.bin"); !net_size && fs::exists(nb))
+                    net_size = fs::file_size(nb);
+                if (net_size) wr64le(&out[module_size_slot(Dc(out, "modules.bin"), "net")], net_size);
             }
         } catch (const Fail &ex) {
             count("failed");

@@ -81,11 +81,11 @@ struct OpenArchive {
 };
 std::map<std::string, OpenArchive> a_open;
 
-// PS3 source pak -> TMP/ps3/<src>/<name>
-fs::path extract(const std::string &src, const std::string &name) {
+// PS3 source pak -> TMP/ps3/<src>/<name>; own: the game's, also where the server gives that pak
+fs::path extract(const std::string &src, const std::string &name, bool own = false) {
     std::string sd = src;
     std::replace(sd.begin(), sd.end(), ':', '_');
-    if (src != "labsrc" && name.size() > 4)
+    if (!own && src != "labsrc" && name.size() > 4)
         if (auto s = a_server.find(name.substr(0, name.size() - 4)); s != a_server.end()) {   // the server's pak of that name
             t_from_server = true;
             const fs::path f = a_tmp / "ps3" / "server" / upath(name);
@@ -264,19 +264,15 @@ std::vector<std::string> post_list(const std::string &post) {
 
 Bytes build(const Job &r) {
     const std::string &m = r.at("method");
-    if (m == "wpnmods") {   // template: '<retail pak>|<retail sibling skin>|<skin,...>'
+    if (m == "wpnmods") {   // template: '<retail pak>|<retail sibling skin>'; every skin the PS3 pak has
         const std::string &t = r.at("template");
-        const size_t b1 = t.find('|'), b2 = t.find('|', b1 + 1);
-        if (b1 == std::string::npos || b2 == std::string::npos) throw Stop("ValueError: wpnmods template needs 3 fields");
-        std::vector<std::string> skins;
-        const std::string sk = t.substr(b2 + 1);
-        size_t a = 0;
-        for (size_t k = 0; k <= sk.size(); k++)
-            if (k == sk.size() || sk[k] == ',') { skins.push_back(sk.substr(a, k - a)); a = k + 1; }
-        prefetch_read(upath(ret()) / upath(r.at("name")));
-        for (const std::string &sk : skins) prefetch_read(upath(ret()) / upath(sk + ".pak"));
-        Bytes d = mats::wpnmods(upath(ret()) / upath(r.at("name")), extract(r.at("source"), r.at("name")), t.substr(b1 + 1, b2 - b1 - 1), skins,
-                                std::stoi(r.at("cap")), 2, texdict());
+        const size_t b = t.find('|');
+        if (b == std::string::npos) throw Stop("ValueError: wpnmods template needs 2 fields");
+        const fs::path retail = upath(ret()) / upath(r.at("name")), src = extract(r.at("source"), r.at("name"));
+        prefetch_read(retail);
+        // a server's pak: the game's own beside it tells which skins the server painted anew
+        const fs::path own = t_from_server ? extract(r.at("source"), r.at("name"), true) : fs::path();
+        Bytes d = mats::wpnmods(retail, src, t.substr(b + 1), std::stoi(r.at("cap")), 2, texdict(), own);
         if (r.at("post").find("cb3fix") != std::string::npos) d = actor::cb3fix(d);
         return d;
     }

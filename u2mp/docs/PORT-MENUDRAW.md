@@ -116,6 +116,38 @@ in the open box; this pair is the stray "<>" of the owner's report.
 - Multiplayer only (NET_SM > 1): the campaign's chapter carousel (PAGE_CHAPTERS, also kind 8) keeps its arrows.
 - Log: `menu draw: picture carousels draw no focus arrows in multiplayer`.
 
+## Picture carousels: only X opens a closed box in multiplayer (install_carousel_open)
+
+The kind-8 update `0x588360` opens a closed box (`+0x24c` 0) on input events 3 (left: opens and steps back one
+picture), 4 (right: opens and steps on) and 5 (X): `mov eax,[rbx+8]` `0x5884d7`, `add eax,-3; cmp eax,2;
+ja 0x588711` `0x5884da`, the open path `0x5884e6`. On the Profile page, left on Matchmaking moved the focus onto
+Boosters and opened its box at once (the same for Hero / Villain; owner report 2026-12-16). PS3: left / right only
+move the highlight, X opens the box.
+
+- `0x5884d7..0x5884f2` checked. The 12-byte test becomes `jmp stub` + 7 `nop`; the stub: `cmp eax,5; je 0x5884e6`;
+  `cmp dword [rip -> 0x14ce97c],1; jg 0x588711`; the shipped test (`add eax,-3; cmp eax,2; ja 0x588711`);
+  `jmp 0x5884e6`. eax is loaded again before it is read on both paths.
+- Multiplayer only (NET_SM > 1): the campaign's chapter carousel keeps the PS4 behaviour. In the lobby this also
+  applies to Game Type, Map and Playlist (PS3 opens those boxes on X only as well, MENUS.md 3.2).
+- Log: `menu draw: picture carousels open only on X in multiplayer, left / right move the highlight`.
+
+## Variation drop-down: no box with one blank row (install_variation_open)
+
+The Variation row (condition 59, query `0x656b20`, the same as PS3 `0x4bb4a0`) lists the `*net-games*` games of
+the chosen type on the chosen map. Gold Rush (game type 9) has one game on 7 of its 9 maps in the shipped table (the
+runtime keeps it; net-patch9 only adds symbols the game lacks), and it is PS3's first 284 records. With one game the
+query only gives an empty value; every other answer keeps the list call's preset: max index (op 5, `0x65fc20`) and
+min index (op 6, `0x65fb20`) 0, "can be changed" (op 7, `0x65f5d0`) 1. So the list is one empty row. The overlay
+made the row kind 13, whose update `0x586f30` opens the box on X (`cmp eax,5; jne 0x587234` at `0x587180`) whatever
+the list holds: a box with one blank row (owner report 2026-12-16).
+
+- `0x587180..0x587191` checked. The 9-byte test becomes `jmp stub` + 4 `nop`; the stub: not X -> `0x587234`; a row
+  whose record (`[r12+0x80]`) has condition (`+0x34`) 59: `sub rsp,16`, max = `[[r12+0x18]] + 0x38`, min = `+0x30`
+  (the bounds the controls clamp with), `lea rsp,[rsp+16]`; max <= min -> `0x587234`; else `jmp 0x587189` (open as
+  shipped). rbx (the stack guard pointer on the closed path) is not touched.
+- Only the Variation row; a map with two or more games (Gold Rush: two of its maps) opens its box as before.
+- Log: `menu draw: the Variation drop-down opens only when there is a variation to choose`.
+
 ## Left / to check
 
 - In game: the Profile page draws completely, also over the Multiplayer page; the log shows the

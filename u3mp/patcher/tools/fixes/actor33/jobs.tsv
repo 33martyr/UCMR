@@ -1,13 +1,13 @@
 #overlay	name	sha256	status	method	toolset	source	template	mode	cap	env	post
-overlay-r3	ak74-mp.pak	8aebccf839d062ea47f9e5bba1621a606548ffcb26a00c77c4bcc6ab7a22aba9	identical	wpnmods	f525859	dlc-patch18	ak74-mp.pak|cutter|hello-doggy,jacko,snakeyes,trumpet	-	256	{}	cb3fix
+overlay-r3	ak74-mp.pak	d92fb4c4300dfb0d13aec9382176acac893eed6c0a52df0faf85ce83cb2bb4d7	identical	wpnmods	f525859	dlc-patch18	ak74-mp.pak|cutter	-	256	{}	cb3fix
 overlay-r3	alouhette-helicopter-pirate-mp.pak	57d7af7cebd2ad233acc200cf50d7e9cc3579af15111b15649d6b93f461b27c1	identical	ps4actor	f525859	goty-dlc	rover-2d-civ-hvk	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SPREAD_MATS": "1"}	cubefix+cb3fix
 overlay-r3	capture-idol-silver.pak	034f847aae373391e90ad023085a10e2bb2155c7b485790d073c18a99e7e8ac3	identical	ps4actor	f525859	goty-dlc	capture-idol-gold	graft	128	{}	cubefix
 overlay-r3	cargo-plane-mp.pak	174d4023f9e9b2ca6e0685478b17aeac8c26e3f73f609ea42bed1d21817f990f	identical	ps4actor	f525859	goty-dlc	rover-2d-civ-hvk	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SPREAD_MATS": "1"}	cubefix+cb3fix+flatfix
 overlay-r3	cha-wall-burn-doorway-mp.pak	9aad299c0f26de26729c62ce7e04d4cde69ec29d8b1f73bd8196f5072a2428ab	identical	ps4actor	f525859	disc	cha-wall-burn-doorway	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SPREAD_MATS": "1"}	cubefix+cb3fix
 overlay-r3	cruise-ship-rear-lod.pak	8334ccdaef05969771b6343994d613119a77bf65497947d5a74222b9d5e1fc8e	identical	ps4actor	f525859	dlc-patch18	crate-wood-1x1x1-a	own-notmpl	256	{"PS4ACTOR_NO_TMPL_TEX": "1"}	flatfix
 overlay-r3	crystal-yamataka-head.pak	97e8558c4683108b33f5e6f2cd1daf1ec114ac8b37c73356f58cc9e3eecd4c22	identical	ps4actor	f525859	dlc-patch13	emerald-treasure-aa	graft	256	{}	cubefix
-overlay-r3	dragunov-mp.pak	02c0e399fdee13a7f167f24940e21fc5c621c0e2d97dce4f69c5d6d7d6fefe8a	identical	wpnmods	f525859	dlc-patch18	dragunov-mp.pak|draza|hello-doggy,jacko,snakeyes,trumpet	-	256	{}	cb3fix
-overlay-r3	fn-fal-mp.pak	547bbac3746763227f6a65139b73c3364fb0629fd97d7772e52bd20484667182	identical	wpnmods	f525859	dlc-patch18	fn-fal-mp.pak|lod0|hello-doggy,jacko,snakeyes,trumpet	-	256	{}	cb3fix
+overlay-r3	dragunov-mp.pak	c05a00e98404e89687c4d6122466aba318a5e228d9e457875469539b99e2746b	identical	wpnmods	f525859	dlc-patch18	dragunov-mp.pak|draza	-	256	{}	cb3fix
+overlay-r3	fn-fal-mp.pak	26a0cfb092f953dc67ae4743c87573900c2612f09ed4f448f2c87889bbb3156c	identical	wpnmods	f525859	dlc-patch18	fn-fal-mp.pak|lod0	-	256	{}	cb3fix
 overlay-r3	fort-arch-door.pak	800daec066b960b9f0246e18424d05bb762dfe2cecb70056327ed6e3efbb1679	identical	ps4actor	f525859	goty-dlc	crate-wood-1x1x1-a	own-notmpl	256	{"PS4ACTOR_NO_TMPL_TEX": "1"}	flatfix
 overlay-r3	fort-coop-gate-1.pak	da97ed478e58cf495544748519aa5ffbb12d6ec624fa53a2b9359fa5e5db89e3	identical	ps4actor	f525859	goty-dlc	crate-wood-1x1x1-a	own-notmpl	256	{"PS4ACTOR_NO_TMPL_TEX": "1"}	flatfix
 overlay-r3	fort-coop-gate-2.pak	987716c1cb4b848abc695dc6a94278ad19427ff946d7c18775996de523c80da1	identical	ps4actor	f525859	goty-dlc	crate-wood-1x1x1-a	own-notmpl	256	{"PS4ACTOR_NO_TMPL_TEX": "1"}	flatfix
@@ -18,7 +18,7 @@ overlay-r3	fort-coop-wall-switch-1.pak	1704e5440fadc3efebd3950b0de1fed46a432c079
 overlay-r3	fort-gate-break.pak	28623b9041d31efc9095b4c5a0e09a0f281e082477fc26e120bb2112fb4430b3	identical	ps4actor	f525859	goty-dlc	crate-wood-1x1x1-a	own-notmpl	256	{"PS4ACTOR_NO_TMPL_TEX": "1"}	flatfix
 overlay-r3	fort-gate-courtyard.pak	99b62674011a97d256920093f6498c7de46e2644f8848147a696bb089f51c700	identical	ps4actor	f525859	goty-dlc	crate-wood-1x1x1-a	own-notmpl	256	{"PS4ACTOR_NO_TMPL_TEX": "1"}	flatfix
 overlay-r3	fort-grate.pak	3d0e19c63a287bf955ada65d95b6cefba3ac32ad1a0a73807d7d735cf474112a	identical	ps4actor	f525859	goty-dlc	crate-wood-1x1x1-a	own-notmpl	256	{"PS4ACTOR_NO_TMPL_TEX": "1"}	flatfix
-overlay-r3	galil-mp.pak	35c7c655391cca5d40e8389c953e9a55915f7601b2278de313254998e35bd671	identical	wpnmods	f525859	dlc-patch18	galil-mp.pak|flynn|jacko,snakeyes	-	256	{}	cb3fix
+overlay-r3	galil-mp.pak	d53303c5e5e71631e5ad3ee059a993191b95c8f37c3527d946a1bcfba386a91e	identical	wpnmods	f525859	dlc-patch18	galil-mp.pak|flynn	-	256	{}	cb3fix
 overlay-r3	gaz-van-grenade-launcher.pak	5dcb679c66cfd44beb7466c6e35cfe9dac25a00b9047ca4047218e5221b1bfc1	identical	ps4actor	f525859	goty-dlc	rover-2d-civ-hvk	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SPREAD_MATS": "1"}	cubefix+cb3fix+flatfix
 overlay-r3	gaz-van-lod0.pak	990c8693bdfebb0cee9043fc547a6305304982f89ca1bb3e03d40f1dc038783f	identical	ps4actor	f525859	goty-dlc	rover-2d-civ-hvk	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SPREAD_MATS": "1"}	cubefix+cb3fix+flatfix
 overlay-r3	gold-ankhora-water-pot.pak	9569f342420dda9884e3efcc2cb4ac6f44faa468e0393052e4cfd1551c4e17bb	identical	ps4actor	f525859	dlc-patch13	gold-treasure-ac	graft	128	{}	cubefix
@@ -72,7 +72,7 @@ overlay-r3	hematite-lions-nepal.pak	694eeb817c6016f5dc4d050aecf049c2944b2271beb0
 overlay-r3	hematite-mani-jewel-thogchag.pak	2ef853ac1a320afd5784787c60d4215855a18de396a24c4fc9ac745897fab29f	identical	ps4actor	f525859	dlc-patch13	silver-treasure-cg	graft	256	{}	cubefix
 overlay-r3	hematite-phurba-thogchag.pak	1cc1a5db52886db62bb8e8b6449b0c03e09005955239da580ecbdf8dc47d6ce7	identical	ps4actor	f525859	dlc-patch13	silver-treasure-cg	graft	256	{}	cubefix
 overlay-r3	hematite-tzongkhapa-statue.pak	4eae5cb1194691547579a9ad37c0af9239472c2cff44695fbb25ceda6aba597e	identical	ps4actor	f525859	dlc-patch13	silver-treasure-cg	graft	256	{}	cubefix
-overlay-r3	hk416-mp.pak	ab25a65fabcbcf53ae8057d600f15a3b2a7008d600b4a51c63591866dc4e7856	identical	wpnmods	f525859	dlc-patch18	hk416-mp.pak|flynn|jeremy,jacko,snakeyes	-	256	{}	cb3fix
+overlay-r3	hk416-mp.pak	fcdcb4a5ea1407bf220a1f4ac51bafae5cb887d51c86081cd6872ecf04474cf6	identical	wpnmods	f525859	dlc-patch18	hk416-mp.pak|flynn	-	256	{}	cb3fix
 overlay-r3	ivory-treasure-aa.pak	8518a7518b2dfcf578a002760da58c6b6141429f25b8e02bb132667a96060595	identical	ps4actor	f525859	dlc-patch13	gold-treasure-ac	graft	128	{}	cubefix
 overlay-r3	ivory-treasure-ab.pak	6c0d88b2268a42b5c1d90ce1a5ead03087bd7eef20fd199173620879997a0072	identical	ps4actor	f525859	dlc-patch13	gold-treasure-ac	graft	128	{}	cubefix
 overlay-r3	ivory-treasure-ad.pak	211e25ceb67d0e29b7e2d3661bdffb336c28e2ce62132db6c0ddae1341ac81d1	identical	ps4actor	f525859	dlc-patch13	gold-treasure-ac	graft	128	{}	cubefix
@@ -91,7 +91,7 @@ overlay-r3	ldn-arch-break.pak	d1805993daa1e31ffa65e401058ea77389e245a1610611cf82
 overlay-r3	ldn-fence-break.pak	86d76fae3c278c933b6859d642d8dd9b12b8cbc89ae05596cea1b0336a4860f9	identical	ps4actor	f525859	goty-dlc	rover-2d-civ-hvk	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SPREAD_MATS": "1"}	cubefix+cb3fix
 overlay-r3	ldn-street-garage-door.pak	5ed6559eb52757ff60b81e772c1d0f8c19d2704ad8963a34191a15e6075feb34	identical	ps4actor	f525859	goty-dlc	rover-2d-civ-hvk	own-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1"}	cubefix+flatfix
 overlay-r3	m715-fort.pak	0b3c54b4f30f0a63c1f6164a0315df69f0a91368a624527d72bce63f056ef686	identical	ps4actor	f525859	goty-dlc	rover-2d-civ-hvk	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SPREAD_MATS": "1"}	cubefix+cb3fix+flatfix
-overlay-r3	machinegun-mp.pak	933d1f56f557770f3673a0625be146eeaf8b7299b981a1aba1d9724a43e6ad05	identical	wpnmods	f525859	dlc-patch18	machinegun-mp.pak|navarro|snake,nd,jacko,snakeyes	-	256	{}	cb3fix
+overlay-r3	machinegun-mp.pak	727bed03a05ceac56d46fdfebdf5ae810f06f08f46f2fbc556598cfb8006247e	identical	wpnmods	f525859	dlc-patch18	machinegun-mp.pak|navarro	-	256	{}	cb3fix
 overlay-r3	mi-24-heli-lod0.pak	2b2f62bb71666289bdf116c0c6f00aa9d5597bc5692d258155a7415a894864a7	identical	ps4actor	f525859	goty-dlc	rover-2d-civ-hvk	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SPREAD_MATS": "1"}	cubefix+cb3fix+flatfix
 overlay-r3	mp-chloe-glasses-a.pak	0b40783debe718d835738602c128d39e73a9acc6197352ef76f524c69291a5d2	identical	ps4actor	f525859	dlc-patch13	mp-chloe-elena-hair	mp	256	{}	
 overlay-r3	mp-chloe-hat-a.pak	9772a592314ae3a58de4b866d9c4adb1ca82fcf9eba7ee8dfcda37d2bd1ed93d	identical	am	f525859	newest	mp-chloe-elena-u1-legs	retail-mats	256	{}	-
@@ -198,7 +198,7 @@ overlay-r3	mp-wrk-crash-boxcar.pak	d83d1d5ae93277c1776ebb5f9062e4873f125ba877c99
 overlay-r3	mp-wrk-explode-tanker-lod1.pak	9d573cb0af1b57048461decc091f19ad23f95e425b61385e3dabb9efe17d8c78	identical	ps4actor	f525859	goty-dlc	rover-2d-civ-hvk	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SKEL3": "goty-dlc/mp-wrk-explode-tanker.pak", "PS4ACTOR_SPREAD_MATS": "1"}	cubefix+cb3fix+flatfix
 overlay-r3	mp-wrk-explode-tanker.pak	b2f0aa4ddb6de58d3ff1cdd211c0892b06b8a6b240efec9a44978338112df7a7	identical	ps4actor	f525859	goty-dlc	rover-2d-civ-hvk	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SPREAD_MATS": "1"}	cubefix+cb3fix
 overlay-r3	oasis-4x2x2-contnair.pak	eae25c25410be5a450fbd1cf1ce87669bda21087e48dfba704b5319cb5ed3ce3	identical	ps4actor	f525859	goty-dlc	rover-2d-civ-hvk	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SPREAD_MATS": "1"}	cubefix+cb3fix+flatfix
-overlay-r3	p99-mp.pak	4ca042beddd9be0f8d76a2bd7645bd695ccf4d1e292fef22486aac42efda92da	identical	wpnmods	f525859	disc	p99-mp.pak|pax|snake,nd	-	256	{}	cb3fix
+overlay-r3	p99-mp.pak	8f5d83c09b00ef79c92e980763d8b79d997835c9405349c018c43f4623e7d60c	identical	wpnmods	f525859	disc	p99-mp.pak|pax	-	256	{}	cb3fix
 overlay-r3	pirate-boat-multi.pak	5fc270ca36a31bdefe485caa4796b79e523216b055579260cb30c602d557ede4	identical	ps4actor	f525859	goty-dlc	rover-2d-civ-hvk	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SPREAD_MATS": "1"}	cubefix+cb3fix+flatfix
 overlay-r3	propane-tank-mp.pak	5142023e32c1c37f8a2eaa60c6e74485ce0032d7353accad869c950a5d9d2272	identical	rename	f525859	-	propane-tank	rename	0	{}	cb3fix
 overlay-r3	pumpkin-fish-school.pak	e9c695306bc82227f8f70c056031529777fa10fbe189a40ee7426199cd542c27	identical	ps4actor	f525859	goty-dlc	rover-2d-civ-hvk	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SPREAD_MATS": "1"}	cubefix+flatfix
@@ -362,7 +362,7 @@ overlay-port	hematite-lions-nepal.pak	694eeb817c6016f5dc4d050aecf049c2944b2271be
 overlay-port	hematite-mani-jewel-thogchag.pak	2ef853ac1a320afd5784787c60d4215855a18de396a24c4fc9ac745897fab29f	identical	ps4actor	f525859	dlc-patch13	silver-treasure-cg	graft	256	{}	
 overlay-port	hematite-phurba-thogchag.pak	1cc1a5db52886db62bb8e8b6449b0c03e09005955239da580ecbdf8dc47d6ce7	identical	ps4actor	f525859	dlc-patch13	silver-treasure-cg	graft	256	{}	
 overlay-port	hematite-tzongkhapa-statue.pak	4eae5cb1194691547579a9ad37c0af9239472c2cff44695fbb25ceda6aba597e	identical	ps4actor	f525859	dlc-patch13	silver-treasure-cg	graft	256	{}	
-overlay-port	hk416-mp.pak	da6789e850581ad27c2c49b2fae148311784c7f11d403eef1f4fb24a3b8fba1b	identical	wpnmods	f525859	dlc-patch18	hk416-mp.pak|flynn|jeremy	-	256	{}	
+overlay-port	hk416-mp.pak	fe57515ccec7203fdcc9cd5988f92207b867aaf7c96645660fce6d5baffd13a0	identical	wpnmods	f525859	dlc-patch18	hk416-mp.pak|flynn	-	256	{}	
 overlay-port	ivory-small-mask.pak	003e3b5b4f6923d09484f8c09b78c5a07da25e158dd8d826bd1e7d1c6974c37f	identical	ps4actor	f525859	dlc-patch13	ivory-treasure-ai	graft	256	{}	
 overlay-port	ivory-treasure-aa.pak	8c35b9922aaae2692c91b700ca0d2dd46872c58fb2228956f92517ac483a7bb6	identical	ps4actor	f525859	dlc-patch13	ivory-treasure-ai	graft	256	{}	
 overlay-port	ivory-treasure-ab.pak	3149c54ff5980c28e8b0ecbc172c68d252bc91346f14e296785381d257154b85	identical	ps4actor	f525859	dlc-patch13	ivory-treasure-ai	graft	256	{}	
@@ -379,7 +379,7 @@ overlay-port	lapis-lotus-jar.pak	65e83bc4184e4e1bb91c272890638485c914b7a63b9acfd
 overlay-port	lapis-toad-censer.pak	f12733288f175849fa2fd9b0fbbab609ed2f1506e46e4358d060b448a306721d	identical	ps4actor	f525859	dlc-patch13	lapis-treasure-aa	graft	128	{}	
 overlay-port	lapis-tzongkhapa-statue.pak	d28f534ca7f3bf1f0d0b0d6d91959e795c2801af72818969b218c2e0e849570d	identical	ps4actor	f525859	dlc-patch13	lapis-treasure-aa	graft	128	{}	
 overlay-port	m715-fort.pak	d098a9fff01756990568a5eed2b4c2a6c1d6486f28d9ef021a0769b7bcbb68ac	identical	ps4actor	f525859	goty-dlc	rover-2d-civ-hvk	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SPREAD_MATS": "1"}	
-overlay-port	machinegun-mp.pak	96d0003cf0a86db6846208a95ab3a9663eb92d22157d975f1cb48310eb416e37	identical	wpnmods	f525859	dlc-patch18	machinegun-mp.pak|navarro|snake,nd	-	256	{}	
+overlay-port	machinegun-mp.pak	c83178a4cf11504d5c8fe7eb120f430beb5dc950e107356a8b7ed90eecbc9222	identical	wpnmods	f525859	dlc-patch18	machinegun-mp.pak|navarro	-	256	{}	
 overlay-port	mi-24-heli-lod0.pak	945c24db916b1398299ed183e79c6e341cec4ae805e31b86f02394ab21f824da	identical	ps4actor	f525859	goty-dlc	rover-2d-civ-hvk	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SPREAD_MATS": "1"}	
 overlay-port	mp-chloe-artifact-mask.pak	20e4f3866a7396f111101f06396b38e88c64e6f44c5265632ca23da9c9bcaefe	identical	ps4actor	f525859	dlc-patch18	mp-chloe-u2-legs	kit-spread	128	{"PS4ACTOR_SPREAD_MATS": "1"}	
 overlay-port	mp-chloe-aztec-mask.pak	193d4e3ada1d77613d6856a6af772e7c87dfbffdeac15853c203e9a6cb6277d8	identical	ps4actor	f525859	dlc-patch18	mp-chloe-u2-legs	kit-spread	128	{"PS4ACTOR_SPREAD_MATS": "1"}	
@@ -907,7 +907,7 @@ overlay-port	multi-celebrate-throat-slit.pak	68788ad941c818296a665c63a1bb83463a0
 overlay-port	multi-celebrate-top-model.pak	dde96ec38625e30c72ce5b20bc00dbec14e0702983d758249438e45e359d267f	identical	anim	f525859	dlc-patch18	-	anim	0	{}	
 overlay-port	multi-celebrate-uppercut.pak	b80c3fa6eb447a78323f612f885700e892a82a7e1f5d5c8c4ab753b89310212d	identical	anim	f525859	dlc-patch18	-	anim	0	{}	
 overlay-port	multi-celebrate-yessss.pak	4e767fe64f4c57e54fd1f865fc0ce29239ca580847344c8d9063b687f6f9c3d0	identical	anim	f525859	dlc-patch18	-	anim	0	{}	
-overlay-port	p99-mp.pak	6cf8bed927f7d5acf2e983a82ff65bf20a0a796ba652c23be93ce919a4079e3c	identical	wpnmods	f525859	disc	p99-mp.pak|pax|snake,nd	-	256	{}	
+overlay-port	p99-mp.pak	c3c5a63f081e68bba766180d0568702ce343fb464f6b1b5c7ec58fb23e7dd907	identical	wpnmods	f525859	disc	p99-mp.pak|pax	-	256	{}	
 overlay-port	propane-tank-mp.pak	51ed89a4b02916cba712da320f6cef2c6815fa3340ef8ccddb918cb4c56a7e76	identical	rename	f525859	-	propane-tank	rename	0	{}	
 overlay-port	rover-4d-agent-hvk-fort.pak	a082faac7d2dbf4ad2829fd3d6a432e9d798d0d13fdcd3be667eebef63bd292d	identical	ps4actor	f525859	goty-dlc	rover-4d-agent-hvk	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SPREAD_MATS": "1"}	
 overlay-port	san-elevator-mp.pak	34f6025a3286d9149e0154adfa34c55c3dad4d2e32bcee01c424b39c087a1645	identical	ps4actor	f525859	disc	san-elevator-main	own-spread-notmpl	64	{"PS4ACTOR_NO_TMPL_TEX": "1", "PS4ACTOR_SPREAD_MATS": "1"}	

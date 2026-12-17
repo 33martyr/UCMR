@@ -58,11 +58,13 @@ B-fort	actor27/taps-mp-fort.pak	patch	36176		ps3_only	cd1ba545b94ed68ea1707e6572
 B-fort	pak22/sky-fort-multi.pak	patch	5413504		ps3_only	d31651bae44724d6d194c1e239ae24c7d8133801
 B-fort	pak22/sky-fort-multi.txt	patch	47		ps3_only	aad95546f3f85baf31972ff794a5d024bbd807f5
 B-fort	pak22/the-fort-multi-npc-ingame10.pak	patch	74576		ps3_only	57050607dbdfcffbad4a193cc97834464066c3e5
+B-fort	pak22/the-fort-multi-ingame10.pak	patch	628352	574152	ps3_newer	f9604e1affd14ba0c4b4d3cccd4a25ba8e596304
 B-fort	pak22/the-fort-multi-npc.txt	patch	870		ps3_only	db61fc750f00e58d8290f79228ecb9f37b1f1bc0
 B-fort	pak22/the-fort-multi-wide-2.pak	patch	4414160		ps3_only	1813121ac59450adb4e2d3ef0d8ac822773d212f
 B-fort	pak22/the-fort-multi-wide-2.txt	patch	52		ps3_only	a717e0e396f954717ed86eb7afca202204189031
 B-fort	pak22/the-fort-multi-wide.pak	patch	4804112		ps3_only	268c3bcedec2eb382454ef74aa7f4923381c3c8e
 B-fort	pak22/the-fort-multi-wide.txt	patch	78		ps3_only	12ad6037f7fe64af2ee0cdbb4044e87f0b3610ef
+B-fort	pak22/the-fort-multi.pak	patch	66370304	33249456	ps3_newer	fbd4e4a631450f3beab8ac150dac503953d8c966
 B-fort	pak22/the-fort-multi.txt	patch	1311		ps3_only	84298b203c64798dd9db886d635d555c4782dd33
 B-fort	sound1/banks/fort-multi.bnk	patch	881581		ps3_only	76ef69bea783706682b6bf49f2acfedef39f83fa
 B-fort	sound1/streams/fort-multi-plane-test-1.xvag	patch	651364		ps3_only	ee71e877dfa6303495f918e231b82b9133029656
@@ -181,6 +183,8 @@ D-dlc-map2	sound1/streams/highrise-crane.xvag	dlc-map2	641956		ps3_only	cf167295
 D-dlc-map2	sound1/streams/museum-neighborhood-amb-1.xvag	dlc-map2	5697956		ps3_only	24bd3e633165144e392352b5a12606314fe76039
 E-base-mp	actor27/mp-wrk-crash-boxcar.pak	base	4532016		ps3_only	4eb978044bd628f4b35f8a6c29e12c963ab33ee8
 E-base-mp	actor27/mp-wrk-explode-tanker.pak	base	2706688		ps3_only	d6b4c665a0559e7558f5fe0c270ad312cb686046
+E-base-mp	pak22/warzone-multi-ingame10.pak	base	751280	843600	ps3_newer	6c93db8b7c036b6eed726a357a8a1646dce497ff
+E-base-mp	pak22/warzone-multi.pak	base	72937280	80183376	ps3_newer	63f25d6106a3f0df64999fded9d17230d5c6bf91
 E-base-mp	sound1/banks/ruins-multi.bnk	patch	263971		ps3_only	93d1c6d48647ebae288fab4f2a1a011ceb07eec7
 E-base-mp	sound1/banks/war-wide-coop.bnk	base	3240505		ps3_only	161abe2f894689bbf8220438c911edb29443f2e4
 E-base-mp	sound1/music/869_bustinchops_coop1.xvag	base	3501604		ps3_only	b8fdd5799d325d08ef6fd7e638cd73bb0feb71d0

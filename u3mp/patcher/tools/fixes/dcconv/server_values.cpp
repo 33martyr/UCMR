@@ -337,4 +337,40 @@ CarryReport carry_server_values(Bytes &pc_bytes, const Dc &base, const ServerCha
     return rep;
 }
 
+Bytes weapon_skin_tables(const Bytes &pc, const Dc &ps3) {
+    // a row: skin id, weapon id, weapon class, two words, the two material names of the swap
+    constexpr uint64_t ROW3 = 0x1c, ROW4 = 0x28;
+    const Dc c(pc, "net.bin");
+    DcEdit e(pc, "net.bin");
+    std::map<std::string, uint64_t> text;
+    auto name = [&](uint64_t to, uint64_t from) {
+        const uint64_t p = ps3.ptr(from);
+        if (!p) return;
+        const std::string s = ps3.str_or_empty(p);
+        auto it = text.find(s);
+        if (it == text.end()) it = text.emplace(s, e.add_string(s)).first;
+        e.putptr(to, it->second);
+    };
+    for (uint32_t table : {0xe77d8fbau, 0xa94f33c0u}) {
+        const auto t3 = ps3.bysid.find(table), t4 = c.bysid.find(table);
+        if (t3 == ps3.bysid.end() || t4 == c.bysid.end()) throw Stop("no weapon skin table");
+        const uint64_t o3 = t3->second.second, o4 = t4->second.second, from = ps3.ptr(o3 + 4);
+        const uint32_t n = ps3.u32(o3);
+        const uint64_t to = e.alloc(n * ROW4);
+        for (uint32_t i = 0; i < n; i++) {
+            const uint64_t r3 = from + i * ROW3, r4 = to + i * ROW4;
+            e.raw32(r4, ps3.u32(r3));
+            e.raw32(r4 + 4, ps3.u32(r3 + 4));
+            name(r4 + 8, r3 + 8);
+            e.raw32(r4 + 0x10, ps3.u32(r3 + 0xc));
+            e.raw32(r4 + 0x14, ps3.u32(r3 + 0x10));
+            name(r4 + 0x18, r3 + 0x14);
+            name(r4 + 0x20, r3 + 0x18);
+        }
+        e.put32(o4, n);
+        e.putptr(o4 + 8, to);
+    }
+    return e.build();
+}
+
 }  // namespace u3

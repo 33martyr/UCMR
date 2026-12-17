@@ -612,7 +612,8 @@ client's Info resend while the roster is not synced and the host's roster rebroa
 `gamenet::frame`: `grenades::frame`, the host's lobby return and the client's leave paths, `hud_weapon_tick`
 (934a6ca), `mute_players_frame` (parity N2, 50a6b69), the clock sync, slot manager and Party Up frames (parity E,
 fa52c63); after the fade skip: tracker and stats team sync and the team preference (u32 NPD+0x114: co-op = the
-host's team, else 1 + (local slot & 1); log `party: team preference %d for slot %u (%s, mode %d)`) (934a6ca). The page
+host's team; matchmaking: 1 + (local slot & 1); custom game: 1 + (local slot & 1) when the slot is taken, then the
+player's own Team choice (owner report 2026-12-16: the host was forced back to Heroes every frame); log `party: team preference %d for slot %u (%s, mode %d)`) (934a6ca). The page
 handler (5.3) also calls `ticker_refresh` while the Multiplayer page is open (parity M, 514bcfe). The host's team of
 a co-op client is the team of member slot 0 (the host is always slot 0, 3.3; 934a6ca read `members[host_id]`, the
 host's net id used as a slot index, i.e. another client: fixed 2026-11-25, new-only scenario "5.8 co-op client").

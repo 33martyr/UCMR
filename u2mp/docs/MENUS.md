@@ -141,7 +141,7 @@ kinds, flags, columns, conditions and `+0x68` (PS3 `+0x44`) on both games. Kinds
 | kind | rows | PS4 class (vtable; update, draw) | PS4 behaviour |
 |---|---|---|---|
 | 6 | Variation, Score Limit, Rounds, Time Limit, Co-op Difficulty | `0x57df50` list, `0x1007090`; `0x57e410`, `0x581e60` -> `0x57e7c0` | inline: left / right change the value at once, arrows (type 6) at value right + 11 / + 31 when editable; no box |
-| 8 | Playlist, Game Type, Map, Boosters 0/1, Hero, Villain | `0x5881c0`, `0x1007220`; `0x588360`, `0x588ed0` | X / left / right open the box (`+0x24c`, fraction `+0x250` over 1/6 s), X commits, O reverts; box, fan (`0x58ab40`, `+0x254` = 5 per side) and arrows drawn while open |
+| 8 | Playlist, Game Type, Map, Boosters 0/1, Hero, Villain | `0x5881c0`, `0x1007220`; `0x588360`, `0x588ed0` | X / left / right open the box (`+0x24c`, fraction `+0x250` over 1/6 s; multiplayer on PC: X only, as PS3), X commits, O reverts; box, fan (`0x58ab40`, `+0x254` = 5 per side) and arrows drawn while open |
 | 13 | Friendly Fire, Team, Co-op Difficulty (profile), Taunt, Matchmaking | `0x586b80`, `0x10071b0` (a kind-7 list `0x1007120` inside, box rows = record `+0x68`) | drop-down box as PS3 |
 
 PS4 kind 6 is Bluepoint's inline spinner of the Collection's options (their own rows BP_MENU_SPEEDRUN_TYPE, the
@@ -165,6 +165,15 @@ column's right edge. Fix (menudraw.cpp `install_dropdown_rows`): the size of a r
 five converted rows (conditions 59, 60, 61, 63, 65; Friendly Fire and Team keep the shipped measure), and the draw
 keeps the laid-out width for the Profile page's drop-downs (conditions 80 Co-op Difficulty, 82 Taunt, 108, 135
 Matchmaking; the lobby's rows are unchanged). Not verified in the game.
+
+**Left / right opened carousels; empty Variation box (owner report 2026-12-16).** On the Profile page, left from
+Matchmaking moved the focus onto Boosters and opened its box at once (Hero / Villain the same): PS4 kind 8 opens a
+closed box on left / right as well as X. menudraw.cpp `install_carousel_open`: in multiplayer only X opens it, left /
+right move the highlight (Game Type, Map and Playlist in the lobby too), as PS3. Custom game > Gold Rush > Variation
+opened an empty box: Gold Rush has one game on 7 of its 9 maps (in the PS4 table as in PS3's), so the Variation query (PS4
+`0x656b20`, PS3 `0x4bb4a0` alike) gives an empty value and leaves the list at one blank row: nothing to choose there;
+the kind-13 drop-down opened its box anyway. `install_variation_open`: X opens the Variation box only when its list has
+more than one row (PORT-MENUDRAW.md). Not verified in the game.
 
 ### 3.3 PAGE_MULTIPLAYER_PLAYER_OPTIONS ("Profile"; page handler `5ed8b0` = remaining.cpp)
 

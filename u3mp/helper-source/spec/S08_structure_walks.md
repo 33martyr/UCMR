@@ -346,44 +346,54 @@ handle H[k] and a 16-byte texture object W[k] (both 16-byte aligned); eight diag
 
 ## E.1 Purpose and caller
 
-PS3 applies a pending weapon skin and the material swap lands; on PS4 the skin apply runs (image 0xd4c510) but
-the queued material swap does not reach the submesh slots. The helper sets the new material directly with the
-game's own slot setter.
+A pending weapon skin is applied by the game (image 0xd4c510), which queues two material swaps on each draw instance:
+{the gun's own material, the skin's} and a second pair that is empty for every weapon. The renderer carries the queue
+out each frame. It differs from PS3 in two ways:
 
-Caller: `u3x_apply_pending_skins` (earlier rewrite, stays) calls it as its `after` function, right after the
-game's skin apply, for each valid pending weapon object, every frame (C `x72_skins` from `n25_tick`). The C
-`x87_apply` becomes `u3x_skin_material_apply(base, o);`; `x87_eq` and `x87_nm` go with it.
+- PS3 ignores the empty pair. The PS4 renderer reads an empty old name as "every slot" and an empty new name as "the
+  table's first material", so it took the skin off again: guns whose first material is their own flickered, guns whose
+  first material is another one never showed a skin.
+- PS3 compares the old name with the material the submesh was made with, PS4 with the one shown now, so a second skin
+  (or the plain gun) never replaced a first.
+
+The helper rewrites the queue by the PS3 rule, and only the game's renderer changes slots.
+
+Caller: `u3x_apply_pending_skins` calls it as its `after` function, right after the game's skin apply, for each valid
+pending weapon object, every frame (`x72_skins` from `n25_tick`).
 
 ## E.2 Interface
 
 `extern "C" void u3x_skin_material_apply(uintptr_t base, uint8_t *o)` (type `HelperObjectFn`). Game call:
-0xe9a350 `void fn(void *slot, void *material, void *resource)`.
+0xe49320 `void fn(void *instance, const char *old name, const char *new name)`, which queues one swap.
 
 ## E.3 Game facts
 
 - Object o: pointer at +0x130 = draw holder D. D: pointer at +0x10 = parts, s32 at +0x18 = number of parts. Part
   (0x68 bytes): u8 at +0x60 = number of instances; instance pointers at part + k * 0x18.
-- Instance I: u32 at +0xd8 (must be non-zero); pointer at +0x160 = pending swap {pointer old name, pointer new
-  name} (texts); pointer at +0x1b0 = material source G; u32 at +0x324 = number of slots, pointer at +0x328 =
-  slots, 0x3a0 bytes each; pointer at slot + 0x38 = the slot's current material.
-- G: pointer at +0x18 = resource, pointer at +0x10 = material table TB. TB: u32 at +0 = number of materials,
-  pointer at +0x10 = materials, 0x70 bytes each.
+- Instance I: u32 at +0xd8 = number of queued swaps; pointer at +0x160 = the queue, 0x18 bytes each {pointer old
+  name, pointer new name}; pointer at +0x1b0 = material source G; u32 at +0x324 = number of slots, pointer at
+  +0x328 = slots, 0x3a0 bytes each; pointer at slot + 0x38 = the material shown now; pointer at slot + 0x320 = the
+  submesh record, whose pointer at +0x48 = the full name of the material it was made with.
+- G: pointer at +0x10 = material table TB. TB: u32 at +0 = number of materials, pointer at +0x10 = materials, 0x70
+  bytes each.
 - Name of a material m: pointer at m + 0x10 → pointer at +0 → pointer at +0 = text. Null at any step = no name.
 
 ## E.4 Behaviour
 
-Only null tests, no other pointer validation. For each part (while the parts pointer is non-null) and each
-instance pointer that is non-null: skip when the u32 at +0xd8, the swap pointer or G is 0, when the resource or TB
-is null, when either name is null or empty, or when the two names are equal. Find the first material of TB whose
-name equals the new name (the materials pointer must be non-null); none: skip. Then for each slot (while the slots
-pointer is non-null) whose current material's name equals the old name: call 0xe9a350(slot, new material,
-resource). Names compare as whole texts; a missing name never equals anything. The swap record is not changed,
-so a slot already switched no longer matches on later frames.
+Only null tests, no other pointer validation. A full material name ("path:skin,guid,shader") belongs to a name when the
+name is that text, only "path:skin", or the PS3 form "path/skin"; a missing or empty name matches nothing.
 
-## E.5 Test scenarios (fake structures, setter recorded)
+For each part (while the parts pointer is non-null) and each instance pointer that is non-null: skip with fewer than two
+queued swaps. Take the second-last one (the game's skin swap) and empty the queue. Find the first material of TB that
+belongs to the new name. Then for each slot whose submesh was made with the old material: the wanted material is the
+skin, or its own when TB has none; if the slot shows another one, queue {shown, wanted} through the game, once per
+shown name. A slot that already shows the wanted material queues nothing, so a settled weapon has an empty queue.
 
-No holder; parts null; zero instances; each skip condition; equal names; new name not in the table; several
-slots, only those with the old name set (in slot order); a slot whose material has no name.
+## E.5 Test scenarios (fake structures, queue call recorded)
+
+No holder; parts null; zero instances; fewer than two swaps; a skin not in the table; each of the three name forms;
+several slots, only those made with the old material; a slot that already shows the skin; skin to another skin; skin back
+to the plain gun; a slot whose material has no name.
 
 ---
 
@@ -459,9 +469,8 @@ Confirmed by test (old and new compared on the same inputs) unless marked "by re
 
 **Part E**
 - The part count (holder + 0x18) and each part's instance count (part + 0x60) are read **again at every loop step**
-  (a setter call that changes them changes how many parts / instances are walked). The parts pointer, the material
-  table's materials pointer and count, and the instance's slots pointer and slot count are each read once, before
-  their walks.
+  (a game call that changes them changes how many parts / instances are walked). The parts pointer, the material
+  table's materials pointer and the instance's slots pointer are each read once, before their walks.
 - Counts: part count signed 32-bit (negative = none); instance count unsigned 8-bit (0x80 walks 128 entries); material
   count and slot count unsigned 32-bit (0x80000000 is a large count).
 - A null slot material, or a null at any step of the name chain, is "no name" and never matches.

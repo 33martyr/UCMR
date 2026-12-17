@@ -14,44 +14,47 @@
 // without a draw context, which draws nothing), and they no longer say which anchor.
 //
 // What a part draws on PS4 goes into the frame's queue of 2D commands (pictures as four corners in layout units,
-// lists of pictures with a transform) or, for most text, straight into the text batches, whose layout size and
-// scales say where it lands. So here each request starts a part: what the part queued gets PS3's placement when
-// the next request (or the end of the display) comes, and text it draws at once gets it through the batches'
-// values. The anchor is taken from where the part's pictures and text are: near an edge that edge's anchor, in the
-// middle the middle's, between them in proportion, so a part that slides in does not jump. A part's placement is
-// the one found for it in the screen's frame before, so its text and pictures always agree. A part that covers most
-// of the layout (a fade, a full-screen overlay) is left as it is. Outside splitscreen nothing is looked at or
+// lists of pictures with a transform) or, for most text, letter by letter into the fonts' vertex buffers, in screen
+// units. So here each request starts a part, and when the next request, a draw or the end of the display comes, the
+// commands and the letters the part added get PS3's placement, all of them the same one, found from this frame
+// alone, so a part that appears, or whose contents change, is right in its first frame. The anchor is the part's own
+// where it is known (kAnchors), else taken from where its pictures and letters are: near an edge that edge's anchor,
+// in the middle the middle's, between them in proportion, so a part that slides in does not jump. A part that covers
+// most of the layout (a fade, a full-screen overlay) is left as it is. Outside splitscreen nothing is looked at or
 // changed. Found by its bytes.
+//
+// The game's render threads draw through the same functions while the display is built. Only the thread that builds
+// the frame starts, ends or fills a part: a render thread's draw used to end the part it fell into, and what the part
+// drew after that was not placed, about one frame in twelve (the display's flicker, 16 Dec 2026).
 #include "u3fix.h"
 #include "u3fix_hook.h"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
+#include <thread>
 
 namespace u3fix {
 
 namespace {
 
-// the game's "draw the queued 2D" function and its text function start with the same instructions: push rbp;
-// mov rbp,rsp; push r15; push r14; push r13; push r12; push rbx; sub rsp,..
+// the game's "draw the queued 2D" function: push rbp; mov rbp,rsp; push r15; push r14; push r13; push r12; push rbx;
+// sub rsp,0x28; ..
 constexpr unsigned char kDraw[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
                                    0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0x7d,
                                    0xc0, 0x48, 0x8d, 0x05, 0x3c, 0xb9, 0x7c, 0x00};
 constexpr uint64_t kDrawAt = 0xf1b7d0;
-// ... sub rsp,0x158; mov [rbp-0x148],rsi; mov [rbp-0x170],rdi
-constexpr unsigned char kWrite[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
-                                    0x53, 0x48, 0x81, 0xec, 0x58, 0x01, 0x00, 0x00, 0x48, 0x89, 0xb5, 0xb8,
-                                    0xfe, 0xff, 0xff, 0x48, 0x89, 0xbd, 0x90, 0xfe, 0xff, 0xff};
-constexpr uint64_t kWriteAt = 0xf1baf0;
+// the game's "add a letter to a font's vertex buffer": ... push rbx; push rax; mov r12,rdx; mov r14,rdi;
+// mov rbx,[rsi+0x20]
+constexpr unsigned char kLetter[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
+                                     0x53, 0x50, 0x49, 0x89, 0xd4, 0x49, 0x89, 0xfe, 0x48, 0x8b, 0x5e, 0x20};
+constexpr uint64_t kLetterAt = 0xf16230;
 constexpr unsigned kMoved = 6;   // push rbp; mov rbp,rsp; push r15: the instructions a jump replaces
-// the text batches: seven records of the layout's width and height, then the scales across and down;
-// screen x = scale * (x - width / 2), screen y = scale * (height / 2 - y). Text a part draws at once uses them.
-constexpr uint64_t kText = 0x1d3ff30, kTextStride = 0x18;
-constexpr unsigned kTexts = 7;
-// the frame's queued 2D: a ring of commands around the one this address names, the newest first; a command has the
-// next one at +0 and its kind at +0x10
-constexpr uint64_t kQueue = 0x18c8778, kNext = 0, kKind = 0x10;
+// a font's buffer names its vertices at +0x20, and those their start at +0x10 and where the next one goes at +0x18; a
+// vertex is 0x24 bytes, its screen position (x and y, -1 .. 1) first
+constexpr uint64_t kVertices = 0x20, kFirstVertex = 0x10, kNextVertex = 0x18, kVertex = 0x24;
+// the frame's queued 2D: a ring of commands; this address names the one queued last, a command has the one queued
+// before it at +8 and its kind at +0x10
+constexpr uint64_t kQueue = 0x18c8778, kBefore = 8, kKind = 0x10;
 // a picture: four corners from +0x20, 0x40 bytes each, x and y first, in layout units
 constexpr uint32_t kPicture = 0x303a;
 constexpr uint64_t kCorners = 0x20, kCorner = 0x40;
@@ -70,6 +73,24 @@ constexpr float kWidth = 1280, kHeight = 720, kViewWidth = kWidth * 21 / 32, kVi
 constexpr float kLines = 400;
 constexpr float kAcross[3] = {96, 640, 1184}, kDown[3] = {54, 360, 666};
 
+// The parts whose place cannot be told from what they draw, by the request that starts them (where it returns to).
+// One that follows something in the scene is its own anchor; the others stay where they are whatever they show.
+struct Anchor {
+    uint64_t request;
+    bool own;
+    float across, down;
+};
+constexpr Anchor kAnchors[] = {
+    {0xc233dc, false, kWidth / 2, kHeight / 3},    // messages in the upper middle
+    {0xc3ccff, false, kAcross[0], kDown[0]},       // below the weapon
+    {0xc430c1, false, kAcross[0], kDown[0]},       // the weapon
+    {0xc45121, false, kAcross[1], kDown[1]},       // the middle of the view
+    {0xc47911, false, kAcross[1], kDown[1]},       // ... and what is laid out around it
+    {0xc29600, true, 0, 0},                        // a marker in the scene
+    {0xc2fd5a, true, 0, 0},                        // a player's name
+    {0xc443d2, true, 0, 0},                        // an arrow to something outside the view
+};
+
 struct Box {
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
     void add(float x, float y) {
@@ -79,39 +100,20 @@ struct Box {
     bool any() const { return x1 >= x0; }
 };
 
-// a part: the request that starts it (where it returns to in the image) and which of that request's parts in the
-// frame it is
-struct Part {
-    uint64_t request = 0;
-    unsigned nth = 0;
-};
-struct Known {   // what was found for a part in the screen's frame before
-    Part part;
-    int screen;
-    bool placed;
-    HudPlace place;
+// letters a part added to one font's buffer: from here to where that buffer's next vertex goes
+struct Letters {
+    unsigned char *vertices, *first;
 };
 
 unsigned char *g_image = nullptr;
 int g_screen = -1;           // the screen of the frame being built (-1: one full view)
+std::thread::id g_builder;   // the thread that builds it; the game's render threads draw through the same functions
 bool g_part = false;         // a part is being drawn
-Part g_now;                  // ... this one
-Box g_box;                   // ... where its text is so far
-bool g_placed = false;       // ... and it has a placement
-HudPlace g_place;
-float g_own[kTexts][4];      // the game's own text values while a placement is set
-constexpr unsigned kSeen = 8192, kParts = 256;
-uint64_t g_seen[kSeen];      // the frame's commands already looked at
-unsigned g_seens = 0;
-Part g_counted[kParts];      // how many parts each request has started in this frame
-unsigned g_counts = 0;
-Known g_known[kParts];
-unsigned g_knowns = 0;
-
-bool logging() {
-    static const bool on = std::getenv("UCMR_SPLIT_HUD_LOG") != nullptr;
-    return on;
-}
+uint64_t g_request = 0;      // ... the one this request started
+const unsigned char *g_before = nullptr;   // ... after this command was queued
+constexpr unsigned kBuffers = 16;
+Letters g_letters[kBuffers]; // ... and its letters
+unsigned g_buffers = 0;
 
 float anchor(float middle, const float anchors[3], float size) {
     // a third of the layout each, with a band of a twentieth of the layout between two anchors
@@ -133,33 +135,10 @@ void place_rows(float *rows, float kx, float ky, float x, float y) {
     rows[13] += y * (1 - ky);
 }
 
-void text_values(unsigned char *image, const HudPlace *place) {
-    if (!place) {
-        if (!g_placed) return;
-        g_placed = false;
-        for (unsigned i = 0; i < kTexts; i++) std::memcpy(image + kText + kTextStride * i, g_own[i], 16);
-        return;
-    }
-    if (!g_placed) {
-        for (unsigned i = 0; i < kTexts; i++) std::memcpy(g_own[i], image + kText + kTextStride * i, 16);
-        g_placed = true;
-    }
-    g_place = *place;
-    const float kx = place->kx, ky = place->ky, x = place->x, y = place->y;
-    for (unsigned i = 0; i < kTexts; i++) {
-        const float *own = g_own[i];
-        if (!(own[2] > 0) || !(own[3] > 0)) continue;
-        const float set[4] = {own[0] - 2 * x * (1 - kx) / (kx * own[2]), own[1] + 2 * y * (1 - ky) / (ky * own[3]),
-                              kx * own[2], ky * own[3]};
-        std::memcpy(image + kText + kTextStride * i, set, 16);
-    }
-}
-
-Known *known(const Part &part, int screen) {
-    for (unsigned i = 0; i < g_knowns; i++)
-        if (g_known[i].part.request == part.request && g_known[i].part.nth == part.nth && g_known[i].screen == screen)
-            return &g_known[i];
-    return nullptr;
+unsigned char *next_vertex(const unsigned char *vertices) {
+    unsigned char *next;
+    std::memcpy(&next, vertices + kNextVertex, 8);
+    return next;
 }
 
 }  // namespace
@@ -173,7 +152,12 @@ HudPlace split_hud_place(float across, float down) {
     return place;
 }
 
-bool split_hud_place_of(float x0, float y0, float x1, float y1, HudPlace *place) {
+bool split_hud_place_of(uint64_t request, float x0, float y0, float x1, float y1, HudPlace *place) {
+    for (const Anchor &known : kAnchors) {
+        if (known.request != request) continue;
+        *place = known.own ? split_hud_place((x0 + x1) / 2, (y0 + y1) / 2) : split_hud_place(known.across, known.down);
+        return true;
+    }
     if (x1 - x0 > kWidth * 3 / 4 || y1 - y0 > kHeight * 3 / 4) return false;
     *place = split_hud_place(anchor((x0 + x1) / 2, kAcross, kWidth), anchor((y0 + y1) / 2, kDown, kHeight));
     return true;
@@ -203,35 +187,58 @@ void split_hud_command(unsigned char *command, const HudPlace &place) {
     }
 }
 
+void split_hud_letters(unsigned char *first, const unsigned char *end, const HudPlace &place) {
+    for (unsigned char *vertex = first; vertex + kVertex <= end; vertex += kVertex) {
+        float at[2];
+        std::memcpy(at, vertex, 8);
+        at[0] = place.x + place.kx * (at[0] - place.x);
+        at[1] = place.y + place.ky * (at[1] - place.y);
+        std::memcpy(vertex, at, 8);
+    }
+}
+
 namespace {
 
-// The part being drawn ends: the commands queued since the last look are its own (none when no part is being
-// drawn), get its placement, and say with its text where the part is, for the screen's next frame.
+unsigned char *last_queued(const unsigned char *image) {
+    unsigned char *command;
+    std::memcpy(&command, image + kQueue, 8);
+    return command;
+}
+
+// The part being drawn ends: the commands queued since it started are its own; they and its letters say where the
+// part is and get its placement.
 void end_part(unsigned char *image) {
-    uint64_t ring;
-    std::memcpy(&ring, image + kQueue, 8);
+    if (!g_part) return;
+    g_part = false;
     unsigned char *fresh[512];
     unsigned count = 0;
-    uint64_t at = ring;
-    for (unsigned steps = 0; ring && steps < kSeen; steps++) {
-        std::memcpy(&at, reinterpret_cast<unsigned char *>(at) + kNext, 8);
-        if (!at || at == ring) break;
-        unsigned slot = static_cast<unsigned>((at >> 4) * 2654435761u) % kSeen;
-        while (g_seen[slot] && g_seen[slot] != at) slot = (slot + 1) % kSeen;
-        if (g_seen[slot]) continue;
-        if (g_seens + 1 >= kSeen / 2) break;
-        g_seen[slot] = at;
-        g_seens++;
-        unsigned char *command = reinterpret_cast<unsigned char *>(at);
+    unsigned char *const last = last_queued(image);
+    for (unsigned char *command = last; command && command != g_before;) {
         uint32_t kind;
         std::memcpy(&kind, command + kKind, 4);
         if (kind == kDisplayOver) count = 0;   // what came after the display is not the part's
         else if (count < 512 && (kind == kPicture || kind == kPictures || kind == kTextA || kind == kTextB))
             fresh[count++] = command;
+        std::memcpy(&command, command + kBefore, 8);
+        if (command == last) break;
     }
-    if (!g_part) return;
-    g_part = false;
-    Box box = g_box;
+    Box box;
+    for (unsigned i = 0; i < g_buffers; i++) {
+        unsigned char *start;
+        std::memcpy(&start, g_letters[i].vertices + kFirstVertex, 8);
+        const unsigned char *end = next_vertex(g_letters[i].vertices);
+        if (g_letters[i].first < start || g_letters[i].first > end) {   // the buffer was started anew
+            g_letters[i] = g_letters[--g_buffers];
+            i--;
+            continue;
+        }
+        for (const unsigned char *vertex = g_letters[i].first; vertex + kVertex <= end; vertex += kVertex) {
+            float at[2];
+            std::memcpy(at, vertex, 8);
+            box.add((at[0] + 1) * (kWidth / 2), (1 - at[1]) * (kHeight / 2));
+        }
+    }
+    Box lists;   // a list's own position says little about where its pictures are: only for a part of nothing else
     for (unsigned i = 0; i < count; i++) {
         uint32_t kind;
         std::memcpy(&kind, fresh[i] + kKind, 4);
@@ -243,50 +250,50 @@ void end_part(unsigned char *image) {
             }
         } else if (kind == kPictures) {
             std::memcpy(at, fresh[i] + kPicturesRows + 48, 8);
-            box.add(at[0], at[1]);
+            if (at[0] != 0 || at[1] != 0) lists.add(at[0], at[1]);
         }
-        if (g_placed) split_hud_command(fresh[i], g_place);
     }
-    text_values(image, nullptr);
-    Known *slot = known(g_now, g_screen);
-    if (!slot && box.any() && g_knowns < kParts) slot = &g_known[g_knowns++];
-    if (!slot) return;
-    const bool was = slot->part.request == g_now.request && slot->placed;
-    slot->part = g_now;
-    slot->screen = g_screen;
-    slot->placed = box.any() && split_hud_place_of(box.x0, box.y0, box.x1, box.y1, &slot->place);
-    if (logging() && !was && box.any()) {
-        std::printf("split hud: part %llx.%u screen %d: %u commands, box %.0f %.0f .. %.0f %.0f, %s\n",
-                    static_cast<unsigned long long>(g_now.request), g_now.nth, g_screen, count, box.x0, box.y0,
-                    box.x1, box.y1, slot->placed ? "placed" : "left");
-        std::fflush(stdout);
-    }
+    if (!box.any()) box = lists;
+    HudPlace place;
+    if (!box.any() || !split_hud_place_of(g_request, box.x0, box.y0, box.x1, box.y1, &place)) return;
+    for (unsigned i = 0; i < count; i++) split_hud_command(fresh[i], place);
+    for (unsigned i = 0; i < g_buffers; i++)
+        split_hud_letters(g_letters[i].first, next_vertex(g_letters[i].vertices), place);
 }
 
-void begin_part(unsigned char *image, uint64_t request) {
-    Part part{request, 0};
-    unsigned i = 0;
-    while (i < g_counts && g_counted[i].request != request) i++;
-    if (i < g_counts) part.nth = ++g_counted[i].nth;
-    else if (g_counts < kParts) g_counted[g_counts++] = part;
+}  // namespace
+
+void split_hud_draw(unsigned char *image, const unsigned char *pass, uint64_t request) {
+    if (g_screen < 0 || std::this_thread::get_id() != g_builder) return;
+    g_image = image;
+    end_part(image);
+    if (pass) return;   // a draw, not a request
     g_part = true;
-    g_now = part;
-    g_box = Box{};
-    if (const Known *found = known(part, g_screen); found && found->placed) text_values(image, &found->place);
+    g_request = request;
+    g_before = last_queued(image);
+    g_buffers = 0;
 }
+
+void split_hud_letter(const unsigned char *font) {
+    if (g_screen < 0 || std::this_thread::get_id() != g_builder || !g_part) return;
+    unsigned char *vertices;
+    std::memcpy(&vertices, font + kVertices, 8);
+    if (!vertices) return;
+    for (unsigned i = 0; i < g_buffers; i++)
+        if (g_letters[i].vertices == vertices) return;
+    if (unsigned char *next = next_vertex(vertices); next && g_buffers < kBuffers) g_letters[g_buffers++] = {vertices, next};
+}
+
+namespace {
 
 __attribute__((sysv_abi)) void before_draw(const unsigned char *pass, uint64_t back) {
-    if (g_screen < 0) return;
-    end_part(g_image);
-    if (!pass) begin_part(g_image, back - reinterpret_cast<uint64_t>(g_image));   // a request, not a draw
+    split_hud_draw(g_image, pass, back - reinterpret_cast<uint64_t>(g_image));
 }
 
-__attribute__((sysv_abi)) void before_text(const float *text) {
-    if (g_part && text) g_box.add(text[0], text[1]);
-}
+__attribute__((sysv_abi)) void before_letter(const unsigned char *font) { split_hud_letter(font); }
 
 // A function's start jumps to: the host's function (its arguments: what `arguments` moves into rdi and rsi), then
-// the function's first instructions and the rest of it. rdi and rsi are kept.
+// the function's first instructions and the rest of it. The function's own arguments (three at most) are kept.
 bool hook_start(unsigned char *image, uint64_t size, uint64_t at, std::initializer_list<unsigned char> arguments,
                 uint64_t host) {
     unsigned char *stub = stub_page_near(image, size);
@@ -295,13 +302,13 @@ bool hook_start(unsigned char *image, uint64_t size, uint64_t at, std::initializ
     const auto put = [&](std::initializer_list<unsigned char> bytes) {
         for (unsigned char b : bytes) stub[n++] = b;
     };
-    put({0x57, 0x56, 0x50});               // push rdi; push rsi; push rax (the stack is 16-aligned again)
+    put({0x57, 0x56, 0x52, 0x51, 0x50});   // push rdi; rsi; rdx; rcx; rax (the stack is 16-aligned again)
     put(arguments);
     put({0x48, 0xb8});                     // mov rax,host
     std::memcpy(stub + n, &host, 8);
     n += 8;
     put({0xff, 0xd0});                     // call rax
-    put({0x58, 0x5e, 0x5f});               // pop rax; pop rsi; pop rdi
+    put({0x58, 0x59, 0x5a, 0x5e, 0x5f});   // pop rax; rcx; rdx; rsi; rdi
     std::memcpy(stub + n, image + at, kMoved);
     n += kMoved;
     put({0x48, 0xb8});                     // mov rax,the rest
@@ -315,32 +322,27 @@ bool hook_start(unsigned char *image, uint64_t size, uint64_t at, std::initializ
 }  // namespace
 
 void split_hud_frame(int screen) {
-    if (g_image && g_screen >= 0) {
-        end_part(g_image);
-        text_values(g_image, nullptr);
-    }
+    if (g_image && g_screen >= 0) end_part(g_image);
     g_part = false;
     g_screen = screen;
-    if (g_seens) std::memset(g_seen, 0, sizeof g_seen);
-    g_seens = 0;
-    g_counts = 0;
+    g_builder = std::this_thread::get_id();
 }
 
 void install_split_hud(unsigned char *image, uint64_t size) {
     if (find_unique(image, size, kDraw, sizeof kDraw) != kDrawAt ||
-        find_unique(image, size, kWrite, sizeof kWrite) != kWriteAt) {
+        find_unique(image, size, kLetter, sizeof kLetter) != kLetterAt) {
         bytes_differ("splitscreen: the heads-up display's parts in a view");
         return;
     }
     g_image = image;
-    // the draw function's argument (rdi) and its caller's address ([rsp+0x18] after the three pushes)
-    if (!hook_start(image, size, kDrawAt, {0x48, 0x8b, 0x74, 0x24, 0x18}, reinterpret_cast<uint64_t>(&before_draw)))
+    // the draw function's argument (rdi) and its caller's address ([rsp+0x28] after the five pushes)
+    if (!hook_start(image, size, kDrawAt, {0x48, 0x8b, 0x74, 0x24, 0x28}, reinterpret_cast<uint64_t>(&before_draw)))
         return;
-    // the text function's second argument (rsi): the text, its layout position first
-    if (!hook_start(image, size, kWriteAt, {0x48, 0x89, 0xf7}, reinterpret_cast<uint64_t>(&before_text))) return;
+    // the letter function's second argument (rsi): the font's buffer
+    if (!hook_start(image, size, kLetterAt, {0x48, 0x89, 0xf7}, reinterpret_cast<uint64_t>(&before_letter))) return;
     std::printf("Uncharted 3: splitscreen: each part of the heads-up display keeps its shape and place in a view "
                 "(%#llx, %#llx)\n", static_cast<unsigned long long>(kDrawAt),
-                static_cast<unsigned long long>(kWriteAt));
+                static_cast<unsigned long long>(kLetterAt));
     std::fflush(stdout);
 }
 

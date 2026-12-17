@@ -309,12 +309,12 @@ void Dc::parse() {
 }
 
 // ---------------------------------------------------------------- DcEdit
-DcEdit::DcEdit(const fs::path &path) : orig(read_file(path)) {
-    if (orig.size() < 16 || std::memcmp(orig.data(), "00CD", 4)) throw Stop(utf8(path) + ": not a PS4 DC");
+DcEdit::DcEdit(Bytes data, const std::string &name) : orig(std::move(data)) {
+    if (orig.size() < 16 || std::memcmp(orig.data(), "00CD", 4)) throw Stop(name + ": not a PS4 DC");
     reloc = rd64le(&orig[8]);
-    if (reloc + 4 > orig.size()) throw Stop(utf8(path) + ": bad relocation offset");
+    if (reloc + 4 > orig.size()) throw Stop(name + ": bad relocation offset");
     uint32_t n = rd32le(&orig[reloc]);
-    if (reloc + 4 + n != orig.size()) throw Stop(utf8(path) + ": unexpected data after relocation bitmap");
+    if (reloc + 4 + n != orig.size()) throw Stop(name + ": unexpected data after relocation bitmap");
     for (uint64_t bi = 0; bi < n; bi++) {
         uint8_t b = orig[reloc + 4 + bi];
         for (int k = 0; b && k < 8; k++)
