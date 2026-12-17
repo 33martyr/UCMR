@@ -362,6 +362,9 @@ struct SMat {
     int vovl = 0;   // U3: layer (1 or 2) with vertex-controlled overlay (g_tNdFetchOverlay<d>Map, no OverlayControl<d>Map)
     bool ovset2 = false, ovvmask = false, soft = false;
     bool spec = false;    // U2: the template binds a spec mask (g_tSpecMaskMap), where ps4stage puts a PS3 '-spec' map
+    bool bp_ao = false;   // U2: BP_AMBIENT_ENVIRONMENT (expects a 3-channel PBR '-property' map with AO in blue)
+    bool no_depth = false, inc_slot = false;   // U2: ND_NO_DEPTH_WRITE, g_tIncandescenceMaskMap
+    bool blend_sh = false, bump_sh = false, spec_sh = false;   // U2: blend-*.fx, *-bump*.fx, *-specular*.fx
     bool two = false;     // GLOBAL_2SIDED: the template draws both faces
     bool proxy = false;   // GLOBAL_SHADOW_PROXY: the template draws into the shadow maps only
     bool sun = false;     // DIFFUSE_LIGHT_ADD_SUNLIGHT: the template is lit by the sun
@@ -493,7 +496,8 @@ FeatSet feat_set(const std::vector<std::string> &uniq) {
         {{"EARTH_CURVATURE", "SPHERIZE"}, 20}};
     FeatSet fs;
     fs.feats = uniq;
-    for (const std::string &x : uniq) fs.specular = fs.specular || x == "FINAL_COLOR_ADD_SPECULAR_LIGHT";
+    for (const std::string &x : uniq) fs.specular = fs.specular || x == "FINAL_COLOR_ADD_SPECULAR_LIGHT" || (g_u2 && has(x, "SPECULAR"));
+    const bool u2_vonly = g_u2 && std::find(uniq.begin(), uniq.end(), "ND_BLEND_VERTEX_ONLY") != uniq.end();
     for (const std::string &x : uniq) {
         const bool dead_blk = !g_u2 && !fs.specular && (x == "COLOR_4_BLACK" || x == "COLOR_5_BLACK");
         int w = 0;
@@ -512,25 +516,26 @@ FeatSet feat_set(const std::vector<std::string> &uniq) {
         fs.dist.push_back(has(x, "DISTORTION"));
         fs.incand.push_back(has(x, "INCANDESCENCE"));
         fs.addenv.push_back(has(x, "ADD_ENVIRONMENT"));
-        fs.envspec = fs.envspec || x == "SPECULAR_LIGHT_ADD_ENVIRONMENT";
+        fs.envspec = fs.envspec || x == "SPECULAR_LIGHT_ADD_ENVIRONMENT" || (g_u2 && (x == "ND_SPECULAR_ENVMAP" || x == "BP_AMBIENT_ENVIRONMENT"));
         int d;
         if (layer_of(x, d) && !dead_blk) fs.layers |= 1u << d;
-        fs.blend12 = fs.blend12 || starts_with(x, "COLOR_1_BLEND_COLOR_2");
-        fs.normalmap = fs.normalmap || has(x, "NORMAL_1_USE_NORMAL_MAP") || has(x, "NORMAL_MAP_USE_SHARED");
+        fs.blend12 = fs.blend12 || starts_with(x, "COLOR_1_BLEND_COLOR_2") || (g_u2 && x == "ND_BLEND_COLOR");
+        fs.normalmap = fs.normalmap || has(x, "NORMAL_1_USE_NORMAL_MAP") || has(x, "NORMAL_MAP_USE_SHARED") || (g_u2 && (x == "ND_BUMP" || x == "ND_DETAIL_NORMAL"));
         fs.anydist = fs.anydist || has(x, "DISTORTION");
         fs.anyinc = fs.anyinc || has(x, "INCANDESCENCE");
-        fs.blendfactor = fs.blendfactor || starts_with(x, "BLEND_FACTOR");
+        fs.blendfactor = fs.blendfactor || starts_with(x, "BLEND_FACTOR") || (g_u2 && x == "ND_BLEND_COLOR" && !u2_vonly);
         // the vertex UV sets the template reads (PS4 counts them from 0): a layer's USE_UV<n> picks UV channel n, which is
         // vertex set 0 unless UV_<n>_USE_SET_<s> says otherwise. Set 1 needs the PS3 second UV set (attribute 0x12); set
         // 2 the stage never writes. (Retail twins agree: 492 of the single-set PS3 materials' twins read channel 2 or 4,
         // e.g. a layer 2 tiled by UV_2_APPLY_SCALE with COLOR_2_COLOR_MAP_USE_UV2, from set 0; 111 of 112 twins reading set
         // 1 have the PS3 second set.) Reading USE_UV2 / UV3 / UV4 as 'second / third set' kept every layer-tiling
         // template off the single-set PS3 materials.
-        fs.uv2 = fs.uv2 || has(x, "_USE_SET_1");
+        fs.uv2 = fs.uv2 || has(x, "_USE_SET_1") || (g_u2 && (x == "ND_2ND_UV" || x == "ND_BLEND_2ND_UV"));
         fs.uv34 = fs.uv34 || has(x, "_USE_SET_2");
-        fs.vcol = fs.vcol || has(x, "VERTEX_COLOR") || has(x, "VERTEX_AMBIENT") || has(x, "VERTEX_OVERLAY") || has(x, "VERTEX_MASK") || has(x, "_VERTEX_");
+        fs.vcol = fs.vcol || has(x, "VERTEX_COLOR") || has(x, "VERTEX_AMBIENT") || has(x, "VERTEX_OVERLAY") || has(x, "VERTEX_MASK") || has(x, "_VERTEX_") ||
+                  (g_u2 && (x == "ND_VERTEX_COLORS" || x == "ND_BLEND_COLOR"));
         fs.border = fs.border || has(x, "BORDER_TINT");
-        fs.tmap = fs.tmap || x == "TRANSPARENCY_USE_TRANSPARENCY_MAP" || starts_with(x, "TRANSPARENCY_MAP_USE_SHARED_TEXTURE_1_");
+        fs.tmap = fs.tmap || x == "TRANSPARENCY_USE_TRANSPARENCY_MAP" || starts_with(x, "TRANSPARENCY_MAP_USE_SHARED_TEXTURE_1_") || (g_u2 && x == "ND_TRANSPARENCY");
         fs.talpha = fs.talpha || x == "TRANSPARENCY_MAP_USE_SHARED_TEXTURE_1_A";
         fs.normal2 = fs.normal2 || x == "NORMAL_2_USE_NORMAL_MAP" || (starts_with(x, "NORMAL_") && has(x, "_DETAIL_MAP"));
         fs.normal_blend2 = fs.normal_blend2 || x == "NORMAL_1_BLEND_NORMAL_2" || (starts_with(x, "NORMAL_") && has(x, "_DETAIL_MAP"));
@@ -578,18 +583,41 @@ std::shared_ptr<Survey> load_survey(const fs::path &res) {
             const json::Value *fl = m.get("fl");
             sm->u2bg = !(fl && (fl->i & 1)) && sm->s != "hair.fx" && sm->s != "eye.fx" && sm->s != "skin.fx";
             sm->special = special_kind(sm->s, sm->f);
+            if (g_u2 && sm->special.empty() && has_word(lower(sm->n), {"icicle", "icicles", "snow", "snowy", "frost", "frosty", "glacier"}))
+                sm->special = "ice";
             for (const auto &bd : sm->b) {
+                if (g_u2 && has(bd.first, "IncandescenceMask")) {
+                    sm->inc_slot = true;
+                    continue;
+                }
                 if (auto r = param_role(bd.first); r && *r != "lightmap" && *r != "env") sm->r4 |= role_bit(*r);
                 sm->spec = sm->spec || bd.first == "g_tSpecMaskMap";
             }
             std::set<std::string> fset(sm->f.begin(), sm->f.end());
-            if (fset.count("TRANSPARENCY_CUTOFF")) sm->c4 |= C_CUT;
-            if (fset.count("TRANSPARENCY_ALPHA_BLEND")) sm->c4 |= C_BLEND;
-            if (fset.count("GLOBAL_LEAF")) sm->c4 |= C_LEAF;
-            sm->leaf = fset.count("GLOBAL_LEAF") != 0;
-            sm->two = fset.count("GLOBAL_2SIDED") != 0;
-            sm->proxy = fset.count("GLOBAL_SHADOW_PROXY") != 0;
-            sm->sun = fset.count("DIFFUSE_LIGHT_ADD_SUNLIGHT") != 0;
+            if (g_u2) {
+                sm->blend_sh = starts_with(sm->s, "blend-");
+                sm->bump_sh = has(sm->s, "bump");
+                sm->spec_sh = has(sm->s, "specular");
+                if (fset.count("ND_ALPHA_BLEND") || fset.count("ND_TRANSPARENT") || fset.count("ND_TRANSPARENT_ADD")) sm->c4 |= C_BLEND;
+                else if (fset.count("ND_TRANSPARENCY") || (sm->r4 & R_TRANS)) sm->c4 |= C_CUT;
+                if (starts_with(sm->s, "leaf-")) {
+                    sm->c4 |= C_LEAF;
+                    sm->leaf = true;
+                }
+                sm->two = fset.count("ND_TRANSPARENCY_2SIDED") || fset.count("ND_DOUBLE_SIDED_DECALS") || (!fset.count("ND_FACE_CULLING") && !sm->water);
+                sm->proxy = false;
+                sm->sun = !fset.count("ND_SUNLIGHT_DISABLE") && !fset.count("ND_NO_INGAME_LIGHTS") && !fset.count("ND_BAKED_LIGHTING_ONLY");
+                sm->bp_ao = fset.count("BP_AMBIENT_ENVIRONMENT") != 0;
+                sm->no_depth = fset.count("ND_NO_DEPTH_WRITE") != 0;
+            } else {
+                if (fset.count("TRANSPARENCY_CUTOFF")) sm->c4 |= C_CUT;
+                if (fset.count("TRANSPARENCY_ALPHA_BLEND")) sm->c4 |= C_BLEND;
+                if (fset.count("GLOBAL_LEAF")) sm->c4 |= C_LEAF;
+                sm->leaf = fset.count("GLOBAL_LEAF") != 0;
+                sm->two = fset.count("GLOBAL_2SIDED") != 0;
+                sm->proxy = fset.count("GLOBAL_SHADOW_PROXY") != 0;
+                sm->sun = fset.count("DIFFUSE_LIGHT_ADD_SUNLIGHT") != 0;
+            }
             // (layer 1 reads UV channel 1; layer d > 1 reads channel d only with COLOR_d_COLOR_MAP_USE_UVd, as retail's
             // twins of PS3 layers with their own g_uvScale<d> do)
             for (int d = 1; d <= 4; d++) {
@@ -659,7 +687,7 @@ std::shared_ptr<Survey> load_survey(const fs::path &res) {
                 sm->ovvmask = fset.count("COLOR_" + ds + "_VERTEX_OVERLAY_MASK") != 0;
             }
             if (!g_u2 && sm->vovl == 2 && fset.count("UV_3_APPLY_SCALE") && fset.count("COLOR_2_OVERLAY_USE_UV3")) sm->uvs |= 1u << 3;
-            sm->soft = fset.count("BLEND_FACTOR_SOFTNESS") != 0;
+            sm->soft = fset.count("BLEND_FACTOR_SOFTNESS") != 0 || (g_u2 && fset.count("ND_BLEND_SOFTNESS") != 0);
             std::vector<std::string> uniq(fset.begin(), fset.end());
             auto fi = fset_at.find(uniq);
             if (fi == fset_at.end()) {
@@ -1497,8 +1525,14 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
             int64_t tw_extra = 0;
             // (U3: a twin that culls otherwise than the PS3 pass state is no twin: Desert Village's two-sided thatch
             // des-reeds-messy2alpha-001 twins the one-sided retail des-vil-reeds2-2trans and vanished from below)
-            int two3 = -1;
-            if (auto mi3 = m3.find(n); mi3 != m3.end() && !g_u2) two3 = mi3->second->two_sided;
+            int two3 = -1, blend3_tw = -1, cut3_tw = -1;
+            if (auto mi3 = m3.find(n); mi3 != m3.end()) {
+                two3 = mi3->second->two_sided;
+                if (g_u2 && mi3->second->alpha_test >= 0 && mi3->second->blend >= 0) {
+                    blend3_tw = mi3->second->blend;
+                    cut3_tw = mi3->second->alpha_test;
+                }
+            }
             // (a pinned material keeps its pinned key as twin whatever it culls: stage_convert writes the PS3 cull state)
             const auto pin = pins.find(n);
             // (U3: nor is a retail material whose features contradict the PS3 program (fp::program_features): the
@@ -1517,13 +1551,17 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                     if (k.shadowblocker && !shadow_only_name(n)) continue;
                     if (pin != pins.end() && k.k != pin->second) continue;
                     for (const SEnt &c : k.ents) {
-                        if (exclude.count(c.pak) || !(u2_any_twin && g_u2 ? c.m->u2bg : c.m->prime)) continue;
+                        if (exclude.count(c.pak) || !(g_u2 ? (c.m->u2bg && !c.m->water) : c.m->prime)) continue;
                         if (pin == pins.end() && two3 >= 0 && (two3 == 1) != c.m->two) continue;
+                        if (g_u2 && pin == pins.end()) {
+                            if (blend3_tw >= 0 && (blend3_tw == 1) != ((c.m->c4 & C_BLEND) != 0)) continue;
+                            if (cut3_tw >= 0 && blend3_tw == 0 && (cut3_tw == 1) != ((c.m->c4 & C_CUT) != 0)) continue;
+                            if (c.m->no_depth && blend3_tw == 0) continue;
+                        }
                         std::set<std::string> t4;
                         for (const auto &bd : c.m->b)
                             if (!twin_param_ignored(bd.first) && !twin_tex_ignored(bd.second)) t4.insert(bd.second);
-                        // (U2 server levels: also a retail material that binds all of them and more, the remaster's added
-                        // layers: the one with the fewest added)
+                        // (U2: exact texture twins on every map; server levels also accept a retail superset)
                         if (t4 != t3 && !(u2_any_twin && g_u2 && std::includes(t4.begin(), t4.end(), t3.begin(), t3.end()))) continue;
                         if (tw_contra(*c.m)) continue;
                         const int64_t extra = int64_t(t4.size() - t3.size());
@@ -1659,13 +1697,13 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 if (r == "trans" || (r == "color" && alpha_tex.count(t.hash))) col_alpha = true;
             }
         bool two_cols = false;
-        if (mi != m3.end() && !g_u2) {
-            // U3: two colour maps of their own (not an overlay layer's colour, not a height map) are two blended layers, also
+        if (mi != m3.end()) {
+            // two colour maps of their own (not an overlay layer's colour, not a height map) are two blended layers, also
             // when no second-layer constant says so: desert-village's mud2diagonal-bricks blends a mud and a brick colour
             // by a height map and the vertex colour; taken as one layer it was planned on a single-layer crate material
             std::set<std::string> cols;
-            const auto ovp = fp::uv_set2_reads(progs3, n) >= 2 ? overlay_pairs(*mi->second, texs3)   // london2 r2: overlay layers only where the PS3 program reads them with UV set 2
-                                                               : std::vector<std::pair<std::string, std::string>>{};
+            const auto ovp = !g_u2 && fp::uv_set2_reads(progs3, n) >= 2 ? overlay_pairs(*mi->second, texs3)   // london2 r2: overlay layers only where the PS3 program reads them with UV set 2
+                                                                        : std::vector<std::pair<std::string, std::string>>{};
             static const std::regex HT(R"(/[0-9A-F]{16}\.ndb(\.error)?$)");
             for (uint32_t i : mi->second->textures) {
                 const std::string s = std::regex_replace(short_of(texs3.at(i).name), HT, "");
@@ -1689,7 +1727,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
             m.c3 |= C_BLEND;
         else if (col_alpha)
             m.c3 |= C_CUT;
-        if (mi != m3.end() && !g_u2) m.two_sided = mi->second->two_sided;
+        if (mi != m3.end()) m.two_sided = mi->second->two_sided;
         m.fdir = n.substr(0, n.rfind('/'));
         {
             const auto v = split(n, '/');
@@ -1714,7 +1752,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 else if (rx(kl, FLOW)) need = "UV_FLOW";
                 if (!need.empty() && std::find(m.scr3.begin(), m.scr3.end(), need) == m.scr3.end()) m.scr3.push_back(need);
                 if (k == "g_colorTint2" || k == "g_colorBrightness2" || k == "g_blendSoftness_blendOffset_linearBlendOffset") m.two3 = true;
-                if (k == "g_blendSoftness_blendOffset_linearBlendOffset") m.soft3 = true;
+                if (k == "g_blendSoftness_blendOffset_linearBlendOffset" || (g_u2 && starts_with(k, "g_fBlendSoftness"))) m.soft3 = true;
                 if (k == "g_blendSoftness_blendOffset_linearBlendOffset" && !g_u2) m.softblend3 = !fp::hard_blend(progs3, n);
                 int d;
                 if (colp(k, d)) {
@@ -1729,8 +1767,8 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 else if (k == "g_diffuseColorBorderTint")
                     m.strong.push_back(k);
                 if (k != "g_specularBrightness" && k != "g_specularExponentMax") m.ns3++;
-                if (k == "g_specularBrightness" && !v.empty() && v[0] > 1e-4) m.spec3 = true;
-                if (k == "g_specularEnvironmentStrength" && !v.empty() && v[0] > 1e-4) m.env3 = true;
+                if ((k == "g_specularBrightness" || (g_u2 && starts_with(k, "g_fSpecularScale"))) && !v.empty() && v[0] > 1e-4) m.spec3 = true;
+                if ((k == "g_specularEnvironmentStrength" || (g_u2 && k == "g_fSpecularScaleEnvMap")) && !v.empty() && v[0] > 1e-4) m.env3 = true;
             }
             m.inc3 = has(ks, "incand");
             m.fres3 = has(ks, "g_fresnel");
@@ -1825,9 +1863,15 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
             bool bump = false, flow = false;
             for (const auto &[k, v] : p3) {
                 bump = bump || k == "g_fBumpScale";
-                flow = flow || starts_with(k, "g_fRefraction") || starts_with(k, "g_fFlowTime") || starts_with(k, "g_fTimeScroll");
+                if (g_u2) {
+                    const bool nz = std::any_of(v.begin(), v.end(), [](double x) { return std::fabs(x) > 1e-6; });
+                    flow = flow || (nz && (starts_with(k, "g_fRefraction") || starts_with(k, "g_fFlowTime") || starts_with(k, "g_fTimeScroll")));
+                } else
+                    flow = flow || starts_with(k, "g_fRefraction") || starts_with(k, "g_fFlowTime") || starts_with(k, "g_fTimeScroll");
             }
-            waterprog = bump && flow;
+            // U2: rain-wet stone/metal/crate shaders carry g_fBumpScale + g_fTimeScrollZ/W too; only an actual water or
+            // waterfall material runs a water surface shader
+            waterprog = bump && flow && (!g_u2 || has(m.low, "water"));
             // U3: a PS3 water program refracts the scene behind it through its bump map: a refracting waterfall template
             // (TRANSPARENCY_DISTORTION) keeps it clear; a '-no-refract' one drew Borneo co-op's clear falling-water sheet
             // as an opaque dark sheet across the gorge
@@ -1868,16 +1912,14 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
             int dirsc = 0;
             if (k.kdir == m.fdir) dirsc = 8;
             else if (starts_with(k.k, m.top)) dirsc = 1 + std::max(0, common - 2);
-            if (!g_u2) {
-                // U3: a template of the PS3 material's own folder or own kind of surface; one of a clashing kind (a wall on
+                // a template of the PS3 material's own folder or own kind of surface; one of a clashing kind (a wall on
                 // a crate, grass on wires) is a last resort
                 if (k.kdir != m.fdir && k.kc.size() == m.ncomp.size() && size_t(common) + 1 == m.ncomp.size()) dirsc += 6;
                 if (!mkind.empty() && mkind == k.kind) dirsc += 10;
                 else if (kinds_clash(mkind, k.kind)) dirsc -= 20;
-            }
             for (const SEnt &c : k.ents) {
-                // U3: prime-shader materials only; U2 PS4 level materials mostly keep their own shaders
-                if (exclude.count(c.pak) || !(g_u2 ? c.m->u2bg : c.m->prime)) continue;
+                // U3: prime-shader materials only; U2 PS4 level materials mostly keep their own shaders (never water.fx on GEOMETRY_1)
+                if (exclude.count(c.pak) || !(g_u2 ? (c.m->u2bg && !c.m->water) : c.m->prime)) continue;
                 // U2: an ice, water, glass or sky template only for a material of that kind (a pinned material keeps its pinned key)
                 if (g_u2 && !c.m->special.empty() && !pins.count(n) && !may_take(c.m->special)) continue;
                 if (pass == 0 && std::find(c.m->f.begin(), c.m->f.end(), "ND_WATER_FLOW") == c.m->f.end()) continue;
@@ -1935,6 +1977,26 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                     if (sm.proxy) score -= 20;
                     // a lit PS3 surface on a template the sun does not light (interior templates) darkens outdoors
                     if (!sm.sun && !m.emissive) score -= 12;
+                } else {
+                    const FeatSet &uf = S->fsets[sm.fsid];
+                    if (m.two_sided >= 0 && (m.two_sided == 1) != sm.two) score -= 25;
+                    if ((m.r3 & R_COLOR) && !(sm.r4 & R_COLOR)) score -= 40;
+                    if ((m.r3 & R_TRANS) && (m.c3 & (C_CUT | C_BLEND)) && !(sm.r4 & R_TRANS)) score -= 30;
+                    // U2: unlit / baked-only / sunlight-disabled templates (gen-black:default) draw solid black or unlit
+                    if (!sm.sun && !m.emissive) score -= 35;
+                    // ND_NO_DEPTH_WRITE on opaque or alpha-cut geometry breaks depth sorting (war-hotel-ballroom-glass)
+                    if (sm.no_depth && !(m.c3 & C_BLEND)) score -= 35;
+                    // ND_INCANDESCENCE templates (trnwrk-woodset2-burn) glow orange on ordinary opaque props
+                    if ((uf.anyinc || sm.inc_slot) && !m.emissive) score -= 35;
+                    const bool blend3_u2 = (m.r3 & R_BLEND) || m.two3;
+                    const bool blend4_u2 = sm.blend_sh || uf.blend12;
+                    if (blend3_u2 != blend4_u2) score -= 35;
+                    if ((m.r3 & R_BLEND) && !(sm.r4 & R_BLEND)) score -= 18;
+                    if (m.nrm3 != (sm.bump_sh || uf.normalmap)) score -= 15;
+                    if ((m.spec3 || (m.r3 & R_SPEC)) && !(sm.spec_sh || uf.specular)) score -= 20;
+                    // PS3 greyscale '-spec-mask' textures carry no PBR AO in blue: prefer non-BP_AMBIENT_ENVIRONMENT templates
+                    if ((m.r3 & R_SPEC) && sm.bp_ao) score -= 22;
+                    if (uf.envspec && !sm.bp_ao && !(m.r3 & R_ENV)) score -= 14;
                 }
                 if (sm.wind) score -= 40;
                 if (sm.leaf && !(m.c3 & C_LEAF)) score -= 30;

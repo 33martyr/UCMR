@@ -980,7 +980,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
     // A texture read both ways keeps the role rule
     std::optional<fp::Ps3Programs> gam_progs;
     auto ps3_gamma = [&](const std::string &shrt) -> std::optional<bool> {
-        if (g_u2 || !opt.fixes) return std::nullopt;
+        if (!g_u2 && !opt.fixes) return std::nullopt;
         if (!gam_progs) gam_progs.emplace(p);
         const int g = fp::texture_gamma(*gam_progs, shrt);
         return g < 0 ? std::nullopt : std::optional<bool>(g == 1);
@@ -1032,7 +1032,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 if (xr == "height" || xr == "inc" || xr == "blend") role8 = "mask";
             }
             const std::optional<bool> g8 = role8 == "normal" ? std::nullopt : ps3_gamma(shrt);
-            const bool sr8 = srgb ? *srgb : g8 ? *g8 : (role8 == "color" || (role8 == "spec" && g_u2) || (role8 == "detail" && (g_u2 || !opt.fixes || !linear_detail(shrt))));   // spec: linear (below)
+            const bool sr8 = srgb ? *srgb : g8 ? *g8 : (role8 == "color" || (role8 == "detail" && !g_u2 && (!opt.fixes || !linear_detail(shrt))));   // spec & U2 detail: linear (below)
             const uint32_t fmt8 = sr8 ? 0x5b : 0x57;   // B8G8R8A8_UNORM_SRGB / _UNORM
             const uint32_t hsh = sidu(after_prefix(path_ndb));
             const Bytes d = desc_bytes(hsh, 1, fmt8, sr8 ? 0x010f0000 : 0x01000000, uint32_t(lv.size()), w_, h_, flag);
@@ -1067,10 +1067,11 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
             const auto xr = xrole(shrt);
             if (xr == "height" || xr == "inc" || xr == "blend") role = "mask";
         }
-        // Specular maps are linear, as retail PS4 keeps them (293 of 316 retail '-spec-mask' maps, 61 of 82 '-spec'; they
-        // are bound in Mask slots, all linear in retail): read as sRGB a mask of 137/255 gave 25 % instead of 54 %, and
-        // every specular surface came out duller than on PS3. U3 only: the Uncharted 2 levels keep their conversion.
-        const bool spec_linear = !g_u2 && (role == "spec" || (role == "detail" && opt.fixes && linear_detail(shrt)));   // (and a '-detail' map PS3 reads linear: above)
+        // Specular maps (and U2 '-detail' multiply maps: 293 of 296 retail U2 '-detail', 383 of 385 '-spec-mask') are
+        // linear, as retail PS4 keeps them: read as sRGB a detail mid-grey 138/255 * 2 gave 0.52x instead of 1.08x (darkening
+        // Flooded Ruins' central fountain statue and stone surfaces by half), and specular masks lost half their strength.
+        const bool spec_linear = (g_u2 && (role == "spec" || role == "detail")) ||
+                                 (!g_u2 && (role == "spec" || (role == "detail" && opt.fixes && linear_detail(shrt))));
         const std::optional<bool> g4 = role == "normal" ? std::nullopt : ps3_gamma(shrt);
         const bool sr = srgb ? *srgb : g4 ? *g4 : ((role == "color" || role == "spec" || role == "detail") && !spec_linear);
         uint32_t fmt4;
@@ -1165,7 +1166,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
         uint32_t r_, g_, b_;
         bool srgb;
         if (has(low, "normal") || role == "normal") { kind = "normal"; r_ = 128; g_ = 128; b_ = 255; srgb = false; }
-        else if (role == "mask" || role == "spec" || role == "blend" || (!g_u2 && role == "inc")) { kind = "mask"; r_ = g_ = b_ = 0; srgb = false; }
+        else if (role == "mask" || role == "spec" || role == "blend" || role == "inc") { kind = "mask"; r_ = g_ = b_ = 0; srgb = false; }
         else if (role == "trans") { kind = "trans"; r_ = g_ = b_ = 255; srgb = false; }
         else if (role == "white") { kind = "white"; r_ = g_ = b_ = 255; srgb = true; }   // the sky converter: neutral for a detail-multiply colour layer
         else if (role == "detail") { kind = "detail"; r_ = g_ = b_ = 128; srgb = false; }
@@ -1514,7 +1515,9 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 auto role = param_role(b.param);
                 if (role == "spec") role = "mask";
                 if (spec_colour && (b.param == "g_tNdFetchColor4Map" || b.param == "g_tNdFetchColor5Map")) role = "spec3";
-                if (!g_u2 && opt.fixes && b.param == "g_tNdFetchIncandescenceMaskMap") role = "inc";
+                if ((!g_u2 && opt.fixes && b.param == "g_tNdFetchIncandescenceMaskMap") ||
+                    (g_u2 && b.param == "g_tIncandescenceMaskMap"))
+                    role = "inc";
                 bool detail_layer = false;
                 if ((opt.sky || opt.fixes)) {
                     // a template colour layer multiplied by its Mask<n> texture: retail fills it with a '-detail' map
@@ -1610,6 +1613,8 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                             const size_t k = used_role["dmask"]++;
                             e = texture_for_short(non_spec[std::min(k, non_spec.size() - 1)]);
                         }
+                    } else if (g_u2 && b.param == "g_tDetailNormalMap" && *role == "normal" && used_role[*role] >= own_get(*role)->size()) {
+                        // U2: no second PS3 normal map for detail normal -> flat neutral normal, not the main normal repeated at 10x
                     } else {
                         const size_t k = used_role[*role]++;
                         const auto &v = *own_get(*role);
@@ -1854,6 +1859,71 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                     for (size_t j = 0; j < nold; j++) put32(nv, f32b(0.0));
                     mp.vals = nv;
                 }
+        }
+        if (g_u2 && !pe->exact && !pe->twin) {
+            const size_t sl_ = n.rfind('/');
+            const bool samefile = pe->key.substr(0, pe->key.find(':')) == (sl_ == std::string::npos ? n : n.substr(0, sl_));
+            std::string nl = n;
+            for (char &c : nl) c = char(std::tolower((unsigned char)c));
+            const bool surf_sh = starts_with(rec0.shader, "color-") || rec0.shader == "color.fx" || starts_with(rec0.shader, "blend-") ||
+                                 rec0.shader == "blend.fx" || starts_with(rec0.shader, "leaf-") || rec0.shader == "leaf.fx";
+            if (!samefile && !has(nl, "sky") && surf_sh) {
+                static const std::regex U2_EMISSIVE("lamp|light|fire|glow|neon|lava|candle|torch|screen|incand|emissive|bulb|sign|flame|ember|sun");
+                const bool emissive = std::regex_search(nl, U2_EMISSIVE);
+                const bool bp_ao = std::find(rec0.feats.begin(), rec0.feats.end(), "BP_AMBIENT_ENVIRONMENT") != rec0.feats.end();
+                const bool has_env3 = pe->has_roles && std::find(pe->roles.begin(), pe->roles.end(), "env") != pe->roles.end();
+                bool non_prop_spec = false;
+                if (bp_ao)
+                    for (const auto &bd : mw.binds)
+                        if (bd.param == "g_tSpecMaskMap" && bd.e) {
+                            std::string fl = bd.e->full;
+                            for (char &c : fl) c = char(std::tolower((unsigned char)c));
+                            non_prop_spec = !has(fl, "-property.");
+                        }
+                auto u2_def = [&](const std::string &pn) -> std::optional<double> {
+                    if (non_prop_spec) {
+                        if (pn == "g_bpAOBias") return 1.0;
+                        if (pn == "g_bpAOContrast" || pn == "g_bpMetallicBias" || pn == "g_bpMetallicContrast") return 0.0;
+                    }
+                    if (!has_env3 && pn == "g_fSpecularScaleEnvMap") return 0.0;
+                    if (pn == "g_cDiffuse" || pn == "g_cDiffuse2" || pn == "g_cBlendColor" || pn == "g_fDiffuseScale" || pn == "g_fDiffuse2Scale" ||
+                        pn == "g_fUvScale" || pn == "g_fUvScale2" || pn == "g_fUv2Scale" || pn == "g_fBlendUvScale" || pn == "g_fBlend2ndUvScale" ||
+                        pn == "g_fDetailScale")
+                        return 1.0;
+                    if (starts_with(pn, "g_fTimeScroll")) return 0.0;
+                    if (!emissive && (pn == "g_fIncandescenceStrength" || pn == "g_fIncandescenceMaskStength" || pn == "g_fIncandescenceMaskStrength"))
+                        return 0.0;
+                    return std::nullopt;
+                };
+                const std::map<std::string, double> parts3 = packed_parts(pe->ps3params);
+                for (MatParam &mp : mw.rec.params) {
+                    const size_t nold = mp.vals.size() / 4;
+                    if (!nold) continue;
+                    if (bg::param(pe->ps3params, mp.name)) continue;
+                    const std::vector<std::string> pn = name_parts(mp.name);
+                    if (pn.size() > 1) {
+                        Bytes nv;
+                        bool any = false;
+                        for (size_t j = 0; j < nold; j++) {
+                            if (j < pn.size() && !parts3.count(pn[j])) {
+                                if (const auto dv = u2_def(pn[j])) {
+                                    put32(nv, f32b(*dv));
+                                    any = true;
+                                    continue;
+                                }
+                            }
+                            put32(nv, quiet(rd32le(mp.vals, 4 * j)));
+                        }
+                        if (any) mp.vals = nv;
+                    } else if (!parts3.count(mp.name)) {
+                        if (const auto dv = u2_def(mp.name)) {
+                            Bytes nv;
+                            for (size_t j = 0; j < nold; j++) put32(nv, j < 3 ? f32b(*dv) : quiet(rd32le(mp.vals, 4 * j)));
+                            mp.vals = nv;
+                        }
+                    }
+                }
+            }
         }
         if ((opt.sky || opt.fixes)) {
             // a template that draws specular without a spec-map slot: the PS3 spec terms scaled by the PS3 mask mean
