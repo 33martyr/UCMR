@@ -43,8 +43,9 @@
 //
 // Rule: what the PS4 game has (skin, map, picture, sound ...) stays the PS4 one; only what it lacks is imported. Every
 // row of u2mp/docs/import-list.tsv (group, key, PS3 source, size, SHA-1) is checked against the PS4 game first; PS3
-// inputs are checked by SHA-1. Groups: A skins, B the Fort's missing pieces, C map pack 1, D map pack 2, E base extras
-// (props, banks, music, DLC character voices), F optional (only with --groups F).
+// inputs are checked by SHA-1. Groups: A skins, B the Fort as the PS3 patch made it, C map pack 1, D map pack 2, E base
+// extras (props, banks, music, DLC character voices, The Plaza), F optional (only with --groups F). A row with status
+// ps3_newer is converted even though PS4 has the file: PS4's copy is an older or incomplete build of it.
 //
 // The steps run like Uncharted 3's recipe: a step whose fingerprint (this program, the inputs and options, and for the
 // later steps what the first step made) and outputs are unchanged since its last good run is skipped (the log says why a
@@ -670,6 +671,9 @@ private:
             return "";
         }
         if ((k == "pak22/ruins-multi.pak" || k == "pak22/ruins-multi-ingame10.pak") && dlc_ruins) return "";
+        // PS4 has the file, but an older or incomplete build of it: the PS3 one is converted over it (The Fort as the
+        // PS3 patch remade it; The Plaza with its baked level lightmap, which the PS4 copy lacks)
+        if (row["status"] == "ps3_newer") return "";
         if (ends(k, ".txt") && starts(k, "pak22/")) return "";
         return ps4->has(k) ? "PS4 has it" : "";
     }

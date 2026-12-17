@@ -117,7 +117,7 @@ Notes:
 
 ## 4. Minimal import list (PS3 → PS4)
 
-The full table with SHA-1 for every file is `u2mp/docs/import-list.tsv` (3,787 rows; 2026-11-08: +2 music rows, the BrutalComboMambo ALTSTART tracks). Sizes are PS3 uncompressed. Every pak needs PS3 to PS4 conversion.
+The full table with SHA-1 for every file is `u2mp/docs/import-list.tsv` (3,791 rows; 2026-11-08: +2 music rows, the BrutalComboMambo ALTSTART tracks; 2026-12-17: +4 `ps3_newer` level rows, The Fort and The Plaza, see IMPORT.md). Sizes are PS3 uncompressed. Every pak needs PS3 to PS4 conversion.
 
 | Group | Files | Size | Source the player needs |
 |---|---:|---:|---|
