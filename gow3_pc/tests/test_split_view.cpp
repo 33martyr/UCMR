@@ -8,8 +8,10 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -593,6 +595,151 @@ void hurt_picture() {
 
 }  // namespace
 
+// the heads-up display's parts (split_hud.cpp): a part's pictures and letters get one placement, found in the frame
+// they are drawn in, whatever the frames before showed
+struct HudCommand {   // a ring; the image names the one queued last
+    HudCommand *after, *before;
+    uint32_t kind;
+    uint32_t pad2[3];
+    float corners[4][16];
+};
+static_assert(offsetof(HudCommand, kind) == 0x10 && offsetof(HudCommand, corners) == 0x20);
+constexpr uint64_t kHudQueue = 0x18c8778;
+
+static void hud_parts() {
+    static unsigned char letters[0x24 * 64], vertices[0x28], font[0x28];
+    unsigned char *start = letters, *next = letters, *named = vertices;
+    std::memcpy(vertices + 0x10, &start, 8);
+    std::memcpy(font + 0x20, &named, 8);
+    static HudCommand empty, commands[8];
+    HudCommand *last = nullptr;
+    unsigned used = 0;
+    const auto queue = [&](uint32_t kind) -> HudCommand & {
+        HudCommand &c = commands[used++];
+        c = HudCommand{last->after, last, kind, {}, {}};
+        last->after->before = &c;
+        last->after = &c;
+        last = &c;
+        std::memcpy(image() + kHudQueue, &last, 8);
+        return c;
+    };
+    const auto frame = [&](int screen) {
+        u3fix::split_hud_frame(screen);
+        empty.after = empty.before = last = &empty;   // the same memory again, as in the game
+        std::memcpy(image() + kHudQueue, &last, 8);
+        used = 0;
+        next = letters;
+        std::memcpy(vertices + 0x18, &next, 8);
+    };
+    const auto request = [&](uint64_t from) { u3fix::split_hud_draw(image(), nullptr, from); };
+    const auto picture = [&](float x0, float y0, float x1, float y1) -> HudCommand & {
+        HudCommand &c = queue(0x303a);
+        const float at[4][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+        for (int i = 0; i < 4; i++) c.corners[i][0] = at[i][0], c.corners[i][1] = at[i][1];
+        return c;
+    };
+    // a letter's four corners, layout units in, screen units stored, as the game does
+    const auto letter = [&](float x, float y) {
+        u3fix::split_hud_letter(font);
+        unsigned char *at = next;
+        for (int i = 0; i < 4; i++, next += 0x24) {
+            const float v[2] = {(x + (i == 1 || i == 2 ? 10.f : 0.f)) / 640 - 1, 1 - (y + (i > 1 ? 10.f : 0.f)) / 360};
+            std::memcpy(next, v, 8);
+        }
+        std::memcpy(vertices + 0x18, &next, 8);
+        return at;
+    };
+    const auto near = [](float a, float b) { return a - b < 0.01f && b - a < 0.01f; };
+    const auto letter_at = [&](const unsigned char *at, float x, float y) {
+        float v[2];
+        std::memcpy(v, at, 8);
+        return near((v[0] + 1) * 640, x) && near((1 - v[1]) * 360, y);
+    };
+    const auto placed = [](float v, float anchor, float k) { return anchor + k * (v - anchor); };
+    const u3fix::HudPlace corner = u3fix::split_hud_place(96, 54);
+    const float kx = corner.kx, ky = corner.ky;
+    assert(kx < 1 && ky > 1);
+
+    constexpr uint64_t kPart = 0x1000, kMarker = 0xc29600, kTreasure = 0xc3ccff;
+    for (int round = 0; round < 3; round++) {
+        // a prompt at the bottom that was not there in the frame before: placed at once, its picture with its letters
+        for (int screen = 0; screen < 2; screen++) {
+            frame(screen);
+            request(kPart);
+            unsigned char *first = letter(500, 600);
+            HudCommand &icon = picture(620, 590, 660, 620);
+            unsigned char *last = letter(770, 600);
+            request(0x2000);
+            assert(letter_at(first, placed(500, 640, kx), placed(600, 666, ky)));
+            assert(letter_at(last, placed(770, 640, kx), placed(600, 666, ky)));
+            assert(near(icon.corners[0][0], placed(620, 640, kx)) && near(icon.corners[0][1], placed(590, 666, ky)));
+        }
+        // ... then empty, then something else at the top left
+        frame(round % 2);
+        request(kPart);
+        request(0x2000);
+        frame(round % 2);
+        request(kPart);
+        unsigned char *other = letter(100, 60);
+        u3fix::split_hud_draw(image(), image(), 0);   // a draw ends the part too, and starts none
+        unsigned char *loose = letter(100, 60);
+        request(kPart);
+        assert(letter_at(other, placed(100, 96, kx), placed(60, 54, ky)) && letter_at(loose, 100, 60));
+    }
+    // a part with a place of its own keeps its anchor whatever it shows
+    frame(0);
+    request(kTreasure);
+    HudCommand &small = picture(100, 149, 164, 189);
+    request(0x2000);
+    assert(near(small.corners[0][1], placed(149, 54, ky)));
+    frame(0);
+    request(kTreasure);
+    HudCommand &tall = picture(100, 74, 410, 578);
+    request(0x2000);
+    assert(near(tall.corners[0][1], placed(74, 54, ky)));
+    // a marker stays on what it marks, at any place; two from one request are two parts
+    frame(1);
+    request(kMarker);
+    HudCommand &one = picture(400, 230, 420, 250);
+    request(kMarker);
+    HudCommand &two = picture(1000, 500, 1020, 520);
+    request(0x2000);
+    assert(near((one.corners[0][0] + one.corners[2][0]) / 2, 410) && near((one.corners[0][1] + one.corners[2][1]) / 2, 240));
+    assert(near((two.corners[0][0] + two.corners[2][0]) / 2, 1010) && near((two.corners[0][1] + two.corners[2][1]) / 2, 510));
+    // a render thread draws through the same functions in the middle of a part: the part goes on
+    frame(0);
+    request(kPart);
+    HudCommand &before = picture(100, 60, 200, 90);
+    std::thread([&] {
+        u3fix::split_hud_draw(image(), image(), 0);
+        u3fix::split_hud_draw(image(), nullptr, 0x3000);
+        static unsigned char others[0x28], other_font[0x28], *named_too = others;
+        std::memcpy(other_font + 0x20, &named_too, 8);
+        u3fix::split_hud_letter(other_font);
+    }).join();
+    HudCommand &after = picture(200, 60, 300, 90);
+    request(0x2000);
+    assert(near(before.corners[0][0], placed(100, 96, kx)) && near(after.corners[0][0], placed(200, 96, kx)));
+    // a list of pictures with no position of its own says nothing about the part's place
+    frame(0);
+    request(kPart);
+    queue(0x303f);
+    unsigned char *score = letter(900, 600);
+    request(0x2000);
+    assert(letter_at(score, placed(900, 1184, kx), placed(600, 666, ky)));
+    // a fade over the whole layout, and one full view: left as they are
+    frame(0);
+    request(kPart);
+    HudCommand &fade = picture(0, 0, 1280, 720);
+    request(0x2000);
+    assert(fade.corners[0][0] == 0 && fade.corners[2][0] == 1280);
+    frame(-1);
+    request(kPart);
+    HudCommand &full = picture(100, 60, 200, 90);
+    request(0x2000);
+    assert(full.corners[0][0] == 100 && full.corners[0][1] == 60);
+}
+
 int main() {
     which_screen();
     hurt_picture();
@@ -601,6 +748,7 @@ int main() {
     aspect();
     flips();
     emblems();
+    hud_parts();
     std::printf("split view: ok\n");
     return 0;
 }
