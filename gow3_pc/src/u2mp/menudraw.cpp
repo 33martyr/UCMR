@@ -33,7 +33,7 @@
 //
 // Also (install_dropdown_rows): hidden lobby option rows take no space and the Profile option rows span their
 // column, as PS3 (control kind 13, below). And (install_leaderboard_outline): the leaderboard table has no white
-// outline, as PS3.
+// outline, as PS3; (install_leaderboard_title) its title is drawn a little lighter than PS4 and PS3 draw it.
 //
 // Also (install_carousel_hint): the picture carousels (control kind 8) draw no "<>" beside a focused, closed
 // row while a multiplayer session is up, as PS3 (u2mp/docs/MENUS.md 3.2); and (install_carousel_open) a closed
@@ -577,6 +577,68 @@ void install_leaderboard_outline(int &installed) {
     ++installed;
 }
 
+
+// ---- leaderboard list: title a little lighter ----------------------------------------------------------------
+// The table draw writes the title in its tab ("Competitive Kills - Global") in black, at 224/255 of the panel's alpha:
+// 0x58d341..0x58d358 multiply the alpha at [rbp-0x1a8] by the constant at 0xe618a8. PS3 1.10 uses the same value
+// (0x3fd104..0x3fd13c), so this is not a PS3 difference: the owner found the leaderboard's title too black, and the factor
+// for the leaderboard list alone (class vtable 0x100a360) is kLeaderboardTitleAlpha, picked by eye so that a little more of
+// the red tab shows through. Other tables keep 224/255. The site jumps to a stub that picks the factor and comes back.
+constexpr uint64_t kTitleAlphaSite = 0x58d341;    // vmovss xmm0,[rbp-0x1a8]; vmulss xmm0,[rip+..]; vmovss [rbp-0x1a8],xmm0
+constexpr uint64_t kTitleAlphaNext = 0x58d359;    // mov rax,[rbp-0x6c0]   (the control; its list at +0x18)
+constexpr uint64_t kTitleAlphaFactor = 0xe618a8;  // 224/255, read-only data
+constexpr uint64_t kLeaderboardListClass = 0x100a360;
+alignas(4) const float kLeaderboardTitleAlpha = 0.8f;
+
+void install_leaderboard_title(int &installed) {
+    static const unsigned char want[] = {0xc5, 0xfa, 0x10, 0x85, 0x58, 0xfe, 0xff, 0xff,   // vmovss xmm0,[rbp-0x1a8]
+                                         0xc5, 0xfa, 0x59, 0x05, 0x57, 0x45, 0x8d, 0x00,   // vmulss xmm0,[rip+0x8d4557]
+                                         0xc5, 0xfa, 0x11, 0x85, 0x58, 0xfe, 0xff, 0xff,   // vmovss [rbp-0x1a8],xmm0
+                                         0x48, 0x8b, 0x85, 0x40, 0xf9, 0xff, 0xff};        // mov rax,[rbp-0x6c0]
+    static_assert(kTitleAlphaSite + 0x10 + 0x8d4557 == kTitleAlphaFactor && kTitleAlphaSite + 24 == kTitleAlphaNext,
+                  "the multiply reads 0xe618a8");
+    unsigned char *stub = nullptr;
+    if (!image.matches(kTitleAlphaSite, want, sizeof want) || !(stub = near_stub(0x60))) {
+        log("menu draw: table title draw 0x%llx differs, the leaderboard title stays as on PS4",
+            (unsigned long long)kTitleAlphaSite);
+        return;
+    }
+    const auto u64 = [](Code &c, uint64_t v) {
+        c.u32(uint32_t(v));
+        c.u32(uint32_t(v >> 32));
+    };
+    Code c{stub};
+    c.bytes({0x48, 0x8b, 0x85, 0x40, 0xf9, 0xff, 0xff});         // mov rax,[rbp-0x6c0]   the control
+    c.bytes({0x48, 0x8b, 0x40, 0x18});                           // mov rax,[rax+0x18]    its list
+    c.bytes({0x48, 0x8b, 0x00});                                 // mov rax,[rax]         the list's class
+    c.bytes({0x51});                                             // push rcx
+    c.bytes({0x48, 0xb9});                                       // mov rcx,leaderboard list class
+    u64(c, uint64_t(uintptr_t(image.base + kLeaderboardListClass)));
+    c.bytes({0x48, 0x39, 0xc8});                                 // cmp rax,rcx
+    c.bytes({0x59});                                             // pop rcx               (flags kept)
+    c.bytes({0x48, 0xb8});                                       // mov rax,224/255       (flags kept)
+    u64(c, uint64_t(uintptr_t(image.base + kTitleAlphaFactor)));
+    const size_t other = c.jcc8(0x75);                           // jne multiply
+    c.bytes({0x48, 0xb8});                                       // mov rax,kLeaderboardTitleAlpha
+    u64(c, uint64_t(uintptr_t(&kLeaderboardTitleAlpha)));
+    c.land(other);
+    c.bytes({0xc5, 0xfa, 0x10, 0x85, 0x58, 0xfe, 0xff, 0xff});   // vmovss xmm0,[rbp-0x1a8]
+    c.bytes({0xc5, 0xfa, 0x59, 0x00});                           // vmulss xmm0,xmm0,[rax]
+    c.bytes({0xc5, 0xfa, 0x11, 0x85, 0x58, 0xfe, 0xff, 0xff});   // vmovss [rbp-0x1a8],xmm0
+    c.jmp(kTitleAlphaNext);
+    int32_t to_stub = 0;
+    if (!c.ok || !rel32(image.base + kTitleAlphaSite + 5, stub, &to_stub)) {
+        log("menu draw: no stub in range for the leaderboard title");
+        return;
+    }
+    unsigned char *site = image.base + kTitleAlphaSite;   // 24 bytes: jmp stub, 19 nops
+    site[0] = 0xe9;
+    std::memcpy(site + 1, &to_stub, 4);
+    std::memset(site + 5, 0x90, 19);
+    log("menu draw: leaderboard title drawn at %.2f instead of 224/255 of the panel's alpha (0x%llx -> stub)",
+        double(kLeaderboardTitleAlpha), (unsigned long long)kTitleAlphaSite);
+    ++installed;
+}
 }  // namespace
 
 void install_menudraw(int &installed) {
@@ -586,6 +648,7 @@ void install_menudraw(int &installed) {
     install_dropdown_rows(installed);
     install_variation_open(installed);
     install_leaderboard_outline(installed);
+    install_leaderboard_title(installed);
 
     static const unsigned char mov_size[] = {0xbf, 0x00, 0x00, 0x03, 0x00, 0xe8};
     static const unsigned char or_flags[] = {0x48, 0x0d, 0x00, 0x00, 0x0c, 0x00};
