@@ -360,8 +360,9 @@ bytes, then pumps until bytes != 0 and checks the stream start).
 - Any event other than 6: done.
 - Event 6: take the page request and reset it to empty. If it was not pending: if the net mode (s32 at
   `0x104f1c8`+0x2c4) is not 3, done; else use the request {load first file, next page
-  `0x735c4dbe`}. Then: refresh; if "load first file", load(0); pop page; if the next page id is not 0,
-  `show_page(next)`; if count is 0, the no-files message.
+  `0x735c4dbe`}. Then: refresh; if "load first file", load(0); if the next page id is not 0, `show_page(next)`
+  without popping first, else pop page (as PS3; a pop before the list re-enters PAGE_MULTIPLAYER, whose event 1
+  sets the net mode to 0, so the list query answers nothing); if count is 0, the no-files message.
 
 **E11 PAGE_CINEMA.** Does nothing.
 
