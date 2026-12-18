@@ -90,19 +90,35 @@ constexpr std::string GetBlobFileExtension(BlobType type) {
     }
 }
 
+// gow3 18 Dec 2026 (Uncharted 3: a test game lost the GPU device within minutes, three times):
+// a shader that reads guest memory itself gets two more bindings, the page table and the fault
+// buffer, when direct memory access is on (GOW3_DIRECT_MEMORY_ACCESS=1, the launcher's setting),
+// and every binding after them moves up by two. All variants of a program are bound by one
+// resource list, so variants built under the two settings must never meet in one cache. The test
+// game ran with the switch off on a copy of the launcher's cache: a variant it compiled was then
+// bound by the cached list, its textures two bindings off (the scene colour behind an array
+// shadow sampler, the shadow maps behind a plain one), and reading a layer the bound view does
+// not have ran past the image's memory. A cache therefore belongs to one setting: with the
+// switch off it is a folder of its own. With it on, the name stays the game's serial, so the
+// caches of launcher starts are the ones they always were.
+std::string GameCacheName() {
+    std::string name{Common::ElfInfo::Instance().GameSerial()};
+    if (!EmulatorSettings.IsDirectMemoryAccessEnabled()) {
+        name += "-no-dma";
+    }
+    return name;
+}
+
 void DataBase::Open() {
     if (opened) {
         return;
     }
 
-    const auto& game_info = Common::ElfInfo::Instance();
-
     using namespace Common::FS;
     if (EmulatorSettings.IsPipelineCacheArchived()) {
         mz_zip_zero_struct(&zip_ar);
 
-        cache_path = GetUserPath(PathType::CacheDir) /
-                     std::filesystem::path{game_info.GameSerial()}.replace_extension(".zip");
+        cache_path = GetUserPath(PathType::CacheDir) / (GameCacheName() + ".zip");
 
         if (!mz_zip_reader_init_file(&zip_ar, cache_path.string().c_str(),
                                      MZ_ZIP_FLAG_READ_ALLOW_WRITING) ||
@@ -113,7 +129,7 @@ void DataBase::Open() {
             mz_zip_writer_init_file(&zip_ar, cache_path.string().c_str(), 0);
         }
     } else {
-        cache_path = GetUserPath(PathType::CacheDir) / game_info.GameSerial();
+        cache_path = GetUserPath(PathType::CacheDir) / GameCacheName();
         if (!std::filesystem::exists(cache_path)) {
             std::filesystem::create_directories(cache_path);
         }

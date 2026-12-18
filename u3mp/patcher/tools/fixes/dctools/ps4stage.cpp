@@ -840,7 +840,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
     }
     const auto dict = load_dict(opt.texdict);
 
-    const std::vector<bg::Proto> C = bg::collection(p);
+    const std::vector<bg::Proto> C = bg::wall_collection(p);
     std::vector<bg::Material3> mats3;
     std::vector<bg::Texture3> texs3;
     bg::read_materials(p, mats3, texs3);

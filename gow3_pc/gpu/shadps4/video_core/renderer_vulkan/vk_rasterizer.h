@@ -692,6 +692,22 @@ private:
     static inline thread_local const AmdGpu::ComputeProgram* stage_cs = nullptr;
     AmdGpu::Regs pipe_regs{};
     bool pipe_synced = false;
+
+    /// gow3: Uncharted 3 wall emblem draws held back until the walls of their pass are drawn
+    /// (DeferWallEmblem), each with the registers it was issued with.
+    struct WallEmblemDrawState {
+        AmdGpu::Regs regs;
+        std::array<AmdGpu::CbDbExtent, AmdGpu::NUM_COLOR_BUFFERS> cb_extent;
+        AmdGpu::CbDbExtent db_extent;
+        u32 index_offset;
+        bool is_indexed;
+    };
+    void DeferWallEmblem(bool is_indexed, u32 index_offset);
+    void DrawWallEmblems();
+    void SetDrawState(const WallEmblemDrawState& state);
+    std::vector<std::unique_ptr<WallEmblemDrawState>> wall_emblems; ///< reused between passes
+    size_t num_wall_emblems = 0;
+    bool drawing_wall_emblems = false;
     std::array<AmdGpu::CbDbExtent, AmdGpu::NUM_COLOR_BUFFERS> pipe_cb_extent{};
     AmdGpu::CbDbExtent pipe_db_extent{};
     /// Stage A: small read-only guest buffers copied into the constant ring for a packet.

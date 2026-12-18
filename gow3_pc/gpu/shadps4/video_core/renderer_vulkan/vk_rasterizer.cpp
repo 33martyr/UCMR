@@ -2581,8 +2581,62 @@ bool Rasterizer::FilterDrawPasses() const {
     return !(mode == Mode::Disable && (depth_copy || stencil_copy));
 }
 
+// gow3 17 Dec 2026 (Uncharted 3 net games): the wall emblems are painted into the finished wall
+// (WallEmblemDraw in vk_pipeline_cache.cpp), but the game draws them in its opaque pass in an order
+// of its own, often before the wall they belong to, which then covered them: no emblem was seen.
+// They wait here, with the registers they were issued with, until that pass ends (a draw into
+// another colour target, or a dispatch), and are drawn then, after all its walls.
+void Rasterizer::DeferWallEmblem(bool is_indexed, u32 index_offset) {
+    if (num_wall_emblems == wall_emblems.size()) {
+        wall_emblems.push_back(std::make_unique<WallEmblemDrawState>());
+    }
+    auto& state = *wall_emblems[num_wall_emblems++];
+    state.regs = liverpool->regs;
+    state.cb_extent = liverpool->last_cb_extent;
+    state.db_extent = liverpool->last_db_extent;
+    state.index_offset = index_offset;
+    state.is_indexed = is_indexed;
+}
+
+// Makes a kept draw's registers the current ones; the changed blocks are marked for the draw
+// recording thread (PostDraw).
+void Rasterizer::SetDrawState(const WallEmblemDrawState& state) {
+    constexpr u32 words = AmdGpu::RegDirty::BlockWords;
+    auto& regs = liverpool->regs.reg_array;
+    for (u32 block = 0; block < AmdGpu::RegDirty::NumBlocks; ++block) {
+        const u32* from = state.regs.reg_array.data() + block * words;
+        u32* to = regs.data() + block * words;
+        if (std::memcmp(to, from, words * sizeof(u32)) != 0) {
+            std::memcpy(to, from, words * sizeof(u32));
+            liverpool->pipe_dirty.Mark(block * words, words);
+        }
+    }
+    liverpool->last_cb_extent = state.cb_extent;
+    liverpool->last_db_extent = state.db_extent;
+}
+
+void Rasterizer::DrawWallEmblems() {
+    static const auto current = std::make_unique<WallEmblemDrawState>();
+    current->regs = liverpool->regs;
+    current->cb_extent = liverpool->last_cb_extent;
+    current->db_extent = liverpool->last_db_extent;
+    drawing_wall_emblems = true;
+    for (size_t i = 0; i < num_wall_emblems; ++i) {
+        SetDrawState(*wall_emblems[i]);
+        Draw(wall_emblems[i]->is_indexed, wall_emblems[i]->index_offset, nullptr);
+    }
+    drawing_wall_emblems = false;
+    num_wall_emblems = 0;
+    SetDrawState(*current);
+}
+
 void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* prepared) {
     RENDERER_TRACE;
+    if (num_wall_emblems != 0 && !drawing_wall_emblems &&
+        liverpool->regs.color_buffers[0].Address() !=
+            wall_emblems[0]->regs.color_buffers[0].Address()) {
+        DrawWallEmblems();
+    }
     Gow3Stats::draws.fetch_add(1, std::memory_order_relaxed);
 
     // gow3: with the draw pipeline this thread only selects the pipeline and hands the draw
@@ -2634,6 +2688,11 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
             std::fflush(stdout);
             dropped.clear();
         }
+        return;
+    }
+    if (const u32 emblem = pipeline->GetGraphicsKey().wall_emblem;
+        (emblem == 1 || emblem == 3) && !drawing_wall_emblems) {
+        DeferWallEmblem(is_indexed, index_offset);
         return;
     }
     if (pipelined && FilterDrawPasses()) {
@@ -3365,6 +3424,10 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
                               u32 max_count, VAddr count_address, u16 vertex_sgpr_offset,
                               u16 instance_sgpr_offset) {
     RENDERER_TRACE;
+    if (num_wall_emblems != 0 && liverpool->regs.color_buffers[0].Address() !=
+                                     wall_emblems[0]->regs.color_buffers[0].Address()) {
+        DrawWallEmblems();
+    }
     // gow3: like direct draws, handed to the recording thread after the pipeline selection
     // (else the GPU thread waited here for a whole frame of queued draws).
     const bool pipelined = UseDrawPipe() && FilterDrawPasses() &&
@@ -3650,6 +3713,9 @@ static void NotePipelinedDispatch(const Shader::Info& info, const AmdGpu::Comput
 
 void Rasterizer::DispatchDirect() {
     RENDERER_TRACE;
+    if (num_wall_emblems != 0) {
+        DrawWallEmblems();
+    }
     Gow3Stats::dispatches.fetch_add(1, std::memory_order_relaxed);
     // gow3: like draws, handed to the draw recording thread after the pipeline selection.
     const bool pipelined = UseDrawPipe() && !Gow3Toggle::Disabled(Gow3Toggle::PipelinedDispatch);
@@ -4029,6 +4095,9 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
 
 void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
     RENDERER_TRACE;
+    if (num_wall_emblems != 0) {
+        DrawWallEmblems();
+    }
     // gow3: handed to the recording thread like direct dispatches.
     const bool pipelined = UseDrawPipe() && !Gow3Toggle::Disabled(Gow3Toggle::PipelinedIndirectDraws);
     if (!pipelined) {

@@ -8,6 +8,7 @@
 #include "common/types.h"
 
 #include <functional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -19,6 +20,10 @@ enum class BlobType : u32 {
     PipelineKey,
     ShaderProfile,
 };
+
+/// gow3 18 Dec 2026: the name of this game's cache folder below the user's cache folder: the
+/// game's serial, with "-no-dma" behind it when direct memory access is off (cache_storage.cpp).
+[[nodiscard]] std::string GameCacheName();
 
 class DataBase {
 public:
