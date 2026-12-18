@@ -35,7 +35,7 @@ The games' x86-64 code runs directly on your PC, with a runtime for PS4 system l
 
 - **OS:** Windows 10 or 11, 64-bit, and Linux. macOS 13.3 or newer as a preview (Intel, or Apple silicon through Rosetta 2 with macOS 15 or newer for the games); no game has been played on a Mac yet.
 - **arm64 (preview):** arm64 packages for Windows on Arm, Linux on arm64 and Apple silicon. The launcher and tools are native arm64; the game runtime stays x86-64 (it runs the PS4's x86-64 code directly) and your system translates it: Windows 11 24H2 or newer, macOS 15 or newer with Rosetta 2, or Linux (glibc 2.39 or newer) with [FEX-Emu](https://fex-emu.com/) or [box64](https://github.com/ptitSeb/box64) installed. No game has been played on arm64 yet.
-- **RAM:** About 6 GB free; 16 GB installed recommended.
+- **RAM:** About 3/4 GB free; 16 GB installed recommended.
 - **CPU:** Intel Core 4th generation (Haswell) or newer, or any AMD Ryzen.
 - **CPU features:** AVX, F16C, BMI1, MOVBE and LZCNT.
 - **Graphics:** NVIDIA, AMD or Intel GPU with Vulkan 1.3 and current drivers.

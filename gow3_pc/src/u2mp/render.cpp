@@ -1352,6 +1352,226 @@ bool install_slot_guard() {
     return true;
 }
 
+// ---- 9. Retail PS4 ND_DIRECT_LIGHTMAP materials in levels without lightmaps --------------------------
+// Retail PS4 treasure-multi.pak (an unused multiplayer level on the Collection disc) carries no baked
+// lightmap textures: every instance submesh has lightmap flag 0x100 clear, per-vertex indirect lighting in
+// basis3Indirect (slot 8), and g_tLightMap bound to art/general/textures/default/default-lightmap0.tga
+// (32x32 BC3 with alpha 0.0). Five single-player Temple materials reused in treasure-multi.pak
+// (tmp-pavestones-to-dirt-underwater-low:default on the lower pool's tiled floor,
+// tmp-dirt-to-stonefloor-lm:gound-by-start-door, tmp-entrance-cheap-dirt-lm:smooth on 31 dirt mound
+// instances, and tmp-stone-rework-lm[-normals]:rework2) kept ND_DIRECT_LIGHTMAP (with or without
+// BP_AMBIENT_ENVIRONMENT): Bluepoint's compiled EFFECTs sample g_tLightMap even in their non-lightmapped
+// High / HighDLight passes, multiplying by default-lightmap0.w = 0.0 and ignoring basis3Indirect, so those
+// surfaces render pitch black outside direct sunlight. At GEOMETRY_1 material login (0xc2a1b3 -> 0xc2f890),
+// redirect any ND_DIRECT_LIGHTMAP material in a non-lightmapped GEOMETRY_1 to a same-pak donor EFFECT of
+// the same shader, parameters and texture bindings without ND_DIRECT_LIGHTMAP, restoring basis3Indirect.
+constexpr uint64_t fMatResolve = 0xc2f890, cMatResolveCall = 0xc2a1b3;
+
+struct Geo1Param {
+    const char *name;
+    const void *values;
+    uint32_t count;
+    uint32_t x;
+};
+static_assert(sizeof(Geo1Param) == 0x18, "GEOMETRY_1 material param");
+
+struct Geo1Bind {
+    const char *param;
+    const char *shrt;
+    const char *full;
+    int32_t tex_index;
+    uint32_t pad0;
+    uint64_t runtime;
+};
+static_assert(sizeof(Geo1Bind) == 0x28, "GEOMETRY_1 material bind");
+
+struct Geo1Mat {
+    const char *name;
+    const char *shader;
+    const char *const *feats;
+    const char *hash;
+    const Geo1Param *params;
+    const Geo1Bind *binds;
+    uint32_t nfeats;
+    uint32_t nparams;
+    uint32_t nbinds;
+    uint32_t x3;
+    uint32_t tail[2];
+};
+static_assert(sizeof(Geo1Mat) == 0x48, "GEOMETRY_1 material");
+
+struct Geo1InstSub {
+    const char *submesh;
+    int32_t sub_index;
+    uint32_t pad0;
+    uint32_t nstreams;
+    uint32_t pad1;
+    const void *streams;
+    uint32_t flags;
+    uint32_t flags2;
+    uint32_t mask;
+    int32_t lm_index;
+    float bmin[4];
+    float bmax[4];
+};
+static_assert(sizeof(Geo1InstSub) == 0x50, "GEOMETRY_1 instance submesh");
+
+struct Geo1Inst {
+    uint32_t version;
+    uint32_t id;
+    const char *proto;
+    int32_t proto_index;
+    uint32_t pad0;
+    uint32_t flags;
+    uint32_t one;
+    uint32_t nsubs;
+    uint32_t njoints;
+    uint64_t pad1;
+    const Geo1InstSub *subs;
+    const void *joints;
+    uint8_t rest[0x80];
+};
+static_assert(sizeof(Geo1Inst) == 0xc0, "GEOMETRY_1 instance");
+
+struct Geo1 {
+    uint32_t version;
+    uint32_t flags;
+    uint64_t nsubs;
+    const void *subs;
+    uint64_t nprotos;
+    const void *protos;
+    uint64_t ninsts;
+    const Geo1Inst *const *insts;
+    uint64_t ntex;
+    const void *tex;
+    uint64_t nmats;
+    Geo1Mat *mats;
+};
+
+bool valid_cstr(const char *s, size_t max_len = 256) {
+    const uint64_t p = uint64_t(uintptr_t(s));
+    if (bad_pointer(p) || !runtime_memory_is_mapped(uintptr_t(p), 1)) return false;
+    for (size_t i = 0; i < max_len; ++i) {
+        if (!runtime_memory_is_mapped(uintptr_t(p + i), 1)) return false;
+        if (s[i] == '\0') return true;
+    }
+    return false;
+}
+
+bool mat_has_feat(const Geo1Mat &m, const char *feat) {
+    if (!m.nfeats || m.nfeats > 64 || bad_pointer(uint64_t(uintptr_t(m.feats)))) return false;
+    for (uint32_t i = 0; i < m.nfeats; ++i)
+        if (valid_cstr(m.feats[i]) && std::strcmp(m.feats[i], feat) == 0) return true;
+    return false;
+}
+
+bool mat_uses_default_lightmap0(const Geo1Mat &m) {
+    if (!m.nbinds || m.nbinds > 64 || bad_pointer(uint64_t(uintptr_t(m.binds)))) return false;
+    for (uint32_t i = 0; i < m.nbinds; ++i) {
+        if (!valid_cstr(m.binds[i].param) || std::strcmp(m.binds[i].param, "g_tLightMap") != 0) continue;
+        return valid_cstr(m.binds[i].shrt) &&
+               std::strcmp(m.binds[i].shrt, "art/general/textures/default/default-lightmap0.tga") == 0;
+    }
+    return false;
+}
+
+bool mat_same_interface(const Geo1Mat &a, const Geo1Mat &b) {
+    if (a.nparams != b.nparams || a.nbinds != b.nbinds || a.nparams > 64 || a.nbinds > 64) return false;
+    if (a.nparams && (bad_pointer(uint64_t(uintptr_t(a.params))) || bad_pointer(uint64_t(uintptr_t(b.params)))))
+        return false;
+    if (a.nbinds && (bad_pointer(uint64_t(uintptr_t(a.binds))) || bad_pointer(uint64_t(uintptr_t(b.binds)))))
+        return false;
+    for (uint32_t i = 0; i < a.nparams; ++i) {
+        if (!valid_cstr(a.params[i].name)) return false;
+        bool found = false;
+        for (uint32_t j = 0; j < b.nparams && !found; ++j)
+            found = valid_cstr(b.params[j].name) && std::strcmp(a.params[i].name, b.params[j].name) == 0;
+        if (!found) return false;
+    }
+    for (uint32_t i = 0; i < a.nbinds; ++i) {
+        if (!valid_cstr(a.binds[i].param)) return false;
+        bool found = false;
+        for (uint32_t j = 0; j < b.nbinds && !found; ++j)
+            found = valid_cstr(b.binds[j].param) && std::strcmp(a.binds[i].param, b.binds[j].param) == 0;
+        if (!found) return false;
+    }
+    return true;
+}
+
+bool geo_has_lightmapped_instsub(const Geo1 &geo) {
+    if (!geo.ninsts) return false;
+    if (geo.ninsts > 65536 || bad_pointer(uint64_t(uintptr_t(geo.insts)))) return true;
+    for (uint64_t i = 0; i < geo.ninsts; ++i) {
+        const Geo1Inst *inst = geo.insts[i];
+        if (!inst) continue;
+        if (bad_pointer(uint64_t(uintptr_t(inst))) || inst->nsubs > 4096) return true;
+        if (inst->nsubs && bad_pointer(uint64_t(uintptr_t(inst->subs)))) return true;
+        for (uint32_t s = 0; s < inst->nsubs; ++s)
+            if (inst->subs[s].flags & 0x100u) return true;
+    }
+    return false;
+}
+
+void repair_direct_lightmap_material(Geo1Mat *mat, const Geo1 *geo) {
+    if (bad_pointer(uint64_t(uintptr_t(mat))) || bad_pointer(uint64_t(uintptr_t(geo)))) return;
+    if (geo->version != 0x10 || !geo->nmats || geo->nmats > 4096 || bad_pointer(uint64_t(uintptr_t(geo->mats))))
+        return;
+    if (!valid_cstr(mat->shader) || !valid_cstr(mat->hash, 32)) return;
+    if (!mat_has_feat(*mat, "ND_DIRECT_LIGHTMAP")) return;
+    if (!mat_uses_default_lightmap0(*mat) || geo_has_lightmapped_instsub(*geo)) return;
+
+    const Geo1Mat *best = nullptr;
+    int best_score = -9999;
+    for (uint64_t i = 0; i < geo->nmats; ++i) {
+        const Geo1Mat &d = geo->mats[i];
+        // Candidate donors never carry ND_DIRECT_LIGHTMAP, so they are disjoint from any material
+        // another worker thread may patch in parallel.
+        if (mat_has_feat(d, "ND_DIRECT_LIGHTMAP") || mat_has_feat(d, "ND_SURFACE_REFLECTION_LIGHTMAP")) continue;
+        if (!valid_cstr(d.shader) || std::strcmp(d.shader, mat->shader) != 0) continue;
+        if (!valid_cstr(d.hash, 32) || !mat_same_interface(*mat, d)) continue;
+        int score = 0;
+        for (uint32_t f = 0; f < mat->nfeats; ++f) {
+            const char *fn = mat->feats[f];
+            if (!valid_cstr(fn) || std::strcmp(fn, "ND_DIRECT_LIGHTMAP") == 0 ||
+                std::strcmp(fn, "ND_SURFACE_REFLECTION_LIGHTMAP") == 0)
+                continue;
+            if (mat_has_feat(d, fn)) score += 10;
+            else if (std::strncmp(fn, "ND_BLEND_SOFTNESS_", 18) == 0 || std::strncmp(fn, "ND_BLEND_OFFSET_", 16) == 0)
+                score -= 2;
+            else
+                score -= 8;
+        }
+        for (uint32_t f = 0; f < d.nfeats; ++f) {
+            const char *fn = d.feats[f];
+            if (valid_cstr(fn) && !mat_has_feat(*mat, fn)) score -= 12;
+        }
+        if (score > best_score) {
+            best_score = score;
+            best = &d;
+        }
+    }
+    if (!best) return;
+
+    static uint32_t patched_count = 0;
+    const uint32_t n = __atomic_add_fetch(&patched_count, 1, __ATOMIC_RELAXED);
+    if (n <= 32) {
+        log("render: non-lightmapped GEOMETRY_1 material '%s' (%s, ND_DIRECT_LIGHTMAP on default-lightmap0) -> "
+            "vertex-lit donor '%s' (%s)",
+            valid_cstr(mat->name) ? mat->name : "?", mat->hash, valid_cstr(best->name) ? best->name : "?", best->hash);
+    }
+    // Both 0xc2f890 and the following 0xc31f50 read mat->hash (and 0xc31f50 copies mat->tail[0]).
+    __atomic_store_n(&mat->hash, best->hash, __ATOMIC_RELEASE);
+    __atomic_store_n(&mat->tail[0], best->tail[0], __ATOMIC_RELEASE);
+}
+
+using MatResolveFn = uint64_t(U2MP_GUEST *)(void *, uint32_t, uint32_t, Geo1Mat *, const Geo1 *, const void *);
+
+U2MP_GUEST uint64_t mat_resolve_checked(void *out, uint32_t a1, uint32_t a2, Geo1Mat *mat, const Geo1 *geo,
+                                        const void *effect_table) {
+    repair_direct_lightmap_material(mat, geo);
+    return reinterpret_cast<MatResolveFn>(image.base + fMatResolve)(out, a1, a2, mat, geo, effect_table);
+}
+
 }  // namespace
 
 // Called from install_nullsites (nullsites.cpp), so install.cpp needs no line of its own.
@@ -1387,6 +1607,13 @@ void install_render(int &installed) {
         installed += n;
     }
     if (install_slot_guard()) ++installed;   // section 8, independent of the cbuffer list functions
+    bool direct_lm_fix = true;
+    if (const char *v = std::getenv("UNCHARTED_U2MP_DIRECT_LM_FIX"); v && std::strcmp(v, "0") == 0)
+        direct_lm_fix = false;
+    if (direct_lm_fix &&
+        retarget_call(cMatResolveCall, fMatResolve, reinterpret_cast<void *>(&mat_resolve_checked),
+                      "render GEOMETRY_1 ND_DIRECT_LIGHTMAP fallback (c2a1b3)"))
+        ++installed;
     static const unsigned char add_prologue[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55};
     static const unsigned char init_prologue[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53};
     static const unsigned char make_prologue[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55};

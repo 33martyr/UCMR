@@ -635,6 +635,28 @@ struct ReleaseCheck {
 };
 ReleaseCheck release_check;
 constexpr auto kReleaseCheckDelay = std::chrono::seconds(5);
+// Per-match <level>-pak packages requested by missing_level_package(): unpinned when the match ends
+// (or a new match sets up) so one level's kill regions and spawners (e.g. gompa-multi-pak's Y < 0
+// kill-rgn) do not remain resident in the next match (e.g. treasure-multi, whose spawns are at Y = -4.9..-2.9).
+std::vector<uint32_t> level_pak_ids;
+
+void track_level_package(uint32_t id) {
+    for (uint32_t existing : level_pak_ids)
+        if (existing == id) return;
+    level_pak_ids.push_back(id);
+}
+
+void release_level_packages(const char *when) {
+    int released = 0;
+    for (uint32_t id : level_pak_ids) {
+        uint8_t *pkg = find_package(id);
+        if (!pkg || !(pkg[0x18] & 0x40)) continue;
+        pkg[0x18] &= uint8_t(~0x40);
+        ++released;
+    }
+    level_pak_ids.clear();
+    if (released) log("%s: %d level -pak package(s) unpinned", when, released);
+}
 
 bool add_page_handler(void *handler);
 U2MP_GUEST void release_check_handler(uint32_t *event) {
@@ -667,6 +689,8 @@ void release_packages() {
     release(kNetPackage);
     if (const char *extra = extra_net_package()) release(sid(extra));
     for (const char *name : kPreloadNames) release(sid(name));
+    for (uint32_t id : level_pak_ids) release(id);
+    level_pak_ids.clear();
     log("leaving multiplayer: %d package(s) no longer kept for Multiplayer", released);
     if (released) {
         release_check.used_before = packages_in_use();
@@ -2727,7 +2751,7 @@ void missing_level_package() {
             if (requested_id != id) {
                 requested_id = id;
                 log("load levels: requesting %s while the loader is busy", name);
-                request_package_internal(name);
+                if (request_package_internal(name)) track_level_package(id);
             }
             return;
         }
@@ -2994,13 +3018,17 @@ uint64_t state_update(int index, void *state) {
                     if (changed) own_party_after_leave = voluntary && !leader_asked_leave;
                 }
             }
-            if (changed) leader_asked_leave = false;
+            if (changed) {
+                leader_asked_leave = false;
+                release_level_packages("match leave");
+            }
         }
     }
     if (active) reset_watch(index, state, ms);
     if (index == kLoadLevels) missing_level_package();
     if (index == kEstablish) {
         if (changed) {
+            release_level_packages("match setup");
             clock_sync_reset("match setup");   // PS3: the sample counter restarts with every connection setup
             if (!hosting) gamenet::restart_ps3_clock_sync("match setup");   // the same with a PS3 host (crossplay-ps3.md section 9)
             party_up.presses.clear();
