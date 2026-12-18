@@ -8,6 +8,7 @@
 #include <cstring>
 #include <functional>
 #include <set>
+#include <tuple>
 
 #if defined(__clang__)
 #pragma clang fp contract(off)   // float64 results must match numpy's
@@ -979,6 +980,57 @@ std::vector<bool> emblem_triangles(const Pak &p, const Ref &blk) {
         out[t] = std::fabs(area) > 1e-9;
     }
     return out;
+}
+
+std::vector<Proto> wall_collection(const Pak &p) {
+    std::vector<Proto> col = collection(p);
+    if (g_u2) return col;
+    auto is_emblem = [](const std::string &n) { return n.find("emblem") != n.npos || n.find("badge") != n.npos; };
+    std::set<std::string> drawn;
+    for (const Proto &c : col)
+        for (const Group &g : c.groups) drawn.insert(g.mat);
+    if (std::none_of(drawn.begin(), drawn.end(), is_emblem)) return col;
+    std::vector<Material3> mats;
+    std::vector<Texture3> texs;
+    read_materials(p, mats, texs);
+    std::map<std::string, std::set<std::string>> tex;   // drawn material -> its own textures (no lightmaps or defaults)
+    for (const Material3 &m : mats)
+        if (drawn.count(m.name))
+            for (uint32_t i : m.textures) {
+                const std::string &t = texs.at(i).name;
+                if (t.find(".geom.atgi/") == t.npos && t.find("missingtexture") == t.npos && t.find("general/textures/default/") == t.npos)
+                    tex[m.name].insert(t);
+            }
+    auto leaf = [](const std::string &n) {   // 'file/variant' of 'dir/file/variant'
+        const size_t v = n.rfind('/');
+        const size_t d = v == n.npos || v == 0 ? n.npos : n.rfind('/', v - 1);
+        return d == n.npos ? n : n.substr(d + 1);
+    };
+    std::map<std::string, std::string> wall;   // emblem material -> wall material
+    for (const auto &[n, t] : tex) {
+        if (!is_emblem(n)) continue;
+        // the wall the emblem is named after, then the one with the fewest textures missing (the emblem's own masks),
+        // then the closest name
+        std::string plain = leaf(n);
+        for (const char *x : {"-emblem", "-badge"})
+            if (const size_t at = plain.find(x); at != plain.npos) plain.erase(at, std::strlen(x));
+        std::tuple<bool, size_t, size_t, std::string> best;
+        for (const auto &[w, tw] : tex) {
+            if (is_emblem(w) || tw.size() < 2 || t.size() - std::min(t.size(), tw.size()) > 2) continue;
+            if (!std::includes(t.begin(), t.end(), tw.begin(), tw.end())) continue;
+            const size_t same = size_t(std::mismatch(n.begin(), n.end(), w.begin(), w.end()).first - n.begin());
+            const std::tuple<bool, size_t, size_t, std::string> key{leaf(w) != plain, t.size() - tw.size(), n.size() - same, w};
+            if (std::get<3>(best).empty() || key < best) best = key;
+        }
+        if (!std::get<3>(best).empty()) wall[n] = std::get<3>(best);
+    }
+    for (Proto &c : col) {
+        for (auto &m : c.mats)
+            if (auto w = m ? wall.find(*m) : wall.end(); w != wall.end()) m = w->second;
+        for (Group &g : c.groups)
+            if (auto w = wall.find(g.mat); w != wall.end()) g.mat = w->second;
+    }
+    return col;
 }
 
 }  // namespace u3::bg

@@ -805,16 +805,15 @@ u32 DisplaySpaceBlend(const AmdGpu::Regs& regs) {
 // overlay holds the emblem and whose colour maps hold the wall's colour under it (BC3 bakes). Its
 // flat white texture is marked (every BC1 block: end points 0xffff and 0x0841, index 0), which
 // finds those draws. A pass whose fragment shader also samples the emblem (an 8-bit RGBA square
-// of 4, 128 or 256 texels, the only one) is the colour pass. There the decal multiplies what is
-// drawn (the finished wall) by the factor that turns the wall's colour into the PS3 emblem wall's
-// (WallEmblemPass in recompiler.cpp; the targets' alpha kept), so the emblem takes the wall's own
-// light, lightmap shadows and grime; the cloth's own light (probe ambient, flat normal) is not
-// used. Without a bake the decal is blended over the wall by the emblem's alpha instead. Either
-// way it is tested against the wall's depth without writing its own (vk_rasterizer.cpp). Every
-// other pass leaves the decal out (depth prepass, shadows): the wall alone shapes the depth and
-// the lighting. Returns 0 (not a decal), 1 (colour pass, blended), 2 (left out) or 3 (colour pass,
-// painted into the wall; *wall = the bake's binding + 1); *overlay = the emblem's binding.
-// GOW3_WALL_EMBLEM_BLEND=0 turns it off (the decal then draws opaque with the wall's look baked in).
+// of 4, 128 or 256 texels, the only one) is the colour pass. There the decal, lit by the game's own
+// cloth shader like the emblem flag of the lobby, is blended over the finished wall by the emblem's
+// alpha (WallEmblemPass in recompiler.cpp; the targets' alpha kept), after every wall of the pass
+// (DeferWallEmblem in vk_rasterizer.cpp). It is tested against the wall's depth without writing its
+// own (vk_rasterizer.cpp). Every other pass leaves the decal out (depth prepass, shadows): the wall
+// alone shapes the depth and the lighting. Returns 0 (not a decal), 1 (colour pass, blended), 2
+// (left out) or 3 (colour pass, the wall multiplied by a factor instead; *wall = the bake's binding
+// + 1); *overlay = the emblem's binding. GOW3_WALL_EMBLEM_BLEND=0 turns it off (the decal then draws
+// opaque with the wall's look baked in), =3 asks for the factor.
 u32 WallEmblemDraw(const Shader::Info* fs, u32* overlay, u32* wall) {
     static const bool enabled = [] {
         const char* value = std::getenv("GOW3_WALL_EMBLEM_BLEND");
@@ -879,6 +878,13 @@ u32 WallEmblemDraw(const Shader::Info* fs, u32* overlay, u32* wall) {
                     static_cast<unsigned long long>(fs->pgm_hash), u32(emblem.width) + 1,
                     u32(emblem.height) + 1, u32(emblem.GetNumberFmt()), wall_text.c_str());
         std::fflush(stdout);
+    }
+    static const bool paint = [] {
+        const char* value = std::getenv("GOW3_WALL_EMBLEM_BLEND");
+        return value && value[0] == '3';
+    }();
+    if (!paint) {
+        *wall = 0;
     }
     return *wall != 0 ? 3 : 1;
 }

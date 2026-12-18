@@ -61,6 +61,7 @@ using Tri = std::array<uint32_t, 3>;
 struct Patch {
     size_t proto, inst;
     std::string mat;
+    std::string wall;   // the material the level draws this piece with (bg::wall_collection)
     Verts v;
     std::vector<Tri> tris;
     size_t nout = 0;
@@ -254,12 +255,13 @@ void lift(Verts &v, const std::vector<Tri> &tris) {
 
 std::vector<Patch> patches(const Pak &P3) {
     std::vector<Patch> res;
-    const std::vector<bg::Proto> col = bg::collection(P3);
+    const std::vector<bg::Proto> col = bg::collection(P3), walls = bg::wall_collection(P3);
     fp::Ps3Programs progs(P3);
     std::optional<std::map<std::string, bg::Params>> prm;
     for (size_t pi = 0; pi < col.size(); pi++) {
         const bg::Proto &c = col[pi];
-        for (const bg::Group &g : c.groups) {
+        for (size_t gi = 0; gi < c.groups.size(); gi++) {
+            const bg::Group &g = c.groups[gi];
             if (g.mat.find("emblem") == std::string::npos && g.mat.find("badge") == std::string::npos) continue;
             // The layer-blend vertex program of some PS3 materials raises the vertex blend value to the material's blend
             // offset (LG2 of the vertex input, then EX2: fp::vc_blend_pow). LG2 takes the absolute value, so PS3 blends
@@ -287,7 +289,7 @@ std::vector<Patch> patches(const Pak &P3) {
                 for (int r = 0; r < 3; r++)
                     for (int k = 0; k < 3; k++) Rn[r][k] = R[r][k] / cb;
                 Patch pt;
-                pt.proto = pi, pt.inst = ii, pt.mat = g.mat, pt.blackboard = g.mat.find("blackboard") != std::string::npos;
+                pt.proto = pi, pt.inst = ii, pt.mat = g.mat, pt.wall = walls[pi].groups[gi].mat, pt.blackboard = g.mat.find("blackboard") != std::string::npos;
                 pt.ps3_blend = term;
                 uint32_t base = 0;
                 for (uint32_t k = g.first; k < g.first + g.count; k++) {
@@ -553,8 +555,8 @@ Built build_actor(const Inputs &in, const std::string &art, const Patch &pt) {
         const std::string sh = u3::fmt("art/generated/u3mp/emblem-%s.tga/%016X.ndb", tag.c_str(), sid(tag));
         return add(sh, sid(sh), fmt, 64, 64, m, ti);
     };
-    const size_t sl = pt.mat.rfind('/');
-    const std::string key = pt.mat.substr(0, sl) + ":" + pt.mat.substr(sl + 1);
+    const size_t sl = pt.wall.rfind('/');
+    const std::string key = pt.wall.substr(0, sl) + ":" + pt.wall.substr(sl + 1);
     auto mmi = in.mapm.find(key);
     if (mmi == in.mapm.end()) throw Stop("KeyError: '" + key + "' (air-multi.pak material)");
     const TMat &mm = mmi->second;

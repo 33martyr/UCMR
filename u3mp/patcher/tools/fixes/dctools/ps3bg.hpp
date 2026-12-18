@@ -155,5 +155,12 @@ std::vector<FgProto> fg_prototypes(const Pak &p);   // FOREGROUND_SECTION_2 name
 // the square keeps an area). The wall-emblem actor holds these, cut to the square, as a decal in front of the wall
 // (the level keeps them too). Empty when the block has neither attribute.
 std::vector<bool> emblem_triangles(const Pak &p, const Ref &blk);
+// The collection as the level converter draws it: a block of an emblem material gets the plain wall material it is a copy
+// of. A PS3 emblem material ('<wall>-emblem', '<wall>-badge') is a wall material of the same level plus the emblem layer:
+// it binds that wall's textures (and at most a mask or two for the emblem), and its geometry has one more UV set. PS4
+// retail has no emblem material, so it was drawn on a template chosen by score, and the patch stood out from the wall
+// around it as a lighter square. The emblem itself is the decal in front of it (wall-emblem). An emblem material without
+// such a wall in the level keeps its name
+std::vector<Proto> wall_collection(const Pak &p);
 
 }  // namespace u3::bg

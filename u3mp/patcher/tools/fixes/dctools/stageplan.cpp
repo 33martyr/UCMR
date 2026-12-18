@@ -1250,7 +1250,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
     // textures: 42 of the 193 Flooded materials match one exactly (7 without it), and the PS4 assets come first
     if (!g_u2) exclude.insert(stage + ".pak");
     const std::shared_ptr<Survey> S = load_survey(res);
-    const std::vector<bg::Proto> C = bg::collection(p);
+    const std::vector<bg::Proto> C = bg::wall_collection(p);
     std::vector<std::string> names;
     auto add_name = [&](const std::string &n) {
         if (std::find(names.begin(), names.end(), n) == names.end()) names.push_back(n);
