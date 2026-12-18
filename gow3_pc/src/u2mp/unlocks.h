@@ -40,6 +40,9 @@ const char *unlocks_local_villain();
 // Re-applies each net slot's character index and the local slot's art to the 10-entry per-slot table. In a co-op
 // game each slot instead gets the net game's character of its co-op rank (tracker +0x198), as on PS3.
 void unlocks_apply_slot_skins();
+// 5.8b: the icon of the skin a slot plays, for a team list that is about to show `shown` (a slot art record's own
+// icon); `slot` is the row's skin index when known, else -1. 0: leave the picture as it is.
+uint32_t unlocks_slot_face(uint32_t shown, int32_t slot);
 
 // The actor package of co-op rank `rank` (0..2) in the current net game, NULL outside a co-op game (or when the
 // character is not in the skin table).
