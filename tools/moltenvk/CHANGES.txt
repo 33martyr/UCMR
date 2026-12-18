@@ -2,9 +2,10 @@ MoltenVK in this package: changed from Khronos's MoltenVK 1.4.2
 ================================================================
 
 libMoltenVK.dylib in this package is built from the source of MoltenVK 1.4.2
-(https://github.com/KhronosGroup/MoltenVK, tag v1.4.2, Apache License 2.0, see LICENSE beside this file) with three
+(https://github.com/KhronosGroup/MoltenVK, tag v1.4.2, Apache License 2.0, see LICENSE beside this file) with four
 changes by the UCMR project. The changes are the .patch files beside this file; nothing else differs from Khronos's
-source. tools/build_moltenvk.sh in the UCMR repository builds it.
+source. The fourth is a change to SPIRV-Cross, the library MoltenVK uses to write its Metal shaders (Apache License 2.0).
+tools/build_moltenvk.sh in the UCMR repository builds it.
 
 
 1. concurrent-dispatch.patch
@@ -65,3 +66,21 @@ Why
   the device's statistics this way at frame 300: Uncharted 3 crashed on its loading screen on an Apple M1 and an
   Apple M5 Pro (vkMapMemory and vkSetDebugUtilsObjectNameEXT reading address 0x1cdc0de). Any other message about a
   device, queue or command buffer did the same.
+
+
+4. uncontracted-float-math.patch
+
+The changed file (in SPIRV-Cross, at the revision MoltenVK 1.4.2 names)
+  spirv_msl.cpp
+
+What the change does
+  A float addition, subtraction or multiplication that Vulkan marks NoContraction (it must not be merged with another
+  one into a fused multiply-add) becomes a plain Metal operation with contraction switched off for it
+  (#pragma METAL fp contract(off)). The result is the same to the last bit: an IEEE operation, rounded once.
+
+Why
+  SPIRV-Cross wrote each of them as a call of a function marked optnone, with the operation as a fused multiply-add
+  inside. Metal cannot inline such a function, so every single addition and multiplication cost a function call on the
+  GPU. The game runtime marks all the games' float math this way, because the PS4's GPU does not merge it; a
+  typical pixel shader of the games has 200 to 600 such operations. On an Apple M5 Pro the GPU time of a frame in
+  Uncharted 1's jungle fell from 26 ms to about 11 ms.
