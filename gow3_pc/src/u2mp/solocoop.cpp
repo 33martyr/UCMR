@@ -5,6 +5,7 @@
 //   5 s after it starts when only one team is alive. A custom game begun by one player has one team only, so it
 //   ended at once. In such a solo custom game both checks are skipped: the rounds run to their time limit (or end
 //   when the player dies) and the match ends by its round count, as with two teams. Rules: start_rules.h.
+// - co-op boost spots, which need a second player, play at once when the match has one player (send_event below).
 // Spec: u2mp/docs/spec/parity-n-inlined.md 4 (NI2).
 #include <cstring>
 #include <initializer_list>
@@ -146,6 +147,73 @@ bool install_solo_elimination() {
     return true;
 }
 
+// Solo co-op boost (owner rule 2026-12-18). Each co-op adventure chapter has a boost spot (the ss-tag-boost script:
+// Village's gate, Warzone's market wall, Gompa's tower) that needs two players: the first holds triangle and the host
+// makes them the booster (event set-booster), the second presses triangle and the host makes them the boostee
+// (set-boostee); only then does the spot play the boost, which opens the way on (the gate or column animation, the
+// objective's next step). When the match has one player at that moment, the host's set-booster is followed at once by
+// a set-boostee for the same player, so the first press plays the whole boost and the player climbs up as the partner
+// would. With two or more players nothing changes.
+constexpr uint64_t kSendEvent = 0x4c18f0;   // send-event (count, args): args[0] event, args[1] target, then arguments
+constexpr unsigned char kSendEventEntry[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+                                             0x41, 0x55, 0x41, 0x54, 0x53, 0x50};   // pushes only: movable
+constexpr uint64_t kPresentPlayers = 0x63ffb0;   // the players in the match now (NetGameManager)
+constexpr uint32_t kSetBooster = sid("set-booster"), kSetBoostee = sid("set-boostee");
+static_assert(kSetBooster == 0x88665085u && kSetBoostee == 0xda30dbf0u, "boost event ids");
+
+using SendEventFn = uint64_t(U2MP_GUEST *)(int32_t, uint64_t *);
+using CountFn = int32_t(U2MP_GUEST *)(void *);
+SendEventFn send_event_original = nullptr;
+
+U2MP_GUEST uint64_t send_event(int32_t count, uint64_t *args) {
+    const uint64_t result = send_event_original(count, args);
+    constexpr int32_t kMaxArgs = 16;
+    if (count >= 2 && count <= kMaxArgs && args && uint32_t(args[0]) == kSetBooster &&
+        reinterpret_cast<CountFn>(image.base + kPresentPlayers)(image.base + kNgm) == 1) {
+        uint64_t partner[kMaxArgs];
+        std::memcpy(partner, args, sizeof(uint64_t) * size_t(count));
+        partner[0] = (partner[0] & ~uint64_t(0xffffffffu)) | kSetBoostee;
+        log("solo co-op: boost spot: one player, the booster is the boostee too (the boost plays at once)");
+        send_event_original(count, partner);
+    }
+    return result;
+}
+
+bool install_solo_boost() {
+    if (!image.executable(kSendEvent, sizeof kSendEventEntry) ||
+        !image.matches(kSendEvent, kSendEventEntry, sizeof kSendEventEntry)) {
+        log("solo co-op: send-event at 0x%llx differs, boost spots left alone", (unsigned long long)kSendEvent);
+        return false;
+    }
+    unsigned char *trampoline = near_stub(sizeof kSendEventEntry + 14), *jump = near_stub(12);
+    if (!trampoline || !jump) {
+        log("solo co-op: no stub memory near the image");
+        return false;
+    }
+    // the original: its first instructions, then jmp [rip+0] back to the rest
+    std::memcpy(trampoline, kSendEventEntry, sizeof kSendEventEntry);
+    unsigned char *back = trampoline + sizeof kSendEventEntry;
+    const uint64_t rest = uint64_t(uintptr_t(image.base + kSendEvent + sizeof kSendEventEntry));
+    const unsigned char indirect[6] = {0xff, 0x25, 0, 0, 0, 0};
+    std::memcpy(back, indirect, sizeof indirect);
+    std::memcpy(back + sizeof indirect, &rest, 8);
+    send_event_original = reinterpret_cast<SendEventFn>(trampoline);
+    // the hook: movabs rax, send_event; jmp rax
+    const uint64_t fn = uint64_t(uintptr_t(&send_event));
+    jump[0] = 0x48;
+    jump[1] = 0xb8;
+    std::memcpy(jump + 2, &fn, 8);
+    jump[10] = 0xff;
+    jump[11] = 0xe0;
+    if (!detour(kSendEvent, sizeof kSendEventEntry, jump)) {
+        log("solo co-op: stub out of jump range");
+        return false;
+    }
+    log("solo co-op: boost spots play at once when the match has one player (send-event 0x%llx)",
+        (unsigned long long)kSendEvent);
+    return true;
+}
+
 }  // namespace
 
 void install_solocoop(int &installed) {
@@ -159,6 +227,7 @@ void install_solocoop(int &installed) {
         installed += 1;
     }
     if (install_solo_elimination()) installed += 1;
+    if (install_solo_boost()) installed += 1;
 }
 
 }  // namespace u2mp
