@@ -7,7 +7,7 @@ set -euo pipefail
 source "$(dirname -- "$0")/../../tools/maintainer_key.sh"   # official with the maintainer key, else a test build
 cd -- "$(dirname -- "$0")"
 SOURCES=(session_value appimage steam hang memstat config display controls system gamepads patcher starter runtime_env starter_files
-         patch_tables prepare link start play updater gamefiles gameupdate netcheck pages shortcuts ps4save actions updates core apply ps3)
+         patch_tables prepare link start play updater gamefiles gameupdate netcheck pages trophies shortcuts ps4save actions updates core apply ps3)
 # the same bytes on every processor (the game image this core prepares): no fused multiply-add (arm64 would round a*b+c
 # once, x86-64 twice) and a signed char (Linux on arm64 makes it unsigned); on x86-64 both change nothing
 EXACT=(-ffp-contract=off -fsigned-char)

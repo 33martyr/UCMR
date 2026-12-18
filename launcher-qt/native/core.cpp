@@ -28,6 +28,7 @@
 #include "web.h"   // RPCS3's key files and the update packages downloaded
 #include "sha256.h"   // the server set id of the DNS (u3_server_list)
 #include "cheat_lock.h"   // the cheat password (CHEATS)
+#include "trophies.h"   // TROPHIES: the three games' trophies, their pictures and the reset
 
 #ifdef _WIN32
 #include <windows.h>
@@ -2990,8 +2991,10 @@ bool setup_complete();
 // the UCMR community server (the DISCORD tab's Join button)
 const char *const DISCORD_INVITE = "https://discord.com/invite/T545xWcpSw";
 
+// TROPHIES only reads the trophy files, so it opens before the setup as well
 bool tab_locked(const std::string &name) {
-    return name != "setup" && name != "launcher" && name != "release_notes" && name != "discord" && !setup_complete();
+    return name != "setup" && name != "launcher" && name != "release_notes" && name != "discord" && name != "trophies" &&
+           !setup_complete();
 }
 
 void show_tab(std::string name, bool save) {
@@ -3018,7 +3021,7 @@ void select_game(std::string key, bool save) {
 // ------------------------------------------------------------------------------------------------ the model
 
 const char *const TABS[][2] = {{"overview", "OVERVIEW"}, {"setup", "SETUP"}, {"graphics", "VIDEO"}, {"audio", "AUDIO"}, {"controls", "CONTROLS"}, {"game", "GAME"},
-                               {"cheats", "CHEATS"}, {"experimental", "EXPERIMENTAL"}, {"tools", "TOOLS"},
+                               {"cheats", "CHEATS"}, {"experimental", "EXPERIMENTAL"}, {"tools", "TOOLS"}, {"trophies", "TROPHIES"},
                                {"u3mp", "MULTIPLAYER"}, {"multiplayer", "MULTIPLAYER"}, {"discord", "DISCORD"}, {"release_notes", "RELEASE NOTES"},
                                {"launcher", "LAUNCHER"}};
 
@@ -4181,9 +4184,36 @@ Value release_notes_state() {
     return s;
 }
 
+// TROPHIES (trophies.cpp): the three games' trophies with what this player earned, read again every 2 seconds while the
+// tab is open (a trophy earned in a running game shows up); the pictures are copied out of the game's trophy packs once
+std::string trophy_pictures_dir() { return join(join(g.data, "analysis"), "trophy-pictures"); }
+Value trophies_state() {
+    return cached("trophies", game_dir(), 2000, [] { return trophies::lists(g.user_dir, game_dir(), trophy_pictures_dir()); });
+}
+
+// TROPHIES' Reset: forgets the earned trophies of one game (list 1-3) or of all three (0), after a question; not while
+// a game runs, since the running game keeps its earned trophies and would write them again
+void reset_trophies(int list) {
+    if (g.playing) return tell("warning", "Please close the game first, then reset the trophies.");
+    const char *const games[] = {"all three games", "Uncharted: Drake's Fortune", "Uncharted 2: Among Thieves",
+                                 "Uncharted 3: Drake's Deception"};
+    if (list < 0 || list > 3) list = 0;
+    ask("yesno",
+        std::string("Reset the trophies of ") + games[list] + "? Every earned trophy of " + (list ? "this game" : "these games") +
+            " is marked as not earned again.\n\nYour saves stay as they are. A copy of the trophy list is kept in "
+            "analysis/uncharted-user/trophy-reset.",
+        [list](const Value &yes) {
+            if (!yes.truthy()) return;
+            std::string error;
+            g_cache.erase("trophies");
+            if (!trophies::reset(g.user_dir, list, error)) tell("error", "The trophies could not be reset: " + error);
+        });
+}
+
 Value model() {
     Value native = Value::object();
     if (g.tab == "release_notes") native.set("release_notes", release_notes_state());
+    if (g.tab == "trophies") native.set("trophies", trophies_state());
     native.set("config", g.config);
     native.set("ini", g.ini);
     native.set("gpu", gpu_state());
@@ -4703,6 +4733,7 @@ void call(const std::string &name, const Value *value) {
     else if (name == "auto_setup") auto_setup_all();   // the Setup tab's Auto setup button
     else if (name == "update_mode") { change_config("update_mode", v); update_op("mode"); }
     else if (name == "reset_controls") reset_controls();
+    else if (name == "trophies_reset") reset_trophies(v.kind == Value::Int ? (int)v.i : 0);
     // the step-by-step setup (SETUP, then MULTIPLAYER) and OVERVIEW
     else if (name == "setup_recheck") setup_check(true);
     else if (name == "mp_recheck") {   // the multiplayer steps' Check again: look at the folders and update 1.02 now
