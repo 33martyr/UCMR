@@ -605,9 +605,8 @@ void read_materials(const Pak &p, std::vector<Material3> &out, std::vector<Textu
         // Walking 8 passes regardless ran past a 6-pass water material's pointer array into the next water material's
         // passes (fort-multi-water stole fort-multi-ocean's env cube, foam textures and foam constants)
         const uint32_t npass = [&] {
-            if (g_u2) return 8u;
             const uint32_t c = p.pu32(m.first, m.second + 0xc);
-            return c > 0 && c <= 32 ? std::min<uint32_t>(c, 8u) : 8u;
+            return c > 0 && c <= 32 ? std::min<uint32_t>(c, g_u2 ? 16u : 8u) : 8u;
         }();
         // the exact set: the binding blocks of the material's technique passes (textures at +0x50, stride 0x10)
         std::vector<uint32_t> exact;
@@ -625,11 +624,11 @@ void read_materials(const Pak &p, std::vector<Material3> &out, std::vector<Textu
         } catch (const std::exception &) {
             exact.clear();
         }
-        // the render state of the technique passes (U3): a pass node whose state word (+0x20) has bit 0x04000000 alpha-tests
+        // the render state of the technique passes: a pass node whose state word (+0x20) has bit 0x04000000 alpha-tests
         // (0x84807f00 / 0x85807f00: test on, reference 0x7f in bits 8..15); opaque passes are 0x81800000 / 0x80800000,
-        // blended ones 0xf0800000 / 0xf1800000. A texture named -trans / -alpha does not make a material alpha-tested:
-        // London's graffiti and paint walls carry an opaque overlay layer with its own -alpha mask (state 0x81800000)
-        if (!g_u2) try {
+        // blended ones 0xf0800000 / 0xf1800000 (U2: 0x79800000 opaque, 0x72800000 / 0xf3800000 blended, 0xfc807f00 /
+        // 0xfd807f00 alpha-tested). A texture named -trans / -alpha or a material named 'window' does not make it blend
+        try {
             const ORef pl = res(p, m.first, m.second + 0x10);
             for (uint32_t k = 0; k < (pl ? npass : 0u); k++) {
                 const ORef r = res(p, pl->first, pl->second + 4 * k);
