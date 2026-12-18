@@ -427,6 +427,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         .needs_unorm_fixup = instance.GetDriverID() == vk::DriverId::eMesaKosmickrisp,
         .needs_clip_distance_emulation = instance.GetDriverID() == vk::DriverId::eNvidiaProprietary,
         .supports_shader_stencil_export = instance_.IsShaderStencilExportSupported(),
+        .needs_buffer_store_bounds = !instance.IsRobustBufferAccess2Supported(),
     };
 
     auto [cache_result, cache] = instance.GetDevice().createPipelineCacheUnique({});

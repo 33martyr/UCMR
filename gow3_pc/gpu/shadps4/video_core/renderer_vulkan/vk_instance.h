@@ -320,6 +320,11 @@ public:
         return size;
     }
 
+    /// Returns true when buffer accesses past the end of a descriptor are dropped.
+    bool IsRobustBufferAccess2Supported() const {
+        return robust_buffer_access2;
+    }
+
     /// Returns true when VK_KHR_workgroup_memory_explicit_layout is supported.
     bool IsWorkgroupMemoryExplicitLayoutSupported() const {
         return workgroup_memory_explicit_layout &&
@@ -672,6 +677,7 @@ private:
     bool shader_atomic_float{};
     bool shader_atomic_float2{};
     bool workgroup_memory_explicit_layout{};
+    bool robust_buffer_access2{};
     bool maintenance_5{};
     bool gpu_checkpoints{};
     bool device_fault{};

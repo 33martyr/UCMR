@@ -1,0 +1,22 @@
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+index 7d16b94..0c63b5f 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+@@ -1788,6 +1788,8 @@ static void invalidateImplicitBuffer(MVKCommandEncoderState& state, VkPipelineBi
+ 		MVKDescriptorSetLayout* dsl = layout->getDescriptorSetLayout(set);
+ 		state->ensurePushDescriptorSize(dsl->cpuSize());
+ 		mvkPushDescriptorSet(state->_pushDescriptor.cpuBuffer, dsl, writeCount, writes);
++		MVKDescriptorSet* sets[] = { &state->_pushDescriptor };
++		bindDescriptorSets(bindPoint, layout, set, 1, sets, 0, nullptr); // also refreshes the implicit buffers (buffer sizes)
+ 	}
+ }
+ 
+@@ -1797,6 +1799,8 @@ static void invalidateImplicitBuffer(MVKCommandEncoderState& state, VkPipelineBi
+ 		MVKDescriptorSetLayout* dsl = layout->getDescriptorSetLayout(set);
+ 		state->ensurePushDescriptorSize(dsl->cpuSize());
+ 		mvkPushDescriptorSetTemplate(state->_pushDescriptor.cpuBuffer, dsl, updateTemplate, data);
++		MVKDescriptorSet* sets[] = { &state->_pushDescriptor };
++		bindDescriptorSets(updateTemplate->getBindPoint(), layout, set, 1, sets, 0, nullptr); // also refreshes the implicit buffers (buffer sizes)
+ 	}
+ }
+ 
