@@ -73,6 +73,7 @@ struct State {
     Value specs = Value::object(); // this PC for Auto setup (core.cpp detect_specs); empty until it was looked at
     Value measured = Value::object(); // how the game's settings held up in its last run (core.cpp measure_last_run)
     Value release_notes = Value::object(); // RELEASE NOTES: {"state", "releases", "error"} (core.cpp release_notes_state)
+    Value trophies;                // TROPHIES: the three games' lists (core.cpp trophies_state); null until read
 };
 struct Changes {
     Value config = Value::object();   // launcher.json keys
@@ -99,6 +100,7 @@ bool read_state(const char *state_json, State &state) {
     if (const Value *s = v.get("specs")) if (s->is_object()) state.specs = *s;
     if (const Value *m = v.get("measured")) if (m->is_object()) state.measured = *m;
     if (const Value *r = v.get("release_notes")) if (r->is_object()) state.release_notes = *r;
+    if (const Value *t = v.get("trophies")) if (t->kind == Value::Array) state.trophies = *t;
     return true;
 }
 
@@ -4072,6 +4074,132 @@ Value page_experimental(const State &state) {
     return page;
 }
 
+// ------------------------------------------------------------------------------------------------ trophies
+
+// TROPHIES: the three games' trophies with what this player earned (core.cpp trophies_state: [{"list", "game",
+// "trophies": [{"id", "name", "text", "grade", "earned", "date", "picture"}]}]). The filters (game, grade, earned or
+// not) are kept in the window's ui state while the tab is open; Reset forgets the earned trophies of the game shown, or
+// of all three, after a question (core.cpp reset_trophies).
+const std::vector<std::pair<std::string, std::string>> TROPHY_GAMES = {
+    {"all", "All"}, {"1", "Uncharted 1"}, {"2", "Uncharted 2"}, {"3", "Uncharted 3"}};
+const std::vector<std::pair<std::string, std::string>> TROPHY_GRADES = {
+    {"all", "All"}, {"platinum", "Platinum"}, {"gold", "Gold"}, {"silver", "Silver"}, {"bronze", "Bronze"}};
+const std::vector<std::pair<std::string, std::string>> TROPHY_STATES = {
+    {"all", "All"}, {"earned", "Earned"}, {"locked", "Not earned"}};
+
+// a field of a trophy list's entry as text ("1" for a true flag, "" when it is missing)
+std::string field(const Value &entry, const char *key) {
+    const Value *v = entry.get(key);
+    if (!v) return "";
+    if (v->kind == Value::Bool) return v->b ? "1" : "";
+    return text_of(*v);
+}
+
+std::string trophy_filter(const State &state, const char *key) {
+    const Value *v = state.ui.get(key);
+    return v && v->kind == Value::String && !v->s.empty() ? v->s : "all";
+}
+
+// a grade's name and colour: platinum, gold, silver, bronze
+std::pair<const char *, const char *> trophy_grade(const std::string &grade) {
+    if (grade == "platinum") return {"Platinum", "#b9d3e6"};
+    if (grade == "gold") return {"Gold", GOLD};
+    if (grade == "silver") return {"Silver", "#c4c8cc"};
+    return {"Bronze", "#c98a55"};
+}
+
+Value page_trophies(const State &state) {
+    const std::string p = "native:trophies:";
+    const std::string game = trophy_filter(state, "game"), grade = trophy_filter(state, "grade"),
+                      shown = trophy_filter(state, "status");
+    Value page = array();
+    if (state.trophies.kind != Value::Array) {
+        Value items = array();
+        items.items.push_back(label(p + "loading", "Reading the trophies...", MUTED, CARD, 10));
+        page.items.push_back(section(p + "trophies", "Trophies", std::move(items)));
+        return page;
+    }
+    // each game's count of earned trophies
+    std::vector<Value> totals;
+    for (const Value &g : state.trophies.items) {
+        const Value *list = g.get("trophies");
+        if (!list || list->kind != Value::Array) continue;
+        int earned = 0, all = 0;
+        for (const Value &t : list->items) {
+            ++all;
+            earned += field(t, "earned") == "1";
+        }
+        Value count = label(p + "count:" + field(g, "list"), std::to_string(earned) + " / " + std::to_string(all),
+                            earned == all ? GOLD : MUTED, CARD, 10);
+        totals.push_back(row(p + "row:game" + field(g, "list"), field(g, "game"),
+                             std::to_string(all ? earned * 100 / all : 0) + "% earned", std::move(count)));
+    }
+    Value summary = with_separators(std::move(totals));
+    summary.items.insert(summary.items.begin(),
+                         label(p + "intro",
+                               "The trophies you earned in the three games on this PC. The pictures come from your "
+                               "game's own trophy files.",
+                               MUTED, CARD, 9));
+    page.items.push_back(section(p + "trophies", "Trophies", std::move(summary)));
+    // the filters and the reset
+    std::vector<Value> filters;
+    filters.push_back(row(p + "row:game", "Game", "", choice(p + "game", Value::text(game), TROPHY_GAMES, "")));
+    filters.push_back(row(p + "row:grade", "Type", "", choice(p + "grade", Value::text(grade), TROPHY_GRADES, "")));
+    filters.push_back(row(p + "row:status", "Status", "", choice(p + "status", Value::text(shown), TROPHY_STATES, "")));
+    filters.push_back(row(p + "row:reset", game == "all" ? "Reset all trophies" : "Reset this game's trophies",
+                          "Marks the earned trophies as not earned again (asks first). Your saves stay as they are.",
+                          button(p + "reset", "Reset", "secondary")));
+    Value show = section(p + "filters", "Show", with_separators(std::move(filters)));
+    show.set("column", Value::text("right"));
+    page.items.push_back(std::move(show));
+    // the trophies that pass the filters: picture, name, what earns it, grade and when it was earned
+    std::vector<Value> rows;
+    for (const Value &g : state.trophies.items) {
+        const std::string list = field(g, "list");
+        const Value *trophies = g.get("trophies");
+        if ((game != "all" && game != list) || !trophies || trophies->kind != Value::Array) continue;
+        for (const Value &t : trophies->items) {
+            const bool earned = field(t, "earned") == "1";
+            const std::string g_name = field(t, "grade");
+            if ((grade != "all" && grade != g_name) || (shown == "earned" && !earned) || (shown == "locked" && earned)) continue;
+            const auto look = trophy_grade(g_name);
+            const std::string date = field(t, "date");
+            const std::string id = list + ":" + field(t, "id");
+            Value status = label(p + "status:" + id,
+                                 std::string(look.first) + "  \xc2\xb7  " + (earned ? (date.empty() ? "Earned" : "Earned " + date) : "Not earned"),
+                                 earned ? look.second : DIM, CARD, 9);
+            Value r = row(p + "row:" + id, field(t, "name"),
+                          field(t, "text"), std::move(status));
+            r.set("icon", Value::text(field(t, "picture")));
+            r.set("dim", Value::boolean(!earned));
+            rows.push_back(std::move(r));
+        }
+    }
+    const size_t count = rows.size();
+    Value items = rows.empty() ? array() : with_separators(std::move(rows));
+    if (count == 0) items.items.push_back(label(p + "none", "No trophy matches these filters.", MUTED, CARD, 10));
+    Value list = section(p + "list", std::to_string(count) + (count == 1 ? " trophy" : " trophies"), std::move(items));
+    list.set("column", Value::text("wide"));
+    page.items.push_back(std::move(list));
+    return page;
+}
+
+bool act_trophies(const State &state, const std::string &id, const std::string &kind, const Value &value, Changes &changes) {
+    const std::string key = id.rfind("native:trophies:", 0) == 0 ? id.substr(16) : "";
+    if (kind == "choice" && (key == "game" || key == "grade" || key == "status")) {
+        changes.ui = ui_with(state, {{key.c_str(), Value::text(text_of(value))}});
+        return true;
+    }
+    if (kind == "button" && key == "reset") {
+        const std::string game = trophy_filter(state, "game");
+        changes.call = Value::object();
+        changes.call.set("name", Value::text("trophies_reset"));
+        changes.call.set("value", Value::integer(game == "all" ? 0 : std::atoi(game.c_str())));
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 extern "C" {
@@ -4113,6 +4241,7 @@ UN_API int un_page(const char *name, const char *state_json, char *out, int cap)
     if (n == "launcher") return give(json::dump(page_launcher(state), false), out, cap);
     if (n == "release_notes") return give(json::dump(page_release_notes(state), false), out, cap);
     if (n == "discord") return give(json::dump(page_discord(), false), out, cap);
+    if (n == "trophies") return give(json::dump(page_trophies(state), false), out, cap);
     if (n == "controls") return give(json::dump(page_controls(state), false), out, cap);
     if (n == "u3mp") return give(json::dump(page_u3mp(state), false), out, cap);
     if (n == "multiplayer") return give(json::dump(page_u2mp(state), false), out, cap);
@@ -4144,6 +4273,7 @@ UN_API int un_page_act(const char *name, const char *id, const char *kind, const
     else if (n == "launcher") act_launcher(i, k, value, changes);
     else if (n == "release_notes") act_release_notes(i, k, changes);
     else if (n == "discord") act_discord(i, k, changes);
+    else if (n == "trophies") act_trophies(state, i, k, value, changes);
     else if (n == "controls") act_controls(state, i, k, value, changes);
     else if (n == "u3mp") act_mp(state, "u3mp", U3MP_BUTTONS, i, k, value, changes);
     else if (n == "multiplayer") act_mp(state, "multiplayer", U2MP_BUTTONS, i, k, value, changes);

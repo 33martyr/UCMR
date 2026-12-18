@@ -934,6 +934,12 @@ static void paintTabIcon(QPainter *p, const QString &name, const QColor &c)
         p->drawLine(QPointF(3.5, 16.5), QPointF(10.25, 9.75));
         p->drawArc(QRectF(9, 2.5, 8.5, 8.5), 67 * 16, 316 * 16);
         p->drawPolyline(QPolygonF({{14.91, 2.84}, {12.69, 5.05}, {14.95, 7.31}, {17.16, 5.09}}));
+    } else if (name == "trophies") {   // a cup: its bowl, two handles, the stem and the base
+        p->drawPolygon(QPolygonF({{5, 3}, {15, 3}, {14.6, 6.8}, {12.8, 9.6}, {10, 10.8}, {7.2, 9.6}, {5.4, 6.8}}));
+        p->drawArc(QRectF(1.8, 3.6, 5, 5), 90 * 16, 180 * 16);
+        p->drawArc(QRectF(13.2, 3.6, 5, 5), -90 * 16, 180 * 16);
+        p->drawLine(QPointF(10, 10.8), QPointF(10, 14.5));
+        p->drawRoundedRect(QRectF(6.5, 14.5, 7, 3), 1, 1);
     } else if (name == "u3mp" || name == "multiplayer") {   // two players
         p->drawEllipse(QPointF(7.5, 6.5), 2.8, 2.8);
         p->drawArc(QRectF(2, 11, 11, 10), 0, 180 * 16);

@@ -134,12 +134,23 @@ QQuickRectangle *sectionCard(QQuickItem *parent, const QVariantMap &node)
     return card;
 }
 
+QQuickItem *picture(QQuickItem *parent, const QString &path, qreal height);
+
 // One setting: its name and explanation, and its control on the right, or under the text when the control is too wide
 // to sit beside it (a long row of choices in a narrow card). A row with no name (a setup step's: the step's heading
-// names it) shows only its explanation, in the name's place and in the text colour.
+// names it) shows only its explanation, in the name's place and in the text colour. "icon": a picture file left of the
+// text (a trophy's), faded when the row is "dim" (a trophy not earned yet).
 QQuickItem *settingRow(QQuickItem *parent, const QVariantMap &node)
 {
     auto *r = item(parent);
+    constexpr qreal iconSize = 48;
+    QQuickItem *icon = nullptr;
+    if (!textOf(node, "icon").isEmpty()) {
+        icon = picture(r, textOf(node, "icon"), iconSize);
+        icon->setWidth(iconSize);   // a square box whatever the file's size, so the names line up
+        icon->setOpacity(truthy(node.value("dim")) ? 0.35 : 1);
+    }
+    const qreal indent = textOf(node, "icon").isEmpty() ? 0 : iconSize + 14;
     auto *texts = column(r, 3);
     QQuickText *title = nullptr;
     if (!textOf(node, "title").isEmpty()) {
@@ -155,24 +166,26 @@ QQuickItem *settingRow(QQuickItem *parent, const QVariantMap &node)
     const QVariant control = node.value("control");
     auto *ctl = new NodeView(r, truthy(control) ? control.toMap() : QVariantMap());
     auto busy = std::make_shared<bool>(false);
-    auto layout = [r, texts, title, hint, ctl, busy] {
+    auto layout = [r, icon, indent, texts, title, hint, ctl, busy] {
         if (*busy)
             return;
         *busy = true;
         const qreal controlWidth = ctl->naturalWidth();
         const bool stacked = controlWidth > r->width() * 0.46;
         ctl->setWidth(std::min(controlWidth, r->width()));
-        const qreal tw = stacked ? r->width() : (r->width() - ctl->width()) - 20;
-        texts->setX(0);
+        const qreal tw = (stacked ? r->width() : (r->width() - ctl->width()) - 20) - indent;
+        texts->setX(indent);
         texts->setWidth(tw);
         if (title)
             title->setWidth(tw);
         if (hint)
             hint->setWidth(tw);
-        const qreal th = texts->implicitHeight(), ch = ctl->height();
+        const qreal th = std::max(texts->implicitHeight(), icon ? icon->height() : 0), ch = ctl->height();
         const qreal h = stacked ? th + 10 + ch + 8 : std::max(th, ch) + 10;
         r->setImplicitHeight(h);
-        texts->setY(stacked ? 4 : (h - th) / 2);
+        texts->setY(stacked ? 4 + (th - texts->implicitHeight()) / 2 : (h - texts->implicitHeight()) / 2);
+        if (icon)
+            icon->setPosition(QPointF(0, stacked ? 4 : (h - icon->height()) / 2));
         ctl->setPosition(QPointF(stacked ? 0 : r->width() - ctl->width(), stacked ? th + 14 : (h - ch) / 2));
         *busy = false;
     };
