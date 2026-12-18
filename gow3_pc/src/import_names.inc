@@ -689,6 +689,7 @@
 {"OMDRKKAZ8I4#libkernel","sceKernelDebugRaiseException"},
 {"zE-wXIZjLoM#libkernel","sceKernelDebugRaiseExceptionOnReleaseMode"},
 {"kOcnerypnQA#libkernel","sceKernelGettimezone"},
+{"-o5uEDpN+oY#libkernel","sceKernelConvertUtcToLocaltime"},
 {"2Tb92quprl0#libkernel","scePthreadCondInit"},
 {"g+PZd2hiacg#libkernel","scePthreadCondDestroy"},
 {"kDh-NfxgMtE#libkernel","scePthreadCondSignal"},

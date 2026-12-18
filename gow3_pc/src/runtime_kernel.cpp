@@ -213,6 +213,25 @@ static ABI int32_t kernel_gettimezone(GuestTimezone *tz) {
 #endif
     return 0;
 }
+/* sceKernelConvertUtcToLocaltime: a UTC time in seconds to local time, and how the offset splits into the standard
+ * part and the daylight-saving part (the game's C library asks for it in localtime(), e.g. for the Cinema's film
+ * dates). Every result holds the same offset: local = utc + standard + daylight. */
+typedef struct { int64_t t; int32_t standard_sec, dst_sec; } GuestTimesec;
+static ABI int32_t kernel_utc_to_localtime(int64_t utc,int64_t *local,GuestTimesec *ts,uint64_t *dst_out) {
+    time_t seconds=(time_t)utc;
+    struct tm parts;
+    const bool known=localtime_r(&seconds,&parts)!=NULL, dst=known && parts.tm_isdst>0;
+#ifdef _WIN32
+    const int64_t offset=compat_utc_offset(seconds);
+#else
+    const int64_t offset=known ? parts.tm_gmtoff : 0;
+#endif
+    const int64_t daylight=dst ? 3600 : 0;
+    if (local) *local=utc+offset;
+    if (ts) { ts->t=utc; ts->standard_sec=(int32_t)(offset-daylight); ts->dst_sec=(int32_t)daylight; }
+    if (dst_out) *dst_out=(uint64_t)daylight;
+    return 0;
+}
 static ABI int32_t posix_gettimeofday(GuestTimeval *tv,GuestTimezone *tz) {
     struct timeval t;
     gettimeofday(&t,NULL);
@@ -432,6 +451,7 @@ static const RuntimeExport exports[]={
     {"sceKernelUsleep",kernel_usleep}, {"usleep",posix_usleep}, {"sleep",posix_sleep},
     {"nanosleep",posix_nanosleep}, {"sceKernelNanosleep",kernel_nanosleep},
     {"sceKernelGettimezone",kernel_gettimezone}, {"gettimeofday",posix_gettimeofday},
+    {"sceKernelConvertUtcToLocaltime",kernel_utc_to_localtime},
     {"sceKernelGettimeofday",kernel_gettimeofday},
     {"time",posix_time},
     {"getpagesize",get_pagesize}, {"getpid",get_pid}, {"sched_yield",yield},
