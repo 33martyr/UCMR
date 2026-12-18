@@ -296,6 +296,8 @@ static constexpr u32 GcnSubgroupSize = 64;
 // the two halves of such a wave are separate warps and race: Uncharted 3's cloth solver
 // (cs 1c957b01, 1024 threads, warp-synchronous reductions) blew up Sully's shirt into flat
 // triangles on every other frame at 60 FPS (2 sub-steps), never on an AMD GPU (wave64).
+// gow3 18 Dec 2026: Apple GPUs have 32-lane subgroups too. Without these barriers on macOS the other
+// cloth solver (cs 809864d3) tore the loose end of Drake's scarf (The Atlantis of the Sands).
 // GOW3_LDS_BARRIERS_MULTIWAVE: unset = the shaders below, 0 = none, 1 = every multi-wave compute
 // shader (Uncharted 3 ran clean with it; not tested in 1 and 2), or hex hashes separated by commas.
 bool MultiwaveLdsBarriers(u64 pgm_hash) {
