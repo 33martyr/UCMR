@@ -13,14 +13,15 @@ cd -- "$(dirname -- "$0")/.."
 tag=v1.4.2
 commit=db66022459ffb663aa2b50f6b018bc2e124f5edf   # what the tag names: the build stops if it ever names another
 patches=(tools/moltenvk/*.patch)
+cross_patches=(tools/moltenvk/spirv-cross/*.patch)   # for SPIRV-Cross, the library MoltenVK writes its Metal shaders with
 out=downloads/moltenvk-1.4.2-ucmr
 
 same=0
 if [[ -f $out/libMoltenVK.dylib && -f $out/MoltenVK_icd.json ]]; then
     same=1
-    for p in "${patches[@]}"; do cmp -s "$p" "$out/licenses/${p##*/}" || same=0; done
+    for p in "${patches[@]}" "${cross_patches[@]}"; do cmp -s "$p" "$out/licenses/${p##*/}" || same=0; done
     # a patch removed since that build
-    for p in "$out"/licenses/*.patch; do [[ -f tools/moltenvk/${p##*/} ]] || same=0; done
+    for p in "$out"/licenses/*.patch; do [[ -f tools/moltenvk/${p##*/} || -f tools/moltenvk/spirv-cross/${p##*/} ]] || same=0; done
 fi
 if ((same)); then
     echo "$out"
@@ -41,7 +42,11 @@ for p in "${patches[@]}"; do git -C "$src" apply --verbose "$PWD/$p"; done
 step() {   # step <log name> <command...>: quiet, with the end of the log when it fails
     (cd "$src" && "${@:2}") > "$src/$1.log" 2>&1 || { tail -150 "$src/$1.log" >&2; exit 1; }
 }
-step fetch ./fetchDependencies --macos
+cross=$src/SPIRV-Cross-ucmr
+git clone -q https://github.com/KhronosGroup/SPIRV-Cross.git "$cross"
+git -C "$cross" checkout -q "$(<"$src/ExternalRevisions/SPIRV-Cross_repo_revision")"
+for p in "${cross_patches[@]}"; do git -C "$cross" apply --verbose "$PWD/$p"; done
+step fetch ./fetchDependencies --macos --spirv-cross-root "$cross"
 step build make macos
 
 built=$src/Package/Latest/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib
@@ -53,6 +58,6 @@ archs=$(lipo -archs "$built")
 rm -rf -- "$out"
 mkdir -p "$out/licenses"
 cp "$built" "$src/MoltenVK/icd/MoltenVK_icd.json" "$out/"
-cp "$src/LICENSE" tools/moltenvk/CHANGES.txt "${patches[@]}" "$out/licenses/"
+cp "$src/LICENSE" tools/moltenvk/CHANGES.txt "${patches[@]}" "${cross_patches[@]}" "$out/licenses/"
 ls -l "$out" >&2
 echo "$out"

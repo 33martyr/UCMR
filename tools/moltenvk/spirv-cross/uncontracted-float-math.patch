@@ -1,0 +1,43 @@
+diff --git a/spirv_msl.cpp b/spirv_msl.cpp
+index c5a9d433..3c0adad7 100644
+--- a/spirv_msl.cpp
++++ b/spirv_msl.cpp
+@@ -6383,9 +6383,10 @@ void CompilerMSL::emit_custom_functions()
+ 		// "fadd" intrinsic support
+ 		case SPVFuncImplFAdd:
+ 			statement("template<typename T>");
+-			statement("[[clang::optnone]] T spvFAdd(T l, T r)");
++			statement("[[clang::always_inline]] T spvFAdd(T l, T r)");
+ 			begin_scope();
+-			statement("return fma(T(1), l, r);");
++			statement("#pragma METAL fp contract(off)");
++			statement("return l + r;");
+ 			end_scope();
+ 			statement("");
+ 			break;
+@@ -6393,9 +6394,10 @@ void CompilerMSL::emit_custom_functions()
+ 		// "fsub" intrinsic support
+ 		case SPVFuncImplFSub:
+ 			statement("template<typename T>");
+-			statement("[[clang::optnone]] T spvFSub(T l, T r)");
++			statement("[[clang::always_inline]] T spvFSub(T l, T r)");
+ 			begin_scope();
+-			statement("return fma(T(-1), r, l);");
++			statement("#pragma METAL fp contract(off)");
++			statement("return l - r;");
+ 			end_scope();
+ 			statement("");
+ 			break;
+@@ -6403,9 +6405,10 @@ void CompilerMSL::emit_custom_functions()
+ 		// "fmul' intrinsic support
+ 		case SPVFuncImplFMul:
+ 			statement("template<typename T>");
+-			statement("[[clang::optnone]] T spvFMul(T l, T r)");
++			statement("[[clang::always_inline]] T spvFMul(T l, T r)");
+ 			begin_scope();
+-			statement("return fma(l, r, T(0));");
++			statement("#pragma METAL fp contract(off)");
++			statement("return l * r;");
+ 			end_scope();
+ 			statement("");
+ 
