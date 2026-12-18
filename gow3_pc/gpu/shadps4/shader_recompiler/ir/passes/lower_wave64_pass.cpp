@@ -158,7 +158,13 @@ void LowerWave64BallotPass(IR::Program& program, const RuntimeInfo& runtime_info
                 ir.IAdd(ir.Imm32(scratch_base), ir.ShiftLeftLogical(subgroup_id, ir.Imm32(2u)));
             ir.WriteShared(32, mask_low, offset);
             ir.Barrier();
-            const IR::U64 mask = IR::U64{ir.LoadShared(64, false, offset)};
+            // Both halves of the wave read the mask from the start of their pair, in two 32-bit loads:
+            // without explicit workgroup memory layout (Metal) 64-bit shared memory is an array of its
+            // own, which the 32-bit stores above do not reach.
+            const IR::U32 pair = ir.BitwiseAnd(offset, ir.Imm32(~7u));
+            const IR::U32 low = IR::U32{ir.LoadShared(32, false, pair)};
+            const IR::U32 high = IR::U32{ir.LoadShared(32, false, ir.IAdd(pair, ir.Imm32(4u)))};
+            const IR::U64 mask = ir.PackUint2x32(ir.CompositeConstruct(low, high));
             ir.Barrier();
             inst->ReplaceUsesWithAndRemove(mask);
         } else if (inst->GetOpcode() == IR::Opcode::ReadLane) {
