@@ -2,9 +2,9 @@ MoltenVK in this package: changed from Khronos's MoltenVK 1.4.2
 ================================================================
 
 libMoltenVK.dylib in this package is built from the source of MoltenVK 1.4.2
-(https://github.com/KhronosGroup/MoltenVK, tag v1.4.2, Apache License 2.0, see LICENSE beside this file) with four
+(https://github.com/KhronosGroup/MoltenVK, tag v1.4.2, Apache License 2.0, see LICENSE beside this file) with five
 changes by the UCMR project. The changes are the .patch files beside this file; nothing else differs from Khronos's
-source. The fourth is a change to SPIRV-Cross, the library MoltenVK uses to write its Metal shaders (Apache License 2.0).
+source. Number 4 is a change to SPIRV-Cross, the library MoltenVK uses to write its Metal shaders (Apache License 2.0).
 tools/build_moltenvk.sh in the UCMR repository builds it.
 
 
@@ -84,3 +84,19 @@ Why
   GPU. The game runtime marks all the games' float math this way, because the PS4's GPU does not merge it; a
   typical pixel shader of the games has 200 to 600 such operations. On an Apple M5 Pro the GPU time of a frame in
   Uncharted 1's jungle fell from 26 ms to about 11 ms.
+
+
+5. push-descriptor-buffer-sizes.patch
+
+The changed file
+  MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+
+What the change does
+  vkCmdPushDescriptorSet and vkCmdPushDescriptorSetWithTemplate now refresh the buffer sizes (and the other values
+  MoltenVK derives from the bound descriptors) the same way vkCmdBindDescriptorSets does.
+
+Why
+  A shader that asks for the length of a storage buffer (OpArrayLength) reads it from a small buffer of sizes that
+  MoltenVK fills itself. MoltenVK 1.4.2 filled it only in vkCmdBindDescriptorSets, so after a push the shader saw the
+  sizes of an earlier set, or zero. The game runtime's shaders use the length to drop stores past the end of a buffer
+  (Metal does not drop them itself), and with a wrong length they dropped every store: the picture stayed black.

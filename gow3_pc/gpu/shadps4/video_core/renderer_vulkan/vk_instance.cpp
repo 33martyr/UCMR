@@ -484,9 +484,12 @@ bool Instance::CreateDevice() {
                "Required Vulkan extension unavailable: {}", VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
 
     const auto robustness2_features = feature_chain.get<vk::PhysicalDeviceRobustness2FeaturesEXT>();
+    robust_buffer_access2 = robustness2_features.robustBufferAccess2;
 #if defined(__APPLE__)
     // gow3: MoltenVK (Vulkan on Metal) lacks robustBufferAccess2 (and robustImageAccess2 on non-Apple GPUs):
-    // on macOS the device's own robust access (core robustBufferAccess) stands in, and the parts it lacks are named
+    // on macOS the device's own robust access (core robustBufferAccess) is used, and the parts it lacks are named.
+    // It does not keep a store inside its descriptor: compute shaders check that themselves
+    // (Profile::needs_buffer_store_bounds).
     if (!robustness2_features.robustBufferAccess2 || !robustness2_features.robustImageAccess2) {
         LOG_WARNING(Render_Vulkan, "Robustness2 on this device: robustBufferAccess2 {}, robustImageAccess2 {} "
                     "(macOS: the core robust buffer access stands in)",

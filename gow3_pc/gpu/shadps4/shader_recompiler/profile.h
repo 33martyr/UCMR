@@ -54,6 +54,8 @@ struct Profile {
     bool needs_unorm_fixup{};
     bool needs_clip_distance_emulation{};
     bool supports_shader_stencil_export{};
+    /// The device does not drop buffer stores past the end (no robustBufferAccess2).
+    bool needs_buffer_store_bounds{};
 
     bool operator==(const Profile&) const = default;
 };
