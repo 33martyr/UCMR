@@ -184,7 +184,7 @@ fs::path launcher_root() { return exe_dir().parent_path().parent_path(); }
 namespace {
 
 const char *CONV_VERSION = "8";        // bump when a converter changes its output: those files are converted again
-const char *SKIN_VERSION = "twin3";    // mp-hero skins: PS4-twin build first, re-textured materials kept from PS3; older builds are redone
+const char *SKIN_VERSION = "twin4";    // mp-hero skins: PS4-twin build first, re-textured materials kept from PS3; older builds are redone; twin4: the donor material rules of 2026-12-18 (IMPORT.md)
 const char *ACTOR_VERSION = "u2ag5";   // actor27 paks: U2 artgroup / lookup / LEVEL_PATS layout, props, anims; same-object template materials; ag4: retail textures by path; ag5: skeleton group table (two u16)
 // the server's level packages (pak22): sv3 = packages that mix kinds converted into several (a stage's level data in
 // its own package, art groups as actor packages its levels load), mesh triangle counts from the index data when a mesh

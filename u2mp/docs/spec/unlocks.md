@@ -516,11 +516,36 @@ depends on both PCs having the same table position for it (session.cpp sends the
    local names. art = the villain name when it is non-NULL, not empty and s32 at slot+0x134 == 1,
    else the hero name. When art is non-NULL and not empty, copy it into slot art buffer `index`
    (at most 47 characters and a NUL). Write the buffer's address to record `index`'s package ptr
-   (+8) and write index (u32) to slot+0x138.
+   (+8) and write index (u32) to slot+0x138. When the copy changed the buffer, also set slot icon
+   `index` (5.8b) and log the slot, its package and both icons.
 
-No guest calls, no log.
+No guest calls; one log line per change of a slot's package.
 
 Step 0 (5.8a, co-op) runs first: when it applies, steps 2 and 3 are skipped for that frame.
+
+### 5.8b The team lists' character picture
+
+The team lists (the loading screen's rosters, the scoreboard, the results) show next to a player the icon (+0x20)
+of the skin record the player's skin index names: the cell image query (list vtable 0x100a280 slot 15, PS4
+0x5b2ac0), column 0x1d63916f, reads the index from the player's NetStatGame record and answers with an image record
+of type 3 (icon id at +0x14, table 1 at +0x18, the icon's index in the net image table at +0x1c, -1 when it is not
+there). With 5.8 that index is a slot art record: it names the slot's package, but its name, photo and icon are
+still the record's own, so the first slot showed record 0's icon (Drake) whatever skin the player chose, and the
+other slots the icons of records 1..9.
+
+The records are not changed (the menus read their name, photo and icon by position). Instead:
+
+1. Slot icon `i` (ten u32) is the icon of the skin slot `i` plays: record `i`'s own icon when the table is built
+   and whenever co-op (5.8a) gives the record its own package back; when 5.8 step 3 copies another package into
+   the slot art buffer, the icon of the first record whose own package is that one (record `i`'s own icon when
+   the table has none).
+2. `unlocks_slot_face(shown, slot)`: when `slot` is 0..9 and record `slot`'s own icon is `shown`, slot icon
+   `slot`. Else the slot icon of the record among 0..9 whose own icon is `shown`; 0 when there is none or when
+   two such records have different slot icons.
+3. scoreboard.cpp's cell image hook calls the PS4 query first. When its answer is an image record of type 3 in
+   table 1, it asks step 2 with the answer's icon and, for a player row, the skin index of the row's tracker
+   (+0x138), and when the result is not 0 and differs it writes that icon to +0x14 and its net image index to
+   +0x1c. The query's other answers (the +0x17c / +0x180 icon, the voice column, no image) are left as they are.
 
 ### 5.8a Co-op characters
 

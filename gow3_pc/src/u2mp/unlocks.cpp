@@ -131,6 +131,7 @@ int32_t g_skin_count = 0;
 uint8_t *g_slot_table = nullptr;  // the 10-entry per-slot table the game reads
 char g_slot_art[10][48];
 const char *g_record_pkg[10] = {};  // records 0..9's own packages (their +8 names the slot art)
+uint32_t g_slot_icon[10] = {};  // the player icon of each slot art's skin (5.8b); the record's own until a slot plays another
 int32_t g_coop_shown[10] = {-2, -2, -2, -2, -2, -2, -2, -2, -2, -2};  // co-op character index last logged per slot
 uint8_t *g_store = nullptr;  // store copy with the added skin items
 uint8_t *g_boosters = nullptr;  // net-patch9's own booster table
@@ -373,6 +374,16 @@ const char *actor_source(const char *name) {
 const char *record_package(const uint8_t *recs, int32_t i) {
     if (g_skins && recs == rdptr(g_skins, 8) && i >= 0 && i < 10 && g_record_pkg[i]) return g_record_pkg[i];
     return reinterpret_cast<const char *>(rdptr(recs + 0x30 * uint64_t(i), 8));
+}
+
+// The player icon (+0x20) of the skin record whose own package is `package`, 0 when the table has none.
+uint32_t package_icon(const char *package) {
+    const uint8_t *recs = g_skins ? rdptr(g_skins, 8) : nullptr;
+    for (int32_t i = 0; recs && package && i < g_skin_count; ++i) {
+        const char *own = record_package(recs, i);
+        if (own && std::strcmp(own, package) == 0) return rd32(recs + 0x30 * uint64_t(i), 0x20);
+    }
+    return 0;
 }
 
 // Position of a skin id in the bound skin table (-1 when absent) and its package name.
@@ -864,6 +875,7 @@ void build_skin_table() {
         g_record_pkg[i] = pkg ? pkg : "mp-hero";
         std::snprintf(g_slot_art[i], sizeof g_slot_art[i], "%s", g_record_pkg[i]);
         wrptr(rec_at(i), 8, g_slot_art[i]);
+        g_slot_icon[i] = rd32(rec_at(i), 0x20);
     }
     wr32(block, 0, uint32_t(count));
     wrptr(block, 8, out);
@@ -1489,6 +1501,7 @@ static bool apply_coop_characters(uint8_t *base) {
                 std::snprintf(g_slot_art[at], sizeof g_slot_art[at], "%s",
                               g_record_pkg[at] ? g_record_pkg[at] : "mp-hero");
                 wrptr(g_slot_table + 0x10 + 0x30 * uint64_t(at), 8, g_slot_art[at]);
+                g_slot_icon[at] = rd32(recs + 0x30 * uint64_t(at), 0x20);
             }
             wr32(slot, 0x138, uint32_t(at));
         }
@@ -1537,10 +1550,38 @@ void unlocks_apply_slot_skins() {
         }
         const int32_t team = int32_t(rd32(slot, 0x134));
         const char *art = villain && *villain && team == 1 ? villain : hero;
-        if (art && *art) std::snprintf(g_slot_art[index], sizeof g_slot_art[index], "%s", art);
+        if (art && *art && std::strcmp(g_slot_art[index], art) != 0) {
+            std::snprintf(g_slot_art[index], sizeof g_slot_art[index], "%s", art);
+            // 5.8b: the slot record keeps its own icon, so the team lists are told this skin's
+            const uint32_t own = rd32(g_slot_table + 0x10 + 0x30 * uint64_t(index), 0x20);
+            const uint32_t icon = package_icon(g_slot_art[index]);
+            g_slot_icon[index] = icon ? icon : own;
+            log("skins: slot %d plays '%s': team list icon %08x (the slot record's own is %08x)", int(index),
+                g_slot_art[index], g_slot_icon[index], own);
+        }
         wrptr(g_slot_table + 0x10 + 0x30 * uint64_t(index), 8, g_slot_art[index]);
         wr32(slot, 0x138, uint32_t(index));
     }
+}
+
+// 5.8b: the team lists (loading screen, scoreboard, results) take a player's picture from the icon of the skin record
+// the player's skin index names. In a competitive game that index is a slot art record (5.8): it carries the slot's
+// package, but its icon is still the record's own (record 0: Drake). Given the icon a list is about to show and the
+// row's slot (-1 when not known), this returns the icon of the skin that slot plays; 0 when `shown` is no slot
+// record's own icon, or when two slot records share it and play different skins.
+uint32_t unlocks_slot_face(uint32_t shown, int32_t slot) {
+    const uint8_t *recs = g_slot_table && g_skins ? rdptr(g_skins, 8) : nullptr;
+    if (!recs || !shown) return 0;
+    const int32_t n = g_skin_count < 10 ? g_skin_count : 10;
+    auto own = [&](int32_t i) { return rd32(recs + 0x30 * uint64_t(i), 0x20); };
+    if (slot >= 0 && slot < n && own(slot) == shown) return g_slot_icon[slot];
+    uint32_t face = 0;
+    for (int32_t i = 0; i < n; ++i) {
+        if (own(i) != shown) continue;
+        if (face && face != g_slot_icon[i]) return 0;
+        face = g_slot_icon[i];
+    }
+    return face;
 }
 
 void install_unlocks(int &installed) {

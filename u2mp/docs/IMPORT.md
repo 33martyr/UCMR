@@ -279,6 +279,49 @@ tags, artgroup). Then, in that pak:
   `MATERIAL_TABLE_1`, and a donor PS4 material chosen by the texture kinds and the material's part (skin, cloth,
   metal, eyes ...). The PS3 character suffixes `_c` / `_n` / `_s` (and Killzone's `_clr` / `_nmt` / `_spc`) are
   colour, normal and spec.
+* a PS3 material on a donor material (2026-12-18, `SKIN_VERSION` twin4; the other actors' output is the same bytes, so `ACTOR_VERSION` stays). What the PS3
+  material has no texture for is never the donor character's own picture:
+  * an ambient occlusion colour added to a cloth-lit donor is a whole 16-byte vector. It was 4 bytes, so its green,
+    blue and fourth component were the bytes of the next constant: parts glowed white or lost their ambient light
+    (23 of the 49 skins had such a material, default Drake's MP parts included; Pinkerton 6 of 16).
+  * a hair shader is a donor only for a part that is hair or has a transparency map (brows, the eye's outer layer).
+    Its features name cloth lighting, so it won the cloth parts of a donor whose cloth materials have other names:
+    Pinkerton's suit was drawn as hair.
+  * `g_tNdFetchMask1..3Map` (a colour layer multiplied by a `-detail` map; retail mp-hero-eddie:
+    `eddie-pants-detail`) gets the PS3 material's own `-detail` map, else white; `g_tNdFetchAmbientOcclusionMap` its
+    own `-ao` map, else white; `g_tNdFetchWrinkleNormalMap` a flat normal; `g_tNdFetchHairAlphaWetMap` the texture of
+    `g_tNdFetchHairAlphaMap` (as retail Sullivan and Roman). Before: Eddie's camouflage over Zeke's clothes, Drake's
+    arm shadows on Pinkerton's face.
+  * a texture whose name tells no kind and which every PS3 program reads with gamma is the colour map (`pema-eyes`:
+    Pinkerton's eyes were flat grey). The other colour maps already agree with their names: of the 63 PS3 skins'
+    texture references, the colour-named textures looked at that are also read without gamma (three) are a second
+    read of the same texture as a mask, and all compressed textures have the identity channel order
+    (`u2import --texture-reads`).
+  * the PS3 highlight constants are kept on a foreign donor too. The retail pairs keep brightness, exponent and
+    metalness (mp-hero-eddie boots 0.3 / 8 / 0.55 and knife 0.55 / 12 / 0.15 on both); the environment strength was
+    re-tuned there (knife 0.3 -> 0.55, jewellery 0.4 -> 0.3) and the PS3 value is used as the nearest. An eye donor
+    (the material with a cornea map) keeps its own highlight: retail re-made eyes as a whole (Eddie: PS3 0.95 / 256,
+    PS4 10 / 1582). Not on a cloth-lit donor (retail: Eddie's trousers and shirt,
+    PS3 0.03 and 0.2, PS4 0), not where the PS3 highlight is masked and the donor has no mask slot, and a donor with
+    an exponent range (skin) keeps its exponents (Eddie's skin: PS3 10, PS4 13..109).
+  * a PS3 hair material (it has the hair highlight constants) on another character's hair shader keeps its own
+    highlight colours, exponents and shifts (retail pairs: mp-hero-eddie, mp-hero-roman), not the donor's. On the PS3
+    its colour map is multiplied by `g_fDiffuseScale` and `g_cDiffuse`; such a donor has no constant for that, so the
+    factor is written into a copy of the texture (the two colour endpoints of each BC block, in linear light).
+    Pinkerton's hair and beard have 0.2 and drew white instead of dark grey; also Rika, the Killzone and parka heads.
+  * a head goes on the donor's head material and arms and hands on its arm material. The retail arm material tints
+    screen-space occlusion red-brown and a head material does not: a head on it had a dark red neck.
+  * `g_ambientOcclusionTint` is the PS3 material's `g_cAmbientOcclColor` (retail pairs: mp-hero-roman and
+    mp-hero-sullivan skin, the same numbers on both). It was reset to white with the other tints.
+  * a PS3 DXT5 normal map keeps X in the alpha block and Y in green (red and blue empty). The PS4 shaders take X
+    and Y from red and green (retail normal maps are BC5), so passed through as BC3 it gave every texel the same wrong
+    X: faces and arms were lit without their folds. Such a map (told by its data: no colour end point has more than
+    one step of red or blue) becomes BC5, block by block: the alpha block is the red block, the green of the colour
+    block is written as a second BC4 block. Seven skins have one that retail does not also have (Pinkerton's head and
+    arms, Zeke, Cole, Rika, Hale, the Killzone head and hair).
+  Retail does not carry the PS3 tiling detail normal over (`foam-01-normal`: 21 of 24 retail `Detail3` slots are
+  `default-normal-flat`), so the flat one stays. The twin skins' textures are the PS4 ones with their in-pak low
+  mips; the full mips stream in a match (checked in game on mp-hero-chloe).
 * the artgroup keys of the FG sections are `sid('geo.' + name)` as retail and PS3 have them. The converter wrote
   `sid(name)` until the u2actor artgroup rework; `fix_artgroup` / `rekey_artgroup` (also run on skins that go the PS3
   way) re-key only when such keys are present, so they are a no-op with the current converter.

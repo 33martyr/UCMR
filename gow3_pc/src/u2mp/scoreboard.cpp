@@ -30,6 +30,7 @@
 #include "overlay_rules.h"
 #include "session_api.h"
 #include "u2mp_internal.h"
+#include "unlocks.h"
 #include "voice.h"
 
 
@@ -557,6 +558,7 @@ constexpr uint64_t kCellImage = 0x5b2ac0;
 constexpr uint32_t kColumnTables = 0x7805beb9;      // lookup id of the team list column tables
 constexpr uint64_t kNetImages = 0x1130008 + 0x70;   // the image table the cell query indexes its icons in
 constexpr uint64_t kTrackerNetId = 0x120;   // the game's net id of the tracker's player (voice:: takes it)
+constexpr uint64_t kTrackerSkinIndex = 0x138;   // the tracker's skin index (a slot art record in a competitive game)
 
 using CellImageFn = void *(U2MP_GUEST *)(void *, const unsigned char *, int32_t, int32_t);
 
@@ -601,6 +603,29 @@ int32_t net_image_index(uint32_t id) {
     return -1;
 }
 
+// The character picture of a player row (unlocks.md 5.8b). The PS4 query answers with the icon of the skin record
+// the player's skin index names (an image record of type 3: icon id at +0x14, table 1 at +0x18, the icon's index in
+// the net image table at +0x1c). In a competitive game that record is a slot art record, whose icon is its own and not
+// the slot's skin's (the first slot showed Drake whatever the player chose): the answer is given the skin's icon.
+bool slot_face_logged = false;
+
+void show_slot_face(unsigned char *cell, int32_t kind, uint32_t index) {
+    if (!cell || peek<uint32_t>(cell) != 3 || peek<uint32_t>(cell + 0x18) != 1) return;
+    int32_t slot = -1;
+    if (kind == overlay::kPlayerRow && index < overlay::kTrackers)
+        slot = peek<int32_t>(image.base + kNgm + 0x10 + kTrackerSize * uint64_t(index) + kTrackerSkinIndex);
+    const uint32_t shown = peek<uint32_t>(cell + 0x14);
+    const uint32_t face = unlocks_slot_face(shown, slot);
+    if (!face || face == shown) return;
+    poke<uint32_t>(cell + 0x14, face);
+    poke<int32_t>(cell + 0x1c, net_image_index(face));
+    if (!slot_face_logged) {
+        slot_face_logged = true;
+        log("scoreboard: team list picture %08x -> %08x, the icon of the skin the slot plays (net image index %d)",
+            shown, face, int(net_image_index(face)));
+    }
+}
+
 // J4: the muted icon first, then the PS4 query (its talking test and every other column).
 U2MP_GUEST void *cell_image_hook(void *out, const unsigned char *list, int32_t row, int32_t column) {
     const unsigned char *r = list + 0x14 * int64_t(row);
@@ -612,8 +637,11 @@ U2MP_GUEST void *cell_image_hook(void *out, const unsigned char *list, int32_t r
         const unsigned char *tracker = image.base + kNgm + 0x10 + kTrackerSize * uint64_t(index);
         muted = voice::muted(peek<uint32_t>(tracker + kTrackerNetId));   // the local player: never
     }
-    if (!overlay::voice_cell_muted(kind, page, index, muted ? column_id(list, column) : 0, muted))
-        return reinterpret_cast<CellImageFn>(image.base + kCellImage)(out, list, row, column);
+    if (!overlay::voice_cell_muted(kind, page, index, muted ? column_id(list, column) : 0, muted)) {
+        void *cell = reinterpret_cast<CellImageFn>(image.base + kCellImage)(out, list, row, column);
+        show_slot_face(static_cast<unsigned char *>(cell), kind, index);
+        return cell;
+    }
     // The image record the query gives the talking icon, with the muted icon: type 3, icon, table 1, its index.
     unsigned char *o = static_cast<unsigned char *>(out);
     const int32_t at = net_image_index(overlay::kMutedIcon);
