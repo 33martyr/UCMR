@@ -183,7 +183,7 @@ fs::path launcher_root() { return exe_dir().parent_path().parent_path(); }
 
 namespace {
 
-const char *CONV_VERSION = "7";        // bump when a converter changes its output: those files are converted again
+const char *CONV_VERSION = "8";        // bump when a converter changes its output: those files are converted again
 const char *SKIN_VERSION = "twin3";    // mp-hero skins: PS4-twin build first, re-textured materials kept from PS3; older builds are redone
 const char *ACTOR_VERSION = "u2ag5";   // actor27 paks: U2 artgroup / lookup / LEVEL_PATS layout, props, anims; same-object template materials; ag4: retail textures by path; ag5: skeleton group table (two u16)
 // the server's level packages (pak22): sv3 = packages that mix kinds converted into several (a stage's level data in
@@ -1826,6 +1826,10 @@ void Importer::net_spawn_paks() {
         }
         for (const ServerDiff &d : diffs) {
             const std::string f = d.base + ".pak";
+            if (const Value *it = item("pak22/" + f); it && !server_package("pak22/" + f, *it)) {
+                use(d.level, f, {fs::path(), "ps3-data", ""});
+                continue;
+            }
             if (ps4->has("pak22/" + f)) {   // the PS4 game's (PS4 first): the server's changes stay out
                 use(d.level, f, {fs::path(), "ps3-data", ""});
                 lg("net packages: pak diff " + d.diff + " for " + f + ": the PS4 game ships " + f + ", which is kept" +
