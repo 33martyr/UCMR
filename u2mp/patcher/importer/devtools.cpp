@@ -13,6 +13,8 @@
 //   u2import --texture-stats <pak>   per texture: format, size, share of black colour blocks, brightest endpoint
 #include "actor.hpp"
 #include "dcconv.hpp"
+#include "ps3fp.hpp"
+#include <cstring>
 #include "texcodec.hpp"
 
 #include <algorithm>
@@ -198,21 +200,42 @@ std::optional<int> dev_command(const std::vector<std::string> &v) {
         out(pyrepr(std::get<TwinStats>(r).json()));
         return 0;
     }
-    if (v[0] == "--materials") {   // a pak's materials and the textures they bind (PS3: MATERIAL_TABLE_1; PS4: GEOMETRY_1)
+    if (v[0] == "--materials") {   // a pak's materials: the textures they bind and their constants (PS3: MATERIAL_TABLE_1; PS4: GEOMETRY_1)
         if (v.size() < 2) {
             std::fputs("usage: u2import --materials <pak>\n", stderr);
             return 2;
         }
         const Pak p(P(v[1]));
+        auto floats = [](const std::string &name, const std::vector<double> &vals) {
+            std::string line = "    " + name + " :";
+            for (double x : vals) line += fmt(" %g", x);
+            return line;
+        };
         if (p.ps3) {
             for (const auto &[name, texs] : u3::actor::ps3_material_texture_names(p)) {
                 out(name);
                 for (const std::string &t : texs) out("    " + t);
             }
+            for (const auto &[name, params] : u3::bg::all_material_params(p)) {
+                out(name + "  [constants]");
+                for (const auto &[pn, vals] : params) out(floats(pn, vals));
+            }
         } else {
             for (const u3::actor::TMat &m : u3::actor::tmpl_materials(p)) {
                 out(m.name + "  [" + m.shader + "]");
                 for (const auto &b : m.binds) out("    " + b.pname + " = " + b.full);
+                std::string feats = "    features:";
+                for (const std::string &x : m.feats) feats += " " + x;
+                out(feats);
+                for (const auto &q : m.params) {
+                    std::vector<double> vals;
+                    for (size_t i = 0; i + 3 < q.vals.size(); i += 4) {
+                        float x;
+                        std::memcpy(&x, &q.vals[i], 4);
+                        vals.push_back(x);
+                    }
+                    out(floats(q.name, vals));
+                }
             }
         }
         return 0;
@@ -255,6 +278,52 @@ std::optional<int> dev_command(const std::vector<std::string> &v) {
         }
         return 0;
     }
+    if (v[0] == "--texture-image") {   // the largest mip of a PS3 pak's compressed textures as raw RGBA files (<name>_<w>x<h>.rgba)
+        if (v.size() < 4) {
+            std::fputs("usage: u2import --texture-image <ps3 pak> <text in the texture path> <folder>\n", stderr);
+            return 2;
+        }
+        const Pak p(P(v[1]));
+        std::error_code ec;
+        fs::create_directories(P(v[3]), ec);
+        for (const u3::PakTexture &t : p.textures()) {
+            const auto f = u3::tc::ps3_format(t);
+            if (!p.ps3 || !f || !f->compressed || t.path.find(v[2]) == std::string::npos) continue;
+            const auto [bw, bh] = u3::tc::blocks(t.width, t.height, true);
+            Bytes top = p.vram_bytes(t.vramOffset, t.vramSize);
+            top.resize(std::min<size_t>(top.size(), size_t(bw) * bh * size_t(f->bpb)));
+            const u3::tc::Img img = u3::tc::decode(top, t.width, t.height, f->kind);
+            std::string name = t.path.substr(0, t.path.rfind('/'));
+            name = name.substr(name.rfind('/') + 1);
+            write_bytes(P(v[3]) / P(name + fmt("_%ux%u.rgba", img.w, img.h)), img.px);
+            out(name + fmt(" %ux%u ", img.w, img.h) + f->kind);
+        }
+        return 0;
+    }
+    if (v[0] == "--texture-reads") {   // a PS3 pak's textures as the PS3 uses them: channel remap, then each material's reads
+        if (v.size() < 2) {
+            std::fputs("usage: u2import --texture-reads <ps3 pak>\n", stderr);
+            return 2;
+        }
+        const Pak p(P(v[1]));
+        if (!p.ps3) {
+            std::fputs("u2import --texture-reads: not a PS3 pak\n", stderr);
+            return 1;
+        }
+        for (const u3::PakTexture &t : p.textures()) {
+            const auto f = u3::tc::ps3_format(t);
+            out(fmt("%-9s %4ux%-4u mips %2u remap %04x  ", f ? f->kind.c_str() : "?", t.width, t.height, t.mips, t.gcmRemapCtl & 0xffff) + t.path);
+        }
+        // per material: its texture references; gamma is the decode field of the reference (0: read as stored)
+        u3::fp::Ps3Programs progs(p);
+        u3::fp::texture_gamma(progs, "");
+        if (progs.table)
+            for (const auto &[name, t] : *progs.table) {
+                out(name);
+                for (const auto &r : t.second) out(fmt("    gamma %u  %08x %08x %08x  ", (r.fl[2] >> 20) & 7, r.fl[0], r.fl[1], r.fl[2]) + r.full);
+            }
+        return 0;
+    }
     if (v[0] == "--psarc") {
         if (v.size() > 2 && v[1] == "list") {
             u3::Psarc p(P(v[2]));
@@ -274,7 +343,20 @@ std::optional<int> dev_command(const std::vector<std::string> &v) {
             out(fmt("extracted %zu", p.names.size()));
             return 0;
         }
-        std::fputs("usage: u2import --psarc list <file> | --psarc extractall <file> <folder>\n", stderr);
+        if (v.size() > 4 && v[1] == "extract") {   // the files whose name contains <text>, without their folders
+            u3::Psarc p(P(v[2]));
+            size_t n = 0;
+            std::error_code ec;
+            fs::create_directories(P(v[4]), ec);
+            for (size_t i = 0; i < p.names.size(); i++) {
+                if (p.names[i].find(v[3]) == std::string::npos) continue;
+                write_bytes(P(v[4]) / P(p.names[i]).filename(), p.read(i + 1));
+                n++;
+            }
+            out(fmt("extracted %zu", n));
+            return 0;
+        }
+        std::fputs("usage: u2import --psarc list <file> | --psarc extractall <file> <folder> | --psarc extract <file> <text> <folder>\n", stderr);
         return 2;
     }
     return std::nullopt;
