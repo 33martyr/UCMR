@@ -2,12 +2,12 @@ UCMR - unofficial PC port, macOS preview
 =================================================================
 Source: https://github.com/UC-Resurrected/UCMR
 
-THIS IS A PREVIEW: NO GAME HAS BEEN PLAYED ON macOS YET.
+THIS IS A PREVIEW.
 This package is a preview of the macOS port: the launcher window, the multiplayer imports and the
-game runtime, built for macOS from the same sources as the Windows and Linux packages. The runtime
-starts and passes its own tests on macOS, but nobody has played Uncharted 1, 2 or 3 with it on a
-Mac yet, so PLAY may fail or the game may misbehave. Online and LAN multiplayer have not been tried
-on macOS yet. To play today, use the Windows package (UCMR_windows.zip).
+game runtime, built for macOS from the same sources as the Windows and Linux packages. On Apple
+silicon the games have been played: all three on an M5 Pro, Uncharted 1 on an M1 Max. No game has
+been played on an Intel Mac yet, so PLAY may fail or the game may misbehave there. Multiplayer has
+been played alone in custom games; a match with other players has not been reported from a Mac yet.
 
 What you need
 - macOS 13.3 (Ventura) or newer.
@@ -42,12 +42,12 @@ What works in this preview
 - The Uncharted 2 and Uncharted 3 multiplayer imports, from your own game files (GNU objdump for
   the Uncharted 3 Havok tables ships in the package). They build and pass their checks on macOS,
   but a whole import has not been tested on a Mac yet.
-- The game runtime: PLAY starts it, as on Windows. It builds and passes its tests on macOS; a whole
-  game has not been played with it on a Mac yet.
+- The game runtime: PLAY starts it, as on Windows. Uncharted 1, 2 and 3 have been played with it on
+  Apple silicon (M1 Max, M5 Pro); no game has been played on an Intel Mac yet.
 - Add to Steam (close Steam first), the desktop shortcuts and the memory monitor.
 - The launcher's own update (it downloads the new app and replaces this one).
-- Online and LAN multiplayer: the online libraries have macOS builds in a release package, but no
-  match has been played on macOS yet.
+- Multiplayer: Uncharted 2 and Uncharted 3 custom games have been played alone on an M5 Pro. A match
+  with other players (online, or over LAN in Uncharted 3) has not been reported from a Mac yet.
 - Not on macOS: DLSS (Windows only); the freeze report names no threads (macOS lets only debuggers
   stop another program's threads), it still saves the game's log when the game freezes.
 
