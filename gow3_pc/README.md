@@ -19,6 +19,7 @@ Useful settings (environment, for diagnostics; the launcher sets the usual ones)
 | Variable | Effect |
 |---|---|
 | `GOW3_GPU_ID=<n>` | Vulkan device to use (index in the log's GPU list). |
+| `GOW3_EXCLUSIVE_FULLSCREEN=1` / `=0` | Fullscreen asks the system for an exclusive display mode, or is the desktop-sized window that Borderless is. Unset: exclusive on Windows and Linux, not on macOS. |
 | `GOW3_ASYNC_READBACK=1` | GPU readbacks without waiting for the frame (launcher: Faster GPU readbacks). |
 | `GOW3_FRAME_STATS=1`, `GOW3_FAULT_STATS=1`, `GOW3_PERF_DIAG=1` | Frame, fault and wait statistics every 5 s in the log. |
 | `GOW3_THREADED_BEGIN=1`, `=0` | Command buffers begin on the Vulkan recording thread (the default on macOS) or on the thread that submits them (elsewhere). |

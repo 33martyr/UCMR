@@ -27,6 +27,24 @@ bool Background() {
     }();
     return background;
 }
+// Whether Fullscreen asks the system for an exclusive display mode. Not on macOS: there the mode asked for is the
+// desktop's own, so nothing is gained, and on an Apple M1 Max with a monitor the exclusive mode showed no picture while
+// the game ran on (sound, input and frames all there). Fullscreen is then the desktop-sized window that Borderless is.
+// GOW3_EXCLUSIVE_FULLSCREEN=1 / =0 asks for it or not, on every system.
+bool ExclusiveFullscreen() {
+    static const bool exclusive = [] {
+        const char* env = std::getenv("GOW3_EXCLUSIVE_FULLSCREEN");
+        if (env && (env[0] == '0' || env[0] == '1')) {
+            return env[0] == '1';
+        }
+#ifdef __APPLE__
+        return false;
+#else
+        return true;
+#endif
+    }();
+    return exclusive;
+}
 // gow3 25 Oct 2026 (local co-op, two game windows on one PC): GOW3_WINDOW_HALF=left|right puts
 // the window, borderless, on that half of the primary display's usable area (the taskbar left
 // out); GOW3_WINDOW_RECT=x,y,w,h (screen pixels) at that place and size, with its border. Either
@@ -237,9 +255,9 @@ void WindowSDL::ApplyDisplayMode(int mode) {
         }
     } else {
         // Borderless: a desktop-sized window. Fullscreen: exclusive, in the desktop's resolution
-        // at its refresh rate.
+        // at its refresh rate (macOS: as Borderless, see ExclusiveFullscreen).
         const SDL_DisplayMode* desktop = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(window));
-        const bool exclusive = mode == Gow3Graphics::Fullscreen && desktop;
+        const bool exclusive = mode == Gow3Graphics::Fullscreen && desktop && ExclusiveFullscreen();
         if (!SDL_SetWindowFullscreenMode(window, exclusive ? desktop : nullptr)) {
             LOG_WARNING(Frontend, "Fullscreen mode: {}", SDL_GetError());
         }
