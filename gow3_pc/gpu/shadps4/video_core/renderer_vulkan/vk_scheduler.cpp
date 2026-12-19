@@ -1001,7 +1001,27 @@ void Scheduler::AllocateWorkerCommandBuffers() {
     };
 
     current_cmdbuf = command_pool.Commit();
-    Check(current_cmdbuf.begin(begin_info));
+    // gow3 19 Dec 2026: beginning a command buffer frees what its last use recorded, under MoltenVK one
+    // object per command (0.75 ms a frame in Uncharted 1). The recording thread does it while this
+    // thread prepares the next draws. On by default on macOS; GOW3_THREADED_BEGIN=1 / =0 turns it on / off on every
+    // system (off: on this thread, as before).
+    static const bool threaded_begin = [] {
+        if (const char* env = std::getenv("GOW3_THREADED_BEGIN"); env && env[0]) {
+            return env[0] != '0';
+        }
+#ifdef __APPLE__
+        return true;
+#else
+        return false;
+#endif
+    }();
+    if (recording_threaded && threaded_begin && !TRACY_GPU_ENABLED) {
+        direct_mode = false; // whoever wants the raw command buffer waits until it has begun
+        Record([begin_info](vk::CommandBuffer cmdbuf) { Check(cmdbuf.begin(begin_info)); });
+        KickRecording(true);
+    } else {
+        Check(current_cmdbuf.begin(begin_info));
+    }
     ++record_serial; // gow3: a new command buffer binds nothing (RecordSerial)
 
     // Invalidate dynamic state so it gets applied to the new command buffer.
