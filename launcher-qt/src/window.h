@@ -73,6 +73,7 @@ class LauncherWindow : public QQuickWindow {
     Q_OBJECT
 public:
     LauncherWindow(Backend *backend, Navigator *navigator);
+    ~LauncherWindow() override;
     // the last size and place (and maximized state), when they still fit on a screen; shown unless `show` is false
     void restoreGeometry(bool show);
 protected:
