@@ -106,6 +106,15 @@ bool DepthReadShared() {
     static const bool enabled = RenderPassMergeEnabled("GOW3_DEPTH_READ_SHARED");
     return enabled;
 }
+
+// gow3 18 Dec 2026 (GOW3_KEEP_DEPTH_WRITABLE, see RenderPassMergeEnabled): a draw that only tests
+// depth, in an open render pass that writes it, keeps that pass's view and layout. The read-only
+// layout needs a barrier, which ended the pass: Uncharted 1's lit geometry changes between the two
+// at almost every material.
+bool KeepDepthWritable() {
+    static const bool enabled = RenderPassMergeEnabled("GOW3_KEEP_DEPTH_WRITABLE");
+    return enabled;
+}
 // gow3 21 Oct 2026 (GOW3_CPU_TRIMS=1, low-end CPUs): small savings on the GPU command thread's
 // per-draw path that change no result (each one names this switch).
 bool CpuTrims() {
@@ -7639,9 +7648,27 @@ bool Rasterizer::TryColorlessJoin(const GraphicsPipeline*& pipeline, RenderState
                 ++counts[1];
                 pipeline = variant;
                 state = join_state;
+                begin_memo.joined = true;
                 joined = true;
             } else {
                 ++counts[6];
+            }
+        } else if (MotionJoinEnabled() && join_pipeline->GetGraphicsKey().motion_vectors &&
+                   !attachment_feedback_loop && scheduler.IsRenderingWith(join_state)) {
+            // The same pass apart from the object motion attachment, which this draw leaves alone.
+            RenderState without_motion = join_state;
+            without_motion.color_attachments[Shader::MotionVectors::Output] = {};
+            without_motion.num_color_attachments = state.num_color_attachments;
+            const auto& key = pipeline->GetGraphicsKey();
+            const auto& join_key = join_pipeline->GetGraphicsKey();
+            if (without_motion == state && key.num_samples == join_key.num_samples &&
+                key.depth_samples == join_key.depth_samples) {
+                if (const auto* variant = pipeline_cache.MotionJoinVariant(*pipeline)) {
+                    pipeline = variant;
+                    state = join_state;
+                    begin_memo.joined = true;
+                    joined = true;
+                }
             }
         }
         // GOW3_FRAME_STATS=1: what the switch did, every 5 s.
@@ -7733,7 +7760,9 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             }
             return same;
         };
-        bool usable = begin_memo.valid && scheduler.IsRenderingWith(begin_memo.state) &&
+        bool usable = begin_memo.valid &&
+                      (scheduler.IsRenderingWith(begin_memo.state) ||
+                       (begin_memo.joined && scheduler.IsRenderingWith(join_state))) &&
                       !regs.depth_render_control.depth_clear_enable &&
                       !regs.depth_render_control.stencil_clear_enable && same_signature();
         // (While usable, the memo's targets are this draw's.)
@@ -7763,7 +7792,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         }
         if (!clears) {
             // Recomputed after the full path: it may have started the scene (scene_started).
-            begin_memo = {true, MakeBeginSignature(pipeline), state, push_data.scene_size,
+            begin_memo = {true, MakeBeginSignature(pipeline), state, false, push_data.scene_size,
                           target_scale};
         }
     }
@@ -7913,7 +7942,8 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     state.width = instance.GetMaxFramebufferWidth();
     state.height = instance.GetMaxFramebufferHeight();
     state.num_layers = std::numeric_limits<u16>::max();
-    state.num_color_attachments = std::bit_width(key.mrt_mask);
+    // (Equal to the mask's width unless the last slots have no target.)
+    state.num_color_attachments = std::min<u32>(std::bit_width(key.mrt_mask), key.NumPassColors());
     for (auto cb = 0u; cb < state.num_color_attachments; ++cb) {
         auto& [image_id, desc] = cb_descs[cb];
         if (!image_id) {
@@ -7992,8 +8022,24 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     }
 
     if (auto image_id = db_desc.first; image_id) {
-        auto& desc = db_desc.second;
+        auto desc = db_desc.second;
         const auto htile_address = regs.depth_htile_data_base.GetAddress();
+        if (const auto* open = scheduler.OpenPass();
+            open && KeepDepthWritable() && !desc.view_info.is_storage) {
+            // (Its own reference, read only before FindDepthTarget: that call can insert the stencil
+            // placeholder image, which moves every image when the slot vector grows.)
+            const auto& probe = texture_cache.GetImage(image_id);
+            const auto layout = probe.info.props.has_stencil
+                                    ? vk::ImageLayout::eDepthStencilAttachmentOptimal
+                                    : vk::ImageLayout::eDepthAttachmentOptimal;
+            if (!probe.binding.is_bound && open->depth_stencil_attachment.image_layout == layout &&
+                probe.backing->state.layout == layout && probe.backing->subresource_states.empty()) {
+                desc.view_info.is_storage = true;
+                const auto& writable = texture_cache.FindDepthTarget(image_id, desc);
+                desc.view_info.is_storage =
+                    *writable.image_view == open->depth_stencil_attachment.image_view;
+            }
+        }
         const auto& image_view = texture_cache.FindDepthTarget(image_id, desc);
         auto& image = texture_cache.GetImage(image_id);
 

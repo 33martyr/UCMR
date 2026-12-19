@@ -40,6 +40,24 @@ class DescriptorHeap;
 template <typename T>
 using VertexInputs = boost::container::static_vector<T, MaxVertexBufferCount>;
 
+/// gow3 18 Dec 2026 (GOW3_TRIM_EMPTY_TARGETS, see RenderPassMergeEnabled): colour slots behind the
+/// last one with a target are left out of the pipeline and the render pass. A depth-only draw
+/// has as many slots as its pixel shader exports, all empty, so Uncharted 1's depth prepass, where
+/// that count changes from material to material, was about 100 render passes instead of one.
+inline bool TrimEmptyTargetsEnabled() {
+    static const bool on = RenderPassMergeEnabled("GOW3_TRIM_EMPTY_TARGETS");
+    return on;
+}
+
+/// gow3 18 Dec 2026 (GOW3_MOTION_JOIN, see RenderPassMergeEnabled): a draw without object motion
+/// joins the open render pass that differs only by the motion attachment, with a pipeline variant
+/// that leaves that attachment alone (PipelineCache::MotionJoinVariant). Part of the colourless join:
+/// off when that is off.
+inline bool MotionJoinEnabled() {
+    static const bool on = ColorlessJoinEnabled() && RenderPassMergeEnabled("GOW3_MOTION_JOIN");
+    return on;
+}
+
 struct GraphicsPipelineKey {
     std::array<size_t, MaxShaderStages> stage_hashes;
     std::array<vk::Format, MaxVertexBufferCount> vertex_buffer_formats;
@@ -73,6 +91,18 @@ struct GraphicsPipelineKey {
 
     GraphicsPipelineKey() {
         std::memset(this, 0, sizeof(*this));
+    }
+
+    /// The number of colour slots the pipeline and its render pass declare.
+    u32 NumPassColors() const {
+        u32 count = num_color_attachments;
+        if (TrimEmptyTargetsEnabled()) {
+            while (count > 0 &&
+                   color_buffers[count - 1].data_format == AmdGpu::DataFormat::FormatInvalid) {
+                --count;
+            }
+        }
+        return count;
     }
 
     bool operator==(const GraphicsPipelineKey& key) const noexcept {
