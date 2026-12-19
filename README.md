@@ -45,7 +45,7 @@ The games' x86-64 code runs directly on your PC, with a runtime for PS4 system l
 - **Game:** Your own dumped PS4 Collection; update **1.02** recommended.
 - **CPU (x64 PCs):** Any with AVX (Intel Core 2nd generation or AMD FX, 2011 or newer). Recommended: Intel Core 4th generation (Haswell) or newer, or any AMD Ryzen; older ones run a little slower.
 - **Graphics:** NVIDIA, AMD or Intel GPU with Vulkan 1.3 and a current driver. On a Mac: any with Metal, nothing to install.
-- **RAM:** About 3 to 4 GB free; 16 GB installed recommended.
+- **RAM:** About 6 GB free; 16 GB installed recommended.
 - **On Arm:** The game runtime stays x86-64 and your system translates it.
 
 Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000/9000 integrated Radeon graphics, use **Low**: tested performance is 24–39 FPS at 720p. An Apple M5 Pro holds 60 FPS in all three games.
