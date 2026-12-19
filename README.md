@@ -33,15 +33,22 @@ The games' x86-64 code runs directly on your PC, with a runtime for PS4 system l
 
 ## Requirements
 
-- **OS:** Windows 10 or 11, 64-bit, and Linux. macOS 13.3 or newer as a preview (Intel, or Apple silicon through Rosetta 2 with macOS 15 or newer for the games); no game has been played on a Mac yet.
-- **arm64 (preview):** arm64 packages for Windows on Arm, Linux on arm64 and Apple silicon. The launcher and tools are native arm64; the game runtime stays x86-64 (it runs the PS4's x86-64 code directly) and your system translates it: Windows 11 24H2 or newer, macOS 15 or newer with Rosetta 2, or Linux (glibc 2.39 or newer) with [FEX-Emu](https://fex-emu.com/) or [box64](https://github.com/ptitSeb/box64) installed. No game has been played on arm64 yet.
-- **RAM:** About 3/4 GB free; 16 GB installed recommended.
-- **CPU:** Intel Core 4th generation (Haswell) or newer, or any AMD Ryzen.
-- **CPU features:** AVX, F16C, BMI1, MOVBE and LZCNT.
-- **Graphics:** NVIDIA, AMD or Intel GPU with Vulkan 1.3 and current drivers.
-- **Game:** Your own dumped PS4 Collection; update **1.02** recommended.
+| System | Download | You need | Status |
+|---|---|---|---|
+| **Windows** | Windows (x64) | Windows 10 or 11, 64-bit | Supported |
+| **Linux** | Linux (x64) | glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or newer) | Supported |
+| **Mac, Apple silicon** | macOS (arm64) or (x64) | macOS 15 or newer, with Rosetta 2 | Preview: played on M1 Max and M5 Pro |
+| **Mac, Intel** | macOS (x64) | macOS 13.3 or newer | Preview, untested |
+| **Windows on Arm** | Windows (arm64) | Windows 11 24H2 or newer | Preview, untested |
+| **Linux on Arm** | Linux (arm64) | glibc 2.39 or newer, with [FEX-Emu](https://fex-emu.com/) or [box64](https://github.com/ptitSeb/box64) | Preview, untested |
 
-Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000/9000 integrated Radeon graphics, use **Low**: tested performance is 24–39 FPS at 720p.
+- **Game:** Your own dumped PS4 Collection; update **1.02** recommended.
+- **CPU (x64 PCs):** Any with AVX (Intel Core 2nd generation or AMD FX, 2011 or newer). Recommended: Intel Core 4th generation (Haswell) or newer, or any AMD Ryzen; older ones run a little slower.
+- **Graphics:** NVIDIA, AMD or Intel GPU with Vulkan 1.3 and a current driver. On a Mac: any with Metal, nothing to install.
+- **RAM:** About 3 to 4 GB free; 16 GB installed recommended.
+- **On Arm:** The game runtime stays x86-64 and your system translates it.
+
+Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000/9000 integrated Radeon graphics, use **Low**: tested performance is 24–39 FPS at 720p. An Apple M5 Pro holds 60 FPS in all three games.
 
 ## Singleplayer
 
