@@ -1269,6 +1269,11 @@ const GraphicsPipeline* PipelineCache::ColorJoinVariant(const GraphicsPipeline& 
 const GraphicsPipeline* PipelineCache::MotionJoinVariant(const GraphicsPipeline& base) {
     constexpr u32 mv = Shader::MotionVectors::Output;
     GraphicsPipelineKey key = base.GetGraphicsKey();
+    // Colour slots bound in the registers that the shader does not write keep their format in the key
+    // above its count; the pass has no attachment there, so the pipeline must not name one.
+    for (u32 i = key.num_color_attachments; i < mv; ++i) {
+        key.color_buffers[i] = {};
+    }
     key.num_color_attachments = mv + 1;
     key.color_buffers[mv] = {};
     key.color_buffers[mv].data_format = AmdGpu::DataFormat::Format32_32_32_32;
