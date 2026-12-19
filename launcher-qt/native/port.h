@@ -467,6 +467,18 @@ inline int hardware_threads() {
 #endif
 }
 
+// Whether this machine can spare cores for the six job workers of Uncharted 1 spinning while they have nothing to do.
+// A Mac never can: its fewer fast cores carry the game, its translation and the renderer's threads, and the workers
+// took that time from them (M5 Pro, chapter 2, two runs each: with 7 of 15 cores busy elsewhere 92 -> 109 FPS with
+// sleeping workers, with 10 busy 73 -> 100; at a 60 FPS limit the game needs 2.8 cores in place of 7).
+inline bool spare_cores_for_spinning() {
+#if defined(__APPLE__)
+    return false;
+#else
+    return hardware_threads() >= 8;
+#endif
+}
+
 // installed RAM in MiB; 0 when unknown
 inline long long ram_mib() {
 #ifdef _WIN32

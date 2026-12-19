@@ -445,12 +445,18 @@ Value page_performance(const State &state) {
                             "disable it. Drake's Fortune ignores this setting.",
                             toggle(p + "multithreaded", mt && mt->truthy())));
     cpu.items.push_back(separator());
-    cpu.items.push_back(row(p + "row:job_sleep", "Waiting game threads",
-                            "Decides what the game's helper threads do between tasks. With Sleep they pause, saving "
-                            "power and keeping 4 to 6 core processors quick. With Spin they keep their cores busy "
-                            "as the PS4 does, which runs smoother on processors with many cores. Auto chooses Spin "
-                            "for Uncharted 1 when there are 8 or more threads (for smoother camera motion) and Sleep "
-                            "for Uncharted 2 and 3.",
+#ifdef __APPLE__
+    const char *waiting = "Decides what the game's helper threads do between tasks. With Sleep they pause, saving "
+                          "power and leaving the processor to the rest of the game. With Spin they keep their cores "
+                          "busy as the PS4 does, which can cost frames on a Mac. Auto always chooses Sleep on a Mac.";
+#else
+    const char *waiting = "Decides what the game's helper threads do between tasks. With Sleep they pause, saving "
+                          "power and keeping 4 to 6 core processors quick. With Spin they keep their cores busy "
+                          "as the PS4 does, which runs smoother on processors with many cores. Auto chooses Spin "
+                          "for Uncharted 1 when there are 8 or more threads (for smoother camera motion) and Sleep "
+                          "for Uncharted 2 and 3.";
+#endif
+    cpu.items.push_back(row(p + "row:job_sleep", "Waiting game threads", waiting,
                             choice(p + "job_sleep", Value::text(config_choice(state, "job_sleep", "auto", JOB_SLEEP)),
                                    JOB_SLEEP, "auto")));
     page.items.push_back(section(p + "cpu", "Processor", std::move(cpu)));
