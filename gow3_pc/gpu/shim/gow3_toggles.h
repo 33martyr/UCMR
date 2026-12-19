@@ -128,6 +128,13 @@ inline std::atomic<bool> copy_handover{[] {
     const char* env = std::getenv("GOW3_COPY_HANDOVER");
     return !(env && env[0] == '0');
 }()};
+/// gow3 19 Dec 2026: a scalar copy made on the CPU waits only for the guest memory copies that read
+/// the bytes it writes (vk_scheduler.cpp WaitHostCopiesReading), not for all of them.
+/// GOW3_COPY_WAIT_RANGE=0: off.
+inline std::atomic<bool> copy_wait_range{[] {
+    const char* env = std::getenv("GOW3_COPY_WAIT_RANGE");
+    return !(env && env[0] == '0');
+}()};
 /// gow3 10 Dec 2026 (U1 ruins): the render state memo's test without building the signature
 /// (vk_rasterizer.cpp SameBeginSignature). GOW3_BEGIN_TEST_IN_PLACE=0: off.
 inline std::atomic<bool> begin_test_in_place{[] {
