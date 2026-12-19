@@ -2405,6 +2405,7 @@ void Rasterizer::PrintPipeStats() {
         };
         // The newest first: they get the first OFF windows of a run.
         static Item ab_items[] = {
+            {"copy wait range", Gow3Ab::copy_wait_range, Gow3Ab::copy_wait_range.load()},
             {"descriptor block", Gow3Ab::descriptor_block, Gow3Ab::descriptor_block.load()},
             {"copy handover", Gow3Ab::copy_handover, Gow3Ab::copy_handover.load()},
             {"begin test in place", Gow3Ab::begin_test_in_place,

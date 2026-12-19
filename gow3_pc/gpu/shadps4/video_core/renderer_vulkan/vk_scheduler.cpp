@@ -499,6 +499,21 @@ void Scheduler::WaitHostCopies() {
     Gow3Copy::WaitAsync();
 }
 
+void Scheduler::WaitHostCopiesReading(VAddr address, u64 size) {
+    const u64 done = host_copies_done.load(std::memory_order_acquire);
+    bool wait = !Gow3Ab::copy_wait_range.load(std::memory_order_relaxed) || !Gow3Copy::Idle() ||
+                host_copies_issued - done >= host_copy_sources.size();
+    for (u64 copy = done + 1; !wait && copy <= host_copies_issued; ++copy) {
+        const auto& [begin, end] = host_copy_sources[copy % host_copy_sources.size()];
+        wait = begin < address + size && address < end;
+    }
+    if (wait) {
+        WaitHostCopies();
+    } else {
+        guest_write_epoch.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
 void Scheduler::KickRecording(bool force) {
     if (!recording_threaded) {
         return;
@@ -508,11 +523,12 @@ void Scheduler::KickRecording(bool force) {
     // Batches of tens of KiB keep the queue handoff cheap relative to the work it carries.
     // gow3 10 Dec 2026 (U1 ruins): except a batch holding a guest memory copy (RecordHostCopy):
     // it goes over at once, so the copy runs on the recording thread while this thread goes on.
-    // A scalar copy (vk_shader_hle.cpp) waits for every copy before it (WaitHostCopies); it
-    // waited ~50 us, 36 times a frame, mostly for the recording thread to get and record the
-    // commands batched before the copy. The same commands in the same order, handed over sooner;
-    // the copies read guest memory sooner after their draw, as they already could (a forced kick
-    // or a full batch). Gow3Ab::copy_handover (GOW3_COPY_HANDOVER=0: off).
+    // A scalar copy (vk_shader_hle.cpp) waited for every copy before it (now only for those that
+    // read its target, WaitHostCopiesReading): ~50 us, 36 times a frame, mostly for the recording
+    // thread to get and record the commands batched before the copy. The same commands in the same
+    // order, handed over sooner; the copies read guest memory sooner after their draw, as they
+    // already could (a forced kick or a full batch). Gow3Ab::copy_handover
+    // (GOW3_COPY_HANDOVER=0: off).
     bool early = false;
     if (!force && full_chunks.empty() && record_chunk->Size() < 32 * 1024) {
         if (host_copies_issued == host_copies_handed ||

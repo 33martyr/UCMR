@@ -938,6 +938,12 @@ public:
     /// submission that reads them. Waits for all.
     void WaitHostCopies();
 
+    /// gow3: before the GPU thread writes `size` bytes of guest memory at `address` itself, in the
+    /// place of a recorded dispatch: waits for the copies that still have to read them. Nothing
+    /// else depends on the write's place in the order, as the copies only read guest memory and the
+    /// guest learns of the write through a fence, which waits for all copies.
+    void WaitHostCopiesReading(VAddr address, u64 size);
+
     /// gow3: advances before every guest-visible GPU write (WaitHostCopies, deferred signals):
     /// guest memory may change once the guest has seen one.
     u64 GuestWriteEpoch() const {
@@ -945,9 +951,13 @@ public:
     }
 
     /// Runs `copy` on the recording thread in order with the commands (the thread spins for
-    /// work anyway, so small copies cost no wakeup); WaitHostCopies() covers it.
+    /// work anyway, so small copies cost no wakeup). It reads `size` bytes of guest memory at
+    /// `source`; WaitHostCopies() waits for it, WaitHostCopiesReading() only when it reads the
+    /// given memory.
     template <typename Func>
-    void RecordHostCopy(Func&& copy) {
+    void RecordHostCopy(VAddr source, u64 size, Func&& copy) {
+        host_copy_sources[(host_copies_issued + 1) % host_copy_sources.size()] = {source,
+                                                                                  source + size};
         Record([copy = std::forward<Func>(copy), this,
                 seq = ++host_copies_issued](vk::CommandBuffer) {
             copy();
@@ -1119,6 +1129,8 @@ private:
     u64 host_copies_issued = 0;
     u64 host_copies_handed = 0; ///< host_copies_issued when commands were last handed over
     std::atomic<u64> host_copies_done{0};
+    /// The guest memory [begin, end) each of the last copies reads, by its number.
+    std::array<std::pair<VAddr, VAddr>, 1024> host_copy_sources{};
     std::atomic<u64> guest_write_epoch{0};
     std::atomic<u64> deferred_signals_issued{0}; ///< by the thread recording (A or B)
     std::shared_ptr<std::atomic<u64>> deferred_signals_done =
