@@ -96,11 +96,12 @@ const char *game_key(const std::string &executable) {
 
 // Decides whether the JOB_SLEEP_PATCHES go in, i.e. whether idle job workers sleep instead of spinning.
 // UNCHARTED_JOB_SLEEP = 0, off, no or spin -> spin. auto (the default) -> spin only for Uncharted 1 on a CPU with at
-// least 8 hardware threads; sleep on smaller CPUs and always in Uncharted 2 and 3. Any other value -> sleep.
+// least 8 hardware threads; sleep on smaller CPUs, on every Mac, and always in Uncharted 2 and 3. Any other value ->
+// sleep.
 bool job_sleep(const std::string &executable) {
     std::string value = lower(strip(env("UNCHARTED_JOB_SLEEP", "auto")));
     if (value == "0" || value == "off" || value == "no" || value == "spin") return false;
-    if (value == "auto") return std::string(game_key(executable)) != "u1" || hardware_threads() < 8;
+    if (value == "auto") return std::string(game_key(executable)) != "u1" || !port::spare_cores_for_spinning();
     return true;
 }
 
