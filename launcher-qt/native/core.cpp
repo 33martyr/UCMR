@@ -4400,17 +4400,14 @@ void ps4pkg_make() {
 // --- the PS3 packages
 
 // One maker per game ("u2", "u3"). The package carries the network layer ps3net.bin (from the maker's folder, so a
-// package made after a launcher update has the newer layer) and the PS3 player's RPCN account. The RPCN password and
-// token stay in memory only: the request file that hands them to the maker lies in a private temporary folder, removed
-// as soon as the maker reports. Inputs (launcher.json "ps3pkg_<game>_<input>"; empty = the launcher's choice): elf (the
-// decrypted EBOOT), update (the installed update folder, with PARAM.SFO), out, rpcn_user, rpcn_host.
+// package made after a launcher update has the newer layer). The PS3 player's RPCN account, RPCN server and community
+// DNS are set in the game (its R2 RPCN menu), not here. The request file lies in a private temporary folder, removed as
+// soon as the maker reports. Inputs (launcher.json "ps3pkg_<game>_<input>"; empty = the launcher's choice): elf (the
+// decrypted EBOOT), update (the installed update folder, with PARAM.SFO), out.
 struct Ps3PkgRun : PkgRun {
     std::string request_dir;          // the private folder of its request file
-    std::string password, token;      // the RPCN password and token typed on the page
 };
 const char *const PS3PKG_INPUTS[] = {"elf", "update", "out"};
-const char *const PS3PKG_HOST = "np.rpcs3.net";
-const int PS3PKG_PORT = 31313;
 Ps3PkgRun ps3pkg_u2, ps3pkg_u3;
 
 Ps3PkgRun &ps3pkg_of(const std::string &game) { return game == "u2" ? ps3pkg_u2 : ps3pkg_u3; }
@@ -4483,22 +4480,6 @@ std::string ps3pkg_out(const std::string &game) {
     const std::string chosen = ps3pkg_chosen(game, "out");
     return as_path(!chosen.empty() ? chosen : join(game == "u2" ? u2_dir() : u3_data(), "PS3 package"));
 }
-// the RPCN server: "host" or "host:port"; empty = RPCN's own (np.rpcs3.net:31313)
-std::pair<std::string, int> ps3pkg_server(const std::string &game) {
-    std::string host = ps3pkg_chosen(game, "rpcn_host");
-    host.erase(0, host.find_first_not_of(" \t"));
-    host.erase(host.find_last_not_of(" \t") + 1);
-    int port = PS3PKG_PORT;
-    const size_t colon = host.rfind(':');
-    if (colon != std::string::npos && colon + 1 < host.size() &&
-        host.find_first_not_of("0123456789", colon + 1) == std::string::npos && host.size() - colon <= 6) {
-        port = std::atoi(host.c_str() + colon + 1);
-        host.erase(colon);
-    }
-    if (host.empty()) host = PS3PKG_HOST;
-    return {host, port > 0 && port < 65536 ? port : PS3PKG_PORT};
-}
-
 // one of the inputs, chosen or cleared
 void ps3pkg_input(const std::string &game, const std::string &key, bool choose) {
     const std::string config = "ps3pkg_" + game + "_" + key;
@@ -4517,18 +4498,7 @@ void ps3pkg_input(const std::string &game, const std::string &key, bool choose) 
              "", array(), set);
 }
 
-// the RPCN password and token: kept here, never in launcher.json
-void ps3pkg_secret(const std::string &game, const std::string &key, const Value &v) {
-    std::string &slot = key == "rpcn_password" ? ps3pkg_of(game).password : ps3pkg_of(game).token;
-    std::fill(slot.begin(), slot.end(), '\0');
-    slot = v.kind == Value::String ? v.s : "";
-    if (key == "rpcn_token") {   // a token is pasted: no spaces
-        slot.erase(0, slot.find_first_not_of(" \t\r\n"));
-        slot.erase(slot.find_last_not_of(" \t\r\n") + 1);
-    }
-}
-
-// the request file's private folder goes as soon as the maker has read it (it holds the password)
+// the request file's private folder goes as soon as the maker has read it
 void ps3pkg_forget_request(Ps3PkgRun &r) {
     if (r.request_dir.empty()) return;
     std::error_code ec;
@@ -4550,16 +4520,11 @@ void ps3pkg_make(const std::string &game) {
         return tell("error", "Choose " + title + "'s installed update folder (the one with PARAM.SFO, e.g. RPCS3's "
                              "dev_hdd0/game/" + (game == "u2" ? "NPUA80698" : "BCES01670") + ") under \"PS3 package (" + title +
                              "): what it is made from\".");
-    std::string user = ps3pkg_chosen(game, "rpcn_user");
-    user.erase(0, user.find_first_not_of(" \t"));
-    user.erase(user.find_last_not_of(" \t") + 1);
-    if (!user.empty() && r.password.empty())
-        return tell("error", "Enter the RPCN password of " + user + " first (it is kept only until the package is made).");
     const std::string out = ps3pkg_out(game);
     std::error_code ec;
     std::filesystem::create_directories(port::path_utf8(out), ec);
     if (ec || !is_dir(out)) return tell("error", "The folder " + out + " can't be written to.");
-    // the request, in a folder only this user may open (it holds the RPCN password), inside the launcher's own folder
+    // the request, in a folder only this user may open, inside the launcher's own folder
     // (nothing goes to the system's temporary folder); removed when the package is made
     ps3pkg_forget_request(r);
     const auto stamp = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -4569,24 +4534,15 @@ void ps3pkg_make(const std::string &game) {
         return tell("error", "The PS3 package maker's request can't be written to " + g.user_dir + ".");
     std::filesystem::permissions(dir, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, ec);
     r.request_dir = port::utf8(dir);
-    const auto server = ps3pkg_server(game);
     Value q = Value::object();
     q.set("game", Value::text(game));
     q.set("elf", Value::text(as_path(elf)));
     q.set("update", Value::text(update));
     q.set("layer", Value::text(ps3pkg_layer()));
     q.set("out", Value::text(out));
-    q.set("rpcn_user", Value::text(user));
-    q.set("rpcn_password", Value::text(r.password));
-    q.set("rpcn_token", Value::text(r.token));
-    q.set("rpcn_host", Value::text(server.first));
-    q.set("rpcn_port", Value::integer(server.second));
     q.set("layer_version", Value::text(sys("launcher_version", g.root)));
-    std::string body = json::dump(q, true);
     const std::string request = join(r.request_dir, "request.json");
-    const bool written = write_text_file(request, body);
-    std::fill(body.begin(), body.end(), '\0');
-    if (!written) {
+    if (!write_text_file(request, json::dump(q, true))) {
         ps3pkg_forget_request(r);
         return tell("error", "The PS3 package maker's request can't be written to the temporary folder.");
     }
@@ -4606,17 +4562,13 @@ void pkg_poll_all() {
     pkg_poll(ps4pkg_run, "@PS4PKG ", " (build the update package from it with your PKG tool)", [](bool) {});
     for (const char *game : {"u2", "u3"}) {
         Ps3PkgRun &r = ps3pkg_of(game);
-        pkg_poll(r, "@PS3PKG ", " (what to do with it: its README.txt)", [&r](bool finished) {
+        pkg_poll(r, "@PS3PKG ", " (what to do with it: its README.txt)", [&r](bool) {
             if (!r.run.step.empty() && r.run.step != "Starting ...") ps3pkg_forget_request(r);   // read: off the disk
-            if (finished) {   // the password is not kept past the MAKE that used it
-                std::fill(r.password.begin(), r.password.end(), '\0');
-                r.password.clear();
-            }
         });
     }
 }
 
-// what the page shows of the makers: their lines, whether the RPCN password is typed, the token, the PS3 makers'
+// what the page shows of the makers: their lines, the PS3 makers'
 // fallbacks (on the Multiplayer tabs only: the look-up reads the disk)
 Value pkg_model() {
     Value m = Value::object();
@@ -4627,8 +4579,6 @@ Value pkg_model() {
         const Ps3PkgRun &r = ps3pkg_of(game);
         Value p = Value::object();
         p.set("status", Value::text(r.run.step));
-        p.set("password", Value::boolean(!r.password.empty()));
-        p.set("token", Value::text(r.token));
         p.set("elf", Value::text(ps3pkg_elf(game)));
         p.set("update", Value::text(ps3pkg_update_found(game)));
         p.set("out", Value::text(ps3pkg_out(game)));
@@ -4638,7 +4588,7 @@ Value pkg_model() {
 }
 
 // the makers' actions (pages.cpp act_mp): ps4pkg, ps4pkg_<input>_choose / _clear, ps3pkg_<game>,
-// ps3pkg_<game>_<input>_choose / _clear, ps3pkg_<game>_rpcn_password / _rpcn_token (with what was typed)
+// ps3pkg_<game>_<input>_choose / _clear
 bool pkg_call(const std::string &name, const Value &v) {
     if (name == "ps4pkg") return ps4pkg_make(), true;
     if (name.compare(0, 7, "ps4pkg_") == 0) {
@@ -4651,7 +4601,6 @@ bool pkg_call(const std::string &name, const Value &v) {
     if (name == "ps3pkg_u2" || name == "ps3pkg_u3") return ps3pkg_make(name.substr(7)), true;
     if (name.compare(0, 10, "ps3pkg_u2_") == 0 || name.compare(0, 10, "ps3pkg_u3_") == 0) {
         const std::string game = name.substr(7, 2), rest = name.substr(10);
-        if (rest == "rpcn_password" || rest == "rpcn_token") return ps3pkg_secret(game, rest, v), true;
         const size_t cut = rest.rfind('_');
         const std::string key = rest.substr(0, cut), what = cut == std::string::npos ? "" : rest.substr(cut + 1);
         for (const char *k : PS3PKG_INPUTS)
@@ -4661,12 +4610,9 @@ bool pkg_call(const std::string &name, const Value &v) {
     return false;
 }
 
-// the RPCN password goes with the launcher
+// the request files go with the launcher
 void pkg_close() {
-    for (Ps3PkgRun *r : {&ps3pkg_u2, &ps3pkg_u3}) {
-        ps3pkg_forget_request(*r);
-        std::fill(r->password.begin(), r->password.end(), '\0');
-    }
+    for (Ps3PkgRun *r : {&ps3pkg_u2, &ps3pkg_u3}) ps3pkg_forget_request(*r);
 }
 
 void close_launcher() {

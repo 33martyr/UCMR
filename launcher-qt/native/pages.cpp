@@ -2815,8 +2815,8 @@ void pkg_status(const std::string &p, const std::string &key, const Value &m, st
     if (!status.empty()) rows.push_back(label(p + "line:" + key + "_status", status, DIM, CARD, 9));
 }
 
-// The PS3 package maker of one game: MAKE, then a fold-out with the files and folders it is made from and the PS3
-// player's RPCN account (name and server saved in launcher.json; password and token only in the core's memory).
+// The PS3 package maker of one game: MAKE, then a fold-out with the files and folders it is made from. The PS3
+// player's RPCN account, RPCN server and community DNS are set in the game itself (its R2 RPCN menu), not here.
 void ps3pkg_rows(const State &state, const std::string &p, const std::string &game, std::vector<Value> &rows) {
     const std::string title = game == "u2" ? "Uncharted 2" : "Uncharted 3", id = game == "u2" ? "NPUA80698" : "BCES01670";
     rows.push_back(row(p + "row:crossplay_ps3", "PS3 package maker",
@@ -2838,20 +2838,6 @@ void ps3pkg_rows(const State &state, const std::string &p, const std::string &ga
                                                    : std::string("Not chosen and not found: choose it."),
                                DIM, CARD, 9));
     }
-    const std::string f = "ps3pkg:" + game + ":";
-    inputs.push_back(row(p + "row:" + f + "rpcn_user", "RPCN account name",
-                         "The PS3 player's own RPCN account (not the one this PC signs in with). Empty: the package keeps "
-                         "the console's own sign-in.",
-                         entry_well(p, f + "rpcn_user", config_set(state, "ps3pkg_" + game + "_rpcn_user"))));
-    // the password is never sent back to the page: 8 dots once it is typed
-    inputs.push_back(row(p + "row:" + f + "rpcn_password", "RPCN password", "Kept only until the package is made; never saved.",
-                         entry_well(p, f + "rpcn_password", m.get("password") && m.get("password")->truthy() ? "********" : "", true)));
-    inputs.push_back(row(p + "row:" + f + "rpcn_token", "RPCN token (optional)",
-                         "The token RPCN e-mailed for a new account, while it was never used. Not saved.",
-                         entry_well(p, f + "rpcn_token", str_or(m.get("token"), ""))));
-    inputs.push_back(row(p + "row:" + f + "rpcn_host", "RPCN server",
-                         "Empty: RPCN's own server, np.rpcs3.net (port 31313; another port as host:port).",
-                         entry_well(p, f + "rpcn_host", config_set(state, "ps3pkg_" + game + "_rpcn_host"))));
     rows.push_back(folded_group(p + "ps3pkg_" + game, "PS3 package: what it is made from", std::move(inputs)));
     pkg_status(p, "ps3pkg_" + game, m, rows);
 }
@@ -2885,27 +2871,18 @@ Value crossplay_section(const State &state, const std::string &p, const std::str
 
 // The makers' buttons and text boxes on a Multiplayer tab (crossplay_section) -> core.cpp pkg_call: "crossplay:ps4" ->
 // "ps4pkg", "ps4pkg:<input>:choose" -> "ps4pkg_<input>_choose", "crossplay:ps3_<game>" -> "ps3pkg_<game>",
-// "ps3pkg:<game>:<input>:choose" -> "ps3pkg_<game>_<input>_choose". The RPCN account name and server are saved; the
-// password and token go to the core's memory.
-bool act_pkg(const std::string &key, const std::string &kind, const Value &value, Changes &changes) {
-    auto call = [&changes](std::string name, const Value *v) {
+// "ps3pkg:<game>:<input>:choose" -> "ps3pkg_<game>_<input>_choose".
+bool act_pkg(const std::string &key, const std::string &kind, const Value &, Changes &changes) {
+    auto call = [&changes](std::string name) {
         for (auto &c : name) if (c == ':') c = '_';
         changes.call = Value::object();
         changes.call.set("name", Value::text(name));
-        if (v) changes.call.set("value", *v);
         return true;
     };
     if (kind == "button") {
-        if (key == "crossplay:ps4" || key.compare(0, 7, "ps4pkg:") == 0) return call(key == "crossplay:ps4" ? "ps4pkg" : key, nullptr);
-        if (key == "crossplay:ps3_u2" || key == "crossplay:ps3_u3") return call("ps3pkg_" + key.substr(14), nullptr);
-        if (key.compare(0, 7, "ps3pkg:") == 0) return call(key, nullptr);
-    }
-    if (key.compare(0, 13, "field:ps3pkg:") == 0 && key.size() > 16 && (key.compare(13, 3, "u2:") == 0 || key.compare(13, 3, "u3:") == 0)) {
-        const std::string game = key.substr(13, 2), field = key.substr(16);
-        const Value typed = Value::text(value.kind == Value::String ? value.s : "");
-        if (kind == "entry" && (field == "rpcn_user" || field == "rpcn_host")) changes.config.set("ps3pkg_" + game + "_" + field, typed);
-        else if (kind == "entry" && (field == "rpcn_password" || field == "rpcn_token")) call("ps3pkg_" + game + "_" + field, &typed);
-        return kind == "entry" || kind == "enter";
+        if (key == "crossplay:ps4" || key.compare(0, 7, "ps4pkg:") == 0) return call(key == "crossplay:ps4" ? "ps4pkg" : key);
+        if (key == "crossplay:ps3_u2" || key == "crossplay:ps3_u3") return call("ps3pkg_" + key.substr(14));
+        if (key.compare(0, 7, "ps3pkg:") == 0) return call(key);
     }
     return false;
 }
