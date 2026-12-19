@@ -704,8 +704,8 @@ bool write_text_file(const std::string &path, const std::string &text);
 // changes (gow3_pc u2mp/voice.h SettingsFile). Written when a voice setting changed or the file is missing.
 // EXPERIMENTAL -> Gameplay's switches ride along ("no_camera_shake=0/1"): the runtime holds or releases their game values
 // as they change (gow3_pc pokes.cpp GOW3_LIVE_POKE).
-// CHEATS: every developer switch and the game speed need the cheat password (cheat_lock.h); the two unlocks do not.
-// Once it was given, launcher.json keeps its key (cheat_key).
+// CHEATS: anyone can turn on a developer switch or the game speed; multiplayer with one of them on needs the cheat
+// password (cheat_lock.h); the two unlocks never do. Once it was given, launcher.json keeps its key (cheat_key).
 const char *const LOCKED_CHEATS[] = {"invincible", "ammo", "noreload", "grenades", "onehit", "debug"};
 const char *const GAME_SPEEDS[] = {"0.2", "0.5", "1.75"};   // the game speeds other than Normal
 bool cheats_unlocked() { return cheat_lock::key_valid(text(g.config, "cheat_key")); }
@@ -4644,7 +4644,7 @@ void cheat_unlock() {
     }
     g.config.set("cheat_key", Value::text(key));
     write_config();
-    set_status("Cheat password accepted.", "Every cheat can be turned on now on this PC, also in a game with multiplayer.");
+    set_status("Cheat password accepted.", "On this PC the cheats now stay on also in a game with multiplayer.");
 }
 
 void call(const std::string &name, const Value *value) {
@@ -4652,9 +4652,6 @@ void call(const std::string &name, const Value *value) {
     if (pkg_call(name, v)) return;   // the console package makers
     if (name == "cheat_password") g.cheat_typed = v.kind == Value::String ? v.s : "";
     else if (name == "cheat_unlock") cheat_unlock();
-    else if (name == "cheat_locked")
-        set_status("This cheat needs the cheat password.",
-                   "Type it under Cheat password on this page. Unlock all chapters and Unlock all rewards work without it.");
     else if (name == "desktop_shortcut") make_shortcuts("launcher");
     else if (name == "game_shortcuts") make_shortcuts("games");
     else if (name == "add_to_steam") action("add_to_steam", Value::boolean(false));
