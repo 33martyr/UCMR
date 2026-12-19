@@ -29,6 +29,7 @@
 #include "common/debug.h"
 #include "common/polyfill_thread.h"
 #include "common/thread.h"
+#include "gow3_threads.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/kernel/process.h"
@@ -360,6 +361,7 @@ bool g_readback_woken = false;               ///< guarded by the target's submit
 
 void Liverpool::ProcessLoop(std::stop_token stoken) {
     Common::SetCurrentThreadName("shadPS4:GpuCommandProcessor");
+    Gow3Threads::MakeFrameThread();
 #if defined(__APPLE__)
     // macOS: no clock of another thread (pthread_getcpuclockid): the GPU thread time stays out of the statistics
 #elif !defined(_WIN32)

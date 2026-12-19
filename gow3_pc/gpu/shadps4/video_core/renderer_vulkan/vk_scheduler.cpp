@@ -578,6 +578,7 @@ void Scheduler::SyncRecording() {
 
 void Scheduler::RecorderThread(std::stop_token stoken) {
     Common::SetCurrentThreadName("gow3:VkRecorder");
+    Gow3Threads::MakeFrameThread();
 #ifdef _WIN32
     Gow3Profiler::Start(GetCurrentThreadId(), "Vulkan recording thread");
 #endif
