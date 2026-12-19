@@ -637,6 +637,16 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
     m_page->setPage(backend->page(), backend->tab());
 }
 
+// A window that is still shown when the program ends (an exit that does not go through Backend::finished, which hides
+// it first) is hidden here, while it is whole. Otherwise Qt hides it in QWindow's destructor, after this class's items
+// and the content item are gone, and the handlers of that change (layout()) used them: a crash while closing, seen on
+// macOS. A window that is hidden already, or was never shown (--play), is left as it is.
+LauncherWindow::~LauncherWindow()
+{
+    if (isVisible())
+        hide();
+}
+
 // The window: the side bar on the left (full height), and right of it the header art (168) with the selected game
 // and the game cards, the page (the rest) and the floating PLAY bar with a gap under it. The title buttons sit in the
 // top right corner; thin grips along the edges resize the window (none while it is maximized).
