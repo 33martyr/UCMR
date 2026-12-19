@@ -175,6 +175,7 @@ private:
 
     void Run(std::stop_token stop) {
         Common::SetCurrentThreadName("gow3:DrawRec");
+        Gow3Threads::MakeFrameThread();
 #ifdef _WIN32
         Gow3Profiler::Start(GetCurrentThreadId(), "draw recording thread");
 #endif

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdlib>
 #include <thread>
 #ifdef _WIN32
 #include <bit>
@@ -40,6 +41,19 @@ inline unsigned Available() { return std::max(1u, std::thread::hardware_concurre
 
 /// The calling thread only runs when cores are otherwise idle (macOS's background quality of service).
 inline void MakeBackground() { pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0); }
+
+/// The calling thread makes the frame: when there are more busy threads than cores, it gets one first. macOS gives a
+/// thread without a class the same share as every other one, so the game's job workers and other programs held up the
+/// few threads each frame waits for. GOW3_FRAME_THREAD_PRIORITY=0: no class, as before.
+inline void MakeFrameThread() {
+    static const bool on = [] {
+        const char* env = std::getenv("GOW3_FRAME_THREAD_PRIORITY");
+        return !(env && env[0] == '0');
+    }();
+    if (on) {
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+}
 #else
 
 /// Hardware threads available to the process.
@@ -59,6 +73,11 @@ inline void MakeBackground() {
         setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 19);
     }
 }
+#endif
+
+#ifndef __APPLE__
+/// The calling thread makes the frame (macOS only: not measured on Windows and Linux).
+inline void MakeFrameThread() {}
 #endif
 
 } // namespace Gow3Threads

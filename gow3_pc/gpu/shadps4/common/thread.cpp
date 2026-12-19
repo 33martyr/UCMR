@@ -184,6 +184,8 @@ void SetCurrentThreadPriority(ThreadPriority new_priority) {
     const auto scheduling_type = SCHED_OTHER;
     s32 max_prio = sched_get_priority_max(scheduling_type);
     s32 min_prio = sched_get_priority_min(scheduling_type);
+    // gow3: this always gives 4, the highest priority. Kept on purpose: with a real Low, measured on a Mac with an empty
+    // shader cache, new shaders came later and the longest frame grew from 240 to 360 ms (Linux has one priority here).
     u32 level = std::max(static_cast<u32>(new_priority) + 1, 4U);
 
     struct sched_param params;
