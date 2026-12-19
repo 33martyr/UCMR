@@ -7,6 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#ifdef __APPLE__
+#include "../gpu/shadps4/common/spin_mutex.h"
+#endif
 #include <errno.h>
 #include <time.h>
 #ifdef _WIN32
@@ -87,7 +90,16 @@ static int32_t ensure_mutex(GuestMutex **mutex) {
 static ABI int32_t mutex_lock(GuestMutex **mutex) {
     int32_t e = ensure_mutex(mutex);
     if (e) return e;
-    e = orbis_error(pthread_mutex_lock(&(*mutex)->native));
+    pthread_mutex_t *native = &(*mutex)->native;
+#ifdef __APPLE__
+    /* macOS sleeps in the kernel as soon as a mutex is taken: try again for a few microseconds first */
+    e = pthread_mutex_trylock(native);
+    if (e == EBUSY) Common::SpinForLock([&] { return (e = pthread_mutex_trylock(native)) != EBUSY; });
+    if (e == EBUSY) e = pthread_mutex_lock(native);
+    e = orbis_error(e);
+#else
+    e = orbis_error(pthread_mutex_lock(native));
+#endif
     if (!e) ++locks;
     return e;
 }
