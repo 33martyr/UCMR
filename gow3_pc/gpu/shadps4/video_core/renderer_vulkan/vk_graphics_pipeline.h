@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstring>
 
 #include <boost/container/static_vector.hpp>
 #include <xxhash.h>
@@ -90,7 +91,18 @@ struct GraphicsPipelineKey {
     };
 
     GraphicsPipelineKey() {
-        std::memset(this, 0, sizeof(*this));
+        std::memset(static_cast<void*>(this), 0, sizeof(*this));
+    }
+    // gow3 19 Dec 2026: every byte, with the padding: the key is hashed, compared and stored as raw bytes. A
+    // copy made by the compiler goes member by member and leaves out the padding, which then holds whatever
+    // was on the stack. Pipelines the warm-up had loaded were kept under such keys, not found, and built again
+    // in play (Uncharted 3 multiplayer on macOS, 80 seconds of running around: about 620, with this 140).
+    GraphicsPipelineKey(const GraphicsPipelineKey& other) noexcept {
+        std::memcpy(static_cast<void*>(this), &other, sizeof(*this));
+    }
+    GraphicsPipelineKey& operator=(const GraphicsPipelineKey& other) noexcept {
+        std::memmove(static_cast<void*>(this), &other, sizeof(*this));
+        return *this;
     }
 
     /// The number of colour slots the pipeline and its render pass declare.
