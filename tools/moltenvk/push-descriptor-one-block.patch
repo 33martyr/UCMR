@@ -1,0 +1,151 @@
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.h b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.h
+index 5119f85..812cbc7 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.h
+@@ -22,6 +22,7 @@
+ #include "MVKMTLResourceBindings.h"
+ #include "MVKSync.h"
+ #include "MVKSmallVector.h"
++#include <memory>
+ 
+ class MVKCommandBuffer;
+ class MVKPipeline;
+@@ -270,9 +271,10 @@ public:
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+-	void clearDescriptorWrites();
+ 
+ 	MVKSmallVector<VkWriteDescriptorSet, 1> _descriptorWrites;
++	std::unique_ptr<uint64_t[]> _descriptorData;
++	size_t _descriptorDataCapacity = 0;
+ 	MVKPipelineLayout* _pipelineLayout = nullptr;
+ 	VkPipelineBindPoint _pipelineBindPoint;
+ 	uint32_t _set;
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+index 9092954..2031868 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+@@ -381,6 +381,15 @@
+ #pragma mark -
+ #pragma mark MVKCmdPushDescriptorSet
+ 
++static const VkWriteDescriptorSetInlineUniformBlock* getInlineUniformBlock(const VkWriteDescriptorSet& descWrite) {
++	for (const auto* next = (const VkBaseInStructure*)descWrite.pNext; next; next = next->pNext) {
++		if (next->sType == VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK) {
++			return (const VkWriteDescriptorSetInlineUniformBlock*)next;
++		}
++	}
++	return nullptr;
++}
++
+ VkResult MVKCmdPushDescriptorSet::setContent(MVKCommandBuffer* cmdBuff,
+ 											 VkPipelineBindPoint pipelineBindPoint,
+ 											 VkPipelineLayout layout,
+@@ -395,42 +404,41 @@
+ 
+ 	_pipelineLayout->retain();
+ 
+-	// Add the descriptor writes
+-	clearDescriptorWrites();	// Clear for reuse
++	// Add the descriptor writes, with a copy of the data they point to. The copies of one command
++	// are kept in one block, which the command reuses when it comes out of the pool again.
++	size_t dataSize = 0;
++	for (uint32_t dwIdx = 0; dwIdx < descriptorWriteCount; dwIdx++) {
++		const VkWriteDescriptorSet& descWrite = pDescriptorWrites[dwIdx];
++		if (descWrite.pImageInfo) { dataSize += sizeof(VkDescriptorImageInfo) * descWrite.descriptorCount; }
++		if (descWrite.pBufferInfo) { dataSize += sizeof(VkDescriptorBufferInfo) * descWrite.descriptorCount; }
++		if (descWrite.pTexelBufferView) { dataSize += sizeof(VkBufferView) * descWrite.descriptorCount; }
++		if (getInlineUniformBlock(descWrite)) { dataSize += sizeof(VkWriteDescriptorSetInlineUniformBlock); }
++	}
++	if (dataSize > _descriptorDataCapacity) {
++		_descriptorData.reset(new uint64_t[mvkCeilingDivide(dataSize, sizeof(uint64_t))]);
++		_descriptorDataCapacity = dataSize;
++	}
++	auto* pData = reinterpret_cast<char*>(_descriptorData.get());
++	auto copyData = [&pData](auto*& pInfo, uint32_t count) {
++		static_assert(alignof(decltype(*pInfo)) <= alignof(uint64_t) && sizeof(*pInfo) % alignof(uint64_t) == 0);
++		size_t size = sizeof(*pInfo) * count;
++		memcpy(pData, pInfo, size);
++		pInfo = reinterpret_cast<std::remove_reference_t<decltype(pInfo)>>(pData);
++		pData += size;
++	};
++	_descriptorWrites.clear();
+ 	_descriptorWrites.reserve(descriptorWriteCount);
+ 	for (uint32_t dwIdx = 0; dwIdx < descriptorWriteCount; dwIdx++) {
+ 		_descriptorWrites.push_back(pDescriptorWrites[dwIdx]);
+ 		VkWriteDescriptorSet& descWrite = _descriptorWrites.back();
+-		// Make a copy of the associated data.
+-		if (descWrite.pImageInfo) {
+-			auto* pNewImageInfo = new VkDescriptorImageInfo[descWrite.descriptorCount];
+-			std::copy_n(descWrite.pImageInfo, descWrite.descriptorCount, pNewImageInfo);
+-			descWrite.pImageInfo = pNewImageInfo;
+-		}
+-		if (descWrite.pBufferInfo) {
+-			auto* pNewBufferInfo = new VkDescriptorBufferInfo[descWrite.descriptorCount];
+-			std::copy_n(descWrite.pBufferInfo, descWrite.descriptorCount, pNewBufferInfo);
+-			descWrite.pBufferInfo = pNewBufferInfo;
+-		}
+-		if (descWrite.pTexelBufferView) {
+-			auto* pNewTexelBufferView = new VkBufferView[descWrite.descriptorCount];
+-			std::copy_n(descWrite.pTexelBufferView, descWrite.descriptorCount, pNewTexelBufferView);
+-			descWrite.pTexelBufferView = pNewTexelBufferView;
+-		}
+-		const VkWriteDescriptorSetInlineUniformBlock* pInlineUniformBlock = nullptr;
+-		for (const auto* next = (VkBaseInStructure*)descWrite.pNext; next; next = next->pNext) {
+-			switch (next->sType) {
+-				case VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK: {
+-					pInlineUniformBlock = (VkWriteDescriptorSetInlineUniformBlock*)next;
+-					break;
+-				}
+-				default:
+-					break;
+-			}
+-		}
+-		if (pInlineUniformBlock) {
+-			auto *pNewInlineUniformBlock = new VkWriteDescriptorSetInlineUniformBlock(*pInlineUniformBlock);
+-			pNewInlineUniformBlock->pNext = nullptr; // clear pNext just in case, no other extensions are supported at this time
++		if (descWrite.pImageInfo) { copyData(descWrite.pImageInfo, descWrite.descriptorCount); }
++		if (descWrite.pBufferInfo) { copyData(descWrite.pBufferInfo, descWrite.descriptorCount); }
++		if (descWrite.pTexelBufferView) { copyData(descWrite.pTexelBufferView, descWrite.descriptorCount); }
++		if (const auto* pInlineUniformBlock = getInlineUniformBlock(descWrite)) {
++			VkWriteDescriptorSetInlineUniformBlock inlineUniformBlock = *pInlineUniformBlock;
++			inlineUniformBlock.pNext = nullptr; // clear pNext just in case, no other extensions are supported at this time
++			const auto* pNewInlineUniformBlock = &inlineUniformBlock;
++			copyData(pNewInlineUniformBlock, 1);
+ 			descWrite.pNext = pNewInlineUniformBlock;
+ 		}
+ 	}
+@@ -443,32 +451,9 @@
+ }
+ 
+ MVKCmdPushDescriptorSet::~MVKCmdPushDescriptorSet() {
+-	clearDescriptorWrites();
+ 	if (_pipelineLayout) { _pipelineLayout->release(); }
+ }
+ 
+-void MVKCmdPushDescriptorSet::clearDescriptorWrites() {
+-	for (VkWriteDescriptorSet &descWrite : _descriptorWrites) {
+-		if (descWrite.pImageInfo) { delete[] descWrite.pImageInfo; }
+-		if (descWrite.pBufferInfo) { delete[] descWrite.pBufferInfo; }
+-		if (descWrite.pTexelBufferView) { delete[] descWrite.pTexelBufferView; }
+-
+-		const VkWriteDescriptorSetInlineUniformBlock* pInlineUniformBlock = nullptr;
+-		for (const auto* next = (VkBaseInStructure*)descWrite.pNext; next; next = next->pNext) {
+-			switch (next->sType) {
+-				case VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK: {
+-					pInlineUniformBlock = (VkWriteDescriptorSetInlineUniformBlock*)next;
+-					break;
+-				}
+-				default:
+-					break;
+-			}
+-		}
+-		if (pInlineUniformBlock) { delete pInlineUniformBlock; }
+-	}
+-	_descriptorWrites.clear();
+-}
+-
+ 
+ #pragma mark -
+ #pragma mark MVKCmdPushDescriptorSetWithTemplate

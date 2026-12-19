@@ -2,7 +2,7 @@ MoltenVK in this package: changed from Khronos's MoltenVK 1.4.2
 ================================================================
 
 libMoltenVK.dylib in this package is built from the source of MoltenVK 1.4.2
-(https://github.com/KhronosGroup/MoltenVK, tag v1.4.2, Apache License 2.0, see LICENSE beside this file) with five
+(https://github.com/KhronosGroup/MoltenVK, tag v1.4.2, Apache License 2.0, see LICENSE beside this file) with six
 changes by the UCMR project. The changes are the .patch files beside this file; nothing else differs from Khronos's
 source. Number 4 is a change to SPIRV-Cross, the library MoltenVK uses to write its Metal shaders (Apache License 2.0).
 tools/build_moltenvk.sh in the UCMR repository builds it.
@@ -100,3 +100,20 @@ Why
   MoltenVK fills itself. MoltenVK 1.4.2 filled it only in vkCmdBindDescriptorSets, so after a push the shader saw the
   sizes of an earlier set, or zero. The game runtime's shaders use the length to drop stores past the end of a buffer
   (Metal does not drop them itself), and with a wrong length they dropped every store: the picture stayed black.
+
+
+6. push-descriptor-one-block.patch
+
+The changed files
+  MoltenVK/MoltenVK/Commands/MVKCmdPipeline.h
+  MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+
+What the change does
+  A recorded vkCmdPushDescriptorSet keeps its copies of the image, buffer and texel buffer data in one block of
+  memory, which the command object uses again the next time it is recorded, instead of one allocation per descriptor
+  write that is freed at the next recording. The copied data are the same.
+
+Why
+  The game runtime pushes its descriptors with every draw, about 2,400 times a frame in Uncharted 1's jungle with
+  several descriptor writes each. Allocating and freeing those copies was the largest single cost of the thread that
+  records the Vulkan commands. Frame rate there (M5 Pro): 130.7 to 135.2 FPS, the slowest 1 % 80 to 93 FPS.

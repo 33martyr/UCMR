@@ -21,6 +21,7 @@ Useful settings (environment, for diagnostics; the launcher sets the usual ones)
 | `GOW3_GPU_ID=<n>` | Vulkan device to use (index in the log's GPU list). |
 | `GOW3_ASYNC_READBACK=1` | GPU readbacks without waiting for the frame (launcher: Faster GPU readbacks). |
 | `GOW3_FRAME_STATS=1`, `GOW3_FAULT_STATS=1`, `GOW3_PERF_DIAG=1` | Frame, fault and wait statistics every 5 s in the log. |
+| `GOW3_THREADED_BEGIN=1`, `=0` | Command buffers begin on the Vulkan recording thread (the default on macOS) or on the thread that submits them (elsewhere). |
 | `GOW3_GPU_PROFILE=1` | GPU time per render pass (slows rendering). |
 | `GOW3_FAULT_TRACE=1` | The first 64 access violations, written straight to the log. |
 | `GOW3_DUMP_SHADERS=1` | Shader binaries, IR and SPIR-V to the shader dump folder. |
