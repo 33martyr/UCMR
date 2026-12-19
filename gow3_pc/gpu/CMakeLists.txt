@@ -497,6 +497,11 @@ target_compile_definitions(pipeline-binary-cache-test PRIVATE NOMINMAX WIN32_LEA
 target_include_directories(pipeline-binary-cache-test PRIVATE shim shadps4 third_party/gcn/include)
 target_link_libraries(pipeline-binary-cache-test PRIVATE gow3gpu)
 target_compile_options(pipeline-binary-cache-test PRIVATE -fPIC)
+add_executable(pipeline-key-copy-test EXCLUDE_FROM_ALL ../tests/test_pipeline_key_copy.cpp
+    ../tests/test_gpu_runtime_stubs.cpp)
+target_compile_definitions(pipeline-key-copy-test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pipeline-key-copy-test PRIVATE shim shadps4 third_party/gcn/include)
+target_link_libraries(pipeline-key-copy-test PRIVATE gow3gpu)
 add_executable(pipeline-binary-initialization-test EXCLUDE_FROM_ALL
     ../tests/test_pipeline_binary_initialization.cpp ../tests/test_gpu_runtime_stubs.cpp)
 target_compile_definitions(pipeline-binary-initialization-test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
