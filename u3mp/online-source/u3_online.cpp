@@ -191,8 +191,7 @@ struct RelayCtl {
     bool close_req = false;          // u3o_relay_close: the session thread closes the listener and the link
     int state = 0;                   // 0 off, 1 listening, 2 linked
     // The launcher hands both games their relay at every start (the Collection menu can switch games), so which game a
-    // link belongs to is told by the key it sends, not by the last hand-off.
-    std::atomic<bool> u2_only{false};   // the current link is Uncharted 2's: only u2_online.dll's commands are forwarded
+    // link belongs to is told by the key it sends, not by the last hand-off (each link keeps its own filter).
     // links answered with N_LAUNCHER_SIGNED_OUT while no session runs (u3o_relay_refuse): read until the game closes them,
     // so closing never resets the connection before the game has read the notice; closed after 2 s at the latest
     std::vector<std::pair<SOCKET, ULONGLONG>> refused;
@@ -520,12 +519,22 @@ private:
     bool signed_in_ = false;
     int mode_ = 0;
     bool op_done_ = false;
-    // abi 4 relay: the game's link (served by this thread only)
-    SOCKET gsock_ = INVALID_SOCKET;
-    bool gauth_ = false, glogged_ = false;
-    bool gpres_ = false;   // the linked game set a presence (SetPresence 51) through this session
-    std::vector<uint8_t> gin_;
-    std::map<uint64_t, uint64_t> gids_;   // RPCN packet id -> the game's
+    // abi 4 relay: the game's links (served by this thread only). Every RPCN use of a running game goes through this
+    // session, and one game can have more than one link at a time: Uncharted 3's helper and the in-game menu's friends
+    // link (u2_online.dll) both run in an Uncharted 3 multiplayer game. Each link has its own key check, filter, requests
+    // and replies; notifications go to every signed-in link.
+    struct GameLink {
+        SOCKET sock = INVALID_SOCKET;
+        bool auth = false, logged = false;
+        bool pres = false;      // this link set a presence (SetPresence 51) through this session
+        bool u2_only = false;   // Uncharted 2's key: only u2_online.dll's commands are forwarded
+        std::vector<uint8_t> in;
+        uint64_t serial = 0;
+    };
+    static constexpr size_t kMaxLinks = 4;   // a fifth link replaces the oldest (a game that ended without closing its own)
+    std::vector<GameLink> links_;            // closed links (sock INVALID_SOCKET) are removed by reap_links
+    uint64_t link_serial_ = 0;
+    std::map<uint64_t, std::pair<uint64_t, uint64_t>> gids_;   // RPCN packet id -> (the link's serial, the game's id)
     std::vector<uint8_t> login_body_;     // this session's Login reply (the game's Login gets it)
     uint32_t version_ = 0;
     std::deque<std::pair<uint16_t, std::vector<uint8_t>>> fr_notes_;   // friend notifications since the Login
@@ -735,10 +744,11 @@ private:
                 continue;
             }
             last_rx = now();
-            if (p.type == T_REPLY && gids_.count(p.id)) {   // the game's request: back under its id
-                uint64_t gid = gids_[p.id];
+            if (p.type == T_REPLY && gids_.count(p.id)) {   // a game's request: back to its link under its id
+                const auto to = gids_[p.id];
                 gids_.erase(p.id);
-                game_send(T_REPLY, p.cmd, gid, p.body);
+                if (GameLink *k = link_of(to.first)) game_send(*k, T_REPLY, p.cmd, to.second, p.body);
+                reap_links();
                 continue;
             }
             if (p.type == T_NOTIFY) {
@@ -748,7 +758,9 @@ private:
                     fr_notes_.push_back({p.cmd, p.body});
                     if (fr_notes_.size() > 4000) fr_notes_.pop_front();
                 }
-                if (glogged_) game_send(T_NOTIFY, p.cmd, p.id, p.body);
+                for (size_t i = 0; i < links_.size(); i++)
+                    if (links_[i].sock != INVALID_SOCKET && links_[i].logged) game_send(links_[i], T_NOTIFY, p.cmd, p.id, p.body);
+                reap_links();
             }
             if (p.type == T_REPLY && beat && p.id == beat) {
                 beat = 0;
@@ -836,31 +848,60 @@ private:
     // -- abi 4 relay --
     void set_relay_state() {
         std::lock_guard<std::mutex> l(relay_.m);
-        relay_.state = relay_.lsock == INVALID_SOCKET ? 0 : (gsock_ != INVALID_SOCKET && gauth_) ? 2 : 1;
+        bool linked = false;
+        for (const GameLink &k : links_) linked |= k.sock != INVALID_SOCKET && k.auth;
+        relay_.state = relay_.lsock == INVALID_SOCKET ? 0 : linked ? 2 : 1;
+    }
+    GameLink *link_of(uint64_t serial) {
+        for (GameLink &k : links_)
+            if (k.serial == serial && k.sock != INVALID_SOCKET) return &k;
+        return nullptr;
+    }
+    bool other_link(const GameLink &k, bool GameLink::*flag) const {   // another open link with that flag set
+        for (const GameLink &o : links_)
+            if (&o != &k && o.sock != INVALID_SOCKET && o.*flag) return true;
+        return false;
+    }
+    void reap_links() {
+        links_.erase(std::remove_if(links_.begin(), links_.end(), [](const GameLink &k) { return k.sock == INVALID_SOCKET; }),
+                     links_.end());
     }
     // The game's presence stays on this session after the game is gone (closed, crashed or killed): friends kept seeing
     // "in Uncharted 3" and sent join requests nobody answered (20 s each, 2026-11-12 logs). When the link closes, an empty
-    // presence under the empty com id replaces it, as u2_online.dll sends when Uncharted 2 leaves.
-    void clear_game_presence() {
-        if (!gpres_) return;
-        gpres_ = false;
+    // presence under the empty com id replaces it, as u2_online.dll sends when Uncharted 2 leaves. Not while another
+    // link that set a presence stays open: the session's presence is that link's then.
+    void clear_game_presence(GameLink &k) {
+        if (!k.pres) return;
+        k.pres = false;
+        if (other_link(k, &GameLink::pres)) return;
         if (sock_ == INVALID_SOCKET || closing_) return;
         static const char empty_com[] = "000000000_00";
         std::vector<uint8_t> body(16, 0);   // com id (12), u32 size 0: no title, status or data
         memcpy(body.data(), empty_com, 12);
         try { send_packet(C_SET_PRESENCE, body); } catch (const Failure &) {}
     }
-    void relay_close_link() {
-        // A game that signed in through the link may have joined RPCN rooms (Uncharted 2's Matching2 rooms): ResetState
-        // (7) leaves them, as RPCS3 does when a game ends, because this session itself stays signed in.
-        clear_game_presence();
-        if (gsock_ != INVALID_SOCKET && glogged_ && sock_ != INVALID_SOCKET && !closing_) {
+    // One link closes (marked closed; reap_links removes it). reset: a game that signed in through the link may have
+    // joined RPCN rooms (Uncharted 2's Matching2 rooms): ResetState (7) leaves them, as RPCS3 does when a game ends,
+    // because this session itself stays signed in. ResetState is the whole session's, so it is sent when the last
+    // signed-in link closes.
+    void close_link(GameLink &k, bool reset = true) {
+        if (k.sock == INVALID_SOCKET) return;
+        clear_game_presence(k);
+        if (reset && k.logged && !other_link(k, &GameLink::logged) && sock_ != INVALID_SOCKET && !closing_) {
             try { send_packet(C_RESET_STATE, {}); } catch (const Failure &) {}
         }
-        if (gsock_ != INVALID_SOCKET) { shutdown(gsock_, SD_BOTH); closesocket(gsock_); }
-        gsock_ = INVALID_SOCKET;
-        gauth_ = glogged_ = false;
-        gin_.clear();
+        shutdown(k.sock, SD_BOTH);
+        closesocket(k.sock);
+        k.sock = INVALID_SOCKET;
+        k.auth = k.logged = false;
+        if (!k.in.empty()) SecureZeroMemory(k.in.data(), k.in.size());
+        k.in.clear();
+        for (auto it = gids_.begin(); it != gids_.end();) it = it->second.first == k.serial ? gids_.erase(it) : std::next(it);
+        set_relay_state();
+    }
+    void close_all_links(bool reset) {
+        for (size_t i = 0; i < links_.size(); i++) close_link(links_[i], reset);
+        reap_links();
         gids_.clear();
         set_relay_state();
     }
@@ -872,30 +913,32 @@ private:
             if (relay_.close_req) {
                 relay_.close_req = false;
                 closed = true;
-                if (gsock_ != INVALID_SOCKET) { shutdown(gsock_, SD_BOTH); closesocket(gsock_); }
-                gsock_ = INVALID_SOCKET;
-                gauth_ = glogged_ = false;
-                gin_.clear();
-                gids_.clear();
             }
             ls = relay_.lsock;
         }
-        if (closed) clear_game_presence();   // the game has ended (outside the lock: it writes to the server)
+        // the game has ended: its links close, their presence is cleared (outside the lock: it writes to the server and
+        // set_relay_state takes the lock)
+        if (closed) close_all_links(false);
         return ls;
     }
-    // waits up to ms for RPCN data (true), serving the listener and the game's link meanwhile
+    // waits up to ms for RPCN data (true), serving the listener and the games' links meanwhile
     bool relay_wait(int ms) {
         SOCKET ls = relay_listener();
         if (u3tls_pending(tls_)) return true;
         fd_set r; FD_ZERO(&r); FD_SET(sock_, &r);
         if (ls != INVALID_SOCKET) FD_SET(ls, &r);
-        if (gsock_ != INVALID_SOCKET) FD_SET(gsock_, &r);
+        for (const GameLink &k : links_)
+            if (k.sock != INVALID_SOCKET) FD_SET(k.sock, &r);
         timeval tv{}; tv.tv_sec = 0; tv.tv_usec = ms * 1000;   // (assigned: tv_usec is an int on macOS)
         if (select(0, &r, nullptr, nullptr, &tv) <= 0) return false;
         bool rpcn = FD_ISSET(sock_, &r) != 0;
-        bool game = gsock_ != INVALID_SOCKET && FD_ISSET(gsock_, &r);
         bool lis = ls != INVALID_SOCKET && FD_ISSET(ls, &r);
-        if (game) relay_read();
+        std::vector<uint64_t> ready;   // by serial: a read may close links (and an accept add one)
+        for (const GameLink &k : links_)
+            if (k.sock != INVALID_SOCKET && FD_ISSET(k.sock, &r)) ready.push_back(k.serial);
+        for (uint64_t serial : ready)
+            if (GameLink *k = link_of(serial)) relay_read(*k);
+        reap_links();
         if (lis) relay_accept(ls);
         return rpcn;
     }
@@ -912,53 +955,60 @@ private:
         }
         if (s == INVALID_SOCKET) return;
         if (a.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) { closesocket(s); return; }
-        relay_close_link();   // one game at a time: a new link replaces the old
+        if (links_.size() >= kMaxLinks) {   // the oldest link gives way
+            close_link(links_.front());
+            reap_links();
+        }
         BOOL on = TRUE;
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on);
         set_timeouts(s, 5000, 5000);
-        gsock_ = s;
+        GameLink k;
+        k.sock = s;
+        k.serial = ++link_serial_;
+        links_.push_back(std::move(k));
         set_relay_state();
     }
-    void relay_read() {
+    void relay_read(GameLink &k) {
         uint8_t buf[16384];
-        int n = recv(gsock_, (char *)buf, sizeof buf, 0);
-        if (n <= 0) { relay_close_link(); return; }
-        gin_.insert(gin_.end(), buf, buf + n);
-        if (!gauth_) {
-            if (gin_.size() < 32) return;
+        int n = recv(k.sock, (char *)buf, sizeof buf, 0);
+        if (n <= 0) { close_link(k); return; }
+        std::vector<uint8_t> &in = k.in;
+        in.insert(in.end(), buf, buf + n);
+        if (!k.auth) {
+            if (in.size() < 32) return;
             std::string key, key_u2;
             { std::lock_guard<std::mutex> l(relay_.m); key = relay_.key; key_u2 = relay_.key_u2; }
             auto differs = [&](const std::string &k) {   // constant time over the 32 characters
                 unsigned d = k.size() == 32 ? 0u : 1u;
-                for (size_t i = 0; i < 32; i++) d |= (unsigned)(uint8_t)gin_[i] ^ (unsigned)(uint8_t)(i < k.size() ? k[i] : 0);
+                for (size_t i = 0; i < 32; i++) d |= (unsigned)(uint8_t)in[i] ^ (unsigned)(uint8_t)(i < k.size() ? k[i] : 0);
                 return d != 0;
             };
             const bool u3_link = !differs(key), u2_link = !differs(key_u2);
             if (!key.empty()) SecureZeroMemory(&key[0], key.size());
             if (!key_u2.empty()) SecureZeroMemory(&key_u2[0], key_u2.size());
-            if (!u3_link && !u2_link) { relay_close_link(); return; }
-            relay_.u2_only = u2_link && !u3_link;   // Uncharted 2's key: its command filter; Uncharted 3's: none
-            gin_.erase(gin_.begin(), gin_.begin() + 32);
-            gauth_ = true;
+            if (!u3_link && !u2_link) { close_link(k); return; }
+            k.u2_only = u2_link && !u3_link;   // Uncharted 2's key: its command filter; Uncharted 3's: none
+            in.erase(in.begin(), in.begin() + 32);
+            k.auth = true;
             set_relay_state();
             std::vector<uint8_t> v(4);
             memcpy(v.data(), &version_, 4);
-            game_send(T_SERVER_INFO, 0, 0, v);
+            game_send(k, T_SERVER_INFO, 0, 0, v);
         }
-        while (gsock_ != INVALID_SOCKET && gin_.size() >= HEADER) {
+        while (k.sock != INVALID_SOCKET && in.size() >= HEADER) {
             uint32_t size;
-            memcpy(&size, &gin_[3], 4);
-            if (size < HEADER || size > MAX_PACKET) { relay_close_link(); return; }
-            if (gin_.size() < size) return;
-            uint8_t type = gin_[0];
+            memcpy(&size, &in[3], 4);
+            if (size < HEADER || size > MAX_PACKET) { close_link(k); return; }
+            if (in.size() < size) return;
+            uint8_t type = in[0];
             uint16_t cmd;
             uint64_t id;
-            memcpy(&cmd, &gin_[1], 2);
-            memcpy(&id, &gin_[7], 8);
-            std::vector<uint8_t> body(gin_.begin() + HEADER, gin_.begin() + size);
-            SecureZeroMemory(gin_.data(), size);
-            gin_.erase(gin_.begin(), gin_.begin() + size);
-            relay_request(type, cmd, id, body);
+            memcpy(&cmd, &in[1], 2);
+            memcpy(&id, &in[7], 8);
+            std::vector<uint8_t> body(in.begin() + HEADER, in.begin() + size);
+            SecureZeroMemory(in.data(), size);
+            in.erase(in.begin(), in.begin() + size);
+            relay_request(k, type, cmd, id, body);
             SecureZeroMemory(body.data(), body.size());
         }
     }
@@ -967,24 +1017,24 @@ private:
         return (cmd >= 7 && cmd <= 9) || (cmd >= 12 && cmd <= 23) || cmd == 27 || cmd == 29 || cmd == 31 ||
                (cmd >= 34 && cmd <= 36) || cmd == 51 || cmd == 62;
     }
-    void relay_request(uint8_t type, uint16_t cmd, uint64_t id, const std::vector<uint8_t> &body) {
+    void relay_request(GameLink &k, uint8_t type, uint16_t cmd, uint64_t id, const std::vector<uint8_t> &body) {
         if (type != T_REQUEST) return;
         if (cmd == C_LOGIN) {   // signed in already: this session's reply, then what changed since
-            game_send(T_REPLY, C_LOGIN, id, login_body_);
-            for (auto &n : fr_notes_) game_send(T_NOTIFY, n.first, 0, n.second);
-            glogged_ = true;
+            game_send(k, T_REPLY, C_LOGIN, id, login_body_);
+            for (auto &n : fr_notes_) game_send(k, T_NOTIFY, n.first, 0, n.second);
+            if (k.sock != INVALID_SOCKET) k.logged = true;
             return;
         }
-        if (cmd == C_TERMINATE) { relay_close_link(); return; }   // the game leaves; the launcher stays signed in
-        if (!glogged_) return;
+        if (cmd == C_TERMINATE) { close_link(k); return; }   // the link leaves; the launcher stays signed in
+        if (!k.logged) return;
         // RPCN closes the whole session on any server-side error, and this session is the launcher's too: on Uncharted 2's
         // link only the commands its u2_online.dll sends go to the server; anything else gets a reply with error 1 here.
         // Uncharted 3's link is not filtered (its helper also asks for the server ticket and more; filtering it refused
         // the ticket, code 1, and Play Online stopped with "No connection found", 0.10.76..0.10.78).
-        if (relay_.u2_only && !relay_allowed(cmd)) { game_send(T_REPLY, cmd, id, std::vector<uint8_t>{1}); return; }
-        if (cmd == C_SET_PRESENCE) gpres_ = true;
+        if (k.u2_only && !relay_allowed(cmd)) { game_send(k, T_REPLY, cmd, id, std::vector<uint8_t>{1}); return; }
+        if (cmd == C_SET_PRESENCE) k.pres = true;
         uint64_t nid = next_id_++;
-        gids_[nid] = id;
+        gids_[nid] = {k.serial, id};
         std::vector<uint8_t> o(HEADER + body.size());
         uint32_t size = (uint32_t)o.size();
         o[0] = T_REQUEST; memcpy(&o[1], &cmd, 2); memcpy(&o[3], &size, 4); memcpy(&o[7], &nid, 8);
@@ -993,17 +1043,17 @@ private:
         SecureZeroMemory(o.data(), o.size());
         if (!ok) throw Failure{"Disconnected"};
     }
-    void game_send(uint8_t type, uint16_t cmd, uint64_t id, const std::vector<uint8_t> &body) {
-        if (gsock_ == INVALID_SOCKET) return;
+    void game_send(GameLink &k, uint8_t type, uint16_t cmd, uint64_t id, const std::vector<uint8_t> &body) {
+        if (k.sock == INVALID_SOCKET) return;
         std::vector<uint8_t> o(HEADER + body.size());
         uint32_t size = (uint32_t)o.size();
         o[0] = type; memcpy(&o[1], &cmd, 2); memcpy(&o[3], &size, 4); memcpy(&o[7], &id, 8);
         if (!body.empty()) memcpy(&o[HEADER], body.data(), body.size());
         size_t at = 0;
         while (at < o.size()) {
-            int k = send(gsock_, (const char *)o.data() + at, (int)(o.size() - at), 0);
-            if (k <= 0) { SecureZeroMemory(o.data(), o.size()); relay_close_link(); return; }
-            at += (size_t)k;
+            int sent = send(k.sock, (const char *)o.data() + at, (int)(o.size() - at), 0);
+            if (sent <= 0) { SecureZeroMemory(o.data(), o.size()); close_link(k); return; }
+            at += (size_t)sent;
         }
         SecureZeroMemory(o.data(), o.size());
     }
@@ -1053,10 +1103,12 @@ private:
     }
 
     void drop() {
-        // stopped on purpose (sign-out, another login, the end): the linked game is told before its link closes, so it
-        // leaves online play instead of signing in again through a session that is not coming back
-        if (stop_ && gsock_ != INVALID_SOCKET && gauth_) game_send(T_NOTIFY, N_LAUNCHER_SIGNED_OUT, 0, {});
-        relay_close_link();
+        // stopped on purpose (sign-out, another login, the end): the linked games are told before their links close, so
+        // they leave online play instead of signing in again through a session that is not coming back
+        if (stop_)
+            for (size_t i = 0; i < links_.size(); i++)
+                if (links_[i].sock != INVALID_SOCKET && links_[i].auth) game_send(links_[i], T_NOTIFY, N_LAUNCHER_SIGNED_OUT, 0, {});
+        close_all_links(true);
         SOCKET s;
         {
             std::lock_guard<std::mutex> l(sock_m_);

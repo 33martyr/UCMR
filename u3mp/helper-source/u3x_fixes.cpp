@@ -28671,8 +28671,12 @@ U3X_FN static void page_frame(uintptr_t base, void *s) {
 
     u3h_mp_quit(base, s);
 
-    // disconnected: back to the root page with a message
+    // disconnected: back to the root page with a message, once per raised flag. The flag is taken here: nothing else
+    // clears it while multiplayer runs (the dialog's action has no handler on PS4), and this page stays up for the next
+    // frames, so the page and the dialog were shown again every frame: the menu sound played at the frame rate and the
+    // cursor could not move (after a matchmaking back-out, back from Leaderboards: every path that raises the flag).
     if (at<uint8_t>(base + IMG_NET_ERROR) && !at<uint8_t>(base + IMG_BUSY) && at<int32_t>(base + IMG_SECOND_PLAYER) != 1) {
+        at<uint8_t>(base + IMG_NET_ERROR) = 0;
         u3x_page_show(base, s, PAGE_ROOT, 1);
         u3h_show_dialog(base, s, TXT_DISCONNECTED, TXT_DIALOG_TITLE, ACT_DISCONNECTED, 0, 0, TXT_CLOSE);
         ext_ea()[EA_DISCONNECTS] += 1;
