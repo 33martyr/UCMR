@@ -664,6 +664,10 @@ target_compile_options(encoder-stats-test PRIVATE -UNDEBUG -Wall -Wextra -Werror
 add_executable(quad-list-test EXCLUDE_FROM_ALL ../tests/test_quad_list.cpp)
 target_include_directories(quad-list-test PRIVATE shadps4)
 target_compile_options(quad-list-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+# the depth test before pixel shaders that only note memory faults (shader_recompiler/backend/spirv/early_fragment_tests.h)
+add_executable(early-fragment-tests-test EXCLUDE_FROM_ALL ../tests/test_early_fragment_tests.cpp)
+target_include_directories(early-fragment-tests-test PRIVATE shadps4)
+target_compile_options(early-fragment-tests-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 add_executable(graphics-settings-test EXCLUDE_FROM_ALL ../tests/test_graphics_settings.cpp
     shim/gow3_settings.cpp)
 target_include_directories(graphics-settings-test PRIVATE shim)

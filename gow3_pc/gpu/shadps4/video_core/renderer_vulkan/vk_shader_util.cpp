@@ -6,6 +6,8 @@
 #include <unordered_set>
 #include <vector>
 #include "common/assert.h"
+#include "shader_recompiler/backend/spirv/early_fragment_tests.h"
+#include "shader_recompiler/info.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 
 namespace Vulkan {
@@ -104,6 +106,21 @@ vk::ShaderModule CompileSPV(std::span<const u32> code, vk::Device device) {
     ASSERT_MSG(module_result == vk::Result::eSuccess, "Failed to compile SPIR-V shader: {}",
                vk::to_string(module_result));
     return module;
+}
+
+vk::ShaderModule CompileSPV(std::span<const u32> code, const Shader::Info& info, vk::Device device) {
+    static const bool enabled = [] {
+        const char* env = std::getenv("GOW3_EARLY_FRAGMENT_TESTS");
+        return !(env && env[0] == '0');
+    }();
+    if (enabled && info.sw_stage == Shader::SwStage::Fragment &&
+        Shader::Backend::SPIRV::OnlyWritesFaultBuffer(info)) {
+        std::vector<u32> spirv{code.begin(), code.end()};
+        if (Shader::Backend::SPIRV::AddEarlyFragmentTests(spirv)) {
+            return CompileSPV(spirv, device);
+        }
+    }
+    return CompileSPV(code, device);
 }
 
 } // namespace Vulkan
