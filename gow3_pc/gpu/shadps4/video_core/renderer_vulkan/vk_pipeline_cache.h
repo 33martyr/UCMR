@@ -159,6 +159,11 @@ public:
     /// it can draw inside the render pass `colors` opened. Built on first use; null if refused.
     const GraphicsPipeline* ColorJoinVariant(const GraphicsPipeline& base,
                                              const GraphicsPipeline& colors);
+    /// gow3 (GOW3_MOTION_JOIN): `base` with the object motion attachment and write mask 0 for it, so
+    /// it can draw inside a render pass that has one. Built on first use; null if refused.
+    const GraphicsPipeline* MotionJoinVariant(const GraphicsPipeline& base);
+    const GraphicsPipeline* JoinVariant(const GraphicsPipeline& base,
+                                        const GraphicsPipelineKey& key);
     u32 join_variants_built = 0;
     u32 join_no_stage_data = 0;
     u64 join_variant_ns = 0;

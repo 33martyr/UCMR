@@ -315,7 +315,8 @@ GraphicsPipeline::GraphicsPipeline(
         instance.GetSupportedFormat(LiverpoolToVK::DepthFormat(key.z_format, key.stencil_format),
                                     vk::FormatFeatureFlagBits2::eDepthStencilAttachment);
     std::array<vk::Format, Shader::IR::NumRenderTargets> color_formats;
-    for (s32 i = 0; i < key.num_color_attachments; ++i) {
+    const u32 num_colors = key.NumPassColors();
+    for (u32 i = 0; i < num_colors; ++i) {
         const auto& col_buf = key.color_buffers[i];
         const auto format = LiverpoolToVK::SurfaceFormat(col_buf.data_format, col_buf.num_format);
         const auto color_format =
@@ -335,7 +336,7 @@ GraphicsPipeline::GraphicsPipeline(
                            : vk::SampleCountFlagBits::e1;
     });
     const vk::AttachmentSampleCountInfoAMD mixed_samples = {
-        .colorAttachmentCount = key.num_color_attachments,
+        .colorAttachmentCount = num_colors,
         .pColorAttachmentSamples = color_samples.data(),
         .depthStencilAttachmentSamples =
             LiverpoolToVK::NumSamples(key.depth_samples, instance.GetDepthSampleCounts()),
@@ -343,7 +344,7 @@ GraphicsPipeline::GraphicsPipeline(
 
     const vk::PipelineRenderingCreateInfo pipeline_rendering_ci = {
         .pNext = instance.IsMixedDepthSamplesSupported() ? &mixed_samples : nullptr,
-        .colorAttachmentCount = key.num_color_attachments,
+        .colorAttachmentCount = num_colors,
         .pColorAttachmentFormats = color_formats.data(),
         .depthAttachmentFormat = key.z_format != AmdGpu::DepthBuffer::ZFormat::Invalid
                                      ? depth_format
@@ -358,7 +359,7 @@ GraphicsPipeline::GraphicsPipeline(
     // MIN/MAX is drawn twice: native, then this pipeline squares the destination.
     std::array<vk::PipelineColorBlendAttachmentState, AmdGpu::NUM_COLOR_BUFFERS> square_attachments;
     bool needs_square_pass = false;
-    for (u32 i = 0; i < key.num_color_attachments; i++) {
+    for (u32 i = 0; i < num_colors; i++) {
         const auto& control = key.blend_controls[i];
         const auto target_format = key.color_buffers[i].num_format;
         BlendEquation color_equation{control.color_src_factor, control.color_func,
@@ -448,7 +449,7 @@ GraphicsPipeline::GraphicsPipeline(
         .logicOpEnable =
             instance.IsLogicOpSupported() && key.logic_op != AmdGpu::ColorControl::LogicOp::Copy,
         .logicOp = LiverpoolToVK::LogicOp(key.logic_op),
-        .attachmentCount = key.num_color_attachments,
+        .attachmentCount = num_colors,
         .pAttachments = attachments.data(),
         .blendConstants = std::array{1.0f, 1.0f, 1.0f, 1.0f},
     };

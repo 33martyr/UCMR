@@ -1263,6 +1263,24 @@ const GraphicsPipeline* PipelineCache::ColorJoinVariant(const GraphicsPipeline& 
             key.color_samples[i] = color_key.color_samples[i];
         }
     }
+    return JoinVariant(base, key);
+}
+
+const GraphicsPipeline* PipelineCache::MotionJoinVariant(const GraphicsPipeline& base) {
+    constexpr u32 mv = Shader::MotionVectors::Output;
+    GraphicsPipelineKey key = base.GetGraphicsKey();
+    key.num_color_attachments = mv + 1;
+    key.color_buffers[mv] = {};
+    key.color_buffers[mv].data_format = AmdGpu::DataFormat::Format32_32_32_32;
+    key.color_buffers[mv].num_format = AmdGpu::NumberFormat::Float;
+    key.blend_controls[mv] = {};
+    key.write_masks[mv] = {};
+    key.color_samples[mv] = 1;
+    return JoinVariant(base, key);
+}
+
+const GraphicsPipeline* PipelineCache::JoinVariant(const GraphicsPipeline& base,
+                                                   const GraphicsPipelineKey& key) {
     if (const auto found = join_variants.find(key); found != join_variants.end()) {
         return found->second && !found->second->Failed() ? found->second.get() : nullptr;
     }

@@ -242,6 +242,7 @@ private:
         bool valid = false;
         BeginSignature signature;
         RenderState state;
+        bool joined = false; ///< the draw joined join_state's pass instead
         u32 scene_size = 0;
         std::array<float, 2> target_scale{};
     } begin_memo;
