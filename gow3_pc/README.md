@@ -25,4 +25,5 @@ Useful settings (environment, for diagnostics; the launcher sets the usual ones)
 | `GOW3_FAULT_TRACE=1` | The first 64 access violations, written straight to the log. |
 | `GOW3_DUMP_SHADERS=1` | Shader binaries, IR and SPIR-V to the shader dump folder. |
 | `GOW3_COLORLESS_JOIN`, `GOW3_MOTION_JOIN`, `GOW3_TRIM_EMPTY_TARGETS`, `GOW3_KEEP_DEPTH_WRITABLE`, `GOW3_DEPTH_READ_SHARED`, `GOW3_KEEP_CLEARED_PASS` (`=0` / `=1`) | Turn off or on the render pass merges for Uncharted 3's deferred lights, Uncharted 1's depth prepass and lit geometry, and cleared passes (fewer passes, less memory traffic on tile-based GPUs such as Apple silicon). Unset, they are on only under MoltenVK. |
+| `GOW3_EARLY_FRAGMENT_TESTS=0` | Pixel shaders whose only side effect is noting a missing memory page go back to testing depth after they ran. |
 | `UNCHARTED_TOAST_TEST=1` (or a text) | One notification at the top right once the game shows frames (`src/uncharted_toast.h`). |
