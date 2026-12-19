@@ -1,5 +1,6 @@
-// cheat_lock.h - the cheat password. On the launcher's Cheats page every switch except the two unlocks (all chapters,
-// all rewards) needs it, and a game started with one of them on gets multiplayer only when it was given on this PC.
+// cheat_lock.h - the cheat password. Anyone can turn on the launcher's cheats; a game started with a switch or a game
+// speed on gets multiplayer only when the password was given on this PC (the two unlocks, all chapters and all
+// rewards, never need it).
 //
 // The password itself is nowhere: what is kept is a key made from it with PBKDF2-HMAC-SHA256 (RFC 8018; a fixed salt,
 // kRounds rounds, 32 bytes), and the source holds only the SHA-256 of that key (kVerifier). Finding the key from the
