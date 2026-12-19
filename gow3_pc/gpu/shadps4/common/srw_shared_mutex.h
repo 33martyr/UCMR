@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// gow3 4 Nov 2026: a shared mutex on a Windows slim reader/writer lock. libc++'s
+// gow3 4 Nov 2026: a shared mutex on the system's reader/writer lock (Windows: a slim reader/writer
+// lock; macOS since 19 Dec 2026: pthread_rwlock). libc++'s
 // std::shared_mutex is a mutex plus two condition variables, so every shared lock takes and
 // releases that inner mutex and readers on several threads (the GPU command thread, the
-// draw-preparation workers, the shader compile workers) queue behind each other. An SRW lock
-// takes a shared lock with one atomic operation. Same rules as std::shared_mutex: not
-// recursive, no upgrade. GOW3_SRW_LOCKS=0 (read once): std::shared_mutex, as before.
+// draw-preparation workers, the shader compile workers) queue behind each other. The
+// system's lock takes a shared lock with one atomic operation. Same rules as std::shared_mutex: not
+// recursive, no upgrade. Linux: std::shared_mutex (libstdc++'s is the system's lock already). GOW3_SRW_LOCKS=0 (read once): std::shared_mutex, as before.
 
 #pragma once
 
@@ -12,6 +13,8 @@
 #include <shared_mutex>
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <pthread.h>
 #endif
 
 namespace Common {
@@ -24,6 +27,11 @@ public:
             AcquireSRWLockExclusive(&srw);
             return;
         }
+#elif defined(__APPLE__)
+        if (UseSrw()) {
+            pthread_rwlock_wrlock(&rw);
+            return;
+        }
 #endif
         fallback.lock();
     }
@@ -32,6 +40,10 @@ public:
         if (UseSrw()) {
             return TryAcquireSRWLockExclusive(&srw) != 0;
         }
+#elif defined(__APPLE__)
+        if (UseSrw()) {
+            return pthread_rwlock_trywrlock(&rw) == 0;
+        }
 #endif
         return fallback.try_lock();
     }
@@ -39,6 +51,11 @@ public:
 #ifdef _WIN32
         if (UseSrw()) {
             ReleaseSRWLockExclusive(&srw);
+            return;
+        }
+#elif defined(__APPLE__)
+        if (UseSrw()) {
+            pthread_rwlock_unlock(&rw);
             return;
         }
 #endif
@@ -50,6 +67,11 @@ public:
             AcquireSRWLockShared(&srw);
             return;
         }
+#elif defined(__APPLE__)
+        if (UseSrw()) {
+            pthread_rwlock_rdlock(&rw);
+            return;
+        }
 #endif
         fallback.lock_shared();
     }
@@ -58,6 +80,10 @@ public:
         if (UseSrw()) {
             return TryAcquireSRWLockShared(&srw) != 0;
         }
+#elif defined(__APPLE__)
+        if (UseSrw()) {
+            return pthread_rwlock_tryrdlock(&rw) == 0;
+        }
 #endif
         return fallback.try_lock_shared();
     }
@@ -65,6 +91,11 @@ public:
 #ifdef _WIN32
         if (UseSrw()) {
             ReleaseSRWLockShared(&srw);
+            return;
+        }
+#elif defined(__APPLE__)
+        if (UseSrw()) {
+            pthread_rwlock_unlock(&rw);
             return;
         }
 #endif
@@ -81,6 +112,8 @@ private:
     }
 #ifdef _WIN32
     SRWLOCK srw = SRWLOCK_INIT;
+#elif defined(__APPLE__)
+    pthread_rwlock_t rw = PTHREAD_RWLOCK_INITIALIZER;
 #endif
     std::shared_mutex fallback;
 };

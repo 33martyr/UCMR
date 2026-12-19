@@ -23,6 +23,7 @@
 
 #include "gow3_toggles.h"
 #include "common/assert.h"
+#include "common/spin_mutex.h"
 #include "common/interval_set.h"
 #include "common/unique_function.h"
 #include "video_core/amdgpu/regs_color.h"
@@ -1107,7 +1108,7 @@ private:
     // gow3: threaded recording
     std::unique_ptr<RecordChunk> record_chunk;
     std::vector<std::unique_ptr<RecordChunk>> full_chunks;
-    std::mutex recorder_mutex;
+    Common::SpinMutex recorder_mutex;
     std::condition_variable_any recorder_cv;
     std::condition_variable_any recorder_idle_cv;
     std::deque<std::unique_ptr<RecordChunk>> recorder_queue;
