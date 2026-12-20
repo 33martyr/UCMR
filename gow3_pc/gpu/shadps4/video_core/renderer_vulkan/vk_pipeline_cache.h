@@ -232,6 +232,9 @@ private:
     void PublishGraphics(bool wait = false);
     void FinishCompilations();
     void SeedWorkerCaches();
+    /// gow3: the driver's pipeline cache, kept between sessions (vk_driver_cache_blob.h).
+    void LoadDriverCache();
+    void StoreDriverCache();
     bool CheckCacheProfile();
     bool DropCrashedCache(); ///< gow3 26 Oct 2026: after a crash in the warm-up
     struct BackgroundWarmup;
@@ -282,6 +285,8 @@ private:
     CompilerPool<Shader::Pools> compiler_pools{8};
     std::unique_ptr<AsyncCompiler> compiler, capture_compiler;
     std::vector<vk::UniquePipelineCache> worker_pipeline_caches;
+    /// gow3: size of the driver cache data this session started with; 0 without any.
+    size_t driver_cache_bytes{};
     bool worker_caches_seeded = false;
     /// gow3: GOW3_PARALLEL_WARMUP: WarmUp builds the cached pipelines on these threads.
     struct WarmupPool;

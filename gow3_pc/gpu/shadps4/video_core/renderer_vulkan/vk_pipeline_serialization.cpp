@@ -32,6 +32,7 @@
 #include "shader_recompiler/info.h"
 #include "video_core/cache_storage.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_driver_cache_blob.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
@@ -1336,6 +1337,74 @@ struct PipelineCache::WarmStage {
     }
 };
 
+// gow3 19 Dec 2026: the driver's pipeline cache from one session to the next. MoltenVK converts every
+// shader from SPIR-V to Metal's language when it builds a pipeline, and that is most of the time the
+// warm-up takes: 15.3 ms for each pipeline became 2.9 ms with the converted shaders at hand
+// (Uncharted 3 on an Apple M5 Pro). On by default on macOS, where the stored pipeline binaries
+// (ReportPipelineBinaryCache) do not exist; GOW3_DRIVER_CACHE=1 turns it on elsewhere, =0 off.
+static bool DriverCacheEnabled() {
+    static const bool enabled = [] {
+        const char* env = std::getenv("GOW3_DRIVER_CACHE");
+#ifdef __APPLE__
+        return !(env && env[0] == '0');
+#else
+        return env && env[0] == '1';
+#endif
+    }();
+    return enabled;
+}
+
+// Before anything is built with pipeline_cache: it is replaced by one that holds the stored data.
+void PipelineCache::LoadDriverCache() {
+    if (!DriverCacheEnabled()) {
+        return;
+    }
+    const auto started = std::chrono::steady_clock::now();
+    std::vector<u8> data;
+    Storage::DataBase::Instance().Load(Storage::BlobType::DriverCache, "pipelines", data);
+    if (!OpenDriverCache(data)) {
+        std::printf("Driver cache: nothing usable stored\n");
+        return;
+    }
+    // A driver that stops on the stored data leaves the warm-up's mark (gow3gpu_note_fatal_fault): the next
+    // start then clears the cache, this file with it, instead of stopping at the same place every time.
+    t_warmup_thread = true;
+    SCOPE_EXIT { t_warmup_thread = false; };
+    // The driver leaves out data of another GPU or of another build of itself: its own size counts.
+    auto [result, cache] = instance.GetDevice().createPipelineCacheUnique(
+        vk::PipelineCacheCreateInfo{.initialDataSize = data.size(), .pInitialData = data.data()});
+    if (result != vk::Result::eSuccess) {
+        std::printf("Driver cache: the stored one was refused (%s)\n", vk::to_string(result).c_str());
+        return;
+    }
+    size_t taken = 0;
+    (void)instance.GetDevice().getPipelineCacheData(*cache, &taken, nullptr);
+    if (taken < data.size()) {
+        std::printf("Driver cache: the stored one is from another driver or GPU\n");
+        return;
+    }
+    pipeline_cache = std::move(cache);
+    driver_cache_bytes = taken;
+    std::printf("Driver cache: %.1f MB loaded in %.2f s\n", taken / 1e6, ElapsedNs(started) / 1e9);
+}
+
+// Runs on a warm-up thread once the warm-up is done. What the compilers add during play is left out:
+// the next warm-up builds those pipelines, and shaders with addresses of this session never return.
+void PipelineCache::StoreDriverCache() {
+    if (!DriverCacheEnabled()) {
+        return;
+    }
+    const auto started = std::chrono::steady_clock::now();
+    auto [result, data] = instance.GetDevice().getPipelineCacheData(*pipeline_cache);
+    if (result != vk::Result::eSuccess || data.empty() || data.size() == driver_cache_bytes) {
+        return; // it only ever grows, so the same size means nothing new
+    }
+    std::printf("Driver cache: %.1f MB to store (%.2f s)\n", data.size() / 1e6,
+                ElapsedNs(started) / 1e9);
+    SealDriverCache(data);
+    Storage::DataBase::Instance().Save(Storage::BlobType::DriverCache, "pipelines", std::move(data));
+}
+
 // gow3: StartBackgroundWarmUp. The pool reads the store and builds the pipelines at low
 // priority; the GPU thread merges the stages and publishes the pipelines a few at a time.
 struct PipelineCache::BackgroundWarmup {
@@ -1378,6 +1447,7 @@ bool PipelineCache::StartBackgroundWarmUp() {
     if (!CheckCacheProfile() || DropCrashedCache()) {
         return true; // nothing cached yet
     }
+    LoadDriverCache();
     background = new BackgroundWarmup;
     auto& warm = *background;
     warm.started = std::chrono::steady_clock::now();
@@ -1687,6 +1757,10 @@ void PipelineCache::PumpWarmUp() {
     warm.finished = true;
     Gow3Overlay::SetBackgroundLoading(0, 0);
     Storage::DataBase::Instance().FinishPreload();
+    warm.pool->Push([this] {
+        StoreDriverCache();
+        return true;
+    });
 }
 
 void PipelineCache::StopWarmUp() {

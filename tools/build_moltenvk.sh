@@ -17,7 +17,7 @@ cross_patches=(tools/moltenvk/spirv-cross/*.patch)   # for SPIRV-Cross, the libr
 out=downloads/moltenvk-1.4.2-ucmr
 
 same=0
-if [[ -f $out/libMoltenVK.dylib && -f $out/MoltenVK_icd.json ]]; then
+if [[ -f $out/libMoltenVK.dylib && -f $out/MoltenVK_icd.json && -f $out/revision ]]; then
     same=1
     for p in "${patches[@]}" "${cross_patches[@]}"; do cmp -s "$p" "$out/licenses/${p##*/}" || same=0; done
     # a patch removed since that build
@@ -36,6 +36,11 @@ git clone -q --depth 1 -b "$tag" https://github.com/KhronosGroup/MoltenVK.git "$
     { echo "MoltenVK $tag is not commit $commit any more" >&2; exit 1; }
 # stops when a patch does not fit the source exactly
 for p in "${patches[@]}"; do git -C "$src" apply --verbose "$PWD/$p"; done
+# MoltenVK writes its Git revision into the id of its pipeline cache, which the game runtime keeps between sessions: a
+# commit that names the patches, so that shaders converted by a build with other patches are never taken over
+rev=$(cat "${patches[@]}" "${cross_patches[@]}" | shasum -a 256)
+GIT_AUTHOR_DATE="@0 +0000" GIT_COMMITTER_DATE="@0 +0000" git -C "$src" -c commit.gpgsign=false \
+    -c user.name=UCMR -c user.email=ucmr@localhost commit -q -a -m "UCMR's changes ${rev%% *}"
 
 # its own libraries (SPIRV-Cross and the rest, at the revisions the tag names), then MoltenVK itself: Khronos's two
 # build steps for a macOS-only release build
@@ -59,5 +64,6 @@ rm -rf -- "$out"
 mkdir -p "$out/licenses"
 cp "$built" "$src/MoltenVK/icd/MoltenVK_icd.json" "$out/"
 cp "$src/LICENSE" tools/moltenvk/CHANGES.txt "${patches[@]}" "${cross_patches[@]}" "$out/licenses/"
+git -C "$src" rev-parse HEAD > "$out/revision"
 ls -l "$out" >&2
 echo "$out"

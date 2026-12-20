@@ -5,7 +5,8 @@ libMoltenVK.dylib in this package is built from the source of MoltenVK 1.4.2
 (https://github.com/KhronosGroup/MoltenVK, tag v1.4.2, Apache License 2.0, see LICENSE beside this file) with six
 changes by the UCMR project. The changes are the .patch files beside this file; nothing else differs from Khronos's
 source. Number 4 is a change to SPIRV-Cross, the library MoltenVK uses to write its Metal shaders (Apache License 2.0).
-tools/build_moltenvk.sh in the UCMR repository builds it.
+tools/build_moltenvk.sh in the UCMR repository builds it. The Git revision the library reports
+(and puts into its pipeline cache id) is that of the source with these changes, not that of the tag.
 
 
 1. concurrent-dispatch.patch

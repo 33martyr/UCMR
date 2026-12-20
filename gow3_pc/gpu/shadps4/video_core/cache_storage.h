@@ -19,6 +19,7 @@ enum class BlobType : u32 {
     ShaderBinary,
     PipelineKey,
     ShaderProfile,
+    DriverCache, ///< gow3: the driver's own pipeline cache
 };
 
 /// gow3 18 Dec 2026: the name of this game's cache folder below the user's cache folder: the
