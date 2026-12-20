@@ -652,6 +652,30 @@ bool patch_list_query() {
     return true;
 }
 
+// RePlaying::Enter switches the game to the "multi-player-cinema" memory configuration (the set of system modules a
+// mode needs) and RePlaying::Exit switches back. PS4 registers only one configuration, "single-player", which the
+// whole game runs in, multiplayer included: the lookup found nothing, asserted and then read through a null entry
+// (the crash when a film started). Switching to the configuration already in use loads and unloads nothing, so the
+// game stays in it: the switch in Enter and the switch back at the end of Exit are both removed, which also keeps the
+// configuration stack balanced (Exit skips its switch back before Resetting, Enter switched every time).
+bool patch_memory_config() {
+    constexpr uint64_t push_site = 0x5e89ff, pop_site = 0x5e89c9;
+    static const uint8_t push[12] = {0x48, 0x8d, 0x3d, 0x32, 0xf4, 0x89, 0x00,    // lea rdi, "multi-player-cinema"
+                                     0xe8, 0x05, 0xb3, 0x54, 0x00};               // call push config
+    static const uint8_t pop[6] = {0x5d, 0xe9, 0xc1, 0xb4, 0x54, 0x00};           // pop rbp; jmp pop config
+    if (!image.executable(push_site, sizeof push) || !image.matches(push_site, push, sizeof push) ||
+        !image.executable(pop_site, sizeof pop) || !image.matches(pop_site, pop, sizeof pop)) {
+        log("cinema: memory configuration switch differs, not patched");
+        return false;
+    }
+    static const uint8_t nop5[5] = {0x0f, 0x1f, 0x44, 0x00, 0x00};
+    std::memcpy(game(push_site + 7), nop5, sizeof nop5);
+    game(pop_site + 1)[0] = 0xc3;   // ret
+    std::memset(game(pop_site + 2), 0xcc, sizeof pop - 2);
+    log("cinema: memory configuration switch removed (PS4 has only \"single-player\")");
+    return true;
+}
+
 // The 16-byte frame-pointer prologue several of the replaced functions share.
 const std::vector<uint8_t> kFramePrologue = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
                                              0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec};
@@ -795,6 +819,7 @@ void install_cinema(int &installed) {
     }
 
     if (patch_list_query()) ++installed;
+    if (patch_memory_config()) ++installed;
 
     log("cinema: recording %s; files in <user dir>/%s", g_can_record && g_record_enabled ? "on" : "off",
         store_rel().c_str());

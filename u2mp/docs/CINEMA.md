@@ -156,6 +156,7 @@ values (= image base + expected function), and the 20 bytes of the query case.
 | slot `100a9c8` online Leave::Enter `5f00d0` | vtable slot | finish, then original (PS3 `0x445608` -> `0x464464`) |
 | slot `100a7d8` RePlay::Enter `5e9630` | vtable slot | reopen the selected film from its start, then the original (PS3 `0x4638cc(…,1)`); a failed reopen gives an empty film (time 0) so the task leaves |
 | slot `100a6d8` replay Leave::Enter | vtable slot | close the replay file |
+| `5e8a06` call, `5e89ca` jmp in RePlaying Enter / Exit | nop / ret | drop the switch to the "multi-player-cinema" memory configuration and back: PS4 registers only "single-player", so the lookup failed and the game crashed when a film started |
 | menus | see section 3 | refresh / load / protect / delete / start (checks the file opens before PlayTask) |
 
 Recording is on unless `UNCHARTED_U2MP_CINEMA=0`.
