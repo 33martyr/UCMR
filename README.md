@@ -66,7 +66,7 @@ Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000
 
 ## Multiplayer (beta)
 
-**Status:** Around 90% ported for both U2 and U3: competitive, co-op and LAN party modes are restored. Our [**progress**](/docs/DEVELOPMENT_PLAN.md) page has the long-term plan: crossplay by introducing All PCs (Windows, Linux, macOS), PS3, PS4 and PS5 together. Join our [**Discord server**](https://discord.com/invite/T545xWcpSw) to play with the community, report any issues/feature requests or just provide feedback!
+**Status:** Around 90% ported for both U2 and U3: competitive, co-op and LAN party modes are restored. Our [**progress**](/docs/DEVELOPMENT_PLAN.md) page has the long-term plan: crossplay by introducing All PCs (Windows, Linux, macOS), PS3, PS4 and PS5 together. **Crossplay between PS3 and PC platforms is ALREADY available!** Join our [**Discord server**](https://discord.com/invite/T545xWcpSw) to play with the community, report any issues/feature requests or just provide feedback!
 
 **Install:** 
 
