@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <thread>
 #ifdef _WIN32
@@ -79,5 +80,17 @@ inline void MakeBackground() {
 /// The calling thread makes the frame (macOS only: not measured on Windows and Linux).
 inline void MakeFrameThread() {}
 #endif
+
+/// How long a thread that feeds the frame looks for its next piece of work before it sleeps: `many` microseconds with 12
+/// or more hardware threads, `few` with fewer (Steam Deck: 8), where the spin takes time from the game's own threads.
+/// macOS: 10 on every Mac. Measured on an M5 Pro, longer spins bring no frame rate and cost power at a frame rate limit.
+inline std::chrono::microseconds SpinTime(int many, int few) {
+#ifdef __APPLE__
+    (void)many, (void)few;
+    return std::chrono::microseconds(10);
+#else
+    return std::chrono::microseconds(Available() >= 12 ? many : few);
+#endif
+}
 
 } // namespace Gow3Threads
