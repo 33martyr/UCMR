@@ -1331,8 +1331,13 @@ const GraphicsPipeline* PipelineCache::JoinVariant(const GraphicsPipeline& base,
             // record thread, which reads the same infos to bind this draw's resources.
             build->live_infos[i] = stages[i];
             if (stages[i]) {
+                // Through the accessors: the members already belong to the draw the GPU thread decodes now.
+                const auto user_data = stages[i]->UserData();
+                const auto flat = stages[i]->FlatUserData();
                 build->infos[i] = std::make_unique<Shader::Info>(*stages[i]);
-                build->user_data[i].assign(stages[i]->user_data.begin(), stages[i]->user_data.end());
+                build->user_data[i].assign(user_data.begin(), user_data.end());
+                build->infos[i]->flattened_ud_buf.assign(flat.begin(), flat.end());
+                build->infos[i]->pgm_base = stages[i]->ProgramBase();
                 build->infos[i]->user_data = build->user_data[i];
                 s.infos[i] = build->infos[i].get();
                 // Not Capture(): it parses the fetch shader from guest memory, which this record
