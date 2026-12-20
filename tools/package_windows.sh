@@ -367,7 +367,7 @@ texts() {
     cp tools/defaults/disabled-optimizations.txt "$out/analysis/uncharted-user/"   # what Uncharted can't take
 }
 
-aa_files() {   # DLAA, when tools/fetch_aa_files.sh fetched it (else the in-game menu leaves it out); FSR 4 models: never shipped
+aa_files() {   # DLAA and AMD's FSR 4, when tools/fetch_aa_files.sh fetched them (else the in-game menu leaves them out)
     [[ $arch == arm64 ]] && return 0   # the arm64 package has the x64 package's runtime folder, these included
     if [[ -f gow3_pc/out/gow3_dlss.dll && -f gow3_pc/out/nvngx_dlss.dll ]]; then
         cp gow3_pc/out/gow3_dlss.dll gow3_pc/out/nvngx_dlss.dll "$out/gow3_pc/out/"
@@ -379,6 +379,13 @@ aa_files() {   # DLAA, when tools/fetch_aa_files.sh fetched it (else the in-game
         mkdir -p "$lic/nvidia-dlss" "$lic/gow3-dlss-bridge"
         cp "$license" "$lic/nvidia-dlss/LICENSE.txt"
         cp gow3_pc/gpu/dlss_bridge/LICENSE.txt "$lic/gow3-dlss-bridge/"
+    fi
+    if [[ -f gow3_pc/out/amd_fidelityfx_loader_vk.dll && -f gow3_pc/out/amd_fidelityfx_upscaler_vk.dll ]]; then
+        cp gow3_pc/out/amd_fidelityfx_loader_vk.dll gow3_pc/out/amd_fidelityfx_upscaler_vk.dll "$out/gow3_pc/out/"
+        [[ -f downloads/fsr-sdk-2.4.0/license.md ]] ||
+            { echo "AMD's FSR 4 DLLs ship only with their license: run tools/fetch_aa_files.sh amd." >&2; exit 1; }
+        mkdir -p "$lic/amd-fsr-sdk"
+        cp downloads/fsr-sdk-2.4.0/license.md "$lic/amd-fsr-sdk/license.md"
     fi
 }
 

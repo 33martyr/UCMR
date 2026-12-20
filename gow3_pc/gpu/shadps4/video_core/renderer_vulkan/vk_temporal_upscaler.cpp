@@ -166,10 +166,9 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
     : instance{instance_}, scheduler{scheduler_}, texture_cache{texture_cache_},
       runtime{runtime_}, camera_motion{camera_motion_}, scene_targets{scene_targets_} {
     // Reject unsupported shaders before allocating resources or recording a frame.
-    Gow3Settings::ConfigureUpscalerSupport(
-        instance.IsFsr4Int8Supported() && Fsr4Upscaler::AssetsPresent(),
-        instance.IsFsr411Supported());
     fsr4 = std::make_unique<Fsr4Upscaler>(instance, scheduler);
+    fsr4_supported = fsr4->Supported();
+    Gow3Settings::ConfigureUpscalerSupport(fsr4_supported, instance.IsFsr411Supported());
     {
         const Dlss* dlss = Dlss::Get();
         static std::string problem;
@@ -1197,8 +1196,9 @@ void TemporalUpscaler::Run() {
         RecordTaa(cmdbuf, input_color_view, input_depth_view);
         dispatched = true;
     } else if (UseFsr4()) {
-        dispatched = RecordFsr4(cmdbuf, {input_color, input_color_view, w, h},
-                                {input_depth, input_depth_view, w, h}, w, h, ow, oh, frame_ms);
+        dispatched = RecordFsr4(cmdbuf,
+                                {input_color, input_color_view, w, h, vk::Format::eR16G16B16A16Sfloat},
+                                {input_depth, input_depth_view, w, h, depth_format}, w, h, ow, oh, frame_ms);
     } else if (UseDlss()) {
         dispatched = RecordDlss(
             cmdbuf,
@@ -1777,8 +1777,8 @@ void TemporalUpscaler::RunScaled() {
                               source_width, source_height},
                              w, h, ow, oh, frame_ms, false);
         } else {
-            ok4 = RecordFsr4(cmdbuf, {color_image, color_view, source_width, source_height},
-                            {depth_image, depth_view, source_width, source_height}, w, h, ow,
+            ok4 = RecordFsr4(cmdbuf, {color_image, color_view, source_width, source_height, color_read_format},
+                            {depth_image, depth_view, source_width, source_height, depth_format}, w, h, ow,
                             oh, frame_ms);
         }
         if (ok4) {
@@ -2390,7 +2390,7 @@ bool TemporalUpscaler::UseFsr4() const {
     const int selected = Gow3Settings::Get().upscaler;
     const bool supported = selected == Gow3Settings::UpscalerFsr411
                                ? instance.IsFsr411Supported()
-                               : instance.IsFsr4Int8Supported();
+                               : fsr4_supported;
     return Gow3Settings::IsFsr4(selected) && supported && !fsr4_failed;
 }
 

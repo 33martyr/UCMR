@@ -291,6 +291,7 @@ private:
     bool resources_taa = false;
     std::unique_ptr<Fsr4Upscaler> fsr4;
     bool fsr4_failed = false;
+    bool fsr4_supported = false; ///< AMD's DLLs or the model files can run FSR 4 here (Fsr4Upscaler::Supported)
     bool dlss_failed = false;
     VideoCore::UniqueImage motion_image;
     VideoCore::UniqueImage output_image;

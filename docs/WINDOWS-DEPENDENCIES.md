@@ -282,6 +282,7 @@ Windows-only code** that needs a Linux body:
 | `video_core/renderer_vulkan/vk_pipeline_serialization.cpp` (3) | `MoveFileExW` atomic replace, the warm-up crash mark (`CreateFileW`) | **done**: `std::filesystem::rename`; the mark is written with `open`/`write` from the Linux fault report (`host_linux.cpp`), so a driver crash during the warm-up clears the cache at the next start on Linux too |
 | `video_core/renderer_vulkan/vk_scheduler.cpp`, `buffer_cache/buffer_cache.cpp` | `RtlCaptureStackBackTrace` diagnostics (`GOW3_SUBMIT_STATS`) | Windows-only diagnostics; `backtrace()` later (phase 6) |
 | `video_core/renderer_vulkan/vk_dlss.cpp` | `LoadLibraryW(L"gow3_dlss.dll")`, `nvngx_dlss.dll` | stub on Linux: the settings menu says DLSS is "not on Linux yet" (`vk_temporal_upscaler.cpp`); a Linux bridge later (optional) |
+| `video_core/renderer_vulkan/vk_fsr4_amd.cpp` | `LoadLibraryW(L"amd_fidelityfx_loader_vk.dll")` (AMD FSR SDK 2.4) | AMD ships these DLLs for Windows only: Linux uses FSR 4's model files (`vk_fsr4.cpp`, `gow3_pc/fsr4_shaders`); macOS has neither (MoltenVK lacks `VK_KHR_compute_shader_derivatives`) |
 | `video_core/page_manager.cpp` | `EXCEPTION_POINTERS` fault path | upstream Linux path (signals) |
 | `common/*` (`thread`, `io_file`, `ntapi`, `signal_context`, `rdtsc`, `path_util`, `string_util`, `srw_shared_mutex.h`) | upstream Windows branches | upstream Linux branches; **`path_util.cpp`**: on Linux too the GPU user folder is the port's portable folder (`GOW3_GPU_USER_DIR`), created at start, never shadPS4's own `~/.local/share/shadPS4` (before, the runtime aborted before `main` when that folder's parent was missing) |
 
@@ -409,6 +410,7 @@ the Windows code paths stay as they are.
 | zlib (`-lz` static) | `mkzip`, FFmpeg | system zlib | |
 | libc++ (CLANG64, static) | every C++ program | libstdc++ or libc++; static libstdc++ or bundled in the AppImage | |
 | NVIDIA DLSS (`gow3_dlss.dll`, MSVC) + `nvngx_dlss.dll` | optional DLAA | DLSS SDK Linux libraries, later | |
+| AMD FSR 4 (`amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll`, signed by AMD) | optional FSR 4 on supported Radeon GPUs | FSR 4 model files (`gow3_pc/fsr4_shaders`) | |
 | NVML (`nvml.dll`, run time) | perf stats | `libnvidia-ml.so.1` | |
 
 Static vs dynamic: Windows builds link statically (`-static`) and copy only the DLLs `ldd` finds outside

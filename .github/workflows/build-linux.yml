@@ -269,6 +269,7 @@ jobs:
       - name: Package
         run: |
           export QT_DIR=$(ls -d "$HOME/Qt/$QT_VERSION"/*gcc_64 | head -1)
+          bash tools/fetch_aa_files.sh fsr4   # FSR 4's model files (the arm64 package takes them from this one)
           CXX="clang++-$LLVM_VERSION" bash tools/package_linux.sh
           bash tools/package_appimage.sh   # the same package as one file (UCMR_linux.AppImage)
 
