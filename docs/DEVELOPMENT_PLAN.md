@@ -39,8 +39,8 @@ Restore *Uncharted 2: Among Thieves* and *Uncharted 3: Drake’s Deception* mult
 
 - [x] Create a PS3 PKG creator inside our launcher that replaces the original multiplayer networking with the RPCN implementation (users will need to own their own copy of the PS3 version) for Uncharted 3.
 - [ ] Add a way for PS3 players to sign in, and manage their friends from within the game.
-- [ ] Verify that PS3 players can join matches with PC players.
-- [ ] Repeat the steps above for Uncharted 2.
+- [x] Verify that PS3 players can join matches with PC players.
+- [x] Repeat the steps above for Uncharted 2.
 
 ## 6. Package the multiplayer ports for PS4 and PS5
 
