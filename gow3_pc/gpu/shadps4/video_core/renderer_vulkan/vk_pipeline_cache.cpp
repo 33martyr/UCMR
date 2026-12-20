@@ -904,6 +904,8 @@ bool WallEmblemBlendable(const Shader::PsColorBuffer& color_buffer) {
 // worker_caches_seeded), and a cache a failed merge left empty or partly filled stays valid, so a
 // failure is logged per compiler and the others are still seeded (it used to stop the game at
 // start on some drivers). GOW3_SEED_WORKER_CACHES=0 skips seeding: every compiler starts empty.
+// So does a driver cache from an earlier session (LoadDriverCache): the warm-up builds what is in
+// it, and a copy of its 30 MB for each compiler would only take memory.
 void PipelineCache::SeedWorkerCaches() {
     if (!compiler || worker_caches_seeded) {
         return;
@@ -916,7 +918,7 @@ void PipelineCache::SeedWorkerCaches() {
         std::printf("GPU: compiler caches not seeded (GOW3_SEED_WORKER_CACHES=0)\n");
         std::fflush(stdout);
     }
-    for (u32 i = 0; seed && i < worker_pipeline_caches.size(); ++i) {
+    for (u32 i = 0; seed && !driver_cache_bytes && i < worker_pipeline_caches.size(); ++i) {
         const auto result =
             instance.GetDevice().mergePipelineCaches(*worker_pipeline_caches[i], *pipeline_cache);
         if (result != vk::Result::eSuccess) {
