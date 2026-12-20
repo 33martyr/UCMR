@@ -7,6 +7,7 @@
 #include <vector>
 #include "common/assert.h"
 #include "shader_recompiler/backend/spirv/early_fragment_tests.h"
+#include "shader_recompiler/backend/spirv/session_addresses.h"
 #include "shader_recompiler/info.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 
@@ -119,6 +120,13 @@ vk::ShaderModule CompileSPV(std::span<const u32> code, const Shader::Info& info,
         if (Shader::Backend::SPIRV::AddEarlyFragmentTests(spirv)) {
             return CompileSPV(spirv, device);
         }
+    }
+    if (info.hw_stage == Shader::HwStage::Vertex && Shader::MotionVectors::WarmUp() &&
+        Shader::Backend::SPIRV::HasSessionAddresses(code)) {
+        std::vector<u32> spirv{code.begin(), code.end()};
+        Shader::Backend::SPIRV::FillSessionAddresses(spirv, Shader::MotionVectors::params_address,
+                                                     Shader::MotionVectors::positions_address);
+        return CompileSPV(spirv, device);
     }
     return CompileSPV(code, device);
 }
