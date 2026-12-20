@@ -432,9 +432,10 @@ void DrawPreparation::BeginSubmission(u64 seq, const AmdGpu::Regs& regs, u64 reg
     std::scoped_lock lk{mutex};
     if (!baseline_ready) {
         initial_regs = std::make_unique<AmdGpu::Regs>(regs);
-        tail_regs = std::make_unique<AmdGpu::Regs>(regs);
-        initial_checksum = tail_checksum = reg_checksum;
-        baseline_seq = tail_seq = seq;
+        tail_regs = std::make_unique<AmdGpu::Regs>();
+        initial_checksum = reg_checksum;
+        baseline_seq = seq;
+        SetTail(regs, seq, reg_checksum);
         baseline_ready = true;
         cv.notify_all();
         work_cv.notify_all();
@@ -444,9 +445,7 @@ void DrawPreparation::BeginSubmission(u64 seq, const AmdGpu::Regs& regs, u64 reg
     constexpr u64 MaxScanLag = 64;
     if (!submissions.empty() && seq > tail_seq + MaxScanLag &&
         submissions.front()->seq < seq && !submissions.front()->scanned.load()) {
-        *tail_regs = regs;
-        tail_seq = seq;
-        tail_checksum = reg_checksum;
+        SetTail(regs, seq, reg_checksum);
         while (!submissions.empty() && submissions.front()->seq < seq) {
             submissions.pop_front();
         }
@@ -481,6 +480,15 @@ const PreparedDraw* DrawPreparation::NextDraw() {
     return draw;
 }
 
+void DrawPreparation::SetTail(const AmdGpu::Regs& regs, u64 seq, u64 checksum) {
+    *tail_regs = regs;
+    tail_base = std::make_shared<const AmdGpu::Regs>(regs);
+    tail_dirty.Clear();
+    ++tail_base_id;
+    tail_seq = seq;
+    tail_checksum = checksum;
+}
+
 void DrawPreparation::Collect() {
     std::scoped_lock lk{mutex};
     while (!submissions.empty()) {
@@ -494,6 +502,14 @@ void DrawPreparation::Collect() {
                 break;
             }
             front->delta.Apply(*tail_regs);
+            if (front->delta.reset) {
+                tail_base.reset();
+                tail_dirty.Clear();
+                ++tail_base_id;
+            }
+            for (const u16 block : front->delta.blocks) {
+                tail_dirty.Mark(block * AmdGpu::RegDirty::BlockWords, AmdGpu::RegDirty::BlockWords);
+            }
             tail_seq = front->seq + 1;
             tail_checksum = front->end_checksum;
         }
@@ -578,6 +594,8 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
     auto regs = std::make_unique<AmdGpu::Regs>();
     constexpr u64 NoPosition = ~0ull;
     u64 position = NoPosition; ///< `regs` holds the state at the start of this buffer
+    u64 base_id = 0; ///< the `tail_base` that `regs` started from
+    AmdGpu::RegDelta tail;
     PipelineSelection sel{};
     sel.regs = regs.get();
     PrepWorker prep_worker{};
@@ -600,6 +618,8 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
 
     while (!stop.stop_requested()) {
         std::shared_ptr<Submission> target;
+        std::shared_ptr<const AmdGpu::Regs> base;
+        bool restart = false, new_base = false;
         {
             std::unique_lock lk{mutex};
             // gpu_seq moves without the lock: keep the candidate the predicate found.
@@ -618,7 +638,14 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
             // Buffers between this worker's state and the target: their deltas. A position
             // already collected (or past the target) restarts from the queue's tail state.
             if (position == NoPosition || position < tail_seq || position > target->seq) {
-                *regs = *tail_regs;
+                // Same base and nothing of its own after the tail: only the changed blocks differ.
+                new_base = base_id != tail_base_id || position > tail_seq;
+                if (new_base) {
+                    base = tail_base;
+                    base_id = tail_base_id;
+                }
+                tail.Capture(*tail_regs, tail_dirty);
+                restart = true;
                 position = tail_seq;
             }
             const u64 front = submissions.front()->seq;
@@ -626,6 +653,16 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
             for (u64 seq = position; seq < target->seq; ++seq) {
                 path.push_back(submissions[seq - front]);
             }
+        }
+        if (new_base) {
+            if (base) {
+                *regs = *base;
+            } else {
+                regs->SetDefaults();
+            }
+        }
+        if (restart) {
+            tail.Apply(*regs);
         }
         for (const auto& step : path) {
             step->delta.Apply(*regs);
