@@ -5,6 +5,7 @@
 
 #include <functional>
 #include <unordered_map>
+#include <set>
 #include <shared_mutex>
 #include <variant>
 #include <boost/container/static_vector.hpp>
@@ -46,6 +47,8 @@ struct AsyncShaderCompilation;
 struct AsyncGraphicsCompilation;
 
 struct Program {
+    /// gow3: a null module with a valid spec is a reserved slot: the variant the shader cache holds under this
+    /// index, which this session has not loaded or built. It is built into the slot when the game asks for it.
     struct Module {
         vk::ShaderModule module;
         Shader::StageSpecialization spec;
@@ -66,10 +69,6 @@ struct Program {
     Program() = default;
     Program(Shader::HwStage stage, Shader::SwStage l_stage, Shader::ShaderParams params)
         : info{stage, l_stage, params} {}
-
-    void AddPermut(vk::ShaderModule module, Shader::StageSpecialization&& spec) {
-        modules.emplace_back(module, std::move(spec));
-    }
 
     void InsertPermut(vk::ShaderModule module, Shader::StageSpecialization&& spec,
                       size_t perm_idx) {
@@ -239,6 +238,10 @@ private:
     bool DropCrashedCache(); ///< gow3 26 Oct 2026: after a crash in the warm-up
     struct BackgroundWarmup;
     struct WarmStage;
+    std::shared_ptr<WarmStage> ReadWarmStage(BackgroundWarmup& warm, u64 perm_hash);
+    void ReadKnownProgram(BackgroundWarmup& warm, u64 pgm_hash, const std::set<size_t>& indices);
+    void MergeKnownPrograms(size_t limit);
+    void ReserveKnownProgram(u64 pgm_hash);
     void ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data);
     bool MergeWarmStage(WarmStage& stage);
     void PumpWarmUp();

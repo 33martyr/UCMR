@@ -647,7 +647,7 @@ void PipelineCache::PublishShaders(bool wait) {
             build->spec.info = &program->info;
             RegisterShaderMeta(program->info, build->spec.fetch_shader_data, build->spec,
                                perm_hash, build->permutation);
-            program->AddPermut(build->module, std::move(build->spec));
+            program->InsertPermut(build->module, std::move(build->spec), build->permutation);
             build->module = nullptr;
             program->pending.reset();
         }
@@ -1105,7 +1105,7 @@ void PipelineCache::RunPrecompile(PrecompiledCompute& job) {
     compiler_pools.Recycle(std::move(job.pools));
     const auto module = CompileSPV(spv, instance.GetDevice());
     job.spirv = std::move(spv);
-    job.program->AddPermut(module, std::move(*job.spec));
+    job.program->InsertPermut(module, std::move(*job.spec), 0);
     job.spec.reset();
     job.key.value = HashCombine(job.hash, 0);
     job.pipeline = std::make_unique<ComputePipeline>(
@@ -1139,8 +1139,9 @@ void PipelineCache::Adopt(PrecompiledCompute& job) {
     if (!job.ok || !job.program) {
         return;
     }
+    ReserveKnownProgram(job.hash);
     if (program_cache.contains(job.hash)) {
-        // The GPU thread compiled it meanwhile.
+        // The GPU thread compiled it meanwhile, or the store has it.
         job.pipeline.reset();
         for (auto& module : job.program->modules) {
             instance.GetDevice().destroyShaderModule(module.module);
@@ -2049,7 +2050,7 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
         }
         auto& spec = *guessed;
         const auto it = std::ranges::find(program->modules, spec, &Program::Module::spec);
-        if (it == program->modules.end()) {
+        if (it == program->modules.end() || !it->module) {
             worker.failed = true;
             return {};
         }
@@ -2063,6 +2064,10 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
     }
 
     auto it_pgm = program_cache.find(params.hash); // this thread is the only writer
+    if (it_pgm == program_cache.end()) {
+        ReserveKnownProgram(params.hash);
+        it_pgm = program_cache.find(params.hash);
+    }
     const bool compile_async = AsyncCompilation() && hw_stage != HwStage::Compute &&
                                !sel.regs->stage_enable.hs_en &&
                                !EmulatorSettings.IsShaderCollect();
@@ -2118,7 +2123,7 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
         const auto perm_hash = HashCombine(params.hash, 0);
 
         RegisterShaderMeta(new_program->info, spec.fetch_shader_data, spec, perm_hash, 0);
-        new_program->AddPermut(module, std::move(spec));
+        new_program->InsertPermut(module, std::move(spec), 0);
         new_program->info_template = std::make_unique<Shader::Info>(new_program->info);
         Program* program = new_program.get();
         {
@@ -2149,9 +2154,6 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
     info.RefreshFlatBuf();
     auto spec = Shader::StageSpecialization(info, runtime_info, profile, binding);
 
-    size_t perm_idx = program->modules.size();
-    u64 perm_hash = HashCombine(params.hash, perm_idx);
-
     vk::ShaderModule module{};
 
     // gow3: consecutive draws of a program almost always use the same permutation.
@@ -2162,7 +2164,10 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
     if (it != program->modules.end()) {
         program->last_used = std::distance(program->modules.begin(), it);
     }
-    if (it == program->modules.end()) {
+    // A new variant goes behind the known ones, one the cache has a reserved slot for goes into it.
+    const size_t perm_idx = std::distance(program->modules.begin(), it);
+    const u64 perm_hash = HashCombine(params.hash, perm_idx);
+    if (it == program->modules.end() || !it->module) {
         if (program->pending || std::ranges::find(program->failed_permutations, spec) !=
                                     program->failed_permutations.end()) {
             return {};
@@ -2177,12 +2182,10 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
 
         RegisterShaderMeta(info, spec.fetch_shader_data, spec, perm_hash, perm_idx);
         std::unique_lock lk{programs_mutex};
-        program->AddPermut(module, std::move(spec));
+        program->InsertPermut(module, std::move(spec), perm_idx);
     } else {
         info.AddBindings(binding);
         module = it->module;
-        perm_idx = std::distance(program->modules.begin(), it);
-        perm_hash = HashCombine(params.hash, perm_idx);
     }
     return std::make_tuple(&program->info, module,
                            AssignFetch(fetch, program->modules[perm_idx].spec.fetch_shader_data),

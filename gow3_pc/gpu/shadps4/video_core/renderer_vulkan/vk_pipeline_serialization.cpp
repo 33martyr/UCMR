@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <deque>
 #include <mutex>
+#include <set>
 #include <shared_mutex>
 #include <thread>
 #include <unordered_map>
@@ -793,10 +794,12 @@ constexpr size_t CrowdedShaderVersions = 100;
 // Filled before a warm-up reads the store, then read by the same thread only.
 std::unordered_set<u64> g_crowded_programs;
 
-void FindCrowdedShaders() {
+/// Returns the indices of the versions the store holds of every other shader.
+std::map<u64, std::set<size_t>> FindCrowdedShaders() {
     g_crowded_programs.clear();
     auto& db = Storage::DataBase::Instance();
     std::unordered_map<u64, std::vector<std::string>> binaries;
+    std::map<u64, std::set<size_t>> versions;
     db.ForEachBlobName(Storage::BlobType::ShaderBinary, [&](const std::string& name) {
         unsigned long long pgm_hash{};
         if (std::sscanf(name.c_str(), "%llx_", &pgm_hash) == 1) {
@@ -805,6 +808,13 @@ void FindCrowdedShaders() {
     });
     for (const auto& [pgm_hash, names] : binaries) {
         if (names.size() < CrowdedShaderVersions) {
+            for (const auto& name : names) {
+                unsigned long long pgm{};
+                size_t perm_idx{};
+                if (std::sscanf(name.c_str(), "%llx_%zu", &pgm, &perm_idx) == 2) {
+                    versions[pgm_hash].insert(perm_idx);
+                }
+            }
             continue;
         }
         g_crowded_programs.insert(pgm_hash);
@@ -825,6 +835,7 @@ void FindCrowdedShaders() {
                     static_cast<unsigned long long>(pgm_hash), names.size());
     }
     std::fflush(stdout);
+    return versions;
 }
 
 bool IsCrowdedShader(u64 pgm_hash) {
@@ -873,9 +884,11 @@ void RegisterShaderBinary(std::vector<u32>&& spv, u64 pgm_hash, size_t perm_idx,
                                        std::move(spv));
 }
 
+/// `known`: set when the description was read, also that of a shader this session cannot load.
 bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
                     std::optional<Shader::Gcn::FetchShaderData>& fetch_shader_data,
-                    Shader::StageSpecialization& spec, size_t& perm_idx, u64& binary_hash) {
+                    Shader::StageSpecialization& spec, size_t& perm_idx, u64& binary_hash,
+                    bool* known = nullptr) {
     Serialization::Reader meta{ar};
 
     u32 meta_version{};
@@ -901,6 +914,9 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
 
     spec.Deserialize(ar);
     info.Deserialize(ar);
+    if (known) {
+        *known = true;
+    }
 
     // Motion vertex shaders embed session-local buffer device addresses. They must be
     // recompiled for the current allocation, never loaded from a previous process.
@@ -1323,6 +1339,7 @@ struct PipelineCache::WarmStage {
     size_t perm_idx{};
     vk::ShaderModule module{};
     u64 binary_hash{}; ///< gow3 26 Oct 2026: its meta's binary hash (the stage print)
+    bool known = false; ///< its description was read: without a module its index is only reserved
     bool motion_fragment = false; ///< gow3 26 Oct 2026: a motion fragment shader (not loaded)
     // GPU thread, from the merge on.
     bool merged = false;
@@ -1423,7 +1440,15 @@ struct PipelineCache::BackgroundWarmup {
         std::unique_ptr<ComputePipeline> compute;
     };
 
-    std::unordered_map<u64, std::shared_ptr<WarmStage>> stages; ///< read job only
+    std::unordered_map<u64, std::shared_ptr<WarmStage>> stages;
+    /// The indices of every stored shader that is not read yet. Read by the first job, or by the GPU thread when
+    /// the game asks for that shader earlier (ReserveKnownProgram). The mutex also guards `stages` meanwhile.
+    std::mutex known_mutex;
+    std::map<u64, std::set<size_t>> unread;
+    std::atomic<bool> gpu_waits{false}; ///< the GPU thread wants known_mutex: the reader lets it go first
+    u32 known_count = 0, doubles = 0;
+    WarmupInbox<std::vector<std::shared_ptr<WarmStage>>> known; ///< the stored versions of one shader each
+    std::vector<std::string> dead; ///< stored pipelines that name a version the store no longer has (read job only)
     WarmupInbox<Entry> read;
     WarmupInbox<Built> built;
     std::atomic<u32> total{0}, done{0};
@@ -1452,24 +1477,154 @@ bool PipelineCache::StartBackgroundWarmUp() {
     auto& warm = *background;
     warm.started = std::chrono::steady_clock::now();
     warm.threads = WarmupThreadCount(std::max(1u, std::thread::hardware_concurrency()));
+    warm.unread = FindCrowdedShaders(); // before the game asks for its first shader
+    const double listed_ms = ElapsedNs(warm.started) / 1e6;
+    const size_t shaders = warm.unread.size();
     warm.pool = std::make_unique<WarmupPool>(warm.threads, true);
     // The first job reads the whole store; with one thread the builds queue behind it.
     warm.pool->Push([this, &warm] {
         const auto reader_started = std::chrono::steady_clock::now();
         auto& db = Storage::DataBase::Instance();
-        FindCrowdedShaders();
         warm.total = u32(db.CountBlobs(Storage::BlobType::PipelineKey));
+        for (bool more = true; more && !warm.stopping.load(std::memory_order_relaxed);) {
+            while (warm.gpu_waits.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            std::scoped_lock lock{warm.known_mutex};
+            if (more = !warm.unread.empty(); more) {
+                const auto program = warm.unread.extract(warm.unread.begin());
+                ReadKnownProgram(warm, program.key(), program.mapped());
+            }
+        }
         db.ForEachBlob(
             Storage::BlobType::PipelineKey,
             [&](std::vector<u8>&& data) { ReadWarmEntry(warm, std::move(data)); },
             [&] { return warm.stopping.load(std::memory_order_relaxed); });
+        for (const auto& name : warm.dead) {
+            db.Remove(Storage::BlobType::PipelineKey, name);
+        }
+        std::printf("Pipeline warm-up: %u shader versions known; %u stored twice and %zu pipelines without their "
+                    "shaders removed\n",
+                    warm.known_count, warm.doubles, warm.dead.size());
         warm.stages.clear();
         warm.reader_ns = ElapsedNs(reader_started);
         warm.reading = false;
         return true;
     });
-    std::printf("Pipeline warm-up: loading in the background (%u threads)\n", warm.threads);
+    std::printf("Pipeline warm-up: loading in the background (%u threads), %zu shaders listed in %.1f ms\n",
+                warm.threads, shaders, listed_ms);
     return true;
+}
+
+/// Reads one stored version and makes its module. A version this session cannot load only has its description.
+std::shared_ptr<PipelineCache::WarmStage> PipelineCache::ReadWarmStage(BackgroundWarmup& warm,
+                                                                     u64 perm_hash) {
+    auto& db = Storage::DataBase::Instance();
+    auto& stage = warm.stages[perm_hash];
+    if (stage) {
+        return stage;
+    }
+    stage = std::make_shared<WarmStage>();
+    stage->device = instance.GetDevice();
+    stage->program = std::make_unique<Program>();
+    stage->spec.info = &stage->program->info;
+    const auto io_started = std::chrono::steady_clock::now();
+    u64 module_time = 0;
+    std::vector<u8> meta_blob;
+    db.Load(Storage::BlobType::ShaderMeta, fmt::format("{:#018x}", perm_hash), meta_blob);
+    if (!meta_blob.empty()) {
+        Serialization::Archive meta_ar{std::move(meta_blob)};
+        u64 binary_hash{};
+        t_motion_fragment_rejected = false;
+        const bool meta_ok = LoadShaderMeta(meta_ar, stage->program->info, stage->fetch,
+                                            stage->spec, stage->perm_idx, binary_hash,
+                                            &stage->known);
+        stage->known = stage->known && !IsCrowdedShader(stage->program->info.pgm_hash);
+        stage->motion_fragment = t_motion_fragment_rejected;
+        if (meta_ok && stage->known) {
+            const u64 pgm_hash = stage->program->info.pgm_hash;
+            const bool compute = stage->program->info.hw_stage == Shader::HwStage::Compute;
+            std::vector<u32> spv;
+            db.Load(Storage::BlobType::ShaderBinary,
+                    Serialization::ShaderBinaryName(pgm_hash, stage->perm_idx, compute), spv);
+            if (!spv.empty() && BinaryMatchesMeta(spv, binary_hash, pgm_hash, stage->perm_idx, compute)) {
+                const auto module_started = std::chrono::steady_clock::now();
+                stage->module = CompileSPV(spv, stage->program->info, stage->device);
+                stage->binary_hash = binary_hash;
+                module_time = ElapsedNs(module_started);
+                warm.module_ns += module_time;
+                ++warm.modules;
+            }
+        }
+    }
+    warm.shader_io_ns += ElapsedNs(io_started) - module_time;
+    if (!stage->known) {
+        stage->merged = true; // unusable: info stays null
+    }
+    return stage;
+}
+
+/// Every stored version of a shader keeps its index, whether a stored pipeline names it or not: the game
+/// asked for it once, and what the warm-up leaves out is translated again in play, while a draw waits.
+void PipelineCache::ReadKnownProgram(BackgroundWarmup& warm, u64 pgm_hash, const std::set<size_t>& indices) {
+    auto& db = Storage::DataBase::Instance();
+    std::vector<std::shared_ptr<WarmStage>> known;
+    for (const size_t perm_idx : indices) {
+        const u64 perm_hash = HashCombine(pgm_hash, u64(perm_idx));
+        auto stage = ReadWarmStage(warm, perm_hash);
+        if (!stage->known) {
+            continue;
+        }
+        // Earlier builds stored a version again under the next index when they had not loaded it. A lookup
+        // takes the first one, so the others are never used.
+        if (std::ranges::any_of(known, [&](const auto& other) { return other->spec == stage->spec; })) {
+            const bool compute = stage->program->info.hw_stage == Shader::HwStage::Compute;
+            db.Remove(Storage::BlobType::ShaderMeta, fmt::format("{:#018x}", perm_hash));
+            db.Remove(Storage::BlobType::ShaderBinary,
+                      Serialization::ShaderBinaryName(pgm_hash, perm_idx, compute));
+            if (compute) {
+                db.Remove(Storage::BlobType::PipelineKey, fmt::format("c_{:#018x}", perm_hash));
+            }
+            stage->known = false;
+            stage->merged = true;
+            ++warm.doubles;
+            continue;
+        }
+        known.push_back(std::move(stage));
+        ++warm.known_count;
+    }
+    if (!known.empty()) {
+        warm.known.Push(std::move(known));
+    }
+}
+
+void PipelineCache::MergeKnownPrograms(size_t limit) {
+    for (const auto& program : background->known.Take(limit)) {
+        std::unique_lock lock{programs_mutex};
+        for (const auto& stage : program) {
+            if (!stage->merged) {
+                MergeWarmStage(*stage);
+            }
+        }
+    }
+}
+
+/// GPU thread, before it makes a program the cache does not have yet: its stored versions have their indices
+/// first, so that a new one is never stored under the name of another.
+void PipelineCache::ReserveKnownProgram(u64 pgm_hash) {
+    if (!background || background->finished) {
+        return;
+    }
+    auto& warm = *background;
+    warm.gpu_waits.store(true, std::memory_order_release);
+    {
+        std::scoped_lock lock{warm.known_mutex};
+        warm.gpu_waits.store(false, std::memory_order_release);
+        if (const auto program = warm.unread.extract(pgm_hash)) {
+            ReadKnownProgram(warm, program.key(), program.mapped());
+        }
+    }
+    MergeKnownPrograms(std::numeric_limits<size_t>::max());
 }
 
 void PipelineCache::ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data) {
@@ -1509,47 +1664,7 @@ void PipelineCache::ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data
         if (!hashes[i]) {
             continue;
         }
-        auto& stage = warm.stages[hashes[i]];
-        if (!stage) {
-            stage = std::make_shared<WarmStage>();
-            stage->device = instance.GetDevice();
-            stage->program = std::make_unique<Program>();
-            stage->spec.info = &stage->program->info;
-            const auto io_started = std::chrono::steady_clock::now();
-            u64 module_time = 0;
-            std::vector<u8> meta_blob;
-            db.Load(Storage::BlobType::ShaderMeta, fmt::format("{:#018x}", hashes[i]), meta_blob);
-            if (!meta_blob.empty()) {
-                Serialization::Archive meta_ar{std::move(meta_blob)};
-                u64 binary_hash{};
-                t_motion_fragment_rejected = false;
-                const bool meta_ok = LoadShaderMeta(meta_ar, stage->program->info, stage->fetch,
-                                                    stage->spec, stage->perm_idx, binary_hash);
-                stage->motion_fragment = t_motion_fragment_rejected;
-                if (meta_ok && !IsCrowdedShader(stage->program->info.pgm_hash)) {
-                    std::vector<u32> spv;
-                    db.Load(Storage::BlobType::ShaderBinary,
-                            Serialization::ShaderBinaryName(stage->program->info.pgm_hash,
-                                                            stage->perm_idx, stage->program->info.hw_stage == Shader::HwStage::Compute),
-                            spv);
-                    if (!spv.empty() && BinaryMatchesMeta(spv, binary_hash,
-                                                          stage->program->info.pgm_hash,
-                                                          stage->perm_idx, stage->program->info.hw_stage == Shader::HwStage::Compute)) {
-                        const auto module_started = std::chrono::steady_clock::now();
-                        stage->module = CompileSPV(spv, stage->program->info, stage->device);
-                        stage->binary_hash = binary_hash;
-                        module_time = ElapsedNs(module_started);
-                        warm.module_ns += module_time;
-                        ++warm.modules;
-                    }
-                }
-            }
-            warm.shader_io_ns += ElapsedNs(io_started) - module_time;
-            if (!stage->module) {
-                stage->merged = true; // unusable: info stays null
-            }
-        }
-        entry.stages[i] = stage;
+        entry.stages[i] = ReadWarmStage(warm, hashes[i]);
     }
     if (!entry.compute) {
         // gow3 26 Oct 2026: a pipeline with motion vectors is never preloaded (its motion vertex
@@ -1567,7 +1682,8 @@ void PipelineCache::ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data
         // Only the stages this pipeline was saved with (see g_stage_prints).
         for (u32 i = 0; i < MaxShaderStages; ++i) {
             const auto& stage = entry.stages[i];
-            if (stage && stage->module && !StageMatchesPrint(prints[i], stage->binary_hash)) {
+            if (stage && (!stage->known || (stage->module && !StageMatchesPrint(prints[i], stage->binary_hash)))) {
+                warm.dead.push_back(fmt::format("g_{:#018x}", std::hash<GraphicsPipelineKey>{}(entry.graphics_key)));
                 return skip();
             }
         }
@@ -1580,7 +1696,9 @@ bool PipelineCache::MergeWarmStage(WarmStage& stage) {
     stage.merged = true;
     const u64 hash = stage.program->info.pgm_hash;
     // gow3 26 Oct 2026: pipelines saved from now on name this permutation by its binary hash.
-    NoteStagePrint(HashCombine(hash, u64(stage.perm_idx)), stage.binary_hash, false);
+    if (stage.module) {
+        NoteStagePrint(HashCombine(hash, u64(stage.perm_idx)), stage.binary_hash, false);
+    }
     const auto it_pgm = program_cache.find(hash);
     if (it_pgm == program_cache.end()) {
         Program* program = stage.program.get();
@@ -1588,8 +1706,8 @@ bool PipelineCache::MergeWarmStage(WarmStage& stage) {
         program_cache.emplace(hash, std::move(stage.program));
         stage.module_kept = true;
         stage.result = stage.module;
-        stage.info = &program->info;
-        return true;
+        stage.info = stage.module ? &program->info : nullptr;
+        return stage.module != nullptr;
     }
     // The game already uses this shader: its permutations are the ones that count.
     Program& program = *it_pgm->second;
@@ -1601,9 +1719,13 @@ bool PipelineCache::MergeWarmStage(WarmStage& stage) {
         if (size_t(std::distance(program.modules.begin(), it)) != stage.perm_idx) {
             return false;
         }
+        if (!it->module) {
+            it->module = stage.module; // the slot was reserved
+            stage.module_kept = true;
+        }
         stage.result = it->module;
     } else {
-        if (stage.perm_idx < program.modules.size() && program.modules[stage.perm_idx].module) {
+        if (stage.perm_idx < program.modules.size() && program.modules[stage.perm_idx].spec.Valid()) {
             return false;
         }
         stage.spec.info = &program.info;
@@ -1611,8 +1733,8 @@ bool PipelineCache::MergeWarmStage(WarmStage& stage) {
         stage.module_kept = true;
         stage.result = stage.module;
     }
-    stage.info = &program.info;
-    return true;
+    stage.info = stage.result ? &program.info : nullptr;
+    return stage.result != nullptr;
 }
 
 void PipelineCache::PumpWarmUp() {
@@ -1653,6 +1775,7 @@ void PipelineCache::PumpWarmUp() {
     const u32 done = warm.done + warm.pool->failed;
     Gow3Overlay::SetBackgroundLoading(done, std::max(warm.total.load(), done));
 
+    MergeKnownPrograms(64);
     static const std::array<Shader::RuntimeInfo, MaxShaderStages> no_runtime_infos{};
     for (auto& entry : warm.read.Take(32)) {
         warm.read_queue_ns += ElapsedNs(entry.queued);
@@ -1718,7 +1841,7 @@ void PipelineCache::PumpWarmUp() {
                     warm.done.load(), warm.total.load(), warm.batches, unsigned(warm.reading.load()));
     }
 
-    if (warm.reading || !warm.read.Empty() || !warm.pool->Idle() || !warm.built.Empty()) {
+    if (warm.reading || !warm.known.Empty() || !warm.read.Empty() || !warm.pool->Idle() || !warm.built.Empty()) {
         return;
     }
     std::printf("Pipeline warm-up: %u of %u pipelines in %.2f s in the background (%u threads)\n",
