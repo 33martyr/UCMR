@@ -4541,6 +4541,18 @@ void ps3pkg_make(const std::string &game) {
     q.set("layer", Value::text(ps3pkg_layer()));
     q.set("out", Value::text(out));
     q.set("layer_version", Value::text(sys("launcher_version", g.root)));
+    // The signing (the maker's selfsign.h: an EBOOT.BIN that PS3HEN and custom firmware start): RPCS3's key files as the
+    // imports keep them (either game's, only the expected ones) and the loader's curve table the player put in their
+    // own PS3 folder (<data>/ps3/ldr_curves, from scetool's or TrueAncestor SELF Resigner's data folder). Without
+    // them the maker writes an unsigned EBOOT.BIN.
+    for (const std::string &data : {ps3_data(game), ps3_data(game == "u2" ? "u3" : "u2")}) {
+        std::string text;
+        if (rpcs3_key_text(data, RPCS3_KEY_FILES[0], text) && rpcs3_key_text(data, RPCS3_KEY_FILES[1], text)) {
+            q.set("rpcs3_keys", Value::text(join(data, "keys")));
+            break;
+        }
+    }
+    if (is_file(join(ps3_dir(), "ldr_curves"))) q.set("ldr_curves", Value::text(join(ps3_dir(), "ldr_curves")));
     const std::string request = join(r.request_dir, "request.json");
     if (!write_text_file(request, json::dump(q, true))) {
         ps3pkg_forget_request(r);
