@@ -24,6 +24,7 @@
 #include "common/hash.h"
 #include "common/serdes.h"
 #include "common/scope_exit.h"
+#include "shader_recompiler/backend/spirv/session_addresses.h"
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
 #include "common/thread.h"
 #include "gow3_overlay.h"
@@ -724,10 +725,9 @@ std::array<u64, MaxShaderStages> ReadStagePrints(Serialization::Archive& ar) {
 }
 
 std::atomic<u32> g_stale_stage_pipelines{0};
-// Warm-up statistics: cached pipelines with a motion fragment shader (motion_pairs: of them, the
+// Warm-up statistics: cached pipelines with a motion fragment shader that were not loaded (motion_pairs: of them, the
 // ones whose vertex shader would have loaded, i.e. the builds the AMD driver did not survive).
 std::atomic<u32> g_motion_fragment_pipelines{0}, g_motion_fragment_pairs{0};
-thread_local bool t_motion_fragment_rejected = false;
 
 /// Whether a cached stage (its meta's binary hash) is the one the pipeline was saved with.
 bool StageMatchesPrint(u64 expected, u64 binary_hash) {
@@ -884,11 +884,12 @@ void RegisterShaderBinary(std::vector<u32>&& spv, u64 pgm_hash, size_t perm_idx,
                                        std::move(spv));
 }
 
-/// `known`: set when the description was read, also that of a shader this session cannot load.
+/// `motion`: told whether it is a shader with motion vectors, which is then loaded if this session can use
+/// it (the caller checks its binary and its pipeline). Null: such a shader is refused.
 bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
                     std::optional<Shader::Gcn::FetchShaderData>& fetch_shader_data,
                     Shader::StageSpecialization& spec, size_t& perm_idx, u64& binary_hash,
-                    bool* known = nullptr) {
+                    bool* motion = nullptr) {
     Serialization::Reader meta{ar};
 
     u32 meta_version{};
@@ -914,21 +915,19 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
 
     spec.Deserialize(ar);
     info.Deserialize(ar);
-    if (known) {
-        *known = true;
-    }
 
-    // Motion vertex shaders embed session-local buffer device addresses. They must be
-    // recompiled for the current allocation, never loaded from a previous process.
-    if (info.hw_stage == Shader::HwStage::Vertex && spec.runtime_info.hw.vs.motion_vectors) {
-        return false;
+    // Motion vertex shaders use session-local buffer device addresses: only those stored with placeholders
+    // for them (MotionVectors::WarmUp) can be loaded again, and only while object motion is on.
+    // gow3 26 Oct 2026 (#230 and other AMD warm-up crashes): nor their fragment shaders without them. A
+    // cached pipeline that pairs one with another vertex shader (whose permutation took the motion one's
+    // index since) reads varyings that no stage writes, which crashes AMD's pipeline compiler.
+    const bool has_motion =
+        (info.hw_stage == Shader::HwStage::Vertex && spec.runtime_info.hw.vs.motion_vectors) ||
+        (info.hw_stage == Shader::HwStage::Fragment && spec.runtime_info.hw.fs.motion_vectors);
+    if (motion) {
+        *motion = has_motion;
     }
-    // gow3 26 Oct 2026 (#230 and other AMD warm-up crashes): nor their fragment shaders. Their
-    // pipelines need the motion vertex shader, so a cached pipeline that pairs one with another
-    // vertex shader (whose permutation took the motion one's index since) reads varyings that no
-    // stage writes, which crashes AMD's pipeline compiler. They compile along with the vertex ones.
-    if (info.hw_stage == Shader::HwStage::Fragment && spec.runtime_info.hw.fs.motion_vectors) {
-        t_motion_fragment_rejected = true;
+    if (has_motion && !motion) {
         return false;
     }
 
@@ -1339,8 +1338,8 @@ struct PipelineCache::WarmStage {
     size_t perm_idx{};
     vk::ShaderModule module{};
     u64 binary_hash{}; ///< gow3 26 Oct 2026: its meta's binary hash (the stage print)
-    bool known = false; ///< its description was read: without a module its index is only reserved
-    bool motion_fragment = false; ///< gow3 26 Oct 2026: a motion fragment shader (not loaded)
+    bool motion = false;     ///< a shader with motion vectors (loaded with MotionVectors::WarmUp only)
+    bool known = false;      ///< its description was read: without a module it keeps its index reserved
     // GPU thread, from the merge on.
     bool merged = false;
     bool module_kept = false;           ///< the module now belongs to a Program
@@ -1535,19 +1534,23 @@ std::shared_ptr<PipelineCache::WarmStage> PipelineCache::ReadWarmStage(Backgroun
     if (!meta_blob.empty()) {
         Serialization::Archive meta_ar{std::move(meta_blob)};
         u64 binary_hash{};
-        t_motion_fragment_rejected = false;
         const bool meta_ok = LoadShaderMeta(meta_ar, stage->program->info, stage->fetch,
                                             stage->spec, stage->perm_idx, binary_hash,
-                                            &stage->known);
-        stage->known = stage->known && !IsCrowdedShader(stage->program->info.pgm_hash);
-        stage->motion_fragment = t_motion_fragment_rejected;
-        if (meta_ok && stage->known) {
+                                            &stage->motion);
+        stage->known = meta_ok && !IsCrowdedShader(stage->program->info.pgm_hash);
+        // The addresses in a motion shader are filled in below; without object motion there are none.
+        if (stage->known && (!stage->motion || (Shader::MotionVectors::WarmUp() &&
+                                                Shader::MotionVectors::params_address != 0))) {
             const u64 pgm_hash = stage->program->info.pgm_hash;
-            const bool compute = stage->program->info.hw_stage == Shader::HwStage::Compute;
+            const auto hw_stage = stage->program->info.hw_stage;
+            const bool compute = hw_stage == Shader::HwStage::Compute;
             std::vector<u32> spv;
             db.Load(Storage::BlobType::ShaderBinary,
                     Serialization::ShaderBinaryName(pgm_hash, stage->perm_idx, compute), spv);
-            if (!spv.empty() && BinaryMatchesMeta(spv, binary_hash, pgm_hash, stage->perm_idx, compute)) {
+            if (!spv.empty() && BinaryMatchesMeta(spv, binary_hash, pgm_hash, stage->perm_idx, compute) &&
+                // Not one of an earlier build, with the addresses of its session.
+                (!stage->motion || hw_stage != Shader::HwStage::Vertex ||
+                 Shader::Backend::SPIRV::HasSessionAddresses(spv))) {
                 const auto module_started = std::chrono::steady_clock::now();
                 stage->module = CompileSPV(spv, stage->program->info, stage->device);
                 stage->binary_hash = binary_hash;
@@ -1667,14 +1670,22 @@ void PipelineCache::ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data
         entry.stages[i] = ReadWarmStage(warm, hashes[i]);
     }
     if (!entry.compute) {
-        // gow3 26 Oct 2026: a pipeline with motion vectors is never preloaded (its motion vertex
-        // and fragment shaders are not loaded, LoadShaderMeta). Counted: those whose vertex stage
-        // under that name is no motion one now, which earlier builds built (AMD driver crash).
-        const auto& vs = entry.stages[u32(Shader::SwStage::Vertex)];
-        const auto& fs = entry.stages[u32(Shader::SwStage::Fragment)];
-        if (entry.graphics_key.motion_vectors || (fs && fs->motion_fragment)) {
+        // gow3 26 Oct 2026: a pipeline with motion vectors needs both of its motion shaders. Without
+        // MotionVectors::WarmUp neither is loaded; with it, a pipeline is taken only when it names exactly
+        // the binaries it was saved with. Counted: those whose vertex stage under that name is no motion
+        // one now, which earlier builds built (AMD driver crash).
+        constexpr u32 vertex = u32(Shader::SwStage::Vertex), fragment = u32(Shader::SwStage::Fragment);
+        const auto& vs = entry.stages[vertex];
+        const auto& fs = entry.stages[fragment];
+        const auto same_motion_shader = [&](u32 i) {
+            const auto& stage = entry.stages[i];
+            return stage && stage->module && stage->motion && prints[i] &&
+                   prints[i] == stage->binary_hash;
+        };
+        if ((entry.graphics_key.motion_vectors || (vs && vs->motion) || (fs && fs->motion)) &&
+            !(same_motion_shader(vertex) && same_motion_shader(fragment))) {
             g_motion_fragment_pipelines.fetch_add(1, std::memory_order_relaxed);
-            if (fs && fs->motion_fragment && vs && vs->module) {
+            if (fs && fs->motion && vs && vs->module && !vs->motion) {
                 g_motion_fragment_pairs.fetch_add(1, std::memory_order_relaxed);
             }
             return skip();

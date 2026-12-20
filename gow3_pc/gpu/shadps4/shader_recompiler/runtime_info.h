@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdlib>
 #include <span>
 #include "common/types.h"
 #include "shader_recompiler/frontend/tessellation.h"
@@ -89,6 +90,21 @@ struct MotionVectors {
     /// the position array (vec4 per vertex; element 0 is scratch), fixed for the session.
     static inline u64 params_address = 0;
     static inline u64 positions_address = 0;
+    /// gow3 19 Dec 2026: the vertex shaders are generated and stored with placeholders for both addresses
+    /// (backend/spirv/session_addresses.h), so that later sessions load their pipelines at the start instead
+    /// of compiling them in play. On by default on macOS, where it was measured; GOW3_MOTION_WARMUP=1 turns
+    /// it on elsewhere, =0 off.
+    static bool WarmUp() {
+        static const bool on = [] {
+            const char* env = std::getenv("GOW3_MOTION_WARMUP");
+#ifdef __APPLE__
+            return !(env && env[0] == '0');
+#else
+            return env && env[0] == '1';
+#endif
+        }();
+        return on;
+    }
     static constexpr u32 FlagStore = 1;
     static constexpr u32 FlagLoad = 2;
     /// gow3: set for Uncharted (velocity-pass camera). Its G-buffer passes bind a single
