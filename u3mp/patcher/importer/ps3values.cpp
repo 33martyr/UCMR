@@ -20,6 +20,8 @@
 // none; u16 0; the u32 bits of that PS3 record's LoadLevel float, which the helper sends a PS3 player).
 // 10 the level packs (per PS3 net game of net18.bin: the map packs its level needs, one byte), 13 the map packs this
 // import has (u32 pack bits); the helper's content gates (cg) read both.
+// 14 the search rows of the PS3 matchmaking (per row 5 u32: location tolerance, same region, maximum ping, status text
+// id, level width), from the player's net18.bin; the helper's matchmaking searches with them.
 // (Kind 2, the content pack numbers, is not written here.) A source that is missing or not as expected leaves its record
 // out; the step then exits 3, so the recipe runs it again at the next import.
 #include "importer.hpp"
@@ -37,9 +39,9 @@ namespace {
 
 enum : uint32_t {
     TAUNTS = 1, CIVILIANS = 3, MULTI_ALL = 4, E01_PS3 = 5, STAT_CLASSES = 6, FLAG2 = 7, ROOM_COOKIES = 8, NET_GAMES = 9, LEVEL_PACKS = 10,
-    MAP_PACKS = 13
+    MAP_PACKS = 13, SEARCH_ROWS = 14
 };
-const size_t RECORDS = 10;   // the kinds this step writes
+const size_t RECORDS = 11;   // the kinds this step writes
 
 struct Record {
     explicit Record(uint32_t k) : kind(k) {}
@@ -327,6 +329,31 @@ std::optional<Record> level_packs(const std::string &data2) {
     return r;
 }
 
+// ------------------------------------------------------------------------------------------------ search rows (14)
+// The PS3 1.19 matchmaking searches row by row through the search criteria table of the player's net18.bin (symbol
+// 0xb25ab071: {u32 count, pointer to the rows}; rows of 5 u32: location tolerance, same region, maximum ping, status
+// text id, level width) before it hosts a room. The PS4 net.bin has its own, shorter table; the helper searches with
+// this one, so a PC player walks the same rows as a PS3 (RPCS3) player. Record: count = the rows, then the 5 u32 of each.
+const uint32_t SEARCH_ROWS_SID = 0xb25ab071u, ROW_WORDS = 5;
+
+std::optional<Record> search_rows(const std::string &data2) {
+    if (data2.empty()) return std::nullopt;
+    const fs::path n18 = P(data2) / "net18.bin";
+    std::error_code ec;
+    if (!fs::is_regular_file(n18, ec)) return std::nullopt;
+    const u3::Dc dc(read_bytes(n18), "net18.bin");
+    if (!dc.be) return std::nullopt;
+    const auto it = dc.bysid.find(SEARCH_ROWS_SID);
+    if (it == dc.bysid.end()) return std::nullopt;
+    const uint64_t t = it->second.second, n = dc.u32(t), rows = dc.ptr(t + uint64_t(dc.ps));
+    if (!n || n > 16 || rows + n * ROW_WORDS * 4 > dc.d.size()) return std::nullopt;
+    Record r{SEARCH_ROWS};
+    for (uint64_t i = 0; i < n * ROW_WORDS; i++) add_u32(r, dc.u32(rows + i * 4));
+    r.count = uint32_t(n);
+    log(fmt("ps3-values: search rows: %llu", (unsigned long long)n));
+    return r;
+}
+
 // ------------------------------------------------------------------------------------------------ map packs (13)
 // The map packs this import has, as the helper's pack bits (bit n-1 = map pack n; bit 4 = the content only the Game of
 // the Year disc's goty-dlc.psarc has; bits 5..7 are not archives and stay set): from the recipe's PS3_DLCMAPS (the DLC
@@ -403,6 +430,7 @@ int ps3values_main(const std::vector<std::string> &v) {
     guarded("multi-all actors (dlc-patch18 pak23.txt)", [&] { return multi_all(update); });
     guarded("net game table (DATA2 net18.bin and the import's net.bin)", [&] { return net_game_table(data2, pc_net); });
     guarded("level packs (DATA2 net18.bin)", [&] { return level_packs(data2); });
+    guarded("search rows (DATA2 net18.bin)", [&] { return search_rows(data2); });
     guarded("map packs (the recipe's DLC folders)", [] { return map_packs(); });
     const size_t before = recs.size();
     try {

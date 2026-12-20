@@ -47617,6 +47617,7 @@ U3H_IMPORT int64_t u3h_ps3_values_read(void *s, const uint8_t **data);
 U3H_IMPORT void u3h_fw_line(const char *a, uint32_t hex, int dig, const char *b, int32_t v);
 int u3x_onb_bound(void *be, uint8_t *ss);
 uint32_t u3x_xp_pv9(const uint8_t *b, uint32_t n);   // v7.245 xp block
+void u3x_mm_pv_rows(const uint8_t *b, uint32_t n);   // matchmaking v2: the PS3 search rows (kind 14)
 }
 namespace pv {
 constexpr uint32_t KIND_ROOM_COOKIES = 8;
@@ -47670,6 +47671,7 @@ extern "C" U3X_FN [[clang::minsize]] void u3x_pv_load(void *s) {
     const int ok = n > 0 && u3x_pv_parse(b, static_cast<uint32_t>(n));
     u3h_fw_line(ok ? pv::t_on : pv::t_off, 0, 0, nullptr, -1);
     u3x_xp_pv9(b, n > 0 ? static_cast<uint32_t>(n) : 0);   // v7.245 xp: the PS3 net game table (kind 9)
+    u3x_mm_pv_rows(b, n > 0 ? static_cast<uint32_t>(n) : 0);   // matchmaking v2: the PS3 search rows (kind 14)
 }
 
 // G14 Create / Join / Search (u3x_onb_cookie): the cookie a room message for binding k carries
@@ -54869,7 +54871,7 @@ extern "C" uint32_t u3x_cg_content_flag(uintptr_t base);   // v7.268 cg block (S
 namespace mm254 {
 constexpr uint32_t TPS = 300;   // game clock ticks per second
 constexpr uint32_t HOST_WAIT = 8 * TPS, COUNTDOWN = 15, MAP_VOTE = 10, LATE_WAIT = 25, FAIL_KEEP = 30 * TPS;
-constexpr uint32_t FAILS = 8, ROOMS = 20, RESV = 12, ID = 0x24;
+constexpr uint32_t FAILS = 8, ROOMS = 20, RESV = 12, ID = 0x24, ROWS = 16;
 // 5.1: the owner's wait (seconds) by index 10 - (maximum - count); index 1 when alone
 MM_RO const uint8_t wait_table[11] = {0, 4, 8, 15, 20, 25, 30, 35, 40, 50, 0};
 
@@ -54901,9 +54903,28 @@ MM_FN uint8_t decide(uint8_t was, bool hit, bool rows_done, bool can_host, bool 
     return f;
 }
 
-// 3.3 / 3.4: the level value of the search (-1 = no level range) and of the room
-MM_FN int32_t search_level(uint32_t level) { return level ? static_cast<int32_t>(2 * level + 75) : -1; }
-MM_FN uint32_t create_level(uint32_t level) { return level ? 5 * level + 80 : 0xffffffffu; }
+// 3.3 / 3.4: the level value of the search and of the room, as PS3 1.19 sets them (RPCS3 runs that code):
+//  * a co-op playlist: the playlist's fixed level when it has one (not -1), else the profile's co-op level kept within
+//    1..4; the search looks from (row number) below that level to 0 above it;
+//  * any other playlist: a player with a Legacy level L (1..5) searches with 2 L + 75 and hosts with 5 L + 80; without
+//    one (L = 0) both are the rank; the search looks the row's width below and above that level.
+struct Levels {
+    int32_t search;    // the search's level
+    uint32_t create;   // the room's level
+    uint8_t coop;      // 1: the co-op window (row number below, 0 above); 0: the row's width on both sides
+};
+MM_FN Levels levels(bool coop, int32_t fixed, int32_t coop_level, int32_t legacy, uint32_t rank) {
+    if (coop) {
+        const int32_t v = fixed != -1 ? fixed : coop_level < 1 ? 1 : coop_level > 4 ? 4 : coop_level;
+        return {v, static_cast<uint32_t>(v), 1};
+    }
+    if (legacy > 0) return {2 * legacy + 75, static_cast<uint32_t>(5 * legacy + 80), 0};
+    return {static_cast<int32_t>(rank), rank, 0};
+}
+
+// 3.3 / 3.4: the game type word of the search and the room, as PS3 1.19 sets it: the net key, bit 16 (matchmaking) and
+// from bit 20 the picked playlist's place in the playlist table (all ones when the table does not have it)
+MM_FN uint32_t game_type(uint32_t key, uint32_t place) { return key | 0x10000u | place << 20; }
 
 // 4.2: one search result
 struct Room {
@@ -55116,6 +55137,8 @@ enum : int { E_CREATE = 4, E_SEARCH = 5, E_JOIN = 6, E_LEAVE = 7, E_ATTR = 8, E_
 MM_RO const char t_pre[] = "mm: ", t_state[] = "state ", t_arrow[] = " -> ", t_after[] = " after ms ";
 MM_RO const char t_begin[] = "matchmaking v2 (PS3 flow), playlist 0x", t_min[] = ", min ", t_max[] = " max ",
                  t_rows[] = ", search rows ", t_rows_dc[] = " (DC table)", t_rows_def[] = " (no DC table: all-zero rows)",
+                 t_rows_ps3[] = " (PS3 table)", t_room_lv[] = ", room level ", t_coop[] = " (co-op)", t_none_s[] = "",
+                 t_gtype[] = ", game type 0x",
                  t_lvl[] = ", level ", t_nat[] = ", NAT ", t_party[] = ", party ", t_member[] = " (party member)";
 MM_RO const char t_decide[] = "host or search: ", t_host[] = "host", t_search[] = "search", t_why[] = " (was ",
                  t_rowsd[] = ", rows done ", t_can[] = ", can host ", t_fills[] = ", party fills ", t_cl[] = ")";
@@ -55169,8 +55192,9 @@ struct State {
         stagger;       // v7.264: the next search starts after a random pause (set by a lone owner's give-up)
     uint32_t t, wait_start, until, lines, seed, max, min, rtt, conn, kick_t, lobby_t, last_count, playlist,
         guest_t;       // v7.264: a guest's last sign of the owner's start (entry into 0x12, countdown, vote, load)
-    uint32_t level;   // 3.3 / 3.4: this player's level, read at the start (own_level)
-    uint32_t row_v[3][5];   // per row: tolerance, same region, max ping, (unused), width
+    Levels lv;            // 3.3 / 3.4: the search's and the room's level, read at the start (own_levels)
+    uint32_t gtype;       // 3.3 / 3.4: the game type word of the search and the room (game_type)
+    uint32_t row_v[ROWS][5];   // per row: tolerance, same region, max ping, (status text), width
     uint64_t target;
     char owner[ID];
     uint32_t n_rooms, tried;   // results of the last search, tried bit per result
@@ -55181,6 +55205,26 @@ struct State {
     uint8_t buf[0x200];
 };
 U3X_BSS State mm;
+// 3.2: the PS3 1.19 search rows (u3-ps3-values.bin kind 14: the rows of the player's net18.bin, 5 u32 each; the import's
+// ps3values.cpp), read with the values file at start (u3x_mm_pv_rows); 0 rows: the PS4 table as before
+U3X_BSS uint32_t ps3_rows[ROWS][5];
+U3X_BSS uint32_t ps3_nrows;
+
+extern "C" MM_FN void u3x_mm_pv_rows(const uint8_t *b, uint32_t n) {
+    ps3_nrows = 0;
+    if (!b || n < 8 || pv::le32(b) != 0x56503355u || pv::le32(b + 4) != 1) return;   // "U3PV", version 1
+    for (uint32_t o = 8; n - o >= 12;) {
+        const uint32_t kind = pv::le32(b + o), count = pv::le32(b + o + 4), len = pv::le32(b + o + 8);
+        if (len > n - o - 12) return;
+        if (kind == 14) {
+            if (!count || count > ROWS || len != count * 20) return;
+            for (uint32_t i = 0; i < count * 5; i++) ps3_rows[i / 5][i % 5] = pv::le32(b + o + 12 + i * 4);
+            ps3_nrows = count;
+            return;
+        }
+        o += 12 + len;
+    }
+}
 
 [[gnu::always_inline]] inline uint32_t now(uintptr_t base) { return at<uint32_t>(base + CLOCK); }
 [[gnu::always_inline]] inline uint8_t *sess(uintptr_t base, uintptr_t s) { return reinterpret_cast<uint8_t *>(base + s); }
@@ -55464,6 +55508,14 @@ MM_FN void stop(uintptr_t base, bool menu) {
     mm.st = 0;
 }
 
+// 3.3 / 3.4: the match session's game type word (+0xf8, sent in 309 and 303) and its "keyed" word (+0xfc) before a
+// search or a room, as PS3 1.19 sets both
+MM_FN void set_game_type(uintptr_t base, uint8_t *ms) {
+    const uint8_t *net = reinterpret_cast<const uint8_t *>(base + NET);
+    *reinterpret_cast<uint32_t *>(ms + 0xf8) = mm.gtype;
+    *reinterpret_cast<uint32_t *>(ms + 0xfc) = rd<uint64_t>(net, 0x10) != 0 ? 1 : 0;
+}
+
 // 3.2 / 3.3: the search of row mm.row (309 through the session manager, as the game's own search fills it)
 MM_FN bool search(uintptr_t base) {
     uint8_t *m = manager(base);
@@ -55473,18 +55525,19 @@ MM_FN bool search(uintptr_t base) {
     net[0x18] = 0;
     if (rd<uint64_t>(ms, S_ROOM)) game_call<int64_t>(entry(m, E_LEAVE), m, ms);
     game_call<void>(base + FN_NGM_RESET, reinterpret_cast<uint8_t *>(base + NGM));
-    *reinterpret_cast<uint32_t *>(ms + 0xf8) = rd<uint32_t>(net, 0x10);
-    *reinterpret_cast<uint32_t *>(ms + 0xfc) = rd<uint64_t>(net, 0x10) != 0 ? 1 : 0;
-    const uint32_t *r = mm.row_v[mm.row < 3 ? mm.row : 2];
-    const int32_t level = search_level(mm.level);
-    const int64_t ok = game_call<int64_t>(entry(m, E_SEARCH), m, ms, r[0], r[1] ? 1u : 0u, level,
-                                          static_cast<int32_t>(r[4]), static_cast<int32_t>(r[4]),
+    set_game_type(base, ms);
+    const uint32_t *r = mm.row_v[mm.row < mm.rows ? mm.row : mm.rows - 1];
+    const int32_t level = mm.lv.search;
+    const int32_t below = mm.lv.coop ? static_cast<int32_t>(mm.row) : static_cast<int32_t>(r[4]);
+    const int32_t above = mm.lv.coop ? 0 : static_cast<int32_t>(r[4]);
+    const int64_t ok = game_call<int64_t>(entry(m, E_SEARCH), m, ms, r[0], r[1] ? 1u : 0u, level, below, above,
                                           u3x_cg_content_flag(base));   // A14 3 (v7.268; was fam MM-R1)
     Line l;
-    put(l.s(t_req).d(mm.row).s(t_req2).d(r[0]).s(t_req3).d(r[1] ? 1 : 0).s(t_req4).d(static_cast<uint32_t>(level)).s(t_req5).d(r[4]).s(t_req6).d(r[2]).s(t_region).x(r[1] ? u3x_svc_region(base) : 0u, 8));
+    put(l.s(t_req).d(mm.row).s(t_req2).d(r[0]).s(t_req3).d(r[1] ? 1 : 0).s(t_req4).d(static_cast<uint32_t>(level)).s(t_req5).d(static_cast<uint32_t>(below)).s(t_req6).d(r[2]).s(t_region).x(r[1] ? u3x_svc_region(base) : 0u, 8));
     if (ok < 0) return false;
     u3h_onm_state(base, 6);
-    at<int32_t>(base + SEARCH_PHASE) = static_cast<int32_t>(2 * mm.row);
+    // the status line's phase: 0, 2 or 4, the values every driver here wrote before; the last one from the third row on
+    at<int32_t>(base + SEARCH_PHASE) = static_cast<int32_t>(2 * (mm.row < 3 ? mm.row : 2));
     show(base, 1, 0);
     return true;
 }
@@ -55494,8 +55547,8 @@ MM_FN bool host(uintptr_t base) {
     uint8_t *m = manager(base);
     if (!m) return false;
     mm.wait_start = now(base) + HOST_WAIT;
-    const int64_t r = game_call<int64_t>(entry(m, E_CREATE), m, sess(base, MS), mm.max, 0u,
-                                         create_level(mm.level),
+    set_game_type(base, sess(base, MS));
+    const int64_t r = game_call<int64_t>(entry(m, E_CREATE), m, sess(base, MS), mm.max, 0u, mm.lv.create,
                                          u3x_cg_content_flag(base));   // A14 3 (v7.268; was fam MM-R1)
     Line l;
     put(l.s(t_create).d(mm.max));
@@ -55759,16 +55812,41 @@ MM_FN void back_out(uintptr_t base, bool by_leader_msg, bool menu) {
 }
 
 // the start of matchmaking on this PC: a leader (or a player alone) after the popup, a member on 0x107
-// 3.3 / 3.4: this player's level, which PS3 1.19 takes from the profile for the search and the room. The PS4 game
-// leaves the level byte of its own member data (+0xe) at 0, so a search went out with no level and a room with level
-// 0xffffffff, where a PS3 sends its player's level in both. The level is the low 16 bits of the profile's rank word (native 21, as
-// the own row's rank badge shows it); the member data byte only when that cannot be read.
-MM_FN uint32_t own_level(uintptr_t base, void *s) {
+// 3.3 / 3.4: this player's rank, which PS3 1.19 uses as the level of the search and the room when the player has no
+// Legacy level. The PS4 game leaves the level byte of its own member data (+0xe) at 0. The rank is the low 16 bits of
+// the profile's rank word (native 21, as the own row's rank badge shows it); the member data byte only when that cannot
+// be read.
+MM_FN uint32_t own_rank(uintptr_t base, void *s) {
     const uintptr_t rank_of_profile = s ? rd<uintptr_t>(s, 936) : 0;   // native 21
     uint8_t *profile = u3h_player_profile(base);
     if (rank_of_profile && profile) return game_call<uint32_t>(rank_of_profile, profile) & 0xffffu;
     const uint8_t *me = own(base);
     return me ? me[M_DATA + 0xe] : 0;
+}
+
+// 3.3 / 3.4: the levels of this player's search and room (levels), from the picked playlist (pl) and the profile's
+// multiplayer record (the same record layout as PS3 1.19: Legacy level at +0x1618, co-op level at +0x544)
+constexpr uintptr_t PL_COOP = 0x28, PL_FIXED_LEVEL = 0x5c, R_COOP_LEVEL = 0x544;
+MM_FN Levels own_levels(uintptr_t base, void *s, const uint8_t *pl) {
+    const uint8_t *profile = u3h_player_profile(base);
+    const uint8_t *rec = profile ? profile + r2_G22::g22::P_RECORD : nullptr;
+    const bool coop = pl && rd<uint32_t>(pl, PL_COOP) != 0;
+    return levels(coop, pl ? rd<int32_t>(pl, PL_FIXED_LEVEL) : -1, rec ? rd<int32_t>(rec, R_COOP_LEVEL) : 1,
+                  rec ? rd<int32_t>(rec, r2_G22::g22::R_LEGACY) : 0, coop ? 0u : own_rank(base, s));
+}
+
+// 3.3 / 3.4: the picked playlist's place in the playlist table (entries of 0x68 bytes, id at +0), 0xfff when the table
+// does not have it. (PS3 1.19 counts only the entries of the current co-op setting in a LAN game; matchmaking is
+// online, where it counts every entry.)
+MM_FN uint32_t playlist_place(uintptr_t base, void *s) {
+    const uint8_t *prof = at<const uint8_t *>(base + PROFILES);
+    const uint32_t id = prof ? rd<uint32_t>(prof, 0x774) : 0;
+    const uint8_t *t = u3x_sym_table(s, SYM_PLAYLISTS);
+    const uint8_t *e = t ? rd<const uint8_t *>(t, 8) : nullptr;
+    const uint32_t n = e ? rd<uint32_t>(t, 0) : 0;
+    for (uint32_t i = 0; i < n && i < 0xfff; i++)
+        if (rd<uint32_t>(e, i * 0x68) == id) return i;
+    return 0xfffu;
 }
 
 MM_FN void begin(uintptr_t base, void *s, bool member) {
@@ -55789,14 +55867,22 @@ MM_FN void begin(uintptr_t base, void *s, bool member) {
     mm.max = mx < 2 ? 2 : mx > 10 ? 10 : mx;
     mm.min = minimum(base, s, pl, mm.max);
     mm.playlist = pl ? rd<uint32_t>(pl, 0) : 0;
-    // 3.2: the search criteria rows (DC table; three rows on 1.19), else three all-zero rows (today's single search)
-    const uint8_t *t = u3x_sym_table(s, SYM_ROWS);
-    const uint8_t *rows = t ? rd<const uint8_t *>(t, 8) : nullptr;
-    const int32_t nr = rows ? rd<int32_t>(t, 0) : 0;
-    mm.dc_rows = nr > 0 ? 1 : 0;
-    mm.rows = nr > 0 ? static_cast<uint8_t>(nr > 3 ? 3 : nr) : 3;
-    for (uint32_t r = 0; r < 3 && mm.dc_rows && r < mm.rows; r++)
-        for (uint32_t f = 0; f < 5; f++) mm.row_v[r][f] = rd<uint32_t>(rows, r * 0x14 + f * 4);
+    // 3.2: the search criteria rows: PS3 1.19's (the player's net18.bin, kind 14), all of them, as a PS3 walks them;
+    // without them the PS4 DC table (its first three rows), else three all-zero rows (a single search)
+    if (ps3_nrows) {
+        mm.rows = static_cast<uint8_t>(ps3_nrows);
+        for (uint32_t r = 0; r < ps3_nrows; r++)
+            for (uint32_t f = 0; f < 5; f++) mm.row_v[r][f] = ps3_rows[r][f];
+    } else {
+        const uint8_t *t = u3x_sym_table(s, SYM_ROWS);
+        const uint8_t *rows = t ? rd<const uint8_t *>(t, 8) : nullptr;
+        const int32_t nr = rows ? rd<int32_t>(t, 0) : 0;
+        mm.dc_rows = nr > 0 ? 1 : 0;
+        mm.rows = nr > 0 ? static_cast<uint8_t>(nr > 3 ? 3 : nr) : 3;
+        for (uint32_t r = 0; r < 3 && mm.dc_rows && r < mm.rows; r++)
+            for (uint32_t f = 0; f < 5; f++) mm.row_v[r][f] = rd<uint32_t>(rows, r * 0x14 + f * 4);
+    }
+    mm.gtype = game_type(rd<uint32_t>(reinterpret_cast<const uint8_t *>(base + NET), 0x10), playlist_place(base, s));
     uint32_t *o = u3h_onm();
     o[0] = 1;
     o[1] = 1;
@@ -55806,11 +55892,13 @@ MM_FN void begin(uintptr_t base, void *s, bool member) {
     // start; without them the list showed its title only ("Searching for ...") and no rows, in every mode.
     o[5] = 0;        // the list's selected row
     o[6] = mm.max;   // places: the playlist's maximum (2..10)
-    mm.level = own_level(base, s);
+    mm.lv = own_levels(base, s, pl);
     const uint8_t *me = own(base);
     Line l;
-    l.s(t_begin).x(mm.playlist, 8).s(t_min).d(mm.min).s(t_max).d(mm.max).s(t_rows).d(mm.rows).s(mm.dc_rows ? t_rows_dc : t_rows_def);
-    l.s(t_lvl).d(mm.level).s(t_nat).d(me ? me[M_NAT] : 0).s(t_party).d(party_size(base));
+    l.s(t_begin).x(mm.playlist, 8).s(t_min).d(mm.min).s(t_max).d(mm.max).s(t_rows).d(mm.rows);
+    l.s(ps3_nrows ? t_rows_ps3 : mm.dc_rows ? t_rows_dc : t_rows_def);
+    l.s(t_lvl).d(static_cast<uint32_t>(mm.lv.search)).s(t_room_lv).d(mm.lv.create).s(mm.lv.coop ? t_coop : t_none_s);
+    l.s(t_gtype).x(mm.gtype, 8).s(t_nat).d(me ? me[M_NAT] : 0).s(t_party).d(party_size(base));
     if (member) l.s(t_member);
     put(l);
     if (!member) {
@@ -56003,7 +56091,7 @@ MM_FN void connect(uintptr_t base) {
     uint32_t rtt = 0;
     const int lk = link_of(mm.owner, &rtt);
     const int32_t conn = lk == 1 ? connection(base, mm.owner) : -1;
-    if (lk == 1 && too_far(rtt, mm.row_v[mm.row < 3 ? mm.row : 2][2])) {
+    if (lk == 1 && too_far(rtt, mm.row_v[mm.row < mm.rows ? mm.row : mm.rows - 1][2])) {
         Line l;
         put(l.s(t_far).d(rtt));
         go(base, 0x07);
