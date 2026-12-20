@@ -537,10 +537,10 @@ int exit_code_of(ProcessHandle h) {   // 0 when unknown
     return child->done && child->code >= 0 ? child->code : 0;
 }
 #endif
-bool pid_alive(const Value *pid) {
+bool pid_alive(const Value *pid, const char *program) {   // program: the importer that wrote the id ("u3import")
     if (!pid) return false;
     long long n = pid->kind == Value::Int ? pid->i : pid->kind == Value::String ? std::atoll(pid->s.c_str()) : 0;
-    return n > 0 && un_pid_alive((unsigned long)n);
+    return n > 0 && un_pid_alive((unsigned long)n, program);
 }
 void kill_tree(long long pid) {
 #ifdef _WIN32
@@ -564,6 +564,15 @@ struct Import {                       // one multiplayer import (Uncharted 3's o
     std::string step;                 // the current step's line
     long long steps_n = 1, steps_total = 1;
     bool polled = false;
+    // Uncharted 3: the update's preparation before its first step ("prepare" events: linking or copying the current
+    // files, deleting an unfinished update), shown as PREPARING THE UPDATE
+    std::string prep;
+    double prep_n = 0, prep_total = 0;
+    // an automatic update that is due but did not start: why ("" when it was not refused, e.g. a launcher update stopped
+    // it), and that it is tried again (retry_update)
+    std::string wait;
+    bool retry = false;
+    int retry_in = 0;
 };
 
 using Fn = std::function<void()>;
@@ -945,6 +954,7 @@ struct DumpCompare {
 DumpCompare g_compare;
 bool migrate_setup();
 void ready_status();
+void game_status();   // ready, or the multiplayer update that keeps PLAY off
 void show_tab(std::string name, bool save);
 Value u3_state();
 Value u2_state();
@@ -1020,7 +1030,7 @@ StepCheck check_game(const std::string &dir, std::string &title, bool full) {
                 g_compare.result = *out;
                 g_check.valid = false;   // the next look takes the result
                 if (migrate_setup() && g.tab == "setup") show_tab("overview", false);
-                if (!g.playing) ready_status();
+                if (!g.playing) game_status();
             });
     }
     if (g_compare.running) {
@@ -1235,11 +1245,21 @@ Value read_json(const std::string &path) {
     else cache[path] = Entry{time, size, v};
     return v;
 }
-Value u3_state() { return read_json(join(u3_data(), "state.json")); }
+// A staged update cut off (closed, killed, the PC switched off, a launcher update stopping it) leaves "running" in
+// state.json, but it built only in <data>/recipe-next: the import itself is as its last finished run left it
+// ("last_status"), and the next run starts the update again from there (u3import, old_status). The launcher reads it
+// the same way, so the update is due again instead of the import looking unfinished.
+Value u3_state() {
+    Value s = read_json(join(u3_data(), "state.json"));
+    if (text(s, "status") == "running" && truthy(s.get("staging")) && !text(s, "last_status").empty() &&
+        !process_running(g.u3.proc) && !pid_alive(s.get("pid"), "u3import"))
+        s.set("status", Value::text(text(s, "last_status")));
+    return s;
+}
 bool u3_running() {
     if (process_running(g.u3.proc)) return true;
     const Value s = u3_state();
-    return text(s, "status") == "running" && pid_alive(s.get("pid"));
+    return text(s, "status") == "running" && pid_alive(s.get("pid"), "u3import");
 }
 const Value &u3_release() {
     if (!g.release_read) {
@@ -1408,19 +1428,29 @@ void ready_status() {
     if (setup_complete()) set_status(game_name() + " is ready to play.", ready_detail());
     else set_status("Finish the setup steps to play " + game_name() + ".", "SETUP checks your game dump step by step.");
 }
+// the line under the game while its multiplayer update keeps PLAY off: the update runs, or why it cannot start yet
+void updating_status() {
+    const bool two = game_key() == "u2";
+    const std::string &wait = two ? g.u2.wait : g.u3.wait;
+    const std::string game = std::string("Uncharted ") + (two ? "2" : "3");
+    if (!wait.empty()) set_status(game + "'s multiplayer update can't start yet.", wait + " It starts by itself then.");
+    else set_status(game + " is updating its multiplayer files.", "PLAY unlocks when the update finishes.");
+}
+// the status line of the selected game: updating, or ready
+void game_status() {
+    if (blocked()) updating_status();
+    else ready_status();
+}
 void gate() {
+    static std::string shown_wait;
     const std::string r3 = u3_block_reason(), r2 = u2_block_reason();
-    const bool changed = r3 != g.u3_block || r2 != g.u2_block;
+    const std::string wait = g.u3.wait + "\n" + g.u2.wait;
+    const bool changed = r3 != g.u3_block || r2 != g.u2_block || wait != shown_wait;
     g.u3_block = r3;
     g.u2_block = r2;
+    shown_wait = wait;
     g.banner = !r3.empty() || !r2.empty();
-    if (changed && !g.playing) {
-        if (blocked())
-            set_status("Uncharted " + std::string(game_key() == "u2" ? "2" : "3") + " is updating its multiplayer files.",
-                       "PLAY unlocks when the update finishes.");
-        else
-            ready_status();
-    }
+    if (changed && !g.playing) game_status();
 }
 
 std::string u3_block_reason() {
@@ -1457,6 +1487,21 @@ void u3_auto_update() {   // after a launcher update: an existing import brought
     if (!pending.empty())
         u3_import(true, pending == "image",
                   "the launcher update brought a new multiplayer " + std::string(pending == "image" ? "build" : "version"));
+}
+
+// An automatic update that is due but did not start (u3_import / u2_import refused it: Import::wait says why), or that
+// a launcher update stopped and that launcher did not install after all, is tried again every 30 seconds while it is
+// still due and the launcher's own update does not hold it back. An update that ran and failed is not repeated: the
+// import records that (update_failed_for) and it is no longer due. Called every second.
+void retry_update(Import &imp, bool running, bool due, void (*start)()) {
+    if (!due) {
+        imp.wait.clear();
+        imp.retry = false;
+        return;
+    }
+    if (running || !imp.retry || g.hold_imports || ++imp.retry_in < 30) return;
+    imp.retry_in = 0;
+    start();
 }
 
 // The PS3 folders the import gets, Game of the Year disc first (2026-11-12). The import's scan (recipe_lib
@@ -1592,9 +1637,17 @@ void u3_import(bool silent, bool image_only, const std::string &reason, const st
         if (!silent) tell("info", "The import is already running.");
         return;
     }
+    // an automatic update (silent) that cannot start tells nobody: the reason goes to the status line, and it is tried
+    // again (retry_update)
+    const auto refuse = [silent](const std::string &why) {
+        if (!silent) return;
+        g.u3.wait = why;
+        g.u3.retry = true;
+    };
     const std::string game = game_dir();
     if (!is_game_dir(game)) {
         if (!silent) tell("info", "Choose your PS4 Uncharted: The Nathan Drake Collection folder first (SETUP -> Change game folder).");
+        refuse("The PS4 game folder is not found: check SETUP -> Change game folder (or connect its drive).");
         return;
     }
     if (!update_ok()) {   // the multiplayer image is made from update 1.02
@@ -1609,6 +1662,7 @@ void u3_import(bool silent, bool image_only, const std::string &reason, const st
     const bool kept = kept_v && truthy(kept_v->get("complete"));
     if (folders.empty() && !image_only && !kept && keep != "off") {
         if (!silent) tell("info", "Add your PS3 Uncharted 3 folder(s) first: the game disc's folder and RPCS3's dev_hdd0/game.");
+        refuse("Your PS3 Uncharted 3 folders are not found: connect their drive, or add them again on the Multiplayer tab.");
         return;
     }
     const std::string data = u3_data();
@@ -1617,6 +1671,7 @@ void u3_import(bool silent, bool image_only, const std::string &reason, const st
     ULARGE_INTEGER free_bytes{};
     if (!GetDiskFreeSpaceExW(wide(data).c_str(), &free_bytes, nullptr, nullptr)) {
         if (!silent) tell("error", "The multiplayer data folder can't be used:\n" + data);
+        refuse("The multiplayer data folder can't be used: " + data + ".");
         return;
     }
 #else
@@ -1627,12 +1682,13 @@ void u3_import(bool silent, bool image_only, const std::string &reason, const st
         const fs::space_info room = fs::space(port::path_utf8(data), ec);
         if (ec) {
             if (!silent) tell("error", "The multiplayer data folder can't be used:\n" + data);
+            refuse("The multiplayer data folder can't be used: " + data + ".");
             return;
         }
         free_bytes.QuadPart = (unsigned long long)room.available;
     }
 #endif
-    auto start = [silent, image_only, reason, keep, game, folders, data]() {
+    auto start = [silent, image_only, reason, keep, game, folders, data, refuse]() {
         std::vector<std::string> cmd = u3_import_args(game, folders, data);
         if (image_only) cmd.push_back("--image-only");
         if (!keep.empty()) cmd.push_back("--keep-ps3-" + keep);
@@ -1644,6 +1700,7 @@ void u3_import(bool silent, bool image_only, const std::string &reason, const st
         ProcessHandle proc = spawn_logged(cmd, g.u3mp_dir, log, append, error);
         if (!proc) {
             if (!silent) tell("error", "Could not start the import:\n" + error);
+            refuse("The import could not start: " + error + ".");
             return;
         }
         if (g.u3.proc) close_process(g.u3.proc);
@@ -1651,6 +1708,10 @@ void u3_import(bool silent, bool image_only, const std::string &reason, const st
         g.u3.automatic = silent ? reason : "";
         g.u3.log_pos = log_start;   // a keep run appends to the import log: only its lines
         g.u3.n = g.u3.total = 0;
+        g.u3.prep.clear();
+        g.u3.prep_n = g.u3.prep_total = 0;
+        g.u3.wait.clear();
+        g.u3.retry = false;
         g.u3.step = silent ? "Updating the multiplayer files: " + reason + "..."
                            : keep == "only" ? "Keeping the PS3 files..." : !keep.empty() ? "Removing the kept PS3 files..."
                                                                                        : "Starting the import...";
@@ -1661,7 +1722,10 @@ void u3_import(bool silent, bool image_only, const std::string &reason, const st
     const double free_gb = (double)free_bytes.QuadPart / (1024.0 * 1024.0 * 1024.0);
     if (free_gb < 12 && !image_only && keep.empty()) {
         const std::string anchor = data.size() >= 3 && data[1] == ':' ? data.substr(0, 3) : data;
-        if (silent) return;   // an update never starts without the room
+        if (silent) {   // an update never starts without the room
+            refuse(anchor + " has " + fixed(free_gb, 0) + " GB free; the update needs about 12 GB. Free up space there.");
+            return;
+        }
         ask("yesno", anchor + " has " + fixed(free_gb, 0) + " GB free; the import needs about 12 GB. Start anyway?",
             [go](const Value &yes) { if (yes.truthy()) go(); });
         return;
@@ -1772,6 +1836,7 @@ void u3_stop_staged() {
     kill_tree(pid);
     u3_mark_next_stopped("launcher update\n");
     g.u3.step = "Import update stopped: the launcher updates first, then runs it again.";
+    g.u3.retry = true;   // if that launcher does not install after all, this one starts the update again
 }
 
 void u3_cancel() {
@@ -1837,8 +1902,16 @@ double num(const Value *v) { return !v ? 0 : v->kind == Value::Float ? v->f : (d
 void u3_poll() {
     read_events(g.u3, join(u3_data(), "import.log"), "@U3MP ", [](const Value &ev) {
         const std::string phase = text(ev, "phase");
-        if (phase == "image") {
+        if (phase == "image") {   // a run's first event: nothing prepared yet
             g.u3.step = "Multiplayer image: " + text(ev, "status");
+            g.u3.prep.clear();
+            g.u3.prep_n = g.u3.prep_total = 0;
+        } else if (phase == "prepare") {   // an update's work before its first step (u3import prepare_event)
+            g.u3.prep = text(ev, "note");
+            g.u3.prep_n = num(ev.get("n"));
+            g.u3.prep_total = num(ev.get("total"));
+            g.u3.step = g.u3.prep + (g.u3.prep_total > 0 ? " (" + std::to_string((long long)g.u3.prep_n) + "/" +
+                                                               std::to_string((long long)g.u3.prep_total) + ")" : std::string("..."));
         } else if (phase == "recipe" && ev.get("step")) {
             g.u3.n = num(ev.get("step")) - (text(ev, "status") != "running" ? 0 : 1);
             g.u3.total = num(ev.get("total"));
@@ -1859,6 +1932,8 @@ void u3_poll() {
         g.u3.proc = nullptr;
         g.u3.automatic.clear();
     }
+    const bool running = u3_running();
+    retry_update(g.u3, running, !running && !u3_pending(u3_state()).empty(), u3_auto_update);
     gate();
 }
 
@@ -1887,7 +1962,7 @@ Value u2_state() { return read_json(join(u2_dir(), "state.json")); }
 bool u2_running() {
     if (process_running(g.u2.proc)) return true;
     const Value s = u2_state();
-    return text(s, "status") == "running" && pid_alive(s.get("pid"));
+    return text(s, "status") == "running" && pid_alive(s.get("pid"), "u2import");
 }
 std::string u2_shipped_id() {
     if (!g.u2_shipped_known) {
@@ -2041,6 +2116,13 @@ std::vector<std::string> u2_server_command() {
     return cmd;
 }
 
+// an automatic update (silent) that cannot start tells nobody: the reason goes to the status line, and it is tried
+// again (retry_update)
+void u2_refuse(bool silent, const std::string &why) {
+    if (!silent) return;
+    g.u2.wait = why;
+    g.u2.retry = true;
+}
 void u2_start(bool silent, const std::string &reason, const std::string &keep);
 // keep: "" (an import or update; with u2mp_keep_ps3 on it also keeps the PS3 files), "only" (just keep them now),
 // "off" (delete the kept copies): u2import.exe --keep-ps3 / --keep-ps3-only / --keep-ps3-off, as for Uncharted 3
@@ -2056,10 +2138,12 @@ void u2_import(bool silent, const std::string &reason = "", const std::string &k
     const std::string ps3 = u2_ps3_folder();
     if (ps3.empty()) {
         if (!silent) tell("info", "Choose your PS3 Uncharted 2 folder first.");
+        u2_refuse(silent, "Your PS3 Uncharted 2 folder is not found: connect its drive, or choose it again on the Multiplayer tab.");
         return;
     }
     if (!is_file(u2import_exe())) {
         if (!silent) tell("error", "The Uncharted 2 importer (u2mp\\bin\\u2import.exe) is missing from the launcher folder.");
+        u2_refuse(silent, "The Uncharted 2 importer is missing from the launcher folder: install the launcher again.");
         return;
     }
     if (!silent && keep.empty()) {   // the player's Import: first the PS3 update from Sony and the EBOOT (ps3_prepare)
@@ -2086,10 +2170,13 @@ void u2_start(bool silent, const std::string &reason, const std::string &keep) {
     ProcessHandle proc = spawn_logged(cmd, join(join(g.root, "u2mp"), "bin"), run_log, false, error);
     if (!proc) {
         if (!silent) tell("error", "Could not start the import:\n" + error);
+        u2_refuse(silent, "The import could not start: " + error + ".");
         return;
     }
     if (g.u2.proc) close_process(g.u2.proc);
     g.u2.proc = proc;
+    g.u2.wait.clear();
+    g.u2.retry = false;
     g.u2.automatic = silent ? reason : "";
     g.u2.log_pos = 0;
     g.u2.n = g.u2.total = 0;
@@ -2175,6 +2262,8 @@ void u2_poll() {
         if (code != 0 && g.u2.step.compare(0, 14, "Import stopped") != 0 && g.u2.step.compare(0, 13, "Import failed") != 0)
             g.u2.step = "Import failed: see the import log.";
     }
+    const bool running = u2_running();
+    retry_update(g.u2, running, !running && u2_pending(u2_state()), u2_auto_update);
 }
 
 // PLAY: Uncharted 3 / 2 do not start while their multiplayer update is pending or running (a pending one starts now)
@@ -2187,16 +2276,24 @@ bool u3_confirm_play() {
         u3_import(true, pending == "image",
                   "the launcher update brought a new multiplayer " + std::string(pending == "image" ? "build" : "version"));
     gate();
-    tell("info", "Uncharted 3 is updating its multiplayer files after the launcher update.\n\nIt can be played as soon as the "
-                 "update finishes (progress at the top of the launcher). Uncharted 1 and 2 can be played meanwhile.");
+    if (!g.u3.wait.empty())
+        tell("info", "Uncharted 3's multiplayer update after the launcher update can't start yet.\n\n" + g.u3.wait +
+                         " It starts by itself then. Uncharted 1 and 2 can be played meanwhile.");
+    else
+        tell("info", "Uncharted 3 is updating its multiplayer files after the launcher update.\n\nIt can be played as soon as the "
+                     "update finishes (progress at the top of the launcher). Uncharted 1 and 2 can be played meanwhile.");
     return false;
 }
 bool u2_confirm_play() {
     if (u2_block_reason().empty()) return true;
     if (!u2_running() && u2_pending(u2_state())) u2_import(true, "the launcher update changed the Uncharted 2 multiplayer files");
     gate();
-    tell("info", "Uncharted 2 is updating its multiplayer files after the launcher update.\n\nIt can be played as soon as the "
-                 "update finishes (progress at the top of the launcher). Uncharted 1 and 3 can be played meanwhile.");
+    if (!g.u2.wait.empty())
+        tell("info", "Uncharted 2's multiplayer update after the launcher update can't start yet.\n\n" + g.u2.wait +
+                         " It starts by itself then. Uncharted 1 and 3 can be played meanwhile.");
+    else
+        tell("info", "Uncharted 2 is updating its multiplayer files after the launcher update.\n\nIt can be played as soon as the "
+                     "update finishes (progress at the top of the launcher). Uncharted 1 and 3 can be played meanwhile.");
     return false;
 }
 
@@ -3011,11 +3108,11 @@ void select_game(std::string key, bool save) {
     g.config.set("game", Value::text(key));
     if (save) write_config();
     if (changed) reload_ini();   // settings are per game, so load the new one's ini
-    if (!g.playing) ready_status();
     // the Multiplayer tab: Uncharted 2's while it is chosen, Uncharted 3's otherwise
     if (key == "u2" && g.tab == "u3mp") show_tab("multiplayer", false);
     if (key != "u2" && g.tab == "multiplayer") show_tab("u3mp", false);
     gate();
+    if (!g.playing) game_status();   // after gate: the new game's own update keeps PLAY off, or it is ready
 }
 
 // ------------------------------------------------------------------------------------------------ the model
@@ -3073,9 +3170,21 @@ Value chrome() {
             p.kind = Value::Float;
             p.f = (double)done / (double)total;
             banner.set("progress", p);
+        } else if (reason == "running" && imp.prep_total > 0) {   // linking or copying the current files (u3import)
+            const long long total = (long long)imp.prep_total, done = std::max(0LL, std::min((long long)imp.prep_n, total));
+            banner = Value::object();
+            banner.set("title", Value::text("PREPARING THE UPDATE - " + std::to_string(done) + "/" + std::to_string(total) +
+                                            " FILES (" + std::to_string(100 * done / total) + "%)"));
+            Value p;
+            p.kind = Value::Float;
+            p.f = (double)done / (double)total;
+            banner.set("progress", p);
         } else if (!reason.empty()) {
             banner = Value::object();
-            banner.set("title", Value::text("UPDATE STARTING"));
+            // the status line under it says why an update that is due cannot start yet
+            banner.set("title", Value::text(reason == "running" && !imp.prep.empty() ? "PREPARING THE UPDATE"
+                                            : reason == "pending" && !imp.wait.empty() ? "UPDATE CAN'T START YET"
+                                                                                      : "UPDATE STARTING"));
             banner.set("progress", Value::integer(0));
         }
     }
@@ -4698,7 +4807,7 @@ void call(const std::string &name, const Value *value) {
     else if (name == "setup_finish") {
         if (!setup_ready()) return;   // the steps' checks again: a page is never the only gate
         change_config("setup_done", Value::boolean(true));
-        if (!g.playing) ready_status();
+        if (!g.playing) game_status();
         if (!text(g.config, "mp_setup").empty()) { show_tab("overview", true); return; }
         ask("yesno", "Your game is set up and ready to play.\n\nDo you also want to set up multiplayer now? It takes "
                      "the game's update 1.02 and your own PS3 copy of Uncharted 3 (and of Uncharted 2 for its "

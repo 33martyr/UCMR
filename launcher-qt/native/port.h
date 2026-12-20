@@ -877,6 +877,26 @@ inline bool process_alive(long long pid) {
     return ::kill((pid_t)pid, 0) == 0 || errno == EPERM;
 }
 
+// the program file name of a process ("u3import"), "" when it cannot be read (QueryFullProcessImageName's counterpart)
+inline std::string process_name(long long pid) {
+    if (pid <= 0) return "";
+#ifdef __APPLE__
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    if (::proc_pidpath((pid_t)pid, path, sizeof path) <= 0) return "";
+    const std::string exe(path);
+#else
+    std::string exe(4096, '\0');
+    const ssize_t n = ::readlink(("/proc/" + std::to_string(pid) + "/exe").c_str(), exe.data(), exe.size());
+    if (n <= 0) return "";
+    exe.resize((size_t)n);
+    const std::string deleted = " (deleted)";   // the program file was replaced while it runs (a launcher update)
+    if (exe.size() > deleted.size() && exe.compare(exe.size() - deleted.size(), deleted.size(), deleted) == 0)
+        exe.resize(exe.size() - deleted.size());
+#endif
+    const size_t slash = exe.rfind('/');
+    return slash == std::string::npos ? exe : exe.substr(slash + 1);
+}
+
 struct ProcessInfo {
     long long pid = 0, parent = 0;
     std::string name;   // the program's file name ("steam", "gow3-probe"); /proc/<pid>/comm when the link is unreadable

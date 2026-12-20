@@ -787,20 +787,38 @@ UN_API int un_system(const char *what, const un_path_char *arg, char *out, int c
     return give(r, out, cap);
 }
 
-UN_API int un_pid_alive(unsigned long pid) {
+// The process runs, and it is the program named (its file name without ".exe", any case: "u3import"). The ids of
+// processes that ended are given to new ones, so an id an import left in its state.json can name another program
+// later: that one does not count. A program file name that cannot be read is not held against it.
+UN_API int un_pid_alive(unsigned long pid, const char *program) {
     if (!pid) return 0;
+    std::string name;
 #ifdef _WIN32
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!h) return 0;
     DWORD code = 0;
     BOOL ok = GetExitCodeProcess(h, &code);
+    wchar_t path[1024];
+    DWORD size = 1024;
+    if (ok && code == STILL_ACTIVE && QueryFullProcessImageNameW(h, 0, path, &size)) {
+        const std::string exe = utf8(std::wstring(path, size));
+        const size_t slash = exe.find_last_of("\\/");
+        name = slash == std::string::npos ? exe : exe.substr(slash + 1);
+    }
     CloseHandle(h);
-    return ok && code == STILL_ACTIVE ? 1 : 0;
+    if (!ok || code != STILL_ACTIVE) return 0;
 #else
     // signal 0 only checks; EPERM means it runs under another user. A finished child that was not waited for (a
     // zombie) still counts, as it does until the handle closes on Windows
-    return (::kill((pid_t)pid, 0) == 0 || errno == EPERM) ? 1 : 0;
+    if (!(::kill((pid_t)pid, 0) == 0 || errno == EPERM)) return 0;
+    name = port::process_name((long long)pid);
 #endif
+    if (!program || !*program || name.empty()) return 1;
+    for (char &c : name) c = (char)std::tolower((unsigned char)c);
+    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0) name.resize(name.size() - 4);
+    std::string want = program;
+    for (char &c : want) c = (char)std::tolower((unsigned char)c);
+    return name == want ? 1 : 0;
 }
 
 }  // extern "C"

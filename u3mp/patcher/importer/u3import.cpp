@@ -79,6 +79,12 @@ bool is_file(const fs::path &p) {
     return fs::is_regular_file(p, ec);
 }
 void ev(const Value &v) { event(v); }
+// the work before the recipe's first step that can take minutes on a slow drive (linking or copying the current files
+// for an update, deleting an unfinished one): the launcher shows it as "PREPARING THE UPDATE" (n of total files when
+// total is not 0)
+void prepare_event(const char *note, size_t n = 0, size_t total = 0) {
+    ev(obj({{"phase", str("prepare")}, {"note", str(note)}, {"n", num((long long)n)}, {"total", num((long long)total)}}));
+}
 void lg(const std::string &s) { log(s); }
 std::string join(const std::vector<std::string> &v, const std::string &sep) {
     std::string o;
@@ -486,8 +492,9 @@ double secs_since(std::chrono::steady_clock::time_point t0) { return std::chrono
 // space). Nothing writes into a file of the work folder: every writer (the copy-list steps, dctools write_file_replace
 // and copy2) makes a new file and renames it over the name, so the current import keeps its files while the update
 // replaces them in its own folder; the game opens its files so that this may happen while it runs. A file that cannot
-// be linked (a drive without hard links) is copied.
-void link_tree(const fs::path &src, const fs::path &dst, size_t &linked, size_t &copied) {
+// be linked (a drive without hard links) is copied. Every 500 files a "prepare" event tells the launcher how far it is
+// (total: the files counted before, 0 when not known).
+void link_tree(const fs::path &src, const fs::path &dst, size_t &linked, size_t &copied, size_t total) {
     fs::create_directories(dst);
     std::error_code ec;
     fs::directory_iterator it(src, ec);
@@ -496,21 +503,30 @@ void link_tree(const fs::path &src, const fs::path &dst, size_t &linked, size_t 
         const fs::path d = dst / e.path().filename();
         std::error_code e2;
         if (e.is_directory(e2)) {
-            link_tree(e.path(), d, linked, copied);
+            link_tree(e.path(), d, linked, copied, total);
             continue;
         }
         fs::create_hard_link(e.path(), d, e2);
         if (!e2) {
             linked++;
-            continue;
-        }
+        } else {
 #ifdef _WIN32
-        if (!CopyFileW(e.path().c_str(), d.c_str(), FALSE)) throw u3::Stop("cannot copy " + S(e.path()));
+            if (!CopyFileW(e.path().c_str(), d.c_str(), FALSE)) throw u3::Stop("cannot copy " + S(e.path()));
 #else
-        if (!copy_file_time(e.path(), d)) throw u3::Stop("cannot copy " + S(e.path()));
+            if (!copy_file_time(e.path(), d)) throw u3::Stop("cannot copy " + S(e.path()));
 #endif
-        copied++;
+            copied++;
+        }
+        if ((linked + copied) % 500 == 0) prepare_event("Preparing the update's files", linked + copied, total);
     }
+}
+
+size_t count_files(const fs::path &dir) {
+    size_t n = 0;
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+        if (std::error_code e2; !it->is_directory(e2)) n++;
+    return n;
 }
 
 // A staged update starts from the current import (work files, backups and the step records in _recipe/state.json), so
@@ -520,12 +536,16 @@ void link_tree(const fs::path &src, const fs::path &dst, size_t &linked, size_t 
 bool seed_next(const fs::path &cur, const fs::path &nxt) {
     if (present(nxt / "_recipe") || !is_dir(cur / "work") || !present(cur / "_recipe" / "state.json")) return false;
     const fs::path seed = nxt / "work.seed";
+    if (present(nxt / "work") || present(seed)) prepare_event("Removing an unfinished update");
     if (present(nxt / "work")) rmtree(nxt / "work");   // a start interrupted after the rename, before the records
     if (present(seed)) rmtree(seed);
     const auto t0 = std::chrono::steady_clock::now();
     log("update: linking the current files into " + S(nxt) + " so only the changed steps run again ...");
+    prepare_event("Counting the current files");
+    const size_t total = count_files(cur / "work");
     size_t linked = 0, copied = 0;
-    link_tree(cur / "work", seed, linked, copied);
+    prepare_event("Preparing the update's files", 0, total);
+    link_tree(cur / "work", seed, linked, copied, total);
     fs::rename(seed, nxt / "work");
     copytree(cur / "_recipe", nxt / "_recipe");
     log(fmt("update: %zu files linked, %zu copied (no hard links there), in %.0f s", linked, copied, secs_since(t0)));
@@ -620,6 +640,7 @@ void discard_next(const fs::path &data) {
     // an update that is not applied: delete <data>/recipe-next (a full copy of the import), keeping its caches
     const fs::path nxt = data / "recipe-next", cur = data / "recipe";
     if (!is_dir(nxt)) return;
+    prepare_event("Removing an unfinished update");
 #ifdef _WIN32
     if (is_dir(nxt / "scratch") && !present(cur / "scratch") && is_dir(cur)) MoveFileExW((nxt / "scratch").c_str(), (cur / "scratch").c_str(), 0);
 #else
@@ -1322,6 +1343,7 @@ int import_main(Args a) {
     bool staged = a.only.empty() && !a.in_place && !moved && !swapped && old_ok && !old_s("recipe_id").empty() && old_s("recipe_id") != recipe_id &&
                   is_dir(data / "recipe" / "work");
     if (staged) {
+        prepare_event("Measuring the current files");
         const uint64_t free = fs::space(data, ec).available;
         const double need = double(tree_size(data / "recipe" / "work")) * 1.1 + 2e9;
         if (!present(nxt) && double(free) < need) {
@@ -1342,9 +1364,11 @@ int import_main(Args a) {
 #else
             rename_quietly(data / "recipe" / "scratch", nxt / "scratch");   // caches: PS3 extracts, converter trees
 #endif
-        seed_next(data / "recipe", nxt);
+        // set before the files are linked: a run cut off while linking also left the import itself as it was, so the
+        // launcher and the next run read it as its last finished status (old_status) and start the update again
         state.set("staging", str(recipe_id));   // the launcher lets the game run on the current files meanwhile
         save(state);
+        seed_next(data / "recipe", nxt);
     }
     state.remove("update_failed_for");
     // A server's set in place (the game synced it at Play Online): its files are server output, which the import does not

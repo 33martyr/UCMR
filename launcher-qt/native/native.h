@@ -85,7 +85,7 @@ UN_API int un_config_write(const un_path_char *config_file, const char *config_j
 UN_API int un_system_tables(char *out, int cap);
 UN_API int un_wine(void);
 UN_API int un_system(const char *what, const un_path_char *arg, char *out, int cap);
-UN_API int un_pid_alive(unsigned long pid);
+UN_API int un_pid_alive(unsigned long pid, const char *program);   /* program: "u3import" (see system.cpp) */
 
 /* Controllers through SDL3 (gamepads.cpp). un_pad_init: loads SDL3 once (root: the launcher's folder); 1 when
  * controllers can be read. un_pad_state out: the number of controllers, the first one's style (playstation, xbox or
