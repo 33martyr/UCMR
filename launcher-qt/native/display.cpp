@@ -577,8 +577,9 @@ UN_API int un_anti_aliasing_choice(const char *upscaler, const char *launcher_aa
     return give(std::string(launcher_aa && std::string(launcher_aa) == "taa" ? "taa" : "off"), out, cap);
 }
 
-// upscalers available in this install as value\tlabel: off, FSR 1 and FSR 3.1 always; FSR 4 only if its model file
-// is present, DLSS only if both DLLs are
+// upscalers available in this install as value\tlabel: off, FSR 1 and FSR 3.1 always; FSR 4 only if AMD's two DLLs
+// (Windows) or its model files (Linux) are present, DLSS only if both DLLs are. The game falls back to FSR 3.1 on a
+// GPU that cannot run FSR 4.
 UN_API int un_upscaling_options(const un_path_char *root, char *out, int cap) {
     const fs::path r = port::path(port::wtext(root, L"."));
     auto file = [&](const char *rel) {
@@ -586,7 +587,9 @@ UN_API int un_upscaling_options(const un_path_char *root, char *out, int cap) {
         return fs::is_regular_file(r / rel, ec);
     };
     std::string text = "off\tOff\nfsr1\tFSR 1\nfsr3\tFSR 3.1\n";
-    if (file("gow3_pc/fsr4_shaders/fsr4_model_v07_i8_native_1080_pre.spv")) text += "fsr4\tFSR 4\n";
+    if (file("gow3_pc/fsr4_shaders/fsr4_model_v07_i8_native_1080_pre.spv") ||
+        (file("gow3_pc/out/amd_fidelityfx_loader_vk.dll") && file("gow3_pc/out/amd_fidelityfx_upscaler_vk.dll")))
+        text += "fsr4\tFSR 4\n";
     if (file("gow3_pc/out/gow3_dlss.dll") && file("gow3_pc/out/nvngx_dlss.dll")) text += "dlss\tDLSS\n";
     return give(text, out, cap);
 }

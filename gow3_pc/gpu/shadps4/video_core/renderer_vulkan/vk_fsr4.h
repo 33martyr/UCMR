@@ -4,9 +4,9 @@
 // motion vectors in render pixels (previous - current) and the jitter offset.
 //
 // The model is per preset (native, quality, balanced, performance, ultraperf) and per output
-// tier; its SPIR-V passes and weights are not shipped (2026-11-12, disputed license): a player who has them puts
-// them in fsr4_shaders (GOW3_FSR4_DIR overrides
+// tier; its SPIR-V passes and weights ship in the Linux packages (fsr4_shaders; GOW3_FSR4_DIR overrides
 // the fsr4_shaders directory). A preset change rebuilds the model graph.
+// On Windows, AMD's own FSR 4 DLLs come first where AMD supports the GPU (vk_fsr4_amd.cpp).
 
 #pragma once
 
@@ -24,15 +24,18 @@ class Fsr4Upscaler {
 public:
     Fsr4Upscaler(const Instance& instance, Scheduler& scheduler);
     ~Fsr4Upscaler();
-    /// gow3: the FSR 4 v07 native model is installed (not shipped); the menu
-    /// offers FSR 4 only then.
+    /// gow3: the FSR 4 v07 native model is installed (fsr4_shaders).
     static bool AssetsPresent();
+    /// FSR 4 can run here: AMD's DLLs offer it for this GPU, or the model files are installed
+    /// and the GPU has what they need. The menu offers FSR 4 only then.
+    bool Supported();
 
     /// An image in layout General, written/read by compute shaders.
     struct Image {
         vk::Image image;
         vk::ImageView view;
         u32 width, height;
+        vk::Format format{}; ///< the image's format (AMD's DLLs make their own views)
     };
     struct Frame {
         vk::CommandBuffer cmdbuf;

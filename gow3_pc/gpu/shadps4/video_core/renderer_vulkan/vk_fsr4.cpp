@@ -14,6 +14,7 @@
 #include "ffx_vk_fsr4_v07_assets.h"
 #include "gow3_settings.h"
 #include "video_core/renderer_vulkan/fsr411/fsr411.h"
+#include "video_core/renderer_vulkan/vk_fsr4_amd.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
@@ -80,9 +81,35 @@ struct Fsr4Upscaler::Impl {
     std::unique_ptr<Fsr411::Upscaler> fsr411;
     std::deque<u64> fsr411_ticks; ///< scheduler ticks of its recent frames (constant ring)
     std::string fsr411_described;
+    // gow3: AMD's own FSR 4 DLLs (Windows), used instead of the model files where they offer FSR 4.
+    std::unique_ptr<Fsr4Amd> amd;
+    int supported = -1; ///< not decided yet
+    bool use_amd = false;
 
     Impl(const Instance& instance_, Scheduler& scheduler_)
-        : instance{instance_}, scheduler{scheduler_} {}
+        : instance{instance_}, scheduler{scheduler_} {
+        if (Fsr4Amd::Present()) {
+            amd = std::make_unique<Fsr4Amd>(instance, scheduler);
+        }
+    }
+
+    bool Supported() {
+        if (supported < 0) {
+            use_amd = amd && amd->Supported();
+            supported = use_amd || (instance.IsFsr4Int8Supported() && AssetsPresent());
+        }
+        return supported == 1;
+    }
+
+    bool RecordAmd(const Frame& f) {
+        if (amd->Record(f)) {
+            problem.clear();
+            return true;
+        }
+        problem = amd->Problem();
+        fatal |= amd->Fatal();
+        return false;
+    }
 
     ~Impl() {
         Destroy();
@@ -142,7 +169,7 @@ struct Fsr4Upscaler::Impl {
             if (ReadFile(dir + name, data)) {
                 return true;
             }
-            Fail("missing " + dir + name + " (the FSR 4 model files are not shipped)", true);
+            Fail("missing " + dir + name + " (the FSR 4 model files ship in the Linux packages)", true);
             return false;
         };
         if (!load(assets.pre, code[0])) return false;
@@ -291,6 +318,9 @@ struct Fsr4Upscaler::Impl {
         if (fatal) {
             return false;
         }
+        if (Supported() && use_amd) {
+            return RecordAmd(f);
+        }
         if (!instance.IsFsr4Int8Supported()) {
             Fail("the GPU lacks INT8 dot product / compute derivative support", true);
             return false;
@@ -391,6 +421,10 @@ Fsr4Upscaler::Fsr4Upscaler(const Instance& instance, Scheduler& scheduler)
     : impl{std::make_unique<Impl>(instance, scheduler)} {}
 
 Fsr4Upscaler::~Fsr4Upscaler() = default;
+
+bool Fsr4Upscaler::Supported() {
+    return impl->Supported();
+}
 
 bool Fsr4Upscaler::Record(const Frame& frame) {
     return impl->Record(frame);

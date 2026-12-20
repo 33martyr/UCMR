@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
-# tools/fetch_aa_files.sh [dlss] - downloads what DLAA needs (in-game menu -> Image -> Anti-aliasing); it is not kept
-# in this repository.
+# tools/fetch_aa_files.sh [dlss] [amd] [fsr4] - downloads what DLAA and FSR 4 need (in-game menu -> Image); none of
+# it is kept in this repository. Default: dlss amd (the Windows package); the Linux package takes fsr4.
 #
 #   dlss  NVIDIA's DLSS SDK 310.9.16 (github.com/NVIDIA/DLSS; its LICENSE.txt applies): the headers,
 #         nvsdk_ngx_s.lib and nvngx_dlss.dll go to downloads/dlss-sdk-310.9.16. Visual Studio's C++
 #         tools (2022 or 2026, any edition or the Build Tools) then build gow3_pc/gpu/dlss_bridge,
 #         and gow3_dlss.dll and nvngx_dlss.dll are put in gow3_pc/out next to the runtime (~63 MB).
-# The FSR 4 models are no longer fetched or shipped (2026-11-12): they were built by a third party from AMD source
-# that AMD published by mistake and withdrew, so their license is disputed. The runtime still uses them when a player
-# puts them in gow3_pc/fsr4_shaders; otherwise the menu leaves FSR 4 out.
+#   amd   AMD's FSR 4 for Vulkan (AMD FSR SDK 2.4.0, github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK; the two DLLs
+#         are under the MIT license in its docs/license.md): amd_fidelityfx_loader_vk.dll and
+#         amd_fidelityfx_upscaler_vk.dll (signed by AMD, checked by SHA-256) go to gow3_pc/out next to the runtime
+#         (~36 MB), and the license to downloads/fsr-sdk-2.4.0. Windows only: AMD ships no other build.
+#   fsr4  The FSR 4 v07 INT8 model files (built by Q2RTX, github.com/FireBurn/Q2RTX, from the FSR 4 source that AMD
+#         published under the MIT license; see their LICENSE-FSR4-v07.txt) go to gow3_pc/fsr4_shaders (~25 MB).
+#         The Linux package ships them; macOS cannot run them (MoltenVK has no VK_KHR_compute_shader_derivatives).
 # A file that is already there is not downloaded again.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
-parts=${*:-dlss}
+parts=${*:-dlss amd}
 
 download() {   # download <url> <file>, by way of <file>.part so a broken download never counts
     local url=$1 file=$2
@@ -80,5 +84,53 @@ get_dlss() {
     echo "DLSS: gow3_pc/out/gow3_dlss.dll and nvngx_dlss.dll ($version)"
 }
 
+get_amd() {
+    local sdk=downloads/fsr-sdk-2.4.0
+    local from=https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0
+    local name sum
+    download "$from/docs/license.md" "$sdk/license.md"
+    for name in amd_fidelityfx_loader_vk.dll:38a56a01fb3565c0757d9f5c1e4e69de4b65e5f2e5769b323b200dc1f142bab9 \
+        amd_fidelityfx_upscaler_vk.dll:4a7e895af6e0b615d40a84d59eb8c2b1054ad91cdd0c739567940270d51bdab7; do
+        sum=${name#*:}
+        name=${name%%:*}
+        download "$from/Kits/FidelityFX/signedbin/$name" "$sdk/bin/$name"
+        if [[ $(sha256sum "$sdk/bin/$name" | cut -d' ' -f1) != "$sum" ]]; then
+            echo "$name is not the file of AMD FSR SDK 2.4.0 (SHA-256 differs)" >&2
+            rm -f -- "$sdk/bin/$name"
+            exit 1
+        fi
+        mkdir -p gow3_pc/out
+        cp "$sdk/bin/$name" gow3_pc/out/
+    done
+    echo "FSR 4 (AMD): gow3_pc/out/amd_fidelityfx_loader_vk.dll and amd_fidelityfx_upscaler_vk.dll (SDK 2.4.0)"
+}
+
+get_fsr4() {
+    local commit=ae8d628fae208813172446d1e49ed94150b04658
+    local from=https://raw.githubusercontent.com/FireBurn/Q2RTX/$commit/baseq2/fsr4_shaders
+    local dest=gow3_pc/fsr4_shaders
+    local model=fsr4_model_v07_i8_native preset tier pass file
+    local files=(LICENSE-FSR4-v07.txt rcas.spv fsr4_rcas.spv spd_auto_exposure.spv "${model}_pre.spv" "${model}_post.spv")
+    # Native AA, and the upscaling models a render resolution below the output picks by its scale (1.5 Quality,
+    # 1.7 Balanced, 2 Performance, more Ultra Performance); the 1080 and 2160 output tiers.
+    for preset in native quality balanced performance ultraperf; do
+        model=fsr4_model_v07_i8_$preset
+        files+=("${model}_initializers.bin" "${model}_pre_weights.bin" "${model}_shader_manifest.json")
+        for tier in 1080 2160; do
+            files+=("${model}_${tier}_pre.spv" "${model}_${tier}_post.spv")
+            for pass in $(seq 1 12); do
+                files+=("${model}_${tier}_pass${pass}.spv")
+            done
+        done
+    done
+    for file in "${files[@]}"; do
+        download "$from/$file" "$dest/$file"
+    done
+    echo "FSR 4 (model files): ${#files[@]} files in $dest"
+}
+
+# the plain downloads first: a DLSS bridge that cannot be built (no MSVC) stops the script
+[[ $parts == *amd* ]] && get_amd
+[[ $parts == *fsr4* ]] && get_fsr4
 [[ $parts == *dlss* ]] && get_dlss
 exit 0

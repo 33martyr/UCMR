@@ -682,9 +682,9 @@ Env build(const Inputs &in, std::vector<std::string> &prints, std::string &captu
         // surfaces in Uncharted 3.
         env.setdefault("GOW3_JITTER_PS", "f614041e,b2a42acf,1a08df2d");
         env.set("GOW3_SCENE_SIZE", render);
-        // Point the runtime at the FSR 4 model files if that folder exists. (DLAA instead relies on gow3_dlss.dll
-        // and nvngx_dlss.dll sitting next to Uncharted.exe.)
-        std::string fsr4 = join(in.root, "gow3_pc\\fsr4_shaders");
+        // Point the runtime at the FSR 4 model files if that folder exists. (AMD's FSR 4 DLLs and DLAA instead rely
+        // on their DLLs sitting next to Uncharted.exe.)
+        std::string fsr4 = join(in.root, "gow3_pc/fsr4_shaders");
         if (is_dir(fsr4)) env.setdefault("GOW3_FSR4_DIR", fsr4);
         // Left alone, the renderer would choose FSR 3. A settings file without an upscaler entry gets upscaler=off
         // written into it, so nothing is used until the player picks something.

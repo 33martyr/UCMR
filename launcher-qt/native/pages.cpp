@@ -685,7 +685,8 @@ Value page_display(const State &state) {
     res.push_back(row(p + "row:upscaling", "Upscaling",
                       "For higher FPS, each frame is made at a lower resolution and then scaled up; the HUD and "
                       "menus are still drawn at full resolution. FSR 1 costs the least and runs on every card. "
-                      "FSR 3.1, FSR 4 and DLSS (NVIDIA RTX cards) also reuse information from previous frames, "
+                      "FSR 3.1, FSR 4 (newer cards; on Windows AMD Radeon only) and DLSS (NVIDIA RTX cards) also "
+                      "reuse information from previous frames, "
                       "which adds detail and handles anti-aliasing for you. You can switch it in the in-game menu "
                       "as well.",
                       choice(p + "upscaling", Value::text(upscaling), upscaling_options(state), "")));

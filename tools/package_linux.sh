@@ -174,6 +174,15 @@ runtime() {   # the game runtime and what it loads (stage_runtime: staged before
     cp -r "$runtime_stage/licenses/runtime" "$lic/"
 }
 
+fsr4_models() {   # FSR 4's model files (tools/fetch_aa_files.sh fsr4; the arm64 package takes the x64 package's)
+    local from=gow3_pc/fsr4_shaders
+    [[ $arch == arm64 ]] && from=$x64/gow3_pc/fsr4_shaders
+    need "$from/fsr4_model_v07_i8_native_1080_pre.spv" "bash tools/fetch_aa_files.sh fsr4"
+    mkdir -p "$out/gow3_pc/fsr4_shaders" "$lic/fsr4"
+    cp "$from"/LICENSE-FSR4-v07.txt "$from"/*.spv "$from"/*.bin "$from"/*.json "$out/gow3_pc/fsr4_shaders/"
+    cp "$from/LICENSE-FSR4-v07.txt" "$lic/fsr4/"
+}
+
 u3_patcher() {   # the Uncharted 3 recipe and tools, and the newest multiplayer helper build (as on Windows)
     cp -r u3mp/patcher "$out/u3mp/patcher"
     rm -rf "$out/u3mp/patcher/maintainer"
@@ -379,6 +388,7 @@ baseline() {
 
 importers
 runtime
+fsr4_models
 u3_patcher
 launcher_core
 qt_window
