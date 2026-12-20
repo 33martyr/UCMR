@@ -24,6 +24,7 @@
 #include <thread>
 #include <vector>
 
+#include "common/spin_mutex.h"
 #include "common/types.h"
 #include "video_core/amdgpu/regs.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
@@ -144,6 +145,7 @@ private:
     void ScannerLoop(std::stop_token stop);
     void WorkerLoop(std::stop_token stop, u32 index);
     void Collect();
+    void SetTail(const AmdGpu::Regs& regs, u64 seq, u64 checksum); ///< with `mutex` held
 
     PipelineCache& pipeline_cache;
     std::unique_ptr<AmdGpu::Regs> initial_regs; ///< state at the start of `baseline_seq`
@@ -152,11 +154,16 @@ private:
     /// State at the start of the oldest queued buffer (`tail_seq`): a worker whose position
     /// was collected restarts from here. Guarded by `mutex`.
     std::unique_ptr<AmdGpu::Regs> tail_regs;
+    /// `tail_regs` is this state (null: the register defaults) with the blocks of `tail_dirty` changed, so that a
+    /// worker copies only those blocks while it holds the mutex. A new base has a new id. Guarded by `mutex`.
+    std::shared_ptr<const AmdGpu::Regs> tail_base;
+    AmdGpu::RegDirty tail_dirty;
+    u64 tail_base_id{};
     u64 tail_seq{};
     u64 tail_checksum{};
     u64 rebases = 0; ///< scanner restarts from the GPU thread state (GOW3_FRAME_STATS)
     bool baseline_ready{}; ///< guarded by `mutex`
-    std::mutex mutex;
+    Common::SpinMutex mutex;
     std::condition_variable_any cv; ///< the scanner waits here
     std::condition_variable_any work_cv; ///< gow3 1 Nov 2026: the workers wait here
     void WakeWorkers();
