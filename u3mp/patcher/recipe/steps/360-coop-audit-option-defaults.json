@@ -35,5 +35,6 @@
  "status": "needs-converted-base",
  "applied": "2026-11-02 02:20",
  "recipe_version_added": "1.0.0",
- "notes": "2026-11-05: reads the PS3 option defaults from the user's PS3 data when the p3/ extracts are absent (recipe run)."
+ "recipe_version_changed": "1.36.15",
+ "notes": "2026-11-05: reads the PS3 option defaults from the user's PS3 data when the p3/ extracts are absent (recipe run). Recipe 1.36.15: a script the import does not have is left out instead of stopping the step (ss-facility-crane, ss-ldn-streets-events and ss-sweeping-building come only from a Game of the Year disc's goty-patch.psarc; without one the step stopped)."
 }
