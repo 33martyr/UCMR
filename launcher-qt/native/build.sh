@@ -26,6 +26,15 @@ compile_all() {
     for p in "${pids[@]}"; do wait "$p" || failed=$((failed + 1)); done
     (( failed == 0 )) || { echo "$failed of ${#SOURCES[@]} sources did not compile" >&2; exit 1; }
 }
+# bearssl <compiler and C flags...>: build/bearssl.o, BearSSL (third-party C, unchanged: u3mp/helper-source's
+# amalgamation without the helper's section pragmas) compiled as C on its own, in the background while compile_all
+# runs; updater.cpp checks an update's signature with it (update_keys.h). wait "$BEARSSL" before linking.
+bearssl() {
+    sed -e '/^#pragma clang section/d' ../../u3mp/helper-source/u3_bearssl.inc > build/u3_bearssl.inc
+    printf '%s\n' '#include <stdint.h>' '#include <stddef.h>' '#include "u3_bearssl.inc"' > build/bearssl_unit.c
+    "$@" -x c -w -c build/bearssl_unit.c -o build/bearssl.o &
+    BEARSSL=$!
+}
 if [[ $(uname -s) == Linux ]]; then
     # CXX picks the compiler (clang++ by default, as on Windows); CXXFLAGS adds flags (an include folder, for example)
     CXX=(${CXX:-clang++})
@@ -33,10 +42,12 @@ if [[ $(uname -s) == Linux ]]; then
     FLAGS=(-O2 -DNDEBUG "${EXACT[@]}" -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -std=c++17 -Wall -Wextra
            -Wno-unused-parameter ${CXXFLAGS:-})
     mkdir -p build
+    bearssl "${CXX[@]}" -O2 -DNDEBUG -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections ${CXXFLAGS:-}
     compile_all "${CXX[@]}" "${FLAGS[@]}"
+    wait "$BEARSSL"
     # every symbol resolved at link time; the C++ runtime linked in, so the library needs only the system's C library
     "${CXX[@]}" -shared -s -Wl,--gc-sections -Wl,--no-undefined -static-libstdc++ -static-libgcc \
-        -o libuncharted_native.so "${OBJECTS[@]}" -ldl -lpthread -lcurl -lz   # libcurl: the launcher update (updater.cpp); zlib: Steam artwork (steam.cpp)
+        -o libuncharted_native.so "${OBJECTS[@]}" build/bearssl.o -ldl -lpthread -lcurl -lz   # libcurl: the launcher update (updater.cpp); zlib: Steam artwork (steam.cpp)
     sha256sum libuncharted_native.so
     "${CXX[@]}" "${FLAGS[@]}" -s -static-libstdc++ -static-libgcc -o game_starter game_starter.cpp -ldl
     # tools/apply_update in the package (apply_update.cpp): it starts game_starter --apply-update; the installer itself
@@ -51,10 +62,12 @@ if [[ $(uname -s) == Darwin ]]; then
     FLAGS=(-O2 -DNDEBUG "${EXACT[@]}" -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -std=c++17 -Wall -Wextra
            -Wno-unused-parameter ${CXXFLAGS:-})
     mkdir -p build
+    bearssl "${CXX[@]}" -O2 -DNDEBUG -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections ${CXXFLAGS:-}
     compile_all "${CXX[@]}" "${FLAGS[@]}"
+    wait "$BEARSSL"
     # every symbol resolved at link time (the linker's default); the window loads it by its path
     "${CXX[@]}" -dynamiclib -Wl,-dead_strip -install_name @rpath/libuncharted_native.dylib \
-        -o libuncharted_native.dylib "${OBJECTS[@]}" -lpthread -lcurl -lz
+        -o libuncharted_native.dylib "${OBJECTS[@]}" build/bearssl.o -lpthread -lcurl -lz
     strip -x libuncharted_native.dylib
     shasum -a 256 libuncharted_native.dylib
     "${CXX[@]}" "${FLAGS[@]}" -Wl,-dead_strip -o game_starter game_starter.cpp
@@ -70,11 +83,13 @@ command -v ccache >/dev/null && CXX=(ccache clang++)
 mkdir -p build
 source ../../tools/winres/winres.sh   # winres: version information and manifest of each file built here
 FLAGS=(-O2 -DNDEBUG "${EXACT[@]}" -fno-ident -ffunction-sections -fdata-sections -std=c++17 -Wall -Wextra -Wno-unused-parameter -municode)
+bearssl "${CXX[@]}" -O2 -DNDEBUG -fno-ident -ffunction-sections -fdata-sections
 compile_all "${CXX[@]}" "${FLAGS[@]}"
+wait "$BEARSSL"
 winres build/uncharted_native.res.o uncharted_native.dll "UCMR launcher core"
 "${CXX[@]}" -shared -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp -Wl,--out-implib,build/libuncharted_native.dll.a \
     -o uncharted_native.dll \
-    "${OBJECTS[@]}" build/uncharted_native.res.o \
+    "${OBJECTS[@]}" build/bearssl.o build/uncharted_native.res.o \
     -lole32 -lwindowscodecs -luuid -ladvapi32 -luser32 -ldbghelp -ldxgi -lgdi32 -lshell32 -lbcrypt -lwinhttp -lws2_32
 llvm-objdump -p uncharted_native.dll | grep "DLL Name" | sort -u
 sha256sum uncharted_native.dll

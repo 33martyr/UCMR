@@ -30,6 +30,14 @@
 #include <filesystem>
 #include <system_error>
 #include "port.h"
+#include "update_keys.h"
+#include "../../u3mp/helper-source/u3_bearssl.h"   // BearSSL's public headers; BearSSL is its own C unit (build.sh)
+
+// BearSSL's system random seeder, which its TLS engine refers to: the signature check needs no random numbers, so none
+br_prng_seeder br_prng_seeder_system(const char **name) {
+    if (name) *name = "none";
+    return nullptr;
+}
 #ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
@@ -524,6 +532,14 @@ Value latest_release(const std::vector<long long> &current, int timeout) {
         const Value *digest = asset ? asset->get("digest") : nullptr;
         const std::string digest_text = digest && digest->kind == Value::String ? digest->s : "";
         if (!asset || digest_text.compare(0, 7, "sha256:") != 0) continue;
+        // its signature (update_keys.h): a release without one is never offered
+        const Value *signature = nullptr;
+        const std::string sig_name = asset->get("name")->s + ".sig";
+        for (const Value &a : release.get("assets")->items) {
+            const Value *name = a.get("name");
+            if (name && name->kind == Value::String && name->s == sig_name) signature = a.get("browser_download_url");
+        }
+        if (!signature || signature->kind != Value::String) continue;
         best = Value::object();
         Value v;
         v.kind = Value::Array;
@@ -541,6 +557,7 @@ Value latest_release(const std::vector<long long> &current, int timeout) {
         std::string sha = digest_text.substr(7);
         std::transform(sha.begin(), sha.end(), sha.begin(), [](unsigned char c) { return (char)tolower(c); });
         best.set("sha256", Value::text(sha));
+        best.set("signature", *signature);
         best_version = version;
     }
     return best;
@@ -627,7 +644,47 @@ struct Sha256 {   // the shared implementation (sha256.h)
 };
 #endif
 
-// Saves the release's zip in update\ and verifies its size and SHA-256. If the connection hangs or drops, a new one is
+// ------------------------------------------------------------------------------------------------ signature
+
+// True when sig (DER, update_keys.h) signs the SHA-256 `hash` (32 bytes) with an official key, or with the test key
+// while UNCHARTED_UPDATE_API is set.
+bool signature_ok(const unsigned char *hash, const std::string &sig) {
+    const auto by = [&](const unsigned char *point) {
+        br_ec_public_key key{BR_EC_secp256r1, const_cast<unsigned char *>(point), 65};
+        return br_ecdsa_i31_vrfy_asn1(&br_ec_p256_m31, hash, 32, &key, sig.data(), sig.size()) == 1;
+    };
+    for (const auto &point : update_keys::OFFICIAL)
+        if (by(point)) return true;
+    return !env(L"UNCHARTED_UPDATE_API").empty() && by(update_keys::TEST);
+}
+
+// 64 hex digits -> 32 bytes; false for anything else
+bool hash_bytes(const std::string &hex, unsigned char (&out)[32]) {
+    if (hex.size() != 64) return false;
+    const auto digit = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+    for (size_t i = 0; i < 32; ++i) {
+        const int hi = digit(hex[2 * i]), lo = digit(hex[2 * i + 1]);
+        if (hi < 0 || lo < 0) return false;
+        out[i] = (unsigned char)(hi << 4 | lo);
+    }
+    return true;
+}
+
+// Downloads the release's signature and checks it against the downloaded file's SHA-256 (hex); throws when there is
+// none or it does not check out.
+void check_signature(const Value &release, const std::string &sha_hex) {
+    const Value *url_v = release.get("signature");
+    const std::string url = url_v && url_v->kind == Value::String ? url_v->s : "";
+    if (url.empty()) throw UpdateError{"The update has no signature, so it was not installed."};
+    if (!allowed_url(widen(url))) throw UpdateError{"Not an HTTPS download, so it was refused: " + url};
+    std::string sig, error;
+    if (!web::get(url, sig, error, 4096)) throw UpdateError{"The update's signature could not be downloaded: " + error};
+    unsigned char hash[32];
+    if (!hash_bytes(sha_hex, hash) || !signature_ok(hash, sig))
+        throw UpdateError{"The update's signature does not check out (it is no UCMR release), so it was not installed."};
+}
+
+// Saves the release's zip in update\ and verifies its size, SHA-256 and signature. If the connection hangs or drops, a new one is
 // made and the transfer resumes at the byte where it stopped (HTTP Range). It gives up after `attempts` consecutive
 // tries that each moved less than 1 MiB.
 std::wstring download(const Value &release, const std::wstring &root, int attempts = 8, int timeout = 60, double pause = 2.0) {
@@ -732,9 +789,16 @@ std::wstring download(const Value &release, const std::wstring &root, int attemp
         DeleteFileW(partial.c_str());
         throw UpdateError{"Only part of the download arrived (" + std::to_string(done) + " of " + std::to_string(size) + " bytes)."};
     }
-    if (digest.hex() != want) {
+    const std::string got = digest.hex();
+    if (got != want) {
         DeleteFileW(partial.c_str());
         throw UpdateError{"The downloaded file's SHA-256 differs from the release's, so it was not installed."};
+    }
+    try {
+        check_signature(release, got);
+    } catch (...) {
+        DeleteFileW(partial.c_str());
+        throw;
     }
     if (!MoveFileExW(partial.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING))
         throw UpdateError{win_error(GetLastError()) + ": '" + utf8(partial) + "' -> '" + utf8(target) + "'"};
@@ -749,9 +813,16 @@ std::wstring download(const Value &release, const std::wstring &root, int attemp
         std::filesystem::remove(port::path(partial), gone);
         throw UpdateError{"Only part of the download arrived (" + std::to_string(done) + " of " + std::to_string(size) + " bytes)."};
     }
-    if (digest.hex() != want) {
+    const std::string got = digest.hex();
+    if (got != want) {
         std::filesystem::remove(port::path(partial), gone);
         throw UpdateError{"The downloaded file's SHA-256 differs from the release's, so it was not installed."};
+    }
+    try {
+        check_signature(release, got);
+    } catch (...) {
+        std::filesystem::remove(port::path(partial), gone);
+        throw;
     }
     if (!port::replace(port::path(partial), port::path(target)))
         throw UpdateError{os_error(errno) + ": '" + utf8(partial) + "' -> '" + utf8(target) + "'"};
@@ -1509,6 +1580,16 @@ UN_API int un_update_test_build(const un_path_char *root) {
 // page, notes, url, size and sha256, or writes "null" when there is nothing newer. Returns 1 with the reason in out
 // if the lookup failed. Started by RecompLauncher (RECOMPLAUNCHER=1), the answer is always "null": RecompLauncher
 // installs the releases itself, so the launcher must not update its own folder.
+// 1 when sig (len bytes, DER) signs the SHA-256 sha256_hex as a launcher update must be signed (update_keys.h), else 0:
+// core_smoke checks the keys built in with known signatures.
+UN_API int un_update_signature_ok(const char *sha256_hex, const unsigned char *sig, int len) {
+    unsigned char hash[32];
+    return sha256_hex && sig && len > 0 && hash_bytes(sha256_hex, hash) &&
+                   signature_ok(hash, std::string(reinterpret_cast<const char *>(sig), size_t(len)))
+               ? 1
+               : 0;
+}
+
 UN_API int un_update_latest(const char *current, int timeout, char *out, int cap) {
     if (env(L"RECOMPLAUNCHER") == L"1") return give("null", out, cap);
     try {

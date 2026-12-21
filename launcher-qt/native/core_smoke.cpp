@@ -2,6 +2,7 @@
 // answer the same on every system (no game, no window, no network).
 //   core_smoke <libuncharted_native.so | uncharted_native.dll> <the launcher's folder>
 //   core_smoke --online <u3_online.so | .dylib | .dll>: the online library (u3mp/online-source) loads and answers "hello"
+//   core_smoke --signature <library>: only the update signature checks (signature_checks; the first form runs them too)
 // Prints one line per check; the exit code is the number of checks that failed.
 #include "native.h"
 #include "json.h"
@@ -33,9 +34,52 @@ template <typename Call> std::string text(Call call, int &status) {
     return out;
 }
 
+// The update signature check (updater.cpp, update_keys.h) with known answers: the SHA-256 of the text "UCMR update
+// signing known-answer test", signed once with each official key and with the test key (openssl dgst -sha256 -sign).
+// Both official signatures must check out, a changed one must not, and the test key's only while UNCHARTED_UPDATE_API
+// is set (in the CI it is not).
+void signature_checks(void *lib) {
+    auto ok = (int (*)(const char *, const unsigned char *, int))port::symbol(lib, "un_update_signature_ok");
+    check(ok != nullptr, "un_update_signature_ok export");
+    if (!ok) return;
+    const char *hash = "d017d7609cb095e652459303f17a71dc3fb7a288489c58ccded046f580ba49f7";
+    static const char primary[] =
+        "\x30\x45\x02\x20\x68\x42\xfc\x7e\xeb\xfa\xcc\x4e\xd0\xe0\x8d\xdf\x82\xcd\xcb\x46\x6d\x48\xd9\xea\x48\x3f\xaf\x2e"
+        "\xcc\x2c\xcb\x04\x83\x6f\x9b\x44\x02\x21\x00\xef\xc5\xc8\x44\xda\x31\x07\x76\xee\xfb\x02\x9c\x01\xc7\xef\xfa\x5b"
+        "\x4e\x62\x22\x74\x6f\x44\x60\x6b\x6a\xcd\x72\xe1\x2d\x87\x91";
+    static const char backup[] =
+        "\x30\x45\x02\x21\x00\x9a\xe6\x90\xb1\xb4\x22\xb7\x87\xb7\xfb\xaa\xa4\x9b\x89\xbd\xf7\x23\x41\xed\x16\xfb\x9c\x11"
+        "\x0f\x17\xd0\x7f\xd5\x68\x37\xaf\x73\x02\x20\x25\x24\xdc\x81\x0c\x88\x10\xb3\x10\xad\x5b\x4a\xf1\xb3\xfa\x24\xb0"
+        "\x01\xf3\xd2\x2c\x11\x08\x16\xeb\x7a\x80\x30\x52\x6f\x78\x39";
+    static const char test[] =
+        "\x30\x46\x02\x21\x00\xfa\x19\x19\xf2\x48\xc8\x37\xfc\xc0\x97\xdf\x34\x4c\x5c\x8a\xf5\x02\x77\xce\x52\xb3\xd1\x10"
+        "\xfa\x7e\xf8\x24\x74\x7c\x22\x70\x7f\x02\x21\x00\xa4\xfd\x9b\xf4\xac\xe1\xe8\x10\x7f\xb6\x6d\xbb\x5c\x39\xb0\x95"
+        "\x35\xdf\x9d\x2f\x67\x99\xa5\xb1\xd1\x41\x50\xd0\xc9\xd2\x1e\x48";
+    const auto call = [&](const char *h, const std::string &sig) {
+        return ok(h, reinterpret_cast<const unsigned char *>(sig.data()), (int)sig.size());
+    };
+    const std::string p(primary, sizeof primary - 1), b(backup, sizeof backup - 1), t(test, sizeof test - 1);
+    check(call(hash, p) == 1, "update signature: primary key");
+    check(call(hash, b) == 1, "update signature: backup key");
+    std::string changed = p;
+    changed[20] ^= 1;
+    check(call(hash, changed) == 0, "update signature: a changed signature is refused");
+    std::string other_hash = hash;
+    other_hash[0] = 'e';
+    check(call(other_hash.c_str(), p) == 0, "update signature: another file's is refused");
+    if (!std::getenv("UNCHARTED_UPDATE_API")) check(call(hash, t) == 0, "update signature: the test key is refused");
+    else check(call(hash, t) == 1, "update signature: the test key counts with UNCHARTED_UPDATE_API");
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
+    if (argc == 3 && std::string(argv[1]) == "--signature") {   // the signature checks alone (the Windows CI)
+        void *lib = port::load_library(port::path_utf8(argv[2]));
+        check(lib != nullptr, "library loads", argv[2]);
+        if (lib) signature_checks(lib);
+        return failed;
+    }
     if (argc == 3 && std::string(argv[1]) == "--online") {
         void *online = port::load_library(port::path_utf8(argv[2]));
         auto call = online ? (char *(*)(const char *))port::symbol(online, "u3_online_call") : nullptr;
@@ -65,6 +109,7 @@ int main(int argc, char **argv) {
     auto core_open = port::symbol(lib, "un_core_open");
     check(version && tables && settings && system && steam && core_open, "exports");
     if (failed) return failed;
+    signature_checks(lib);
 
     check(version() == UN_VERSION, "un_version", std::to_string(version()));
     int status = 0;
