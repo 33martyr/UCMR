@@ -30587,7 +30587,9 @@ inline PartyList &party_list() { return *static_cast<PartyList *>(u3h_i01_state(
 
 // image offsets (spec 3.6, 3.7)
 constexpr uintptr_t GAME_CLOCK = 0x17b4ba4, MENU = 0x17bd080, PARTY_LOCKED = 0x17c3570, SELECTED_ID = 0x17c3871,
-                    CLICK_WORD = 0x17c3898, NET = 0x17d5c58, PARTY_SESSION = 0x17dc298, SHOW_QUICK_ACTIONS = 0x6528d0;
+                    CLICK_WORD = 0x17c3898, NET = 0x17d5c58, PARTY_SESSION = 0x17dc298, SHOW_QUICK_ACTIONS = 0x6528d0,
+                    MENU_SOUND = 0x651fa0;
+constexpr int32_t SOUND_MOVE = 3;           // the menu sound of the focus moving to another control
 constexpr uint32_t ID_BYTES = 0x24;
 constexpr uint32_t ROW_GUEST = 0x100;
 
@@ -30800,14 +30802,17 @@ extern "C" U3X_FN void u3x_i01_focus(uintptr_t base, void *s) {
 
     uint8_t *back = previous ? previous : first;
     uint8_t *target = nullptr;
+    bool by_player = false;                 // a direction press moves the focus (the other cases are corrections)
     if (focused && focused != box && focused != profile && (pressed & PAD_RIGHT) &&
         (u3x_i01_leftctl(pid, control_id(focused)) == 1 || tab_end)) {
         L.in_box = 1;                       // into the box
         target = box;
+        by_player = true;
         L.d[6]++;
     } else if (focused && focused == box && first && (pressed & PAD_LEFT)) {
         L.in_box = 0;                       // out of the box
         target = back;
+        by_player = true;
         L.d[7]++;
     } else if (focused && focused == profile) {
         if (first) {                        // the profile box never keeps the focus
@@ -30826,9 +30831,12 @@ extern "C" U3X_FN void u3x_i01_focus(uintptr_t base, void *s) {
         busy = 1;
         set_focus(page, target);
         busy = 0;
+        const uint8_t *before = focused;
         focused = target;
         uint8_t *now = focused_control(list, n);
         if (now) focused = now;
+        // the sound the game's own page navigation plays when a direction moves the focus; this move bypasses it
+        if (by_player && focused != before) game_call<void>(base + MENU_SOUND, static_cast<int32_t>(SOUND_MOVE));
     }
 
     L.last = focused;

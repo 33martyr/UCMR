@@ -258,6 +258,7 @@ Normal calling convention, through `game_call`.
 | 0x7a2b10 | (pointer: SES) | s32 | number of players in the party |
 | 0x7210a0 | (pointer: NGM) | s32 | number of teams of the net game at index NGM +0x661c |
 | 0x6528d0 | (pointer: the menu, pointer: a `QuickActions` list, s32 1) | ignored | shows a quick-action menu (directly only in 5.6) |
+| 0x651fa0 | (s32 sound number) | ignored | plays a menu sound, at most once in 15 ticks for the same sound (5.4 step 12) |
 
 Also called through pointers: natives 0 and 21 (3.2), the controls' "can take the focus" entry (3.6), the state's
 symbol lookup (inside `u3x_netgame_cur`, `u3x_netgame_type`, `u3x_pm_coop`, `u3x_sym_table`).
@@ -500,7 +501,16 @@ the function, and everything written before it stays.
     - otherwise no target.
 12. When there is a target and it is not the focused control: the u32 at state +708 = 1; F (page, target) is
     called; the u32 at state +708 = 0; "focused" becomes the target, and then, when after the call some control of
-    the list has its focus byte set, the last such control in list order.
+    the list has its focus byte set, the last such control in list order. When the case was **into the box** or **out
+    of the box** (the player pressed a direction) and "focused" is now another control than before: the menu sound 3
+    is played (game function 0x651fa0, one int argument). The other cases are corrections without a press and play
+    nothing. Why: the game plays this sound in its own page navigation when the focused control after a direction
+    differs from the one before (PS4 0x6257a2, in the page input 0x6253f0; PS3 1.19 0x237e7c, also sound 3); the keeper moves the focus outside that code, so its moves were silent. The sound function ignores
+    the same sound within 15 ticks of the game clock, so a move the game sounds as well is heard once. Moving between
+    the rows of the box needs nothing: the box is a type 7 control (menu data; class set in 0x5e3090), whose input 0x5e3a70
+    starts with the scroll list input 0x5de2d0. Up or Down there asks for a row that may be selected (operation 21,
+    yes while the player is in the box), selects it (10), reads it back (5) and, when it changed, plays the row sound
+    (0x5de7a0: 3 for a vertical list, 1 for a horizontal one). With one row nothing changes and nothing is played.
 13. L's last = focused. When focused is not null and neither BOX nor PROFILE: L's previous = focused.
 
 ### 5.5 `u3x_i01_user_party()`
@@ -560,7 +570,7 @@ focus into the box (the tab was not on its last tab before that press); the next
 Everything in this group can be tested old against new on a fake image: one zeroed memory block as the image
 (sessions, NGM with ten net player records, NET, menu, selected id), a fake state object with recording stand-ins
 as natives 0 and 21, a fake page with control objects whose function tables hold a recording "can take the focus"
-stand-in, recording stubs for game functions 0x7a3400, 0x7418e0, 0x7a2b10, 0x7210a0, 0x6528d0, and recording stubs
+stand-in, recording stubs for game functions 0x7a3400, 0x7418e0, 0x7a2b10, 0x7210a0, 0x6528d0, 0x651fa0, and recording stubs
 (or the real functions) for the `u3h_` / `u3x_` functions of 2.4. Compare results, all memory (L, the statistics
 target, the request, the image) and the order and arguments of the calls. `u3x_pm_coop` has no counterpart call in
 the old code: use the real `u3x_pm_coop` (or a stub that gives the answer of the old code's own test for the type
