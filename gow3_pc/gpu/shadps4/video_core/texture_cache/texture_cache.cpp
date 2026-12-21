@@ -2263,6 +2263,10 @@ void TextureCache::GarbageCollectSamplers() {
     }
 }
 
+bool TextureCache::IsNearMemoryBudget() const {
+    return instance.CanReportMemoryUsage() && total_used_memory >= trigger_gc_memory;
+}
+
 void TextureCache::RunGarbageCollector() {
     SCOPE_EXIT {
         ++gc_tick;

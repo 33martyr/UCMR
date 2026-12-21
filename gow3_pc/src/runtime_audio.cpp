@@ -16,6 +16,11 @@
 #include <pthread.h>
 #include <time.h>
 #include <SDL3/SDL.h>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <string>
+#include <thread>
 extern "C" {
 
 #define PORTS 25
@@ -55,8 +60,12 @@ static Port ports[PORTS];
 static int initialized, sdl_ready=-1;
 static size_t buffers_out, ports_opened;
 /* The playback device every port shares (shared_device). */
-static pthread_mutex_t device_lock=PTHREAD_MUTEX_INITIALIZER;
+/* Never destroyed: the opener thread may still be inside an open when the process exits, and it
+   must not find these torn down by the static destructors. */
+static std::mutex &device_lock=*new std::mutex;
+static std::condition_variable &device_tried=*new std::condition_variable; /* an open on the opener thread has ended */
 static SDL_AudioDeviceID audio_device;
+static bool device_opening;                    /* an open runs on the opener thread */
 static uint64_t device_retry_ns;
 static unsigned device_opens, device_failures;
 
@@ -93,31 +102,55 @@ static int sdl_audio(void) {
    SDL stream bound to it. A device per port (SDL_OpenAudioDeviceStream) set the Windows audio client
    up again at every port open, and on some PCs every setup after the first failed ("WASAPI can't
    initialize audio client"): the game ran in silence. Returns 0 while no device opens (tried again
-   at most every 2 s; the first failure and the recovery are logged). */
-static SDL_AudioDeviceID shared_device(void) {
-    pthread_mutex_lock(&device_lock);
-    if (!audio_device && sdl_audio()) {
-        const uint64_t now=now_ns();
-        if (now>=device_retry_ns) {
-            audio_device=SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,NULL);
-            if (audio_device) {
-                ++device_opens;
-                SDL_ResumeAudioDevice(audio_device);
-                SDL_AudioSpec spec; int frames=0;
-                if (!SDL_GetAudioDeviceFormat(audio_device,&spec,&frames)) spec.channels=spec.freq=0;
-                printf("Runtime: audio device open (%d ch, %d Hz, %d frames), shared by every port%s\n",spec.channels,spec.freq,frames,
-                       device_failures ? " (after it failed to open)" : "");
-            } else {
-                if (!device_failures++)
-                    fprintf(stderr,"Runtime: audio device failed to open (%s); the game stays silent until it opens (tried every 2 s)\n",
-                            SDL_GetError());
-                device_retry_ns=now+2000000000u;
-            }
-        }
+   at most every 2 s; the first failure and the recovery are logged).
+   gow3 21 Dec 2026: the device is opened on a thread of its own. Opening a device that cannot play
+   can block for a long time: on macOS AudioQueueStart takes 15 s to fail while the screen is
+   locked. Opened on the caller's thread, every try (at the port open, then every 2 s from
+   sceAudioOutOutput) held the game's sound output that long; its sound engine gave up waiting and
+   the game crashed later. The first open is waited for up to 1 s, so a normal start binds its
+   ports at once as before; later tries never make the caller wait. The thread is detached, not
+   joined: a join at exit would hold the exit for as long as a blocked open takes. The runtime
+   leaves with _exit / _Exit and never shuts SDL's audio down (the voice chat's
+   SDL_QuitSubSystem only drops its own reference; sdl_audio keeps ours), so an open still running
+   then just ends with the process. It touches only the device state above, never a port, so a
+   port closed in the meantime is no concern. Only one open runs at a time (device_opening): the
+   2 s retries start no second thread while one is still blocked. Until the device is there, a port
+   has no stream: the sound handed over is dropped, not queued, and sceAudioOutOutput keeps its
+   pace on the clock; a stream bound later starts empty, so the sound is not behind the picture. */
+static void open_device(void) {
+    const SDL_AudioDeviceID device=SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,NULL);
+    SDL_AudioSpec spec; int frames=0;
+    if (device) {
+        SDL_ResumeAudioDevice(device);
+        if (!SDL_GetAudioDeviceFormat(device,&spec,&frames)) spec.channels=spec.freq=0;
     }
-    const SDL_AudioDeviceID device=audio_device;
-    pthread_mutex_unlock(&device_lock);
-    return device;
+    const std::string error=device ? std::string() : std::string(SDL_GetError()); /* SDL's error is per thread */
+    {
+        std::lock_guard<std::mutex> hold(device_lock);
+        if (device) {
+            ++device_opens;
+            audio_device=device;
+            printf("Runtime: audio device open (%d ch, %d Hz, %d frames), shared by every port%s\n",spec.channels,spec.freq,frames,
+                   device_failures ? " (after it failed to open)" : "");
+        } else {
+            if (!device_failures++)
+                fprintf(stderr,"Runtime: audio device failed to open (%s); the game stays silent until it opens (tried every 2 s)\n",
+                        error.c_str());
+            device_retry_ns=now_ns()+2000000000u;
+        }
+        device_opening=false;
+    }
+    device_tried.notify_all();
+}
+static SDL_AudioDeviceID shared_device(void) {
+    std::unique_lock<std::mutex> hold(device_lock);
+    if (!audio_device && !device_opening && sdl_audio() && now_ns()>=device_retry_ns) {
+        const bool first=!device_opens && !device_failures;
+        device_opening=true;
+        std::thread(open_device).detach();
+        if (first) device_tried.wait_for(hold,std::chrono::seconds(1),[] { return !device_opening; });
+    }
+    return audio_device;
 }
 /* The port's stream (its format in, the device's format out), bound to the shared device. Called
    before the port is in use or with its lock held. 0: no device yet, the port follows the clock. */

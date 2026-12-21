@@ -118,3 +118,21 @@ Why
   The game runtime pushes its descriptors with every draw, about 2,400 times a frame in Uncharted 1's jungle with
   several descriptor writes each. Allocating and freeing those copies was the largest single cost of the thread that
   records the Vulkan commands. Frame rate there (M5 Pro): 130.7 to 135.2 FPS, the slowest 1 % 80 to 93 FPS.
+
+
+7. shader-library-on-first-use.patch
+
+The changed files
+  MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
+  MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+
+What the change does
+  A shader library is compiled by Metal when a pipeline first asks for a function of it, not when the library object is
+  created. Loading a stored pipeline cache therefore compiles nothing any more, and libraries are compiled without the
+  lock of the pipeline cache held, so several threads can compile different libraries at the same time.
+
+Why
+  The game runtime keeps MoltenVK's pipeline cache (the Metal source of every converted shader) on disk and loads it at
+  the start of a game. MoltenVK compiled every library in it during that load. That is quick only while macOS still has
+  the compiled libraries in its own shader cache. After a cleaning tool or a macOS update has emptied that cache, the
+  load had to compile thousands of libraries one after the other while the window stayed black.

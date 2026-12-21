@@ -2,6 +2,7 @@
 #define GOW3_RUNTIME_H
 #include <stdint.h>
 #include <stddef.h>
+#include <stdlib.h>
 #ifdef _WIN32
 #include "compat_win.h"
 /* No signals on Windows: the exception handler resumes the thread in gow3_longjmp
@@ -139,6 +140,17 @@ void runtime_savedata_report(void);
 #define RUNTIME_SAVE_PARAM_SIZE 1328
 int runtime_savedata_param(int32_t user, const char *dir, void *param);
 int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size);
+/* gow3 24 Oct 2026 (GitHub #66, save profiles): the PS4 user the games play as. Their saves live
+ * in <user>/savedata/<user id>/, so each launcher save profile is a user of its own
+ * (GOW3_USER_ID, 1-16; default 1, the folder every earlier version used). */
+inline int32_t runtime_user_id(void) {
+    static const int32_t id=[] {
+        const char *v=getenv("GOW3_USER_ID");
+        const int n=v ? atoi(v) : 1;
+        return n>=1 && n<=16 ? n : 1;
+    }();
+    return id;
+}
 /* Save list delete: moves the save aside into savedata-deleted (not erased); 0 on success. */
 int runtime_savedata_trash(int32_t user, const char *dir_name);
 void runtime_thread_attach_host(const char *name);

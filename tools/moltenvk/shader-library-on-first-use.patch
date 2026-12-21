@@ -1,0 +1,99 @@
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
+index c5b7499..0ce343c 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
+@@ -150,11 +150,18 @@ protected:
+ 	void decompressMSL(std::string& msl);
+ 	MVKCompressor<std::string>& getCompressedMSL() { return _compressedMSL; }
+ 
++	id<MTLLibrary> getMTLLibrary();
++
+ 	MVKVulkanAPIDeviceObject* _owner;
+-	id<MTLLibrary> _mtlLibrary;
++	id<MTLLibrary> _mtlLibrary = nil;
+ 	MVKCompressor<std::string> _compressedMSL;
+ 	mvk::SPIRVToMSLConversionResultInfo _shaderConversionResultInfo;
+ 
++	/** Guards _mtlLibrary while it may still have to be compiled. */
++	mutable std::mutex _compileLock;
++	/** When true, _mtlLibrary is compiled from _compressedMSL when a function of it is first asked for. */
++	bool _isCompilePending = false;
++
+ 	/** When true, representing a library created with source, but never specialized */
+ 	bool _maySpecializeWithMacro;
+ 	/** Can only be populated when _maySpecializeWithMacro is true */
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+index 3aa44a4..a56d466 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+@@ -73,9 +73,8 @@ static uint32_t getWorkgroupDimensionSize(const SPIRVWorkgroupSizeDimension& wgD
+ 												VkPipelineCreationFeedback* pShaderFeedback,
+ 												MVKShaderModule* shaderModule) {
+ 
+-	if ( !_mtlLibrary ) { return MVKMTLFunctionNull; }
+-
+-	id<MTLLibrary> lib = _mtlLibrary;
++	id<MTLLibrary> lib = getMTLLibrary();
++	if ( !lib ) { return MVKMTLFunctionNull; }
+ 
+ 	// If specialization happens on constants mapped to macro, find or compile a library variant
+ 	// with proper macro definition instead of the "generic" library
+@@ -207,7 +206,7 @@ static uint32_t getWorkgroupDimensionSize(const SPIRVWorkgroupSizeDimension& wgD
+ 
+ 	_shaderConversionResultInfo = conversionResult.resultInfo;
+ 	compressMSL(conversionResult.msl);
+-	compileLibrary(conversionResult.msl);
++	_isCompilePending = true;
+ }
+ 
+ MVKShaderLibrary::MVKShaderLibrary(MVKVulkanAPIDeviceObject* owner,
+@@ -220,9 +219,28 @@ static uint32_t getWorkgroupDimensionSize(const SPIRVWorkgroupSizeDimension& wgD
+ 
+ 	_shaderConversionResultInfo = resultInfo;
+ 	_compressedMSL = compressedMSL;
+-	string msl;
+-	decompressMSL(msl);
+-	compileLibrary(msl, specializationMacroDef);
++	if (specializationMacroDef) {
++		string msl;
++		decompressMSL(msl);
++		compileLibrary(msl, specializationMacroDef);
++	} else {
++		_isCompilePending = true;
++	}
++}
++
++// Returns the Metal library, compiling it first if this is the first use of it.
++// Compiling here, and not when the library is created, keeps the time it takes to load a pipeline cache
++// independent of the Metal compiler, and lets threads compile different libraries at the same time,
++// because the lock of the pipeline cache is not held.
++id<MTLLibrary> MVKShaderLibrary::getMTLLibrary() {
++	lock_guard<mutex> lock(_compileLock);
++	if (_isCompilePending) {
++		_isCompilePending = false;
++		string msl;
++		decompressMSL(msl);
++		compileLibrary(msl);
++	}
++	return _mtlLibrary;
+ }
+ 
+ void MVKShaderLibrary::compileLibrary(const string& msl,
+@@ -273,12 +291,17 @@ static uint32_t getWorkgroupDimensionSize(const SPIRVWorkgroupSizeDimension& wgD
+ 	_maySpecializeWithMacro(other._maySpecializeWithMacro),
+ 	_specializationVariants(other._specializationVariants) {
+ 
++	lock_guard<mutex> lock(other._compileLock);
+ 	_mtlLibrary = [other._mtlLibrary retain];
++	_isCompilePending = other._isCompilePending;
+ 	_shaderConversionResultInfo = other._shaderConversionResultInfo;
+ 	_compressedMSL = other._compressedMSL;
+ }
+ 
+ MVKShaderLibrary& MVKShaderLibrary::operator=(const MVKShaderLibrary& other) {
++	if (this == &other) { return *this; }
++	scoped_lock lock(_compileLock, other._compileLock);
++	_isCompilePending = other._isCompilePending;
+ 	if (_mtlLibrary != other._mtlLibrary) {
+ 		[_mtlLibrary release];
+ 		_mtlLibrary = [other._mtlLibrary retain];

@@ -588,6 +588,13 @@ public:
     /// (VK_EXT_memory_budget: what this process can use now, other processes included).
     [[nodiscard]] u64 GetDeviceMemoryBudgetNow() const;
 
+    /// gow3 21 Dec 2026: video memory the VMA allocator has taken from the driver, and the part of
+    /// it that holds something (freed objects count until the GPU is done with them).
+    struct AllocatorMemory {
+        u64 taken, used;
+    };
+    [[nodiscard]] AllocatorMemory GetAllocatorMemory() const;
+
     /// gow3 1 Nov 2026 (2 GB cards): GOW3_VRAM_REPORT=<file>: what the VMA allocator holds in
     /// video memory (blocks vs allocations, per memory type) printed, and its full allocation
     /// list (vmaBuildStatsString) written to <file>. A test aid.

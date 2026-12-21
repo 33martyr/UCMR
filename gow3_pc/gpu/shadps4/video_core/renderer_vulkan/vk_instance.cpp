@@ -1162,7 +1162,8 @@ void Instance::CreateAllocator() {
             }
         }
         // GOW3_LOW_VRAM=1: on; =auto or unset (8 Dec 2026: the default): on for a discrete GPU
-        // whose largest device-local heap is at most 4.5 GiB; anything else: off (vk_low_vram.h).
+        // whose largest device-local heap is at most 4.5 GiB and for a Mac with 8 GB; anything
+        // else: off (vk_low_vram.h).
         const char* env = std::getenv("GOW3_LOW_VRAM");
         low_video_memory = LowVideoMemoryWanted(env, largest_local, IsIntegrated());
         g_low_video_memory = low_video_memory;
@@ -1173,7 +1174,8 @@ void Instance::CreateAllocator() {
                         static_cast<unsigned long long>(largest_local >> 20), kind);
         } else if (!env || !env[0] || std::string_view{env} == "auto") {
             std::printf("GPU: low video memory mode stays off (auto: %llu MiB device-local, %s GPU; "
-                        "on for a discrete GPU with 4608 MiB or less; GOW3_LOW_VRAM=1: on)\n",
+                        "on for a discrete GPU with 4608 MiB or less and a Mac with 8 GB; "
+                        "GOW3_LOW_VRAM=1: on)\n",
                         static_cast<unsigned long long>(largest_local >> 20), kind);
         }
     }
@@ -1351,6 +1353,20 @@ void Instance::ReportAllocatorMemory() const {
         vmaFreeStatsString(allocator, json);
     }
     std::fflush(stdout);
+}
+
+Instance::AllocatorMemory Instance::GetAllocatorMemory() const {
+    std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> budgets{};
+    vmaGetHeapBudgets(allocator, budgets.data());
+    const auto props = physical_device.getMemoryProperties();
+    AllocatorMemory total{};
+    for (u32 heap = 0; heap < props.memoryHeapCount; ++heap) {
+        if (props.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
+            total.taken += budgets[heap].statistics.blockBytes;
+            total.used += budgets[heap].statistics.allocationBytes;
+        }
+    }
+    return total;
 }
 
 u64 Instance::GetDeviceMemoryUsage() const {

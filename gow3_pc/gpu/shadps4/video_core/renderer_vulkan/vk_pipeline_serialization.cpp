@@ -1356,15 +1356,20 @@ struct PipelineCache::WarmStage {
 // gow3 19 Dec 2026: the driver's pipeline cache from one session to the next. MoltenVK converts every
 // shader from SPIR-V to Metal's language when it builds a pipeline, and that is most of the time the
 // warm-up takes: 15.3 ms for each pipeline became 2.9 ms with the converted shaders at hand
-// (Uncharted 3 on an Apple M5 Pro). Off unless GOW3_DRIVER_CACHE=1, on macOS too since 21 Dec 2026:
-// MoltenVK compiles every Metal library of the stored cache while it loads it, which is quick only
-// while macOS still has them in its own shader cache. After a cleaning tool had emptied that one,
-// the window stayed black for about 110 s at the start of Uncharted 3 (M5 Pro). To be switched on
-// again for macOS with a MoltenVK that compiles a library when it is first used.
+// (Uncharted 3 on an Apple M5 Pro). On by default on macOS, where the stored pipeline binaries
+// (ReportPipelineBinaryCache) do not exist; GOW3_DRIVER_CACHE=1 turns it on elsewhere, =0 off.
+// For a while from 21 Dec 2026 it was off on macOS too: MoltenVK then compiled every Metal library
+// of the stored cache while it loaded it, which is quick only while macOS still has them in its own
+// shader cache (about 110 s of black window in Uncharted 3 after a cleaning tool had emptied that
+// one, M5 Pro). The MoltenVK we build compiles a library when it is first used (tools/moltenvk).
 static bool DriverCacheEnabled() {
     static const bool enabled = [] {
         const char* env = std::getenv("GOW3_DRIVER_CACHE");
+#ifdef __APPLE__
+        return !(env && env[0] == '0');
+#else
         return env && env[0] == '1';
+#endif
     }();
     return enabled;
 }

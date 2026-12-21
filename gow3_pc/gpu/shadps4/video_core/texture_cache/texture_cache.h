@@ -436,6 +436,9 @@ public:
     /// Runs the garbage collector.
     void RunGarbageCollector();
 
+    /// Whether the last reading of the driver's memory use is at the level where images are collected.
+    bool IsNearMemoryBudget() const;
+
     template <typename Func>
     void ForEachImageInRegion(VAddr cpu_addr, size_t size, Func&& func) {
         using FuncReturn = typename std::invoke_result<Func, ImageId, Image&>::type;

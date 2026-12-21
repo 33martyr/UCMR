@@ -961,14 +961,14 @@ static ABI int32_t pad_init(void) { pthread_mutex_lock(&lock); initialized=1; pt
 static ABI int32_t pad_open(int32_t user, int32_t type, int32_t index, const void *param) {
     (void)param;
     if (!initialized) return ERR_NOT_INITIALIZED;
-    if (user!=1) return ERR_INVALID_ARG;
+    if (user!=runtime_user_id()) return ERR_INVALID_ARG;
     if (type!=0 && type!=2) return ERR_INVALID_ARG; /* standard / special port */
     if (index) return ERR_INVALID_ARG;
     pthread_mutex_lock(&lock);
     int already=opened; opened=1;
     pthread_mutex_unlock(&lock);
     if (already) return ERR_ALREADY_OPENED;
-    puts("Runtime: pad opened for user 1 (SDL gamepad or keyboard)");
+    printf("Runtime: pad opened for user %d (SDL gamepad or keyboard)\n",user);
     return PAD_HANDLE;
 }
 static ABI int32_t pad_close(int32_t handle) {

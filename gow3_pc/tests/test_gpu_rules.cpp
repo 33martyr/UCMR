@@ -161,7 +161,10 @@ void TestLowVideoMemory() {
         assert(LowVideoMemoryWanted(setting, 4608 * MiB, false));
         assert(LowVideoMemoryWanted(setting, 512 * MiB, false));
         assert(!LowVideoMemoryWanted(setting, 4608 * MiB + 1, false));
-        assert(!LowVideoMemoryWanted(setting, 512 * MiB, true)); // integrated: only when asked for
+        // integrated: a limit of its own (macOS: 8 GiB), or never (0)
+        assert(!LowVideoMemoryWanted(setting, 512 * MiB, true, 0));
+        assert(LowVideoMemoryWanted(setting, 8192 * MiB, true, 8192 * MiB));
+        assert(!LowVideoMemoryWanted(setting, 16384 * MiB, true, 8192 * MiB));
     }
 }
 

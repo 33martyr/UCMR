@@ -288,6 +288,8 @@ inline std::atomic<std::uint64_t> readback_watch_landings{0}, stuck_faults{0};
 inline std::atomic<std::uint64_t> arena_memory_bytes{0}, image_bytes{0}, images_live{0};
 /// gow3 20 Oct 2026: arena memory bound to guest ranges now, and given back so far.
 inline std::atomic<std::uint64_t> arena_in_use_bytes{0}, arena_released_bytes{0};
+// Arenas replaced or given back whose memory waits for the GPU to finish with them.
+inline std::atomic<std::uint64_t> arena_waiting_bytes{0};
 /// GPU thread rusage, refreshed after each graphics submission.
 inline std::atomic<std::uint64_t> gpu_sys_us{0}, gpu_user_us{0}, gpu_invol_switches{0},
     gpu_vol_switches{0}, gpu_minor_faults{0};
