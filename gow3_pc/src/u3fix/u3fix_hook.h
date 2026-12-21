@@ -24,9 +24,11 @@ void guest_text(const char *p, char *text, size_t max);
 // a stub that keeps every volatile register (rax, rcx, rdx, rsi, rdi, r8..r11, xmm0..xmm15), calls handler with the
 // registers moved as `arguments` says (rsp then points at the saved xmm0..xmm15, 16 bytes each, which the handler may
 // change: they are loaded back after the call), then runs `tail` (the replaced instruction, or its equal) and jumps
-// back to image + back. nullptr when no stub page is free.
+// back to image + back. With keep_flags the flags are kept as well (for a replaced instruction that leaves them alone,
+// followed by code that tests them). nullptr when no stub page is free.
 unsigned char *call_stub(unsigned char *image, uint64_t size, std::initializer_list<unsigned char> arguments,
-                         uint64_t handler, const unsigned char *tail, unsigned tail_length, uint64_t back);
+                         uint64_t handler, const unsigned char *tail, unsigned tail_length, uint64_t back,
+                         bool keep_flags = false);
 // true (with one log line) when the environment variable `name` is "0": the fix it names stays off
 bool switched_off(const char *name);
 // one log line: the fix found part of its bytes but not all of them as expected, so it changed nothing
