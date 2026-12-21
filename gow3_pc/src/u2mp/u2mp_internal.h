@@ -123,6 +123,7 @@ int netpatch_load();                    // netpatch.cpp: bind net-patch9's symbo
 uint64_t netpatch_hash(const uint8_t *data, size_t size);  // netpatch.cpp: a file's hash (FNV-1a 64, never 0)
 uint64_t netpatch_file_hash();          // netpatch.cpp: netpatch_hash of the net-patch9 last bound, 0 for none
 bool netpatch_online_weapons();         // netpatch.cpp: net-patch9's own online weapon settings map is bound (PS3 values)
+bool netpatch_server_map(uint32_t map); // netpatch.cpp: a map of the server's bound map table that the PS4 game lacks
 // False when the *net-games* record `index` plays on a DLC map whose map pack was not imported.
 bool dlc_net_game_available(int32_t index);
 // netinit.cpp: state the removed PS3 multiplayer init set up (u2mp/docs/NETINIT.md). Both idempotent.
@@ -163,6 +164,10 @@ void teams_set_slot(int slot, uint32_t party, uint32_t level);
 // menus.cpp: the game type's and the map's names of a *net-games* record, in the game's language ("" unknown); false
 // when there is no such record. On the game's thread.
 bool net_game_names(int32_t index, std::string &type, std::string &map);
+// The community server's own folder below the user dir, "u2mp/servers/<id>": what one server's play leaves on this PC
+// (films, career) stays there, so it never shows on another server. The id is the launcher's UNCHARTED_U2MP_SERVER
+// ("s" + 10 hex digits, the importer's set id); "" without a usable one (no DNS).
+std::string server_rel();
 // True when the function at `offset` is a stripped stub: ret, then alignment padding.
 inline bool is_ret_stub(uint64_t offset) {
     static const unsigned char stub[] = {0xc3, 0x66, 0x66, 0x66, 0x66};

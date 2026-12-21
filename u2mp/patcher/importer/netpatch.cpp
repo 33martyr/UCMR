@@ -20,7 +20,7 @@
 
 namespace u2imp {
 
-const char *NETPATCH_VERSION = "u2dc2";   // bump when the schema or the conversion changes (u2dc2: weapon settings layout)
+const char *NETPATCH_VERSION = "u2dc3";   // bump when the schema or the conversion changes (u2dc2: weapon settings layout; u2dc3: net games layout)
 
 namespace {
 

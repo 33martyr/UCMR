@@ -542,7 +542,9 @@ Code:
 - The PC binds the PS4 `*net-games*` (records of 0x90 bytes). It is, record for record and in the same order, the first
   284 records of every PS3 net-patch9 seen (server download 403 records, RPCS3 GOTY copy 350, disc versions 289 /
   284): same record id, level, game type, limits, rounds, flags. So PS3 index i and PC index i are the same game for
-  i < 284; the PS3 records from 284 on are on ten levels no PC (and no PS3 package here) has.
+  i < 284; the PS3 records from 284 on are on ten levels no PC (and no PS3 package here) has. Since NETPATCH_VERSION
+  u2dc3 a PC binds the server's own `*net-games*` instead when it fits (PORT-NETPATCH.md): it lists the server's games
+  from 284 on too, but they stay unshared here (to_ps3 -1), so Start Match with a PS3 in the party refuses them (11.3).
 - One map serves every user: the LoadLevel Apply (11.4), the 0x104 reader and writer (section 10.1), the Start Match
   check (11.3) and the presence index (section 1; a PS3 friend's unmapped game shows no map line).
 - The presence block's net game index is the raw index, as before: PC -> PS3 is the identity for every shared index,

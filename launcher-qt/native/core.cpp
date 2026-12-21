@@ -1363,7 +1363,7 @@ std::string u3_pending(const Value &s) {
 std::string u3_dns() {   // the Multiplayer tab's DNS, else the in-game RPCN settings' dns= line
     const std::string v = strip(text(g.config, "u3mp_dns"));
     if (!v.empty()) return v;
-    for (auto &line : lines_of(read_file(join(g.user_dir, "u3-rpcn.cfg"))))
+    for (auto &line : lines_of(read_file(join(join(g.user_dir, "data"), "u3-rpcn.cfg"))))   // the helper's /data
         if (line.compare(0, 4, "dns=") == 0) return strip(line.substr(4));
     return "";
 }
@@ -2729,13 +2729,26 @@ void u3_session_value() {
 
 // The helper's PS3-only values (the import's recipe step ps3-values, u3mp/patcher/importer/ps3values.cpp): the file
 // <data>\recipe\work\ps3-values\u3-ps3-values.bin goes into the game's data folder (<user dir>\data, the game's /data),
-// where the helper reads it at start. Copied when it is missing there or differs; without an import's file nothing
-// changes. Called before every game start.
+// where the helper reads it at start. They are made from a server's game data (its playlists, net game pairing), so
+// they are taken only from the set of the server the DNS names now, or from the import's own set ("base", made from
+// the player's copies alone); in every other case (another server's set in place, a set being switched, no file) the
+// data folder keeps none, so no game starts with another server's values. Called before every game start.
+std::string u3_server_id();
+std::string u3_ps3_values_of_server() {
+    const Value a = read_json(join(join(u3_data(), "servers"), "active.json"));
+    const std::string active = text(a, "id"), id = u3_server_id();
+    if (text(a, "state") != "active" || (active != "base" && !id.empty() && active != id)) return "";
+    return read_file(join(join(join(join(u3_data(), "recipe"), "work"), "ps3-values"), "u3-ps3-values.bin"));
+}
 bool write_text_file(const std::string &path, const std::string &text);
 void u3_ps3_values() {
-    const std::string from = read_file(join(join(join(join(u3_data(), "recipe"), "work"), "ps3-values"), "u3-ps3-values.bin"));
-    if (from.empty()) return;
+    const std::string from = u3_ps3_values_of_server();
     const std::string dir = join(g.user_dir, "data"), to = join(dir, "u3-ps3-values.bin");
+    if (from.empty()) {
+        std::error_code gone;
+        std::filesystem::remove(port::path_utf8(to), gone);
+        return;
+    }
     if (read_file(to) == from) return;
 #ifdef _WIN32
     CreateDirectoryW(wide(dir).c_str(), nullptr);   // a player who never started the multiplayer has no data folder yet
@@ -2762,6 +2775,39 @@ std::string server_id(const std::string &dns) {
     return "s" + h.hex().substr(0, 10);
 }
 std::string u3_server_id() { return server_id(u3_dns()); }
+// The game's own RPCN settings (<user dir>\data\u3-rpcn.cfg, the in-game R2 RPCN menu) hold a DNS too, which the
+// game uses whenever the launcher hands it no sign-in (no login saved for that server). The server's files are put in
+// place for the Multiplayer tab's DNS, so that line is set to it before every start (its other lines stay as they are):
+// the game never connects to another server than the one whose files it runs.
+void u3_game_dns() {
+    const std::string dns = strip(text(g.config, "u3mp_dns"));
+    // the game takes an IPv4 address only (four numbers 0-255): anything else leaves its settings as they are
+    int parts = 0;
+    for (size_t a = 0; a <= dns.size() && parts <= 4;) {
+        const size_t e = std::min(dns.find('.', a), dns.size());
+        if (e == a || e - a > 3 || dns.find_first_not_of("0123456789", a) < e || std::stoi(dns.substr(a, e - a)) > 255) return;
+        ++parts;
+        a = e + 1;
+    }
+    if (parts != 4) return;
+    const std::string dir = join(g.user_dir, "data"), path = join(dir, "u3-rpcn.cfg"), was = read_file(path);
+    std::string now;
+    bool put = false;
+    for (size_t a = 0; a < was.size();) {
+        const size_t e = was.find_first_of("\r\n", a);
+        const std::string line = was.substr(a, e == std::string::npos ? std::string::npos : e - a);
+        a = e == std::string::npos ? was.size() : was.find_first_not_of("\r\n", e);
+        if (a == std::string::npos) a = was.size();
+        if (line.empty()) continue;
+        if (line.compare(0, 4, "dns=") != 0) now += line + "\n";
+        else if (!put) now += "dns=" + dns + "\n", put = true;   // in its own place; a second dns= line goes
+    }
+    if (!put) now = "dns=" + dns + "\n" + now;
+    if (now == was) return;
+    std::error_code made;
+    std::filesystem::create_directories(port::path_utf8(dir), made);
+    write_text_file(path, now);
+}
 void u3_server_list() {
     const std::string to = join(join(g.user_dir, "data"), "net18.bin");
     const std::string id = u3_server_id();
@@ -2797,6 +2843,7 @@ void u3_env(std::vector<std::pair<std::string, Value>> &env) {
     if (u3_running() && !truthy(s.get("staging"))) return;   // the files are being made: Uncharted 3 starts without them
     if (!u3_ready(s).first) return;
     u3_server_list();
+    u3_game_dns();
     // the Cinema keeps each server's films apart (runtime_file.cpp): a film names its map by the server's own list
     const std::string server = u3_server_id();
     if (!server.empty()) env.push_back({"UNCHARTED_U3MP_SERVER", Value::text(server)});
@@ -4613,7 +4660,7 @@ void ps4pkg_make() {
         const std::string eboots = text(g.config, "ps4pkg_ps3_elf") + "\n" + elf_named(g.config, "u3mp_ps3_elf") + "\n" + text(s, "ps3_elf") +
                                    "\n" + join(join(join(u3_data(), "ps3-kept"), "elf"), "EBOOT.elf");
         un_u3_session_value(port::arg(files).c_str(), port::arg(eboots).c_str(), port::arg("").c_str());
-        const std::string values = read_file(join(join(join(join(u3_data(), "recipe"), "work"), "ps3-values"), "u3-ps3-values.bin"));
+        const std::string values = u3_ps3_values_of_server();   // the DNS's server's values only (u3_ps3_values)
         if (!values.empty()) write_text_file(join(files, "u3-ps3-values.bin"), values);
     }
     if (!is_file(join(files, "u3-session.key")))

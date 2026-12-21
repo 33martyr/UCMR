@@ -1113,9 +1113,12 @@ int server_main(Args a) {
 
 // u3import --server-only --no-fetch: run by the launcher before the game starts, so the game never starts with the files
 // of a server other than the one its DNS names (LAN play included, which never syncs). That server's set goes in place
-// when this PC has it, else the import's own ("base"); a set still missing is made at Play Online (server_main). Asks no
-// server and converts nothing: seconds, and nothing at all when the right set is already in place. Exit 0: in place;
-// 1: no set fits; 3: no finished import yet or an update of the import is due (the launcher runs the import).
+// when this PC has it. When it has none for this import (a new server, or an update of the import made the old one
+// stale) but this server's own game data is on this PC from an earlier Play Online, the set is made now from that copy
+// (exit 4: main runs server_main with --no-check, which asks no server): the game then starts with this server's files
+// and Play Online finds them in place, with no restart. Only without such a copy does the import's own set ("base") go
+// in place and the set get made at Play Online. Exit 0: in place; 1: no set fits; 3: no finished import yet or an update
+// of the import is due (the launcher runs the import); 4: make this server's set from its own copy now.
 int place_main(const Args &a) {
     const fs::path data = fs::absolute(a.data).lexically_normal();
     Value state = Value::object();
@@ -1128,6 +1131,11 @@ int place_main(const Args &a) {
     const std::string recipe_id = st("recipe_id");
     if (recipe_id != shipped_id() || present(data / "recipe-next")) return 3;
     const std::string id = servers::id_of(a.dns), to = servers::fallback_id(data, id, recipe_id);
+    if (const fs::path own = servers::folder(data, id) / "data2";
+        to != id && !strip(a.dns).empty() && present(own / DATA2_ID / "USRDIR" / "net18.bin") && data2_problems({S(own)}).empty()) {
+        log("server sets: server " + id + " has no set for this import: made now from its own game data on this PC");
+        return 4;
+    }
     const servers::Active act = servers::active(data);
     if (to.empty()) {
         log("server sets: none of server " + id + " or of the import to put in place");
@@ -1602,7 +1610,12 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
             else throw u3::Stop("unrecognized argument: " + k);
         }
         if (a.ps4.empty() || a.data.empty() || a.port.empty()) throw u3::Stop("the following arguments are required: --ps4, --data, --port");
-        if (a.server_only && a.no_fetch) return place_main(a);   // no folder scan: it reads only the data folder
+        if (a.server_only && a.no_fetch) {   // no folder scan: it reads only the data folder
+            const int placed = place_main(a);
+            if (placed != 4) return placed;
+            a.no_fetch = false;
+            a.no_check = true;   // this server's own copy, no server asked
+        }
         note_ps3_elf(a.ps3_elf.empty() ? find_ps3_elf(a.ps3_u3, a.ps3_elf) : a.ps3_elf);   // before any folder scan
         if (a.server_only) return server_main(a);
         return import_main(a);

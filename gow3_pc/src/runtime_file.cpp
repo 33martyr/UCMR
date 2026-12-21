@@ -125,6 +125,15 @@ void runtime_file_unmount(const char *guest) {
     pthread_mutex_unlock(&lock);
 }
 static char user_root[512]="user";
+/* Uncharted 3's files that hold one community server's players (runtime_file_mount_server_films): the players met
+ * (u3-recent-players.txt) and the copies of the online profile and its backup (u3-lan-mp-online-<account>*.v1, one per
+ * account name, which two servers can share). With a server id they live in <user>/data/servers/<id>, so the Players
+ * Met list, its Add Friend / Report Player and a profile restored from the backup never reach another server. */
+static char server_data[512];
+static int server_owned(const char *name) {   /* name: "/<file>" right below /data */
+    if (name[0]!='/' || strchr(name+1,'/')) return 0;
+    return !strncmp(name+1,"u3-recent-players.txt",21) || !strncmp(name+1,"u3-lan-mp-online",16);
+}
 const char *runtime_file_user_dir(void) { return user_root; }
 void runtime_file_configure(const char *app0,const char *user) {
     char path[600];
@@ -162,6 +171,9 @@ void runtime_file_mount_server_films(const char *user) {
         return;
     }
     printf("Runtime: Cinema films: server %s, folder data/servers/%s/cinema14\n",id,id);
+    pthread_mutex_lock(&lock);
+    snprintf(server_data,sizeof(server_data),"%s/data/servers/%s",user,id);
+    pthread_mutex_unlock(&lock);
 }
 /* Update layers over /app0 and /hostapp (--app0-overlay, the first added wins). A game update
  * (1.02) holds only the files it changes: those are read from the update and everything else
@@ -279,6 +291,9 @@ static int resolve(const char *guest,char *out,size_t size,int base_only) {
     if (m && overlay_count && !base_only && overlay_mount(m->guest) && overlay_key(buffer+best,key,sizeof(key))>0)
         for (size_t i=0;i<overlay_count && !hit;++i) if ((hit=overlay_find(&overlays[i],key))) layer=&overlays[i];
     if (!m) result=ENOENT;
+    else if (server_data[0] && !strcmp(m->guest,"/data") && server_owned(buffer+best)) {
+        if ((size_t)snprintf(out,size,"%s%s",server_data,buffer+best)>=size) result=ENAMETOOLONG;
+    }
     else if (hit) { if ((size_t)snprintf(out,size,"%s/%s",layer->root,hit->rel)>=size) result=ENAMETOOLONG; }
     else if ((size_t)snprintf(out,size,"%s%s",m->host,buffer+best)>=size) result=ENAMETOOLONG;
 #ifndef _WIN32

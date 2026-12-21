@@ -4,7 +4,9 @@
 // neither the download nor the loader, so a match asserts on the missing symbols. The importer writes a PS4
 // conversion of the module; this file reads it when Multiplayer is entered, checks it, lets the game's own
 // module relocator fix up its pointers and binds its root entries with the game's own BindSymbol. Symbols
-// the PS4 game already defines are kept unless UNCHARTED_U2MP_NETPATCH=all. No game code is patched.
+// the PS4 game already defines are kept unless UNCHARTED_U2MP_NETPATCH=all, except the map table and the net games
+// list: the server's replace them when they fit (server_tables_unfit), so its own maps are offered. No game code is
+// patched.
 //
 // The multiplayer weapon settings map 0x837a26b6 (PS3's damage per hit, ammo and grenade counts) is bound from the
 // file when its records have the remaster's layout (imports since u2dc2); a file of an older import binds the
@@ -86,6 +88,12 @@ const uint8_t *dc_find(uint32_t sid) {
     return static_cast<const uint8_t *>(reinterpret_cast<void *(U2MP_GUEST *)(uint32_t)>(image.at<uint8_t>(kDcFind))(sid));
 }
 
+// a symbol's value (DcFind gives the slot that holds it), NULL when it is not defined
+const uint8_t *found_value(uint32_t sid) {
+    const uint8_t *slot = dc_find(sid);
+    return slot ? reinterpret_cast<const uint8_t *>(uintptr_t(get<uint64_t>(slot))) : nullptr;
+}
+
 bool prologue_ok(uint64_t offset, const unsigned char *bytes, size_t length) {
     return image.executable(offset, length) && image.matches(offset, bytes, length);
 }
@@ -148,6 +156,83 @@ const char *online_weapons_unfit(uint64_t v, const uint8_t *block, uint64_t size
     return nullptr;
 }
 
+// The server's map table (0x0dec97a4, records of 0x38 bytes: map id +0, map pack +0x10, package name +0x18, level list
+// +0x28) and net games list (*net-games* 0x3b9a067d, records of 0x90 bytes: id +0, map id +4, game type +0xc), both
+// {s32 count; record *}. A server's net-patch9 has the PS4 game's own records first, in the same order, and adds games
+// on maps of its own after them (Night Village among them); the import writes the remaster's record layout since
+// NETPATCH_VERSION u2dc3. Limits of the custom game list builder 0x654c80 (dlc.cpp): per game type a row of 20 map
+// slots, per slot up to 21 games, no bounds checks; the map list filter (dlc.cpp) takes up to 64 maps.
+constexpr uint32_t kNetMaps = 0x0dec97a4, kNetGames = 0x3b9a067d;
+constexpr uint64_t kMapStride = 0x38, kGameStride = 0x90;
+constexpr int kMaxMaps = 64, kMaxGames = 1024, kGameTypes = 13, kMapsPerType = 20, kGamesPerMap = 21;
+
+struct Table {
+    int32_t count = 0;
+    const uint8_t *records = nullptr;
+};
+// the table a symbol value points at, when it and its records lie inside [b, e)
+bool table_in(uint64_t v, uint64_t stride, uint64_t b, uint64_t e, Table &t) {
+    if (v < b || v + 16 > e) return false;
+    t.count = get<int32_t>(reinterpret_cast<const uint8_t *>(uintptr_t(v)));
+    const uint64_t r = get<uint64_t>(reinterpret_cast<const uint8_t *>(uintptr_t(v + 8)));
+    t.records = reinterpret_cast<const uint8_t *>(uintptr_t(r));
+    return t.count > 0 && r >= b && r + stride * uint64_t(t.count) <= e;
+}
+Table table_at(const uint8_t *v) {   // a table of the PS4 game's own data
+    Table t;
+    if (v) t = {get<int32_t>(v), reinterpret_cast<const uint8_t *>(uintptr_t(get<uint64_t>(v + 8)))};
+    return t;
+}
+
+// Whether the file's two tables (relocated values maps_v / games_v in block [b, b + size)) can stand in for the PS4
+// game's (ps4_maps / ps4_games): the reason they cannot, or NULL.
+const char *server_tables_unfit(uint64_t maps_v, uint64_t games_v, const uint8_t *ps4_maps, const uint8_t *ps4_games,
+                                const uint8_t *block, uint64_t size) {
+    const uint64_t b = uint64_t(uintptr_t(block)), e = b + size;
+    Table maps, games;
+    const Table pm = table_at(ps4_maps), pg = table_at(ps4_games);
+    if (!maps_v || !games_v) return "the file has no map table or no net games list";
+    if (!table_in(maps_v, kMapStride, b, e, maps) || !table_in(games_v, kGameStride, b, e, games)) return "table outside the module";
+    if (!pm.records || !pg.records) return "the PS4 game has no tables to compare";
+    if (maps.count < pm.count || maps.count > kMaxMaps || games.count < pg.count || games.count > kMaxGames)
+        return "table size";
+    for (int32_t i = 0; i < maps.count; ++i) {
+        const uint8_t *r = maps.records + kMapStride * uint64_t(i);
+        if (i < pm.count) {
+            const uint8_t *p = pm.records + kMapStride * uint64_t(i);
+            if (get<uint32_t>(r) != get<uint32_t>(p) || get<int32_t>(r + 0x10) != get<int32_t>(p + 0x10))
+                return "a map differs from the PS4 game's own";
+        }
+        const uint64_t name = get<uint64_t>(r + 0x18), levels = get<uint64_t>(r + 0x28);
+        if (name < b || name >= e || levels < b || levels >= e) return "a map's package name or level list is outside the module";
+    }
+    std::vector<uint32_t> type_maps[kGameTypes];   // per game type: its maps, and per map its games
+    std::vector<int> type_games[kGameTypes];
+    for (int32_t i = 0; i < games.count; ++i) {
+        const uint8_t *r = games.records + kGameStride * uint64_t(i);
+        const uint32_t id = get<uint32_t>(r), map = get<uint32_t>(r + 4);
+        const int32_t type = get<int32_t>(r + 0xc);
+        if (i < pg.count) {
+            const uint8_t *p = pg.records + kGameStride * uint64_t(i);
+            if (id != get<uint32_t>(p) || map != get<uint32_t>(p + 4) || type != get<int32_t>(p + 0xc))
+                return "a game differs from the PS4 game's own (record layout of an import before u2dc3)";
+        }
+        bool known = false;
+        for (int32_t k = 0; k < maps.count && !known; ++k) known = get<uint32_t>(maps.records + kMapStride * uint64_t(k)) == map;
+        if (!id || type < 0 || type >= kGameTypes || !known) return "a game with no id, an unknown map or game type";
+        std::vector<uint32_t> &tm = type_maps[type];
+        size_t at = 0;
+        while (at < tm.size() && tm[at] != map) ++at;
+        if (at == tm.size()) {
+            tm.push_back(map);
+            type_games[type].push_back(0);
+        }
+        if (tm.size() > size_t(kMapsPerType) || ++type_games[type][at] > kGamesPerMap)
+            return "more maps per game type or games per map than the custom game list holds";
+    }
+    return nullptr;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Module state.
 
@@ -157,6 +242,19 @@ int g_bound = 0;                  // symbols the last load bound
 std::vector<uint8_t> g_tried;     // the file the last load read (bound, or rejected: an unchanged file is not tried again)
 std::set<uint32_t> g_ours;        // every symbol a load bound (the PS4 game did not define it, or =all)
 std::atomic<uint64_t> g_hash{0};  // netpatch_hash of the file the last load bound, 0 for none
+const uint8_t *g_ps4_maps = nullptr, *g_ps4_games = nullptr;   // the PS4 game's own tables (bound again when a file lacks fitting ones)
+
+// An earlier server's map table and net games list while the file now in place has none that fit (or there is none):
+// the PS4 game's own are bound again, so no map of another server is offered.
+void own_tables_again() {
+    for (const auto &[sid, ps4] : {std::pair<uint32_t, const uint8_t *>{kNetMaps, g_ps4_maps}, {kNetGames, g_ps4_games}})
+        if (g_ours.count(sid) && ps4) {
+            const uint64_t own = uint64_t(uintptr_t(ps4));
+            bind_symbol(sid, &own);
+            g_ours.erase(sid);
+            log("netpatch: the PS4 game's own %s is bound again", sid == kNetMaps ? "map table" : "net games list");
+        }
+}
 
 }  // namespace
 
@@ -182,6 +280,13 @@ uint64_t netpatch_hash(const uint8_t *data, size_t size) {
 
 uint64_t netpatch_file_hash() { return g_hash.load(std::memory_order_acquire); }
 bool netpatch_online_weapons() { return g_online_weapons.load(std::memory_order_acquire); }
+bool netpatch_server_map(uint32_t map) {
+    const Table own = table_at(g_ps4_maps);
+    if (!own.records) return false;
+    for (int32_t i = 0; i < own.count; ++i)
+        if (get<uint32_t>(own.records + kMapStride * uint64_t(i)) == map) return false;
+    return true;
+}
 
 int netpatch_load() {
     if (!g_ready) {
@@ -210,6 +315,8 @@ int netpatch_load() {
                 kModulePath, kWeaponSet);
         else
             log("netpatch: %s not found; the symbols of the file loaded before stay bound", kModulePath);
+        if (!all) own_tables_again();
+        g_tried.clear();   // that server's file back in place later: bound again (its tables too)
         return g_bound;
     }
     if (file == g_tried) return g_bound;   // the same file: bound (or rejected) already
@@ -217,6 +324,7 @@ int netpatch_load() {
     const bool again = g_hash.load() != 0;
     if (const char *reason = validate(file)) {
         log("netpatch: %s rejected: %s%s", kModulePath, reason, again ? "; the symbols of the file loaded before stay bound" : "");
+        if (!all) own_tables_again();
         return g_bound;
     }
 
@@ -246,12 +354,42 @@ int netpatch_load() {
          node && uint64_t(room) < limit; node = reinterpret_cast<const uint8_t *>(uintptr_t(get<uint64_t>(node))))
         ++room;
 
+    // The server's map table and net games list replace the PS4 game's, both or neither, when they fit (its own records
+    // first, room in the custom game list): the maps only a server has (Night Village and the others) are offered.
+    if (!g_ps4_maps && !g_ours.count(kNetMaps)) g_ps4_maps = found_value(kNetMaps);
+    if (!g_ps4_games && !g_ours.count(kNetGames)) g_ps4_games = found_value(kNetGames);
+    uint64_t maps_v = 0, games_v = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t sid = get<uint32_t>(block + 0x28 + 16 * uint64_t(i));
+        if (sid == kNetMaps) maps_v = get<uint64_t>(block + 0x30 + 16 * uint64_t(i));
+        if (sid == kNetGames) games_v = get<uint64_t>(block + 0x30 + 16 * uint64_t(i));
+    }
+    const char *tables_unfit = server_tables_unfit(maps_v, games_v, g_ps4_maps, g_ps4_games, block, size);
+    int server_maps = 0, server_games = 0;
+    if (!tables_unfit) {
+        server_maps = table_at(reinterpret_cast<const uint8_t *>(uintptr_t(maps_v))).count - table_at(g_ps4_maps).count;
+        server_games = table_at(reinterpret_cast<const uint8_t *>(uintptr_t(games_v))).count - table_at(g_ps4_games).count;
+    }
+
     int bound = 0, rebound = 0, kept = 0, not_bound = 0;
     std::set<uint32_t> in_file;
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t sid = get<uint32_t>(block + 0x28 + 16 * uint64_t(i));
         const uint64_t value = get<uint64_t>(block + 0x30 + 16 * uint64_t(i));
         in_file.insert(sid);
+        if ((sid == kNetMaps || sid == kNetGames) && !all) {
+            if (tables_unfit) {   // the PS4 game's table stays (or is bound again below)
+                ++kept;
+                continue;
+            }
+            const bool ours = g_ours.count(sid) != 0;
+            const uint64_t bound_value = value;
+            bind_symbol(sid, &bound_value);
+            g_ours.insert(sid);
+            ++bound;
+            if (ours) ++rebound;
+            continue;
+        }
         if (sid == kScriptEntry) {
             log("netpatch: entry 0x%08x is a script to run (PS3 0x151e18), not supported; skipped", sid);
             continue;
@@ -305,6 +443,17 @@ int netpatch_load() {
         if (online_fit) g_online_weapons.store(true, std::memory_order_release);
         ++bound;
         if (ours) ++rebound;
+    }
+    if (tables_unfit && !all) own_tables_again();
+    if (!all) {
+        if (!tables_unfit)
+            log("netpatch: the server's map table and net games list are bound (%d maps and %d games only this server "
+                "has)%s",
+                server_maps, server_games,
+                found_value(kNetGames) == reinterpret_cast<const uint8_t *>(uintptr_t(games_v)) ? ""
+                                                                                                 : "; LOOKUP STILL FINDS ANOTHER TABLE");
+        else
+            log("netpatch: the PS4 game's map table and net games list stay: %s", tables_unfit);
     }
     const int added = bound - rebound;
     int stale = 0;   // bound by an earlier file, not in this one: they stay, as on PS3

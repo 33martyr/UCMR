@@ -146,11 +146,8 @@ std::string entry_name(int32_t i) { return reinterpret_cast<const char *>(local_
 // each server keeps its films in <user dir>/u2mp/servers/<id>/cinema. Without it (no DNS) they stay in
 // <user dir>/u2mp/cinema. PS3 had a single server and one film folder.
 std::string store_rel() {   // the film folder below the user dir
-    const char *id = std::getenv("UNCHARTED_U2MP_SERVER");
-    bool usable = id && *id;
-    for (size_t n = 0; usable && id[n]; ++n)
-        usable = n < 32 && ((id[n] >= 'a' && id[n] <= 'z') || (id[n] >= '0' && id[n] <= '9'));
-    return usable ? std::string("u2mp/servers/") + id + "/cinema" : std::string("u2mp/cinema");
+    const std::string server = server_rel();
+    return server.empty() ? std::string("u2mp/cinema") : server + "/cinema";
 }
 std::string store_dir() {
     const char *user = runtime_file_user_dir();

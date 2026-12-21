@@ -83,7 +83,14 @@ Test import written to `scratch/u2mp/import-test/u2data/build/main/dc1/ps4/net-p
 - `netpatch_load()` (on every Multiplayer entry; binds again only when the file changed, e.g. another server's file after the in-game sync): reads `/app0/u2data/build/main/dc1/ps4/net-patch9.bin`, validates header /
   root / bitmap / pointer range, copies it to a never-freed 16-aligned block, `0xa19a00` relocates, then each
   root entry is bound with `0xa16d70` **only if `DcFind` finds no symbol** (PS4 tables such as `*net-games*`
-  stay the PS4 ones; `UNCHARTED_U2MP_NETPATCH=all` binds everything like PS3, `=off` disables). Keeps 48 hash
+  stay the PS4 ones; `UNCHARTED_U2MP_NETPATCH=all` binds everything like PS3, `=off` disables). Exception: the
+  server's map table `0x0dec97a4` and net games list `*net-games*` replace the PS4 ones, both or neither, when they
+  fit: the PS4 game's own records first and unchanged (id, map, game type; map id and pack), every game on a known
+  map with a game type 0..12, at most 64 maps, 20 maps per game type and 21 games per map (the custom game list's
+  fixed rows, 0x654c80). A server's own maps (Night Village and the others) are then offered when the level registry
+  names their package (dlc.cpp). A file without fitting tables, a missing or rejected file binds the PS4 ones again.
+  The import writes the remaster's `*net-games*` record layout (0x80 -> 0x90 bytes) and the maps' package and
+  level names as strings since NETPATCH_VERSION u2dc3 (dctools/dcconv.cpp). Keeps 48 hash
   nodes free for later modules. Logs bound / kept counts and whether `0x8cf8e1cc` is now defined. Missing or
   bad file: logs and returns.
 

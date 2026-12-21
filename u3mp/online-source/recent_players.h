@@ -99,6 +99,9 @@ inline bool add(const std::wstring &path, const std::vector<std::string> &names,
     const size_t from = kept.size() > KEEP ? kept.size() - KEEP : 0;
     std::string text;
     for (size_t i = from; i < kept.size(); ++i) text += kept[i].time + "\t" + kept[i].name + "\n";
+    // the folder of a community server's own list may not exist yet: every missing folder above the file is made
+    for (size_t at = path.find_first_of(L"\\/", 1); at != std::wstring::npos; at = path.find_first_of(L"\\/", at + 1))
+        CreateDirectoryW(path.substr(0, at).c_str(), nullptr);
     const std::wstring tmp = path + L".tmp";
     if (!write_whole(tmp, text)) return false;
     if (MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
