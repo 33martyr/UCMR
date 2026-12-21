@@ -667,3 +667,64 @@ character changing clothes in the lobby, the kickback glow in a match).
    parts 0..9 (section 6, item 1, confirmed for old and new).
 6. Section 8 questions 1 to 3 cannot be settled by this test (they need names that are not recorded, the game's
    meaning of an argument, or the integrator's choice); the old and new code agree on all of them as written.
+
+## Part 4 (2026-12-21): the line-up characters' idle (lobby-frozen-players)
+
+**What PS3 1.19 does.** When the map vote ends, the lobby scene lines the party's team mates up next to the local
+character (G36: game call 0x5b34f0; the scene spawns one menu net character per filled line-up slot, game function
+0x5b3960 with slot k = 0..3, from the lobby camera 0x5b4e60). Each of those characters is a net character (class id
+0xf2c86c22) with the menu flag of its spawn record set (bit 2 of the byte at character +0x2d00; PS3: bit 0x20000000
+of the word at +0x2398). Its spawn record carries two animation state ids, taken per slot from two game tables:
+the entrance (character +0x2d04: `front-end-enter` / `front-end-enter2`) and the idle (character +0x2d08:
+`front-end-idle3`, `front-end-idle2`, `front-end-idle-low`, `front-end-idle-low2`). The character's front-end state
+has three steps on PS3:
+
+- Enter (PS3 0x2ab108, PS4 0x69fed0, both present): plays the entrance on the base state layer and starts a timer at
+  character +0x288c (PS4: the game's frame clock, the u32 at +0x114 of the object the pointer at image offset
+  0x1b24b98 names; PS3: now + 0 s).
+- Update, every frame while the character exists (PS3 0x2adf84; **PS4 0x69feb0 is an empty function**):
+  1. *Idle.* The state's flag word: on the first Update after Enter only "running" is set (and "idle asked" cleared).
+     On every later Update, when the timer is set (above 0) and has run out (clock >= timer), the base state layer is
+     asked for a transition to the idle state, with a copy of the character's 0x60-byte placement at +0xb0 as the
+     transition's parameters. This is the game's own "request a transition by its final state" (PS4 function
+     0xfcd4d0 (layer, state id, parameters, 0), PS3 0x7efdc8): it does nothing when the layer has no current state or
+     already is in that state, else it queues the transition the state graph has from the current state. The front-end
+     exit (FrontEndHide, PS4 0x69de60) sets the timer to 0, which ends the idle requests; the lobby camera's per-frame
+     work (PS4 0x5b4920, called from 0x5b79e0) sets an unset timer (0 or below) of each line-up character again, to
+     the clock plus 600 + random, 1200 + random, 1800 + random or 2400 + random ticks (300 ticks = 1 s) for slots 0..3,
+     so the team mates go back to their idles one after another. PS4 kept that part; only the Update that reads the
+     timer is missing.
+  2. *Hands.* When the character has a simple layer named `hands` (layer id 0x2dcf3713, type 1): the current state id
+     of the base layer chooses a hands animation: `front-end-idle2` or `front-end-idle3` -> `loadout-idle-nw-02--hands`
+     (0x96d39916), `front-end-idle-low2` -> `loadout-idle-low-nw-02--hands` (0x8247a76d), `front-end-idle-low` ->
+     `loadout-idle-low-nw--hands` (0x0019a47e), anything else -> none. With a choice that the layer is not already
+     playing (no animation on the layer, or its newest animation has another id), the layer plays it (PS4 0xfc6590
+     (layer, id, request); request: mode 2, phase 0.0, fade 0.1, 1.0, and the rest as the game's own hands request
+     at 0x6a1615 builds it). Then, chosen or not, the layer fades in to 1.0 over 0.1 s (the game's own inline fade,
+     as at 0x6a16c6: nothing when the layer's byte +0x38 is set or it already has target 1.0 and time 0.1).
+  3. The common net character update (PS3 0x2ad9a0, PS4 0x69c4b0).
+- Exit: empty on both.
+
+So on PS4 the team mates play `front-end-enter` and then stand still on its last frame: the owner's "the other players
+appear frozen in the lobby background". The local character is a Player (class 0xa5a63e9b) with its own code and is
+not affected.
+
+**The helper's part.** `u3x_lineup_tick(base)` runs once per frame from the per-frame hook (kind 16). For each of the
+four line-up slots k: the handle {pointer to pointer at scene + 0x1570 + 0x10·k, u32 id at + 0x1578 + 0x10·k} (scene =
+image offset 0x17bba90; live = as 3.3); a live object with class id 0xf2c86c22 and the menu flag gets steps 1 and 2
+above. The "running" flag of step 1 is kept per slot by the helper, since the game's state object is not reachable from the
+tick: a new id in the slot = a new character = not running; the first tick that finds its timer set (Enter has run)
+only sets "running", as PS3's first Update after Enter does. Not done, on purpose:
+
+- Step 3: PS4 never builds the net animation generator of a menu character (the init 0x68fbe0 skips 0x33b9a0 when
+  the menu flag is set), and 0x69c4b0 drives that generator; PS4 runs no common update for menu characters, and the
+  helper keeps it so.
+- PS3 also copies the phase of the global `loadout-idle-nw` clock into the character's animation info (+0x8c) and
+  starts the hands animation at that phase. PS4 has no code for that clock and no known counterpart of the field;
+  the hands start at phase 0.0 (PS3's value when the clock has no entry).
+
+Diagnostics: `lu_d[0]` frames with at least one live line-up character, `[1]` idle requests that queued a
+transition (0xfcd4d0 answers 0xffffff when it queued nothing), `[2]` hands animations started, `[3]` live slots seen
+in the last frame. boot.log, at most 64 lines per run: `U3MP line-up: slot k character, entrance E, idle I` when a
+character is first seen and `U3MP line-up: slot k character is in its idle I` when its base layer first reaches the
+idle (a run with the first line and never the second: the loaded animation data has no transition to the idle).

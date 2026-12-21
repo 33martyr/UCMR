@@ -59879,3 +59879,166 @@ U3X_FN [[clang::minsize]] void u3x_vc_ps3_in(uint32_t index, uint32_t count) {
 
 }  // extern "C"
 // ===== PS3 voice end =====
+
+// ===== lobby-frozen-players (2026-12-21): the line-up characters' idle (spec G59 part 4) =====
+// When the map vote ends the lobby scene lines the team mates up beside the local character as menu net characters
+// (class 0xf2c86c22, menu flag set). PS3 1.19 gives their front-end state an Update that, once the entrance has
+// started, asks the base state layer for the slot's idle state and keeps the `hands` layer on the matching hands
+// animation. PS4 kept the Enter (the entrance) but its Update is an empty function, so the team mates stood still on
+// the entrance's last frame. Here the per-frame tick does that Update's work for the four line-up slots, with the
+// game's own layer functions. Diagnostics lu_d: [0] frames with a live line-up character, [1] idle requests that
+// queued a transition, [2] hands animations started, [3] live slots in the last frame; boot.log: "U3MP line-up:"
+// lines (at most 64 per run).
+#define LU_FN [[gnu::section(".text.d"), gnu::noinline, clang::minsize]]   // region D
+#define LU_RO [[gnu::section(".rodata.d")]]
+namespace lobby_lineup {
+constexpr uintptr_t SCENE = 0x17bba90, SLOT_HANDLES = 0x1570, CLOCK = 0x1b24b98, CLOCK_NOW = 0x114;
+constexpr uintptr_t FN_REQUEST_FINAL_STATE = 0xfcd4d0;   // base state layer: request a transition by its final state
+constexpr uintptr_t FN_SIMPLE_PLAY = 0xfc6590;           // simple layer: play an animation
+constexpr uintptr_t C_CLASS = 0x30, C_ID = 0x7c, C_PLACE = 0xb0, C_ANIM = 0x138, C_TIMER = 0x288c, C_MENU = 0x2d00,
+                    C_IDLE = 0x2d08;
+constexpr uintptr_t AC_COUNT = 0x20, AC_LAYERS = 0x28, L_ID = 0, L_PTR = 8, L_ON = 0x14, L_STRIDE = 0x20;
+constexpr uintptr_t SL_TYPE = 8, SL_NEWEST = 0x48, SL_COUNT = 0x84, SL_LOCK = 0x38, SL_TARGET = 0x24, SL_TIME = 0x2c,
+                    SL_TIME2 = 0x28, SL_FROM = 0x30, SL_NOW = 0x20, SL_MODE = 0x34, A_ID = 0x68;
+constexpr uintptr_t BL_COUNT = 0x5fc, BL_LIST = 0x5e8, I_STATE = 0x88;
+constexpr uint32_t CLASS_NET_CHARACTER = 0xf2c86c22u, MENU_FLAG = 4, LAYER_BASE = 0x7339d08cu,
+                   LAYER_HANDS = 0x2dcf3713u, SIMPLE_LAYER = 1, SLOTS = 4;
+// base state -> hands animation (name ids): front-end-idle2 / front-end-idle3 -> loadout-idle-nw-02--hands,
+// front-end-idle-low2 -> loadout-idle-low-nw-02--hands, front-end-idle-low -> loadout-idle-low-nw--hands
+constexpr uint32_t IDLE2 = 0x1db12626u, IDLE3 = 0x19703b91u, IDLE_LOW = 0xa543fb96u, IDLE_LOW2 = 0x78a1fd9bu,
+                   HANDS_02 = 0x96d39916u, HANDS_LOW_02 = 0x8247a76du, HANDS_LOW = 0x0019a47eu;
+constexpr uint32_t F_TENTH = 0x3dcccccdu, F_0_3 = 0x3e99999au, F_UNSET = 0x7fccccccu;
+struct State {
+    uint32_t id[SLOTS];       // the character the slot held last frame (its process id)
+    uint8_t running[SLOTS];   // PS3's "first Update done" flag of that character's front-end state
+    uint8_t logged[SLOTS];    // boot.log lines written for that character: 1 = seen, 2 = in its idle
+    uint32_t lines;           // boot.log lines in this run (at most MAX_LINES)
+};
+constexpr uint32_t MAX_LINES = 64, NOT_QUEUED = 0xffffffu;
+LU_RO const char t_seen[] = "U3MP line-up: slot ", t_enter[] = " character, entrance ", t_idle[] = ", idle ",
+    t_in_idle[] = " character is in its idle ";
+U3X_BSS State st;
+U3X_BSS volatile uint32_t lu_d[4];
+
+LU_FN uint8_t *live(const uint8_t *handle) {
+    uint8_t *const *slot = rd<uint8_t *const *>(handle, 0);
+    const uint32_t id = rd<uint32_t>(handle, 8);
+    if (!slot || !id || !*slot || rd<uint32_t>(*slot, C_ID) != id) return nullptr;
+    return *slot;
+}
+
+// the animation control's layer `id` (an enabled entry), or null
+LU_FN uint8_t *layer(const uint8_t *anim, uint32_t id) {
+    const uint32_t n = rd<uint32_t>(anim, AC_COUNT);
+    const uint8_t *e = rd<const uint8_t *>(anim, AC_LAYERS);
+    if (!e) return nullptr;
+    for (uint32_t i = 0; i < n; i++, e += L_STRIDE)
+        if (rd<uint8_t>(e, L_ON) && rd<uint32_t>(e, L_ID) == id) return rd<uint8_t *>(e, L_PTR);
+    return nullptr;
+}
+
+LU_FN uint32_t hands_for(uint32_t state) {
+    if (state == IDLE2 || state == IDLE3) return HANDS_02;
+    if (state == IDLE_LOW2) return HANDS_LOW_02;
+    if (state == IDLE_LOW) return HANDS_LOW;
+    return 0;
+}
+
+LU_FN void update(uintptr_t base, uint8_t *ch, uint32_t k) {
+    uint8_t *anim = rd<uint8_t *>(ch, C_ANIM);
+    if (!anim) return;
+    uint8_t *base_layer = layer(anim, LAYER_BASE);
+    // 1. the idle: from the second Update after the entrance (Enter sets the timer), while the timer is set and has
+    //    run out
+    const int32_t timer = rd<int32_t>(ch, C_TIMER);
+    if (!st.running[k]) {
+        if (timer > 0) st.running[k] = 1;
+    } else {
+        const uint8_t *clock = at<const uint8_t *>(base + CLOCK);
+        const uint32_t idle = rd<uint32_t>(ch, C_IDLE);
+        if (base_layer && clock && idle && timer > 0 && timer <= rd<int32_t>(clock, CLOCK_NOW)) {
+            alignas(16) uint64_t place[12];   // the character's placement (0x60 bytes) as the transition's parameters
+            for (uint32_t i = 0; i < 12; i++)   // (no memcpy call)
+                *static_cast<volatile uint64_t *>(&place[i]) = rd<uint64_t>(ch, C_PLACE + uintptr_t(i) * 8);
+            const uint64_t queued = game_call<uint64_t>(base + FN_REQUEST_FINAL_STATE, static_cast<void *>(base_layer),
+                                                         idle, static_cast<void *>(place), uint64_t{0});
+            if (static_cast<uint32_t>(queued) != NOT_QUEUED) lu_d[1] += 1;
+        }
+    }
+    uint32_t state = 0;   // the base layer's current state
+    if (base_layer && rd<uint32_t>(base_layer, BL_COUNT)) {
+        const uint8_t *const *list = rd<const uint8_t *const *>(base_layer, BL_LIST);
+        if (list && list[0]) state = rd<uint32_t>(list[0], I_STATE);
+    }
+    // boot.log: once when the character is first seen, once when it has reached its idle (a log with the first line
+    // and never the second = the idle transition is missing from the loaded animation data)
+    const uint32_t idle_id = rd<uint32_t>(ch, C_IDLE);
+    if (!(st.logged[k] & 1) && st.lines < MAX_LINES) {
+        st.logged[k] |= 1;
+        st.lines++;
+        Line l;
+        l.s(t_seen).d(k).s(t_enter).x(rd<uint32_t>(ch, C_IDLE - 4), 8).s(t_idle).x(idle_id, 8);
+        u3h_boot_line(base, l.z());
+    }
+    if (!(st.logged[k] & 2) && idle_id && state == idle_id && st.lines < MAX_LINES) {
+        st.logged[k] |= 2;
+        st.lines++;
+        Line l;
+        l.s(t_seen).d(k).s(t_in_idle).x(idle_id, 8);
+        u3h_boot_line(base, l.z());
+    }
+    // 2. the hands layer follows the base layer's idle
+    uint8_t *hands = layer(anim, LAYER_HANDS);
+    if (!hands || rd<uint32_t>(hands, SL_TYPE) != SIMPLE_LAYER) return;
+    const uint32_t want = hands_for(state);
+    if (want) {
+        const uint8_t *newest = rd<const uint8_t *>(hands, SL_NEWEST);
+        if (!rd<uint32_t>(hands, SL_COUNT) || !newest || rd<uint32_t>(newest, A_ID) != want) {
+            alignas(16) uint32_t req[0x90 / 4];   // the game's own hands request (0x6a1615), phase 0.0
+            for (uint32_t i = 0; i < 0x90 / 4; i++) *static_cast<volatile uint32_t *>(&req[i]) = 0;   // (no memset call)
+            req[0x00 / 4] = 2;
+            req[0x08 / 4] = F_TENTH;
+            req[0x0c / 4] = F_ONE;
+            req[0x20 / 4] = F_UNSET;
+            req[0x24 / 4] = F_UNSET;
+            req[0x5c / 4] = F_ONE;
+            req[0x7c / 4] = F_ONE;
+            req[0x84 / 4] = F_0_3;
+            req[0x88 / 4] = 2;
+            game_call<uint64_t>(base + FN_SIMPLE_PLAY, static_cast<void *>(hands), want, static_cast<void *>(req));
+            lu_d[2] += 1;
+        }
+    }
+    // fade the hands layer in to 1.0 over 0.1 s (the game's own inline fade, 0x6a16c6)
+    if (rd<uint8_t>(hands, SL_LOCK)) return;
+    if (rd<uint32_t>(hands, SL_TARGET) == F_ONE && rd<uint32_t>(hands, SL_TIME) == F_TENTH) return;
+    *reinterpret_cast<uint32_t *>(hands + SL_TARGET) = F_ONE;
+    *reinterpret_cast<uint32_t *>(hands + SL_TIME) = F_TENTH;
+    *reinterpret_cast<uint32_t *>(hands + SL_MODE) = 1;
+    *reinterpret_cast<uint32_t *>(hands + SL_TIME2) = F_TENTH;
+    *reinterpret_cast<uint32_t *>(hands + SL_FROM) = rd<uint32_t>(hands, SL_NOW);
+}
+}  // namespace lobby_lineup
+
+extern "C" {
+// per frame (hook kind 16): the front-end Update of each live line-up character
+LU_FN void u3x_lineup_tick(uintptr_t base) {
+    using namespace lobby_lineup;
+    uint32_t live_slots = 0;
+    for (uint32_t k = 0; k < SLOTS; k++) {
+        uint8_t *ch = live(reinterpret_cast<const uint8_t *>(base + SCENE + SLOT_HANDLES + uintptr_t(k) * 0x10));
+        const uint32_t id = ch ? rd<uint32_t>(ch, C_ID) : 0;
+        if (st.id[k] != id) {   // a new character (or none): its front-end state has not run an Update yet
+            st.id[k] = id;
+            st.running[k] = 0;
+            st.logged[k] = 0;
+        }
+        if (!ch || rd<uint32_t>(ch, C_CLASS) != CLASS_NET_CHARACTER || !(rd<uint8_t>(ch, C_MENU) & MENU_FLAG)) continue;
+        live_slots++;
+        update(base, ch, k);
+    }
+    lobby_lineup::lu_d[3] = live_slots;
+    if (live_slots) lobby_lineup::lu_d[0] += 1;
+}
+}  // extern "C"
+// ===== lobby-frozen-players end =====
