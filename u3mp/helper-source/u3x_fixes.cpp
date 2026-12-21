@@ -30713,6 +30713,9 @@ extern "C" U3X_FN void u3x_i01_click(uintptr_t base, int32_t *ev) {
     u3h_fr_qa_push(base, &q);
 }
 
+// 5.7 (block "profile-party-nav" at the end of the file): Right past the last tab of the Network Profile page
+extern "C" int u3x_pp_tab_end(uintptr_t base, void *s, uint32_t pid);
+
 // 5.4: the focus keeper: Right goes from the left controls into the party box, Left goes back
 extern "C" U3X_FN void u3x_i01_focus(uintptr_t base, void *s) {
     using namespace g34b;
@@ -30793,11 +30796,12 @@ extern "C" U3X_FN void u3x_i01_focus(uintptr_t base, void *s) {
 
     const uint32_t pressed = u3h_pad_pressed(base, 0);
     L.d[11] = (focused ? (control_id(focused) & 0xffff) : 0xffffu) | (pressed << 16);
+    const int tab_end = u3x_pp_tab_end(base, s, pid);   // every look, so it sees each tick
 
     uint8_t *back = previous ? previous : first;
     uint8_t *target = nullptr;
     if (focused && focused != box && focused != profile && (pressed & PAD_RIGHT) &&
-        u3x_i01_leftctl(pid, control_id(focused)) == 1) {
+        (u3x_i01_leftctl(pid, control_id(focused)) == 1 || tab_end)) {
         L.in_box = 1;                       // into the box
         target = box;
         L.d[6]++;
@@ -60042,3 +60046,53 @@ LU_FN void u3x_lineup_tick(uintptr_t base) {
 }
 }  // extern "C"
 // ===== lobby-frozen-players end =====
+
+// ===== profile-party-nav (2026-12-21): Right past the last tab of the Network Profile page (spec G34 5.7) =====
+// PS3 1.19: on the Network Profile page (tabs Customization / Records, the party box on the right) the tab bar takes
+// Right until its last tab; there it leaves Right unused and the page's column navigation moves the focus into the
+// party box, which always takes the focus on PS3. The helper's party box takes the focus only through the focus keeper
+// (G34 5.4), whose left-control table has no entry for this page, so Right on Records did nothing. This tells the
+// keeper that the tab bar was already on its last tab at the previous look and still is: the Right that moves the
+// tab to Records never also moves the focus into the box, the next one does.
+#define PPN_FN [[gnu::section(".text.d"), gnu::noinline, clang::minsize]]   // region D
+extern "C" uint8_t *u3x_sym_table(void *s, uint32_t id);
+namespace profile_party_nav {
+constexpr uint32_t PAGE_NET_PROFILE = 0xe0c0028bu, SYM_TABS = 0xf1514340u;
+constexpr uintptr_t LAN_BYTE = 0x17d5c60;
+constexpr uint32_t ROW_BYTES = 0x20, ROW_PAGE = 0, ROW_LAN = 4, ROW_COUNT = 8, ROW_SELECTED = 0x18;
+struct State {
+    uint32_t page;       // the page id of the last call
+    uint32_t was_last;   // the tab bar was on its last tab at the last call
+};
+U3X_BSS State st;
+
+// 1 = the tab row of `pid` for the current LAN flag has its last tab selected, 0 = not, or no such row
+PPN_FN uint32_t on_last_tab(uintptr_t base, void *s, uint32_t pid) {
+    const uint8_t *table = u3x_sym_table(s, SYM_TABS);
+    if (!table) return 0;
+    const uint8_t *rows = rd<const uint8_t *>(table, 8);
+    if (!rows) return 0;
+    const uint32_t n = rd<uint32_t>(table, 0);
+    const uint32_t lan = at<uint8_t>(base + LAN_BYTE);
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t *row = rows + i * ROW_BYTES;
+        if (rd<uint32_t>(row, ROW_PAGE) != pid || rd<uint32_t>(row, ROW_LAN) != lan) continue;
+        const int32_t count = rd<int32_t>(row, ROW_COUNT);
+        return count > 0 && rd<int32_t>(row, ROW_SELECTED) >= count - 1 ? 1 : 0;
+    }
+    return 0;
+}
+}  // namespace profile_party_nav
+
+extern "C" {
+// G34 5.7: 1 = a Right now goes past the last tab of the Network Profile page into the party box
+PPN_FN int u3x_pp_tab_end(uintptr_t base, void *s, uint32_t pid) {
+    using namespace profile_party_nav;
+    const uint32_t last_now = pid == PAGE_NET_PROFILE ? on_last_tab(base, s, pid) : 0;
+    const int result = st.page == pid && st.was_last && last_now ? 1 : 0;
+    st.page = pid;
+    st.was_last = last_now;
+    return result;
+}
+}  // extern "C"
+// ===== profile-party-nav end =====

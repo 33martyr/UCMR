@@ -37,6 +37,7 @@ Callers (all stay as they are):
 | `u3x_i01_user_party` | C wrapper `i01_user_party`, called by the C function `lobby_focus` (its "first 120 frames" guard does not pull the focus back when the user went into the box) | every frame on the lobby page |
 | `u3x_report_popup` (new) | C function `rpt_popup` (becomes a wrapper), used by the C export `u3h_report_popup`, which `u3x_menu_action` (C++, other group) calls for action 0x0ecbd5bd | "Report Player" chosen in a quick-action menu |
 | `u3x_i01_type`, `u3x_i01_np_by_code`, `u3x_i01_strcmp`, `u3x_i01_row_colour`, `u3x_i01_canfocus`, `u3x_i01_leftctl` | this group only; their C wrappers (`i01_type`, ...) have no caller left | - |
+| `u3x_pp_tab_end` (new, block "profile-party-nav" at the end of `u3x_fixes.cpp`) | `u3x_i01_focus` (5.4 step 10) | once per look of the focus keeper |
 
 Threading: everything runs on the game thread that runs the menu (data-source requests, the click stub, the menu
 action). No thread is started, no lock is taken, nothing is atomic. No function of the group is re-entered: the
@@ -240,6 +241,12 @@ The report reasons: script symbol 0xffac56f2 (through `u3x_sym_table`): u32 numb
 entries at +8; an entry is 0x10 bytes: u32 text id of the reason's label at +0, pointer to the reason's text at +8.
 The game holds the table; nothing of it is in the helper.
 
+The tab table (5.7): script symbol 0xf1514340 (through `u3x_sym_table`): u32 number of rows at +0, pointer to the
+rows at +8; a row is 0x20 bytes: u32 page id at +0, u32 LAN flag at +4 (the row belongs to the menu while the u8 at
+image offset 0x17d5c60 has that value), s32 number of tabs at +8, pointer to the tabs at +0x10, s32 index of the
+selected tab at +0x18. The game's tab bar (data source 0xc3, image 0x76bbf0) moves the selected tab on Left / Right
+and stops at both ends: Right on the last tab changes nothing.
+
 ### 3.7 Game functions called
 
 Normal calling convention, through `game_call`.
@@ -263,6 +270,10 @@ Controls: 0x3406420c the party box; 0x649e809a the profile box. Pages and their 
 |---|---|
 | 0x53cbb5f2 | 0xf75ffe57 (the main menu list) |
 | 0xb99a3235 (the lobby) | 0x70e80076, 0xef031de1, 0x9247257a, 0x382fa1fd, 0x002b2bd6 |
+| 0xe35f0f1a (matchmaking) | 0xa01a2a26, 0xdc6e89d8, 0x30a4b8f3, 0xcad0ae76 (its menu, map vote, difficulty vote, tips) |
+
+The Network Profile page 0xe0c0028b (tabs Customization and Records) has no entry here: Right goes into the box
+from any of its controls once its tab bar is on the last tab (5.7).
 
 Quick-action page: 0xecc3219d. Quick-action pairs (text id, action id):
 
@@ -474,10 +485,12 @@ the function, and everything written before it stays.
 9. "previous" = L's previous control when it is still in the list and can take the focus (5.2 is asked once for
    every list position that holds it); else null.
 10. pressed = `u3h_pad_pressed(base, 0)`. d[11] = (the focused control's id AND 0xffff, or 0xffff when nothing is
-    focused) OR (pressed shifted left 16).
+    focused) OR (pressed shifted left 16). tab end = `u3x_pp_tab_end(base, s, pid)` (5.7; asked in every look that
+    gets this far, so it sees each tick).
 11. "back" = previous when not null, else first. One of these cases, the first that applies, picks the target:
     - **into the box**: something is focused that is neither BOX nor PROFILE, a Right bit is in `pressed`, and
-      `u3x_i01_leftctl(pid, the focused control's id)` is 1: in-box = 1; target = BOX; d[6] is incremented;
+      `u3x_i01_leftctl(pid, the focused control's id)` is 1 or tab end is 1: in-box = 1; target = BOX; d[6] is
+      incremented;
     - **out of the box**: BOX is focused, first is not null and a Left bit is in `pressed`: in-box = 0; target =
       back; d[7] is incremented;
     - **the profile box never keeps the focus**: PROFILE is focused: when first is not null, in-box = 0 and target
@@ -504,6 +517,43 @@ built with argument 0, page 0xecc3219d and n pairs: pair k (k = 0 .. n-1) = (the
 What happens when a reason is chosen is not part of this group: the menu action 0x7ebae89c + k reaches the C
 export `void u3h_report_pick(uintptr_t base, void *s, uint32_t row)`, which queues the report for the account
 service with the configured value.
+
+### 5.7 `u3x_pp_tab_end(base, s, pid)`: Right past the last tab of the Network Profile page
+
+What PS3 1.19 does: the Network Profile page (0xe0c0028b, opened from the lobby's Profile row) has a tab bar
+(Customization, Records) on the left and the party box on the right. The tab bar's data source (1.19 enum 0xc8,
+f_34cd58; PS4 enum 0xc3, 0x76bbf0, same rule) reads the menu's direction each refresh: Right moves the selected tab
+one step and does nothing on the last tab (it then also leaves its "column" word unchanged). Left steps back one
+tab only when the focused control's column is the one the tab bar saw at its previous refresh (the word written at
+the end of each refresh, PS4 image 0x1b6af14); after a column change it selects the last tab, so the Left that takes
+the focus out of the party box does not step the tab back. A Right that no control used goes to the page's own
+column navigation (PS4 0x623730, read on PS4; PS3 runs the same engine code), which moves the focus to the nearest
+control of another column that can take the focus. PS3's party box (1.19 data source f_35350c) answers "can take
+the focus" (operation 21) with yes (G34 port notes, i001), so on the last tab Right lands in the party box, where X
+on a row opens the member's quick actions (5.1).
+
+Leaving the box with Left needs nothing new: the game's own column navigation takes the focus out of the box (the
+left controls can take the focus), as on PS3, and the keeper's "out of the box" case (5.4) only applies when the
+box still has it.
+
+PS4 difference: the helper's party box takes the focus only through the focus keeper (operation 21 answers yes only
+while the user is in the box or the box is alone, 4.8), and the keeper's left-control table (3.8) had no entry for
+this page, so Right on the last tab did nothing. This function tells the keeper when the game left such a Right
+unused.
+
+State (helper BSS, zero at start): the page id of the last call; "was last": the tab bar was on its last tab at the
+last call.
+
+1. Not on the page: when pid is not 0xe0c0028b: page = pid, was last = 0; result 0.
+2. The page's tab row (3.6): T = `u3x_sym_table(s, 0xf1514340)`; the first row whose page id is pid and whose LAN
+   flag equals the u8 at image offset 0x17d5c60. No table, no row pointer or no such row: page = pid, was last = 0;
+   result 0.
+3. last now = the row's number of tabs is above 0 and its selected index is at least (number of tabs - 1).
+4. Result 1 when page equals pid, was last is 1 and last now is 1; else 0. Then page = pid, was last = last now.
+
+Reading the state of the previous look makes the answer the same whatever order the game runs the tab bar's
+refresh and the keeper in a tick: the Right that moves the tab from Customization to Records never also moves the
+focus into the box (the tab was not on its last tab before that press); the next Right does.
 
 ## 6. Test scenarios
 
