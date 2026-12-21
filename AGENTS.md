@@ -18,8 +18,9 @@ reasons.
 - **Report progress as the share of C++ in the repository** (GitHub's language bar), not only as functions or groups.
 - **No Python, ever.** Never add a Python file (`.py`, `.pyw`, `.pyi`, notebooks): not for a feature, a fix, a "quick"
   tool, a test, a build step, a one-off script or a CI step. Never extend existing Python: port the tool (or the part
-  you need) to C++, switch the callers, and remove the Python file in its own commit. Never copy Python files into new
-  folders (for example a new helper build folder under `u3mp/patcher/build/`).
+  you need) to C++, switch the callers, and remove the Python file in its own commit. None of our own is left: the
+  only `.py` files in the repository belong to third-party libraries. Never copy Python files into new folders (for
+  example a new helper build folder under `u3mp/patcher/build/`).
 - **The only accepted exceptions,** because C++ cannot do the job or it would not be practical:
   - third-party libraries kept as they are (for example BearSSL, `u3_bearssl.inc`);
   - a few lines of assembly inside C++ where the game's calling convention or an instruction needs it (calls that
@@ -102,7 +103,8 @@ reasons.
   one: no `v7.109/` beside `v7.110/`, no `tool_v2.cpp` beside `tool.cpp`, no `old/`, `backup/` or `-copy` folders.
   Older versions live in git history only.
 - **A new helper build replaces the previous one in the same commit:** `git mv u3mp/patcher/build/v<old>
-  u3mp/patcher/build/v<new>`, then update its files. `u3mp/patcher/build/` always contains exactly one folder.
+  u3mp/patcher/build/v<new>`, then update its files (`u3mp/helper-source/tools/ship_helper.sh` does this; the
+  `Helper` workflow runs it). `u3mp/patcher/build/` always contains exactly one folder.
   `tools/package_windows.sh` stops when more than one is committed.
 - **Never copy files to make a new version.** Change the existing files. Shared code lives in one place and is used
   from there, not duplicated per version.
@@ -118,17 +120,17 @@ reasons.
 
 ## Helper source: several people at once
 
-The Uncharted 3 helper's source is `u3mp/helper-source/` (see CONTRIBUTING.md, section 7).
+The Uncharted 3 helper's source is `u3mp/helper-source/` (see CONTRIBUTING.md, section 8).
 
 In short: the contributor syncs their fork, edits only `u3mp/helper-source/`, and opens a pull request; the
 maintainer merges it, and the merge builds the next helper version on GitHub by itself (the `Helper` workflow, see
 `u3mp/helper-source/README.md` and the section "A fix that needs a new helper" below). Nobody changes a version
-number or builds by hand. Each
-person writes only in their own marked spots and ports only the rows assigned to them, so changes never collide.
+number or builds by hand. Each person writes only in their own marked spots and ports only the rows assigned to them,
+so changes never collide.
 When you work for a contributor:
 
 - **Never make a helper version.** No new or renamed `u3mp/patcher/build/v*` folder, no `build.json` change, no
-  version number. Helper versions are made only on main, by the `Helper` workflow after the helper PRs are merged
+  version number. Helper versions are made only on main, by the `Helper` workflow, after the helper PRs are merged
   (one version per batch).
 - **Never edit or commit the generated block** at the end of `u3_lan_profiles.cpp` (from the line
   `u3x (C++): generated from u3x_fixes.cpp` to the end; it is not published, the file ends with a note there) or any
@@ -146,13 +148,14 @@ When you work for a contributor:
   (`*.md`), `spec/` and the test and scan tools (`tools/check_helper_built.sh` has the list). Changes to the runtime,
   the launcher, the import steps or the importer's image patches do not.
 - **The build starts by itself.** Every merge to main that changes the helper's source runs the `Helper` workflow,
-  which builds the next helper version and puts its build folder on main: it opens the pull request
-  `helper-v<new>` and merges it at once with the workflow's own token (no other token or secret). Runs on main go one at a time, so a batch ends in
-  one helper version.
+  which builds the next helper version and puts its build folder on main: it opens the pull request `helper-v<new>`
+  and merges it at once with the workflow's own token (no other token or secret; the repository setting "Allow GitHub
+  Actions to create and approve pull requests" is on for this). Runs on main go one at a time, so a batch ends in one
+  helper version.
 - **The maintainer's agent checks that it happened, without being asked.** After merging a helper change it follows
   the `Helper` run on main; if it failed or left the `helper-v<new>` branch or pull request unmerged, it fixes that
-  and gets the version onto main itself. When the owner asks for a new helper, it runs the workflow by
-  hand on main (also when the source is unchanged).
+  and gets the version onto main itself. When the owner asks for a new helper, it runs the workflow by hand on main
+  (also when the source is unchanged).
 - **A release never ships helper-source changes without their helper.** `tools/check_helper_built.sh` stops
   `tools/release.sh` and the release build until the latest helper version holds them.
 - **A change that needs a new image hook or stub** (a new flag in `u3_helper_build`'s `version_options`) cannot be

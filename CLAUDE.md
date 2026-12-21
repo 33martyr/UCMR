@@ -1,9 +1,9 @@
 @AGENTS.md
 
-C++ ABOVE EVERYTHING ELSE: write everything in C++. No new C, no Python, ever; existing C and Python get ported to C++
-when you touch them. Another language only where C++ is really impossible or clearly not practical (third-party
-libraries such as BearSSL, a few lines of assembly for the game's calling conventions, short shell /
-PowerShell / CMake glue); if in doubt, ask the owner first (see AGENTS.md, "Language: C++ above everything else").
+C++ ABOVE EVERYTHING ELSE: write everything in C++. No new C, no Python, ever (none of our own is left; the only
+`.py` files belong to third-party libraries). Another language only where C++ is really impossible or clearly not
+practical (third-party libraries such as BearSSL, a few lines of assembly for the game's calling conventions, short
+shell / PowerShell / CMake glue); if in doubt, ask the owner first (see AGENTS.md, "Language: C++ above everything else").
 
 Claude Code: the hook in `.claude/settings.json` refuses any write or edit of a Python file here.
 Do not work around it; write the change in C++ instead.
@@ -31,16 +31,17 @@ Always on, every session (see AGENTS.md, "Agent tools: context-mode and caveman 
   code, comments, commits, PRs and docs stay normal prose.
 
 Helper source (`u3mp/helper-source/`), in short: a contributor syncs their fork, edits only that folder, and opens a
-pull request; the maintainer merges it, and the merge builds the next helper version on GitHub by itself. So: never make or rename a helper
-version, never touch the generated block at the end of `u3_lan_profiles.cpp`, write only between the contributor markers,
-and port only the rows assigned to you (see AGENTS.md, "Helper source: several people at once", and CONTRIBUTING.md,
-section 7).
+pull request; the maintainer merges it, and the merge builds the next helper version on GitHub by itself. So: never
+make or rename a helper version, never touch the generated block at the end of `u3_lan_profiles.cpp`, write only
+between the contributor markers, and port only the rows assigned to you (see AGENTS.md, "Helper source: several people
+at once", and CONTRIBUTING.md, section 8).
 
-Maintainer's agent: a merge to main that changes the helper's source starts the `Helper` workflow by itself, which puts the new
-helper version's build folder on main (it opens and merges that pull request itself, no token or secret needed). After merging a helper change, follow
-that run without being asked; if it failed or left the `helper-v<new>` branch or pull request unmerged, fix it and get the
-version onto main yourself. When the owner asks for a new helper, run the workflow by hand on main. `tools/check_helper_built.sh`
-stops any release whose helper source changes are not in a helper version (AGENTS.md, "A fix that needs a new helper").
+Maintainer's agent: a merge to main that changes the helper's source starts the `Helper` workflow by itself, which
+puts the new helper version's build folder on main (it opens and merges that pull request itself, with no token or
+secret). After merging a helper change, follow that run without being asked; if it failed or left the `helper-v<new>`
+branch or pull request unmerged, fix it and get the version onto main yourself. When the owner asks for a new helper,
+run the workflow by hand on main. `tools/check_helper_built.sh` stops any release whose helper source changes are not
+in a helper version (AGENTS.md, "A fix that needs a new helper").
 
 ## Portable code: Windows, Linux and macOS, x86-64 and arm64
 

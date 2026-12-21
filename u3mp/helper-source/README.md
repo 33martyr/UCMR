@@ -15,7 +15,7 @@ new helper version.
 | `u3_bearssl.inc`, `u3_bearssl.h` | BearSSL 0.6 (MIT), third-party C kept as it is: compiled on its own; the C++ code includes only its public headers (`u3_bearssl.h`) |
 | `spec/`, `reimpl2/` | the descriptions of the function groups and their new code as it was tested |
 
-**The generated block.** The maintainer's build compiles `u3x_fixes.cpp` and `u3x_private.cpp` to assembly and puts
+**The generated block.** Every helper build (the `Helper` check and workflow, or a build on your own PC) compiles `u3x_fixes.cpp` and `u3x_private.cpp` to assembly and puts
 it at the end of `u3_lan_profiles.cpp` as one block (from the line
 `/* ===== u3x (C++): generated from u3x_fixes.cpp ... do not edit by hand ===== */` to the end of the file). That
 block is build output and is not committed: the `u3_lan_profiles.cpp` here ends with a short note where it goes.
@@ -28,9 +28,10 @@ touches this folder or the build tools gets that build as a check. Every merge t
 (not its notes, `spec/` or the test and scan tools) makes a new helper version by itself, and so does a run by hand on
 main: `tools/ship_helper.sh` commits the new build folder (moved with `git mv`), and the workflow opens the pull
 request `helper-v<new>` and merges it at once with its own token (no other token or secret; the repository setting
-"Allow GitHub Actions to create and approve pull requests" must be on, else the branch is left for the maintainer). Runs on main go one at a time, so a batch of merges ends in one
-version. `tools/check_helper_built.sh` stops a release (`tools/release.sh` and the release build)
-while the helper's source has changes that no helper version holds. Such a `build.json` has no `image_sha256` (the image is only made on the player's
+"Allow GitHub Actions to create and approve pull requests" is on for this; without it the branch would be left for
+the maintainer). Runs on main go one at a time, so a batch of merges ends in one version. `tools/check_helper_built.sh`
+stops a release (`tools/release.sh` and the release build) while the helper's source has changes that no helper
+version holds. Such a `build.json` has no `image_sha256` (the image is only made on the player's
 PC); the importer checks the `link.json` hash and the menu shell instead, and the launcher identifies the import by the
 `link.json` hash. Relink keeps every hook and stub of the earlier image, so a change that needs a new image hook or
 stub (a new flag in `u3_helper_build`'s `version_options`) is built by the maintainer with the game, with the same
@@ -40,6 +41,7 @@ image and its `link.json` against the game's menu shell: `u3_helper_build link-g
 (proof 3, `u3_helper_build relink-check`) checks relink against the full build on the same inputs.
 
 **Tests.** The old-versus-new tests that used to be in `tests/` are retired: the code they compared against has been
-replaced. The group tests that check the helper now are maintainer-only and are run before every helper version.
+replaced. The group tests that check the helper now are maintainer-only; the maintainer runs them on helper changes before
+merging them.
 
 How to contribute here without conflicts: [CONTRIBUTING.md, section 7](../../CONTRIBUTING.md#-7-helper-source-working-side-by-side).
