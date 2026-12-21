@@ -104,8 +104,8 @@ versions, check that the change does not regress existing supported behavior.
 clearly not practical. Pull requests that add Python, add C, or grow existing Python or C are not accepted.
 
 - **New code:** C++ (C++20), for features, fixes, tools, tests and build or import steps.
-- **Existing Python** is being replaced (the C is gone: the helper and the runtime are C++): if your change touches
-  it, port the part you need to C++ and remove the old code.
+- **No C or Python of our own is left** (the helper, the runtime and every tool are C++; the only `.py` files belong
+  to third-party libraries). Keep it that way.
 - **The only exceptions:** third-party libraries kept as they are (BearSSL), a few lines of assembly inside C++ where
   the game's calling convention needs it, and short shell / PowerShell / CMake glue for CI, packaging and builds.
 - If you think something really needs another language, ask the maintainer first.
@@ -125,7 +125,7 @@ build steps runnable from bash.
 
 ## 🎨 7. Assets: PS4 first, PS3 only when PS4 has none
 
-**Write code to impport an asset from the PS3 version only when the PS4 version does not have it.** If PS4 already has the asset
+**Write code to import an asset from the PS3 version only when the PS4 version does not have it.** If PS4 already has the asset
 anywhere, multiplayer or campaign, the import uses the PS4 one: it usually has better textures, and not bringing
 over a second copy keeps the import smaller. For example, baseball-shirt Drake (red shirt Drake) is used in a playable skin in both Uncharted 2 and Uncharted 3 Multiplayer. However, the skin is already in the PS4 singleplayer, so instead of writing code to import it from PS3, we can write code to use the PS4 version. Before adding a PS3 asset to an import step, check PS4's data for
 the same asset.
@@ -142,8 +142,9 @@ its code at the same time, so these rules keep pull requests from colliding:
 2. Edit only the files in `u3mp/helper-source/`.
 3. Open a **Pull Request**.
 4. GitHub builds the helper from your branch (the `Helper` check), so you see at once whether it compiles and fits.
-5. The maintainer merges it. The merge builds the next helper version on GitHub by itself and puts it on
-   `main` (`U3 helper v<new>`, merged by the same run), so it is in the next release.
+5. The maintainer merges it. That merge builds the next helper version on GitHub by itself: the `Helper` workflow
+   opens the pull request `U3 helper v<new>` and merges it at once, so the new helper is on `main` and in the next
+   release. Nobody builds or commits a helper version by hand.
 
 **What the GitHub build gives you:**
 
@@ -158,7 +159,7 @@ its code at the same time, so these rules keep pull requests from colliding:
   multiplayer update. The import makes the helper's image from your own game, as for any release. To go back to the
   official helper, delete that folder again and take the update the launcher then offers.
 - **The same source gives the same helper.** The build is reproducible: the check's helper is byte for byte the one
-  the maintainer ships from the same source. Anyone can check that a released helper comes from the public code.
+  the `Helper` workflow ships from the same source. Anyone can check that a released helper comes from the public code.
 - **You can build it on your own PC too:** `bash u3mp/helper-source/tools/ci_build_helper.sh <empty work folder>`
   with LLVM 22 (`clang`, `clang++`, `ld.lld`) on the `PATH`, on Windows (MSYS2 CLANG64), Linux or macOS. The new
   build folder is in `<work folder>/out`.
@@ -169,16 +170,17 @@ its code at the same time, so these rules keep pull requests from colliding:
   builds one by itself after each merged helper change (a batch of merges ends in one version).
 - **Write only in your own marked spots** (between the "contributor" marker lines, details below). The maintainer
   writes only at the very end of `u3x_fixes.cpp`, so two people never change the same lines.
-- **Port only the rows assigned to you** in the current split file, so two people never work on the same function.
+- **Port only the rows assigned to you** in the current split (the maintainer gives it to you), so two people never
+  work on the same function.
 
 The details:
 
-**Only the maintainer makes helper versions.**
+**Only the `Helper` workflow makes helper versions.**
 - Never change a helper version: no new or renamed `u3mp/patcher/build/v*` folder, no `build.json`, no version
-  number anywhere. The maintainer merges the open helper PRs; each merge to `main` that changes the helper's source
-  starts the `Helper` workflow, which builds the next version and puts its build folder on `main`.
-  Builds on `main` run one at a time, so a batch of merges ends in **one** new helper version.
-  A release never ships helper changes without their helper: `tools/check_helper_built.sh` stops it.
+  number anywhere. Each merge to `main` that changes the helper's source starts the `Helper` workflow, which builds
+  the next version, moves the build folder to it (`git mv`) and merges that into `main` through its own pull request,
+  with no token or secret. Builds on `main` run one at a time, so a batch of merges ends in **one** new helper
+  version. A release never ships helper changes without their helper: `tools/check_helper_built.sh` stops it.
 - Never commit a built helper or anything generated: not `profile-helper.bin`, and no generated block at the end of `u3_lan_profiles.cpp` (from the line `u3x (C++): generated from
   u3x_fixes.cpp` to the end of the file). Every build adds that block in its own work folder; it is not published,
   and the file here ends with a note where it goes.
@@ -190,7 +192,7 @@ The details:
 - New `u3x_` prototypes go into `u3_lan_profiles.cpp` between `contributor prototypes` and
   `end of contributor prototypes`; new `U3H` exports and `_Static_assert` checks go between `contributor exports`
   and `end of contributor exports`.
-- The C function you port keeps its name and place and becomes a one-line wrapper that calls your `u3x_` function,
+- The function you port keeps its name and place and becomes a one-line wrapper that calls your `u3x_` function,
   so every other caller keeps working. That is the only place you edit outside your sections.
 - Never change the three lines right after each end marker.
 - Take only rows assigned to you (the current split lists who does what) so two people never port the same function.
@@ -201,9 +203,9 @@ The details:
    [helper source README](u3mp/helper-source/README.md)); the group tests are maintainer-only, and the maintainer
    runs them on your change.
 3. Open the PR with the rows you ported, and check that its `Helper` check is green (fix what its log shows). The
-   maintainer reviews and merges it; the merge builds the next helper version by itself, and the maintainer checks it
-   in the game.
-4. After a new helper version ships, update your branch from `main` (`git pull --rebase` on your branch) before you
+   maintainer reviews and merges it; the merge builds the next helper version and puts it on `main` by itself, and
+   the maintainer checks it in the game.
+4. After a new helper version is on `main`, update your branch from `main` (`git pull --rebase` on your branch) before you
    continue. Your sections and wrappers carry over.
 
 ## ✅ Pull request checklist
