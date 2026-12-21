@@ -22,6 +22,7 @@
 #include "runtime.h"
 #include "gpu/gow3gpu.h"
 #include "runtime_gamesettings.h"
+#include "runtime_discord.h"
 #include "runtime_split.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -658,7 +659,7 @@ static void sample_host(PadData *d, SDL_Gamepad *g, int keys, int player2) {
     if (gow3gpu_overlay_captures_input()) return; /* settings menu open: neutral input */
     const bool *k=SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
     sync_controls();
-    if (!player2) { runtime_gamesettings_tick(); publish_pad_prompts(g); }
+    if (!player2) { runtime_gamesettings_tick(); discord_presence::game_tick(); publish_pad_prompts(g); }
     int keyboard_used=0, gamepad_used=0;
     const unsigned long long taps=__atomic_exchange_n(player2 ? &pad_taps2 : &pad_taps,0ull,__ATOMIC_RELAXED);
     /* The controller counts whichever window is in front (window.cpp: background events). */

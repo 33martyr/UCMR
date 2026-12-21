@@ -409,7 +409,8 @@ add_executable(isa-test EXCLUDE_FROM_ALL ../tests/test_isa.cpp ../src/runtime_is
 target_compile_options(isa-test PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(isa-test PRIVATE Zydis::Zydis)
 # gow3 1 Nov 2026 (#311): save data backup at unmount and repair at mount.
-add_executable(savedata-test EXCLUDE_FROM_ALL ../tests/test_savedata.cpp ../src/runtime_savedata.cpp ${GOW3_TEST_HOST})
+# runtime_discord.cpp: runtime_savedata.cpp hands the campaign save's chapter to the Discord card (not started here)
+add_executable(savedata-test EXCLUDE_FROM_ALL ../tests/test_savedata.cpp ../src/runtime_savedata.cpp ../src/runtime_discord.cpp ${GOW3_TEST_HOST})
 target_compile_options(savedata-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_include_directories(savedata-test PRIVATE .. ../src)
 target_link_libraries(savedata-test PRIVATE ${GOW3_TEST_LIBS} -pthread)

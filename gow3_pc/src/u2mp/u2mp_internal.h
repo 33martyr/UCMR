@@ -2,6 +2,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 // Guest code is x86-64 System V; the runtime is Windows x64. Every function the guest calls, and
@@ -159,6 +160,9 @@ int32_t playlist_max_players(uint32_t id);
 void install_teams(int &installed);
 // Tracker slot `slot` (0..9): its party id (0 none) and its level (0 = empty slot, read as 1).
 void teams_set_slot(int slot, uint32_t party, uint32_t level);
+// menus.cpp: the game type's and the map's names of a *net-games* record, in the game's language ("" unknown); false
+// when there is no such record. On the game's thread.
+bool net_game_names(int32_t index, std::string &type, std::string &map);
 // True when the function at `offset` is a stripped stub: ret, then alignment padding.
 inline bool is_ret_stub(uint64_t offset) {
     static const unsigned char stub[] = {0xc3, 0x66, 0x66, 0x66, 0x66};
