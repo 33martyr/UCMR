@@ -33,7 +33,7 @@ if (( ${#tests[@]} == 0 )); then
         shared-handles-test pad-buffer-test pad-map-test split-pad-test split-view-test audio-downmix-test cpu-check-test
         tsc-clock-test pokes-test name-dictionary-test debug-menus-test u3-tonemap-test u3-lut-grading-test u3-job-trace-test
         u3-game-fixes-test
-        u2mp-net-test u2mp-voice-test u2mp-progression-test u2mp-events-test u2mp-roster-test u2mp-gamenet-test
+        celp-nb-test u2mp-net-test u2mp-voice-test u2mp-progression-test u2mp-events-test u2mp-roster-test u2mp-gamenet-test
         u2mp-cinema-test u2mp-peer-rules-test u2mp-overlay-test u2mp-clantag-test u2mp-start-rules-test
         u2mp-presence-test u2mp-coop-rules-test u2mp-host-memory-test host-api-test level-sync-test isa-test near-reserve-test
     )

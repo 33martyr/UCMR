@@ -413,6 +413,7 @@ licenses() {
     fi
     mkdir -p "$lic/bearssl" "$lic/ffmpeg"
     cp tools/licenses/bearssl/LICENSE.txt tools/licenses/bearssl/SOURCE.txt "$lic/bearssl/"   # TLS of the online parts
+    mkdir -p "$lic/mpeg4-celp" && cp tools/licenses/mpeg4-celp/LICENSE.txt tools/licenses/mpeg4-celp/SOURCE.txt "$lic/mpeg4-celp/"   # PS3 voice codec of the runtime
     [[ $arch == arm64 ]] || cp "$small_ffmpeg/../COPYING.LGPLv2.1" "$lic/ffmpeg/"   # arm64: the x64 package's copy
     printf '%s\n' "FFmpeg 8.1.1 (https://ffmpeg.org/releases/ffmpeg-8.1.1.tar.xz), LGPL 2.1 or later, unchanged; built by" \
         "tools/build_ffmpeg.sh in the port's source with only the decoders, formats and filters the port uses." \

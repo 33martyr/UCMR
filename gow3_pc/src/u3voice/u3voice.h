@@ -6,6 +6,8 @@
 // so voice rides the same packets again; this module is the audio side the helper calls: the microphone (SDL3
 // recording stream, voice-activity gate or push to talk), Opus (the codec of the Uncharted 2 voice chat, 16 kHz mono,
 // 20 ms frames), one jitter buffer per connection, mixing and playback, mute and the talking state.
+// PS3 players (real PS3 or RPCS3) get PS3 voice instead: the PS3 game's cellVoice codec, MPEG-4 CELP narrowband at
+// 3850 bit/s (8 kHz, 40 ms frames of 20 bytes; src/celp), decoded and encoded here (table version 2).
 //
 // The helper finds the API through the export uncharted_u3_voice of the game executable (its PC platform layer
 // already resolves exports; game logic itself never calls the OS). Peers are the game's connection entries 0..31.
@@ -40,7 +42,7 @@
 extern "C" {
 
 struct U3VoiceApi {
-    uint32_t version;   // 1
+    uint32_t version;   // 2 (version 1 ends at stop)
     // The frames the microphone produced since the last call, written to out (at most cap bytes); returns how many
     // frames, *first_sequence = the sequence number of the first one. 0 when voice is off, your microphone is muted,
     // push to talk is up or nobody spoke. Call once per game frame (it also reads the push-to-talk and mute keys).
@@ -59,6 +61,13 @@ struct U3VoiceApi {
     void(U3VOICE_ABI *set_volume)(float v);
     // The match or party ended: the audio streams close and every peer is forgotten.
     void(U3VOICE_ABI *stop)();
+    // ---- version 2: PS3 players (real PS3 or RPCS3). The PS3 game's cellVoice sends MPEG-4 CELP narrowband at
+    // 3850 bit/s: one 40 ms frame is 154 bits, carried as kPs3FrameBytes (20) bytes, 1 to 8 frames per data packet.
+    // Frames from PS3 connection `peer`: `frames` frames of 20 bytes each.
+    void(U3VOICE_ABI *put_ps3)(int peer, const uint8_t *data, int frames);
+    // The microphone as PS3 frames (20 bytes each) since the last call, at most cap / 20 of them; returns how many.
+    // Call it only while a PS3 connection takes voice (the encoder then runs). 0 when nothing is to be sent.
+    int(U3VOICE_ABI *take_ps3)(uint8_t *out, int cap);
 };
 
 // the API table (never null); exported from the executable for the helper
