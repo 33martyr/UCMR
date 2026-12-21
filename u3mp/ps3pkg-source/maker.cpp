@@ -5,8 +5,8 @@
 // folder with u3mp/patcher/ps3pkg/ps3net.bin), out (the parent folder of the package folder), optional time
 // ("YYYYMMDDHHMM", default: now, local time), layer_version. Progress goes to stdout as "@PS3PKG {json}" lines (step,
 // note, error, pkg = the .pkg file), like ucmr_ps4pkg. Optional rpcs3_keys (the folder holding RPCS3's key_vault.h and
-// key_vault.cpp, as the launcher keeps them) and ldr_curves (the loader's curve table from the player's scetool or
-// TrueAncestor folder, data/ldr_curves): with both, EBOOT.BIN is a signed NPDRM SELF (selfsign.h). No RPCN data: the player sets the account, the RPCN server and
+// key_vault.cpp, as the launcher keeps them) and ldr_curves (the loader's curve table, the file scetool reads as
+// data/ldr_curves; the launcher fetches it): with both, EBOOT.BIN is a signed NPDRM SELF (selfsign.h). No RPCN data: the player sets the account, the RPCN server and
 // the community DNS in the game itself (the R2 RPCN menu, ppu/rpcn_menu.cpp), which writes USRDIR/ucmr/rpcn.cfg on the
 // console. Older launchers' rpcn_* request keys are ignored.
 //
@@ -217,9 +217,9 @@ int make(const json::Value &req) {
     // EBOOT.BIN: the patched ELF as a signed NPDRM SELF (selfsign.h) when the keys are given, which PS3HEN, custom
     // firmware and RPCS3 start; else in a fake SELF (fakeself.h), which only RPCS3 and some custom firmware start; a bare
     // ELF (what only RPCS3 starts) when the update folder has no SELF to take the header records from.
-    const bool wrapped = is_self(installed);
+    const bool wrapped = is_self(installed), is_signed = wrapped && !rpcs3_keys.empty() && !ldr_curves.empty();
     Bytes eboot_out;
-    if (wrapped && !rpcs3_keys.empty() && !ldr_curves.empty()) {
+    if (is_signed) {
         emit("step", "Signing the EBOOT");
         const Bytes h = read_file(rpcs3_keys / "key_vault.h"), cpp = read_file(rpcs3_keys / "key_vault.cpp");
         SignKeys keys;
@@ -276,7 +276,11 @@ int make(const json::Value &req) {
                "  EBOOT.BIN has another one than the stock update. Enable your patches again for the new hash; leave out a\n"
                "  LAN-mode patch, which keeps the game off RPCN.\n\n"
                "Real PS3:\n" +
-               (wrapped
+               (is_signed
+                    ? "  Needs PS3HEN or custom firmware: install the .pkg over the game's update.\n"
+                      "  Its EBOOT.BIN is a signed NPDRM SELF (the NPDRM keys of firmware 3.55, free licence), which PS3HEN,\n"
+                      "  custom firmware and RPCS3 start. A console with Sony's own firmware and no HEN does not start it.\n\n"
+                : wrapped
                     ? "  Needs custom firmware (or HEN) that runs unsigned programs: install the .pkg over the game's update.\n"
                       "  Its EBOOT.BIN is a fake SELF: not encrypted, not signed, made without any console key. A console with\n"
                       "  Sony's own firmware does not start it. If yours shows error 80010017, its firmware does not take fake\n"
