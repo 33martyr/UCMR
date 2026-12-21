@@ -1500,7 +1500,9 @@ void FriendsTab() {
         ImGui::TextDisabled("No friends yet.");
         return;
     }
-    if (!ImGui::BeginTable("##friends", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
+    // No alternating row background: with RowBg every second row (with a short list only the 2nd friend) sat on a
+    // faint white band (TableRowBgAlt) that made that row look hazy. Every row is drawn the same, as in the game's list.
+    if (!ImGui::BeginTable("##friends", 3, ImGuiTableFlags_SizingStretchProp)) {
         return;
     }
     ImGui::TableSetupColumn("name", ImGuiTableColumnFlags_WidthStretch, 0.36f);
