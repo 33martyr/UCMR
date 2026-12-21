@@ -26,10 +26,10 @@ script `tools/ci_build_helper.sh`): it compiles the helper (P1, LLVM 22), then `
 committed build folder `u3mp/patcher/build/v<old>` and writes the new `link.json` and `build.json`. A pull request that
 touches this folder or the build tools gets that build as a check. Every merge to main that changes the helper's source
 (not its notes, `spec/` or the test and scan tools) makes a new helper version by itself, and so does a run by hand on
-main: `tools/ship_helper.sh` pushes the branch `helper-v<new>` (the build folder moved with `git mv`); with the
-repository secret `HELPER_BOT_TOKEN` the same run opens its pull request and merges it once the Windows, Linux and
-macOS builds on it pass (without it, the maintainer opens and merges it). Runs on main go one at a time, so a batch of
-merges ends in one version. `tools/check_helper_built.sh` stops a release (`tools/release.sh` and the release build)
+main: `tools/ship_helper.sh` commits the new build folder (moved with `git mv`), and the workflow opens the pull
+request `helper-v<new>` and merges it at once with its own token (no other token or secret; the repository setting
+"Allow GitHub Actions to create and approve pull requests" must be on, else the branch is left for the maintainer). Runs on main go one at a time, so a batch of merges ends in one
+version. `tools/check_helper_built.sh` stops a release (`tools/release.sh` and the release build)
 while the helper's source has changes that no helper version holds. Such a `build.json` has no `image_sha256` (the image is only made on the player's
 PC); the importer checks the `link.json` hash and the menu shell instead, and the launcher identifies the import by the
 `link.json` hash. Relink keeps every hook and stub of the earlier image, so a change that needs a new image hook or

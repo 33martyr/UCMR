@@ -36,10 +36,10 @@ version, never touch the generated block at the end of `u3_lan_profiles.cpp`, wr
 and port only the rows assigned to you (see AGENTS.md, "Helper source: several people at once", and CONTRIBUTING.md,
 section 7).
 
-Maintainer's agent: a merge to main that changes the helper's source starts the `Helper` workflow by itself (it pushes
-`helper-v<new>` and, with the secret `HELPER_BOT_TOKEN`, opens and merges its pull request when the builds pass). After
-merging a helper change, follow that run without being asked; if it left no merged helper pull request, open or fix and
-merge it yourself. When the owner asks for a new helper, run the workflow by hand on main. `tools/check_helper_built.sh`
+Maintainer's agent: a merge to main that changes the helper's source starts the `Helper` workflow by itself, which puts the new
+helper version's build folder on main (it opens and merges that pull request itself, no token or secret needed). After merging a helper change, follow
+that run without being asked; if it failed or left the `helper-v<new>` branch or pull request unmerged, fix it and get the
+version onto main yourself. When the owner asks for a new helper, run the workflow by hand on main. `tools/check_helper_built.sh`
 stops any release whose helper source changes are not in a helper version (AGENTS.md, "A fix that needs a new helper").
 
 ## Portable code: Windows, Linux and macOS, x86-64 and arm64
