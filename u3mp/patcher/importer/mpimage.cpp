@@ -572,10 +572,43 @@ struct GameCodeFix {
     uint64_t at;
     const char *old_hex, *new_hex, *what;
 };
+// The "+points" popup colours (net HUD draw, image 0xc32ba0; its slots are filled only by the multiplayer kill record,
+// so single player never shows one). PS3 1.19 draws the number green (red for 0 points) and the label below it in
+// the same colour, yellow for an assist and blue for the betrayal mark. PS4 picks the same colours (words 0x00BBGGRR:
+// 0x55ff55, 0x5555ff, 0x55ffff, 0xff5555), but then fills the four lanes of the float colour it packs as
+// (0, byte 0, byte 1, alpha) instead of (byte 0, byte 1, byte 2, alpha): every colour lost its red and moved one
+// channel up, so an assist came out cyan-blue and a kill blue. Both draws now fill the lanes from the picked word;
+// the picks and everything else stay. The earlier one-byte fix (label colour 0x0055ff) is replaced by this one.
 const GameCodeFix GAME_CODE_FIXES[] = {
-    // Cash popup colour: the PS4 HUD draw maps colour byte 0 to green and byte 1 to blue, so the PS3 green 0x55ff55 came
-    // out blue. Use 0x0055ff (the immediate of the HUD popup draw's colour load).
-    {0xc3655d, "55ff55", "ff5500", "cash popup: green colour"},
+    // number: lanes = (word & 0xff, (word >> 8) & 0xff, word >> 16, alpha); the 0x1449530 load stays at its address
+    {0xc36302,
+     "89c1c1e110c5fa102d21328100c5f259cdc57a2cf94409f94409f84489fec1ee18bf10080000c4e240f7c9bf08080000c4e240f7c0",
+     "89c1c1e908"                // mov ecx, eax; shr ecx, 8
+     "c5fa102d21328100"          // vmovss xmm5, [0x1449530] (255.0), unchanged
+     "c5f259cdc57a2cf9"          // alpha * 255 -> r15d, unchanged
+     "0fb6f00fb6c9c1e810"        // movzx esi, al; movzx ecx, cl; shr eax, 16
+     "0f1f8400000000000f1f8400000000000f1f8000000000",   // 23 bytes of nop
+     "points popup: number colour as PS3"},
+    // label: the same pick into r13d (green / red, then yellow for an assist, else blue for the mark), the lanes from
+    // r13d, lane 0 from it too instead of from the number's saved lanes
+    {0xc36550,
+     "4183bc1ef026000000740641bd55ff55004489ad08fcffff458a841ef82600004584c0741bc78508fcffffffff550041bdff000000b900ff"
+     "0000c5d057edeb2f4180bc1ef926000000c5d057ed7417c78508fcffff5555ff0041bd55000000b900550000eb094489e981e100ff550041"
+     "c1e5104509fd4409f9ba10080000c4c268f7d5be08080000c4e248f7c9c5f96f85f0edffff",
+     "4183bc1ef026000000740641bd55ff5500"   // r13d = 0x55ff55 when the points are not 0 (else the number's 0x5555ff)
+     "458a841ef82600004584c07408"           // r8b = assist byte (the label text reads it later); none: next test
+     "41bdffff5500eb11"                     // assist: r13d = 0x55ffff (yellow)
+     "4180bc1ef9260000007406"               // mark byte not set: keep r13d
+     "41bd5555ff00"                         // mark: r13d = 0xff5555 (blue)
+     "c5d057ed"                             // vxorps xmm5, xmm5, xmm5, as before
+     "4489e80fb6c0"                         // eax = r13d & 0xff
+     "4489ea0fb6d6"                         // edx = (r13d >> 8) & 0xff
+     "4489e9c1e910"                         // ecx = r13d >> 16
+     "c5f96ec0"                             // vmovd xmm0, eax
+     "eb42"                                 // on to the lane inserts at 0xc365e5
+     "909090909090909090909090909090909090909090909090909090909090909090"
+     "909090909090909090909090909090909090909090909090909090909090909090",   // 66 bytes of nop
+     "points popup: label colour as PS3 (assist yellow)"},
 };
 
 // returns how many fixes were applied
