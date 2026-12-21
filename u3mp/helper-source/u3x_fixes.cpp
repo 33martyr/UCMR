@@ -43071,9 +43071,12 @@ struct Api {
     int (*talking)(int peer);
     uintptr_t volume, set_volume;
     void (*stop)();
+    // version 2: PS3 players' voice (MPEG-4 CELP at 3850 bit/s, 20-byte frames), u3x_vc_ps3_in at the end of the file
+    void (*put_ps3)(int peer, const uint8_t *data, int frames);
+    int (*take_ps3)(uint8_t *out, int cap);
 };
 static_assert(__builtin_offsetof(Api, take) == 8 && __builtin_offsetof(Api, reset) == 40 &&
-              __builtin_offsetof(Api, stop) == 72, "u3voice table layout");
+              __builtin_offsetof(Api, stop) == 72 && __builtin_offsetof(Api, put_ps3) == 80, "u3voice table layout");
 
 struct Peer { uint32_t name; uint16_t sent; uint8_t capable, pad; };   // per connection entry
 
@@ -43424,9 +43427,15 @@ U3X_FN [[clang::minsize]] void u3x_vc_party_image(uintptr_t base, int32_t *ev) {
 }
 
 // start of a send round (G11 send_all): the microphone's new frames into the ring, while a connection takes them
+U3X_FN void u3x_vc_ps3_tick();                                     // PS3 voice, at the end of the file
+U3X_FN int u3x_vc_ps3_due(uint32_t index);
+U3X_FN int u3x_vc_ps3_out(uint32_t index, GtStream *out);
+U3X_FN void u3x_vc_ps3_in(uint32_t index, uint32_t count);
+
 U3X_FN [[clang::minsize, gnu::force_align_arg_pointer]] void u3x_vc_tick() {
     using namespace vc;
     const Api *a = table();
+    u3x_vc_ps3_tick();
     if (!a || !wanted) return;
     wanted = 0;
     open = 1;
@@ -43450,15 +43459,20 @@ U3X_FN [[clang::minsize, gnu::force_align_arg_pointer]] void u3x_vc_tick() {
 // connection that is heard and not muted keeps the microphone's frames coming (u3x_vc_tick)
 U3X_FN [[clang::minsize]] int u3x_vc_due(uint32_t index) {
     using namespace vc;
+    if (api && index < PEERS && u3x_xp_entry(index)) return u3x_vc_ps3_due(index);
     if (!api || index >= PEERS || !sends_to(index)) return 0;
     wanted = 1;
     return peers[index].sent != head;
 }
 
 // after a data packet's payload: "has voice" 0, then (this PC has the voice runtime) the PC voice block; a PS3 peer
-// gets the 0 bit alone (R1)
+// gets its own voice block when the microphone has PS3 frames for it (u3x_vc_ps3_out), else the 0 bit alone (R1)
 U3X_FN [[clang::minsize]] void u3x_vc_write(uint32_t index, const uint8_t *entry, GtStream *out) {
     using namespace vc;
+    if (api && index < PEERS && u3x_xp_entry(index)) {
+        peer(api, index, entry);
+        if (u3x_vc_ps3_out(index, out)) return;
+    }
     u3x_gt_write(out, 0, 1);
     const Api *a = api;
     if (!a || index >= PEERS) return;
@@ -43490,9 +43504,9 @@ U3X_FN [[clang::minsize]] void u3x_vc_write(uint32_t index, const uint8_t *entry
     }
 }
 
-// after a fresh data packet's payload (G11 receive_all): a PS3 voice block (bit 1) is read and skipped (R1); a PC voice
-// block marks the connection voice-capable, lights its talking timer (R4) and its frames go to the runtime unless the
-// player is muted (R3) or not heard (R2)
+// after a fresh data packet's payload (G11 receive_all): a PS3 voice block (bit 1) goes to the runtime's CELP decoder
+// (u3x_vc_ps3_in); a PC voice block marks the connection voice-capable, lights its talking timer (R4) and its frames
+// go to the runtime unless the player is muted (R3) or not heard (R2)
 U3X_FN [[clang::minsize, gnu::force_align_arg_pointer]] void u3x_vc_read(uintptr_t base, uint32_t index, const uint8_t *entry, GtStream *in, Log log) {
     using namespace vc;
     const Api *a = table();
@@ -43500,9 +43514,10 @@ U3X_FN [[clang::minsize, gnu::force_align_arg_pointer]] void u3x_vc_read(uintptr
     Peer *p = peer(a, index, entry);
     if (u3x_gt_read(in, 1)) {   // PS3 voice: 3-bit n, (n + 1) x 20 bytes
         if (in->max - in->pos < 3) return;
-        const uint32_t bytes = (u3x_gt_read(in, 3) + 1) * 20;
+        const uint32_t count = u3x_gt_read(in, 3) + 1, bytes = count * 20;
         if (in->max - in->pos < 8 * bytes) return;
-        for (uint32_t k = 0; k < bytes; k++) u3x_gt_read(in, 8);
+        for (uint32_t k = 0; k < bytes; k++) frames[k] = static_cast<uint8_t>(u3x_gt_read(in, 8));
+        u3x_vc_ps3_in(index, count);
         return;
     }
     if (in->max - in->pos < 20 || u3x_gt_read(in, 16) != TAG) return;
@@ -59764,3 +59779,95 @@ U3X_FN [[clang::minsize]] void tick(uintptr_t base, Log log) {
 }
 }  // namespace split_layout
 // ===== splitscreen display layout end =====
+// ===== PS3 voice: voice chat with PS3 players =====
+// PS3 1.19 (real PS3 or RPCS3) carries its cellVoice output in its data packets: after the payload a "has voice" bit,
+// then (when 1) the frame count minus 1 in 3 bits and the frames, 20 bytes each: MPEG-4 CELP at 3850 bit/s, one 40 ms
+// frame per 20 bytes. A runtime with voice table version 2 decodes them (gow3_pc/src/u3voice/u3voice.cpp put_ps3) and
+// encodes the microphone the same way for PS3 players (take_ps3). The rules are those of PC voice: nothing to or from a
+// muted player (R3), the talking timer lights (R4), nothing to or from a player who is not heard (R2).
+namespace vc {
+namespace {
+U3X_BSS uint8_t ps3_ring[RING][20];      // the microphone's PS3 frames, by number % RING
+U3X_BSS uint16_t ps3_head;               // number one past the newest frame
+U3X_BSS uint16_t ps3_sent[PEERS];        // per connection: the frames before this number went out
+U3X_BSS uint32_t ps3_name[PEERS];        // per connection: the player ps3_sent counts for
+U3X_BSS uint8_t ps3_wanted;              // a PS3 connection took voice in the last send round
+
+U3X_FN [[clang::minsize]] bool ps3_v2() { return api && api->version >= 2; }
+
+// a PS3 connection that gets the microphone: a player is there, not muted, heard (R2, R3)
+U3X_FN [[clang::minsize]] bool ps3_sends_to(uint32_t index) {
+    const uint32_t name = peers[index].name;
+    if (!name || mute_slot(name) >= 0 || (deaf & bit(index))) return false;
+    if (ps3_name[index] != name) {   // another player on this connection: only frames from now on
+        ps3_name[index] = name;
+        ps3_sent[index] = ps3_head;
+    }
+    return true;
+}
+}  // namespace
+}  // namespace vc
+
+extern "C" {
+
+// start of a send round: the microphone's new PS3 frames into their ring, while a PS3 connection takes them
+U3X_FN [[clang::minsize, gnu::force_align_arg_pointer]] void u3x_vc_ps3_tick() {
+    using namespace vc;
+    if (!ps3_v2() || !ps3_wanted) return;
+    ps3_wanted = 0;
+    open = 1;
+    idle = 0;
+    const int n = api->take_ps3(frames, static_cast<int>(MAX_FRAMES * 20));
+    for (int i = 0; i < n && i < static_cast<int>(MAX_FRAMES); i++) {
+        uint8_t *slot = ps3_ring[static_cast<uint16_t>(ps3_head + i) % RING];
+        for (uint32_t k = 0; k < 20; k++) slot[k] = frames[i * 20 + k];
+    }
+    if (n > 0) ps3_head = static_cast<uint16_t>(ps3_head + (n < static_cast<int>(MAX_FRAMES) ? n : MAX_FRAMES));
+}
+
+// 1 when PS3 connection `index` has frames to be sent (a data packet then goes out even without game data)
+U3X_FN [[clang::minsize]] int u3x_vc_ps3_due(uint32_t index) {
+    using namespace vc;
+    if (!ps3_v2() || index >= PEERS || !ps3_sends_to(index)) return 0;
+    ps3_wanted = 1;
+    return ps3_sent[index] != ps3_head;
+}
+
+// after a data packet's payload to a PS3 connection: the PS3 voice block, when there are frames for it (1 returned);
+// 0 = nothing written (the caller writes the 0 bit)
+U3X_FN [[clang::minsize]] int u3x_vc_ps3_out(uint32_t index, GtStream *out) {
+    using namespace vc;
+    if (!ps3_v2() || index >= PEERS || !ps3_sends_to(index)) return 0;
+    ps3_wanted = 1;
+    uint32_t n = static_cast<uint16_t>(ps3_head - ps3_sent[index]);
+    if (!n) return 0;
+    if (n > MAX_FRAMES) {   // fell behind: the newest frames
+        n = MAX_FRAMES;
+        ps3_sent[index] = static_cast<uint16_t>(ps3_head - MAX_FRAMES);
+    }
+    const uint32_t left = out->pos < out->max ? out->max - out->pos : 0;   // bits left in the packet
+    if (left < 4 + 8 * 20) return 0;
+    if (n > (left - 4) / (8 * 20)) n = (left - 4) / (8 * 20);   // the rest goes in the next packet
+    u3x_gt_write(out, 1, 1);
+    u3x_gt_write(out, n - 1, 3);
+    for (const uint16_t end = static_cast<uint16_t>(ps3_sent[index] + n); ps3_sent[index] != end; ps3_sent[index]++) {
+        const uint8_t *f = ps3_ring[ps3_sent[index] % RING];
+        for (uint32_t k = 0; k < 20; k++) u3x_gt_write(out, f[k], 8);
+    }
+    return 1;
+}
+
+// a PS3 voice block came in (u3x_vc_read; its frames sit in vc::frames): to the runtime's decoder
+U3X_FN [[clang::minsize]] void u3x_vc_ps3_in(uint32_t index, uint32_t count) {
+    using namespace vc;
+    if (!ps3_v2() || index >= PEERS || !count) return;
+    if (mute_slot(peers[index].name) >= 0) return;
+    talk[index] = TALK_FRAMES;
+    if (deaf & bit(index)) return;
+    open = 1;
+    idle = 0;
+    api->put_ps3(static_cast<int>(index), frames, static_cast<int>(count));
+}
+
+}  // extern "C"
+// ===== PS3 voice end =====

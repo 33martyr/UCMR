@@ -1,0 +1,145 @@
+The voice chat with PS3 players (gow3_pc/src/celp, inside the game runtime) is a C++ port of the CELP narrowband
+decoder and encoder of the MPEG-4 Audio (ISO/IEC 14496-3) reference software. The notices of the modules it is
+derived from follow, as they require.
+
+=== decoder (celp_nb_decoder.cpp, celp_nb_tables.cpp) ===
+UCMR: C++ port of the MPEG-4 Audio (ISO/IEC 14496-3) reference software's CELP narrowband multi-pulse excitation
+(MPE) decoder (reference software v1refsoft990809, src_lpc), for UCMR.
+
+The reference modules this file is derived from carry the notices below, quoted as they stand. They must be
+included in all copies or derivative works.
+
+--- celp_decoder.c, celp_bitstream_demux.c, phi_lpc.c (frame flow, bitstream reading, LPC synthesis filter), and
+celp_bitstream_mux.c (bitstream writing, pack_nb_frame; the same notice, its developers "Rakesh Taori and Andy
+Gerrits (Philips Research Laboratories, Eindhoven, The Netherlands) and edited by Naoya Tanaka (Matsushita
+Communication Ind. Co., Ltd.)"):
+
+This software module was originally developed by Rakesh Taori and Andy
+Gerrits (Philips Research Laboratories, Eindhoven, The Netherlands) in
+the course of development of the MPEG-4 Audio (ISO/IEC 14496-3). This
+software module is an implementation of a part of one or more MPEG-4
+Audio (ISO/IEC 14496-3) tools as specified by the MPEG-4 Audio
+(ISO/IEC 14496-3). ISO/IEC gives users of the MPEG-4 Audio (ISO/IEC
+14496-3) free license to this software module or modifications thereof
+for use in hardware or software products claiming conformance to the
+MPEG-4 Audio (ISO/IEC 14496-3). Those intending to use this software
+module in hardware or software products are advised that its use may
+infringe existing patents. The original developer of this software
+module and his/her company, the subsequent editors and their
+companies, and ISO/IEC have no liability for use of this software
+module or modifications thereof in an implementation. Copyright is not
+released for non MPEG-4 Audio (ISO/IEC 14496-3) conforming products.
+CN1 retains full right to use the code for his/her own purpose, assign
+or donate the code to a third party and to inhibit third parties from
+using the code for non MPEG-4 Audio (ISO/IEC 14496-3) conforming
+products.  This copyright notice must be included in all copies or
+derivative works. Copyright 1996.
+
+--- the other modules carry one common notice, each with its own developers and year:
+  nb_celp_dec.c: originally developed by Ron Burns (Hughes Electronics) and edited by Naoya Tanaka (Matsushita
+    Communication Industrial Co., Ltd.) and Toshiyuki Nomura (NEC Corporation); Copyright (c)1996.
+  nec_abs_exc_generation.c, nec_exc_acb_dec.c: originally developed by Toshiyuki Nomura (NEC Corporation) and
+    edited by Naoya Tanaka (Matsushita Communication Ind. Co., Ltd.); Copyright (c)1996.
+  nec_exc_gain_dec.c, nec_exc_module.c, nec_exc_mp_config.c, nec_exc_mp_dec.c, nec_qrms_dec.c: originally
+    developed by Toshiyuki Nomura (NEC Corporation); Copyright (c)1996.
+  nec_gain_4m6b2d.tbl: originally developed by Toshiyuki Nomura (NEC Corporation); Copyright (c)1998.
+  fix_acb_int.tbl carries no notice of its own; it is part of nec_exc_module.c (included by it).
+  pan_lspdec.c: originally developed by Naoya Tanaka (Matsushita Communication Industrial Co., Ltd.) and edited by
+    Yuji Maeda (Sony Corporation); Copyright (c)1996.
+  pan_lsp_intp.c, pan_stab.c, pan_sort.c, pan_mv_data.c: originally developed by Naoya Tanaka (Matsushita
+    Communication Industrial Co., Ltd.); Copyright (c)1996.
+  inc_lsp22.tbl: originally developed by Naoya Tanaka (Matsushita Communication Industrial Co., Ltd.);
+    Copyright (c)1998.
+  att_abs_postp.c, att_bwx.c, att_firfilt.c, att_iirfilt.c, att_lsf2pc.c: originally developed by Peter Kroon
+    (Bell Laboratories, Lucent Technologies); Copyright (c) 1996.
+  phi_lsfr.c (lsffir): originally developed by Peter Kroon (Bell Laboratories, Lucent Technologies) and P. Kabal
+    (McGill University), modified by Andy Gerrits (Philips Research Laboratories); Copyright (c) 1996.
+The common notice, following "This software module was originally developed by <the developers above>":
+
+in the course of development of the
+MPEG-2 NBC/MPEG-4 Audio standard ISO/IEC 13818-7, 14496-1,2 and 3.
+This software module is an implementation of a part of one or more
+MPEG-2 NBC/MPEG-4 Audio tools as specified by the MPEG-2 NBC/MPEG-4 Audio
+standard. ISO/IEC  gives users of the MPEG-2 NBC/MPEG-4 Audio standards
+free license to this software module or modifications thereof for use in
+hardware or software products claiming conformance to the MPEG-2 NBC/
+MPEG-4 Audio  standards. Those intending to use this software module in
+hardware or software products are advised that this use may infringe
+existing patents. The original developer of this software module and
+his/her company, the subsequent editors and their companies, and ISO/IEC
+have no liability for use of this software module or modifications
+thereof in an implementation. Copyright is not released for non
+MPEG-2 NBC/MPEG-4 Audio conforming products. The original developer
+retains full right to use the code for his/her  own purpose, assign or
+donate the code to a third party and to inhibit third party from using
+the code for non MPEG-2 NBC/MPEG-4 Audio conforming products.
+This copyright notice must be included in all copies or derivative works.
+Copyright (c)1996.
+
+=== encoder (celp_nb_encoder.cpp) ===
+UCMR: C++ port of the MPEG-4 Audio (ISO/IEC 14496-3) reference software's CELP narrowband multi-pulse excitation
+(MPE) encoder (reference software v1refsoft990809, src_lpc_enc and the parts of src_lpc it uses), for UCMR.
+
+The reference modules this file is derived from carry the notices below, quoted as they stand. They must be
+included in all copies or derivative works.
+
+--- celp_encoder.c (frame flow, input buffer, LPC analysis windows), phi_prep.c (DC notch), phi_lpc.c (LPC
+analysis with lag window, autocorrelation, Levinson-Durbin recursion, perceptual weighting coefficients):
+
+This software module was originally developed by Rakesh Taori and Andy
+Gerrits (Philips Research Laboratories, Eindhoven, The Netherlands) in
+the course of development of the MPEG-4 Audio (ISO/IEC 14496-3). This
+software module is an implementation of a part of one or more MPEG-4
+Audio (ISO/IEC 14496-3) tools as specified by the MPEG-4 Audio
+(ISO/IEC 14496-3). ISO/IEC gives users of the MPEG-4 Audio (ISO/IEC
+14496-3) free license to this software module or modifications thereof
+for use in hardware or software products claiming conformance to the
+MPEG-4 Audio (ISO/IEC 14496-3). Those intending to use this software
+module in hardware or software products are advised that its use may
+infringe existing patents. The original developer of this software
+module and his/her company, the subsequent editors and their
+companies, and ISO/IEC have no liability for use of this software
+module or modifications thereof in an implementation. Copyright is not
+released for non MPEG-4 Audio (ISO/IEC 14496-3) conforming products.
+CN1 retains full right to use the code for his/her own purpose, assign
+or donate the code to a third party and to inhibit third parties from
+using the code for non MPEG-4 Audio (ISO/IEC 14496-3) conforming
+products.  This copyright notice must be included in all copies or
+derivative works. Copyright 1996.
+
+--- the other modules carry one common notice, each with its own developers and year:
+  nb_celp_enc.c (LPC quantisation and excitation analysis frame): originally developed by Ron Burns (Hughes
+    Electronics) and edited by Naoya Tanaka (Matsushita Communication Industrial Co., Ltd.) and Toshiyuki Nomura
+    (NEC Corporation); Copyright (c)1996.
+  nec_abs_exc_analysis.c, nec_mode_decision.c, nec_qrms_enc.c, nec_exc_acb_enc.c, nec_exc_mp_enc.c,
+    nec_exc_gain_enc.c (excitation analysis, mode decision and open-loop pitch, RMS, adaptive codebook, multi-pulse
+    and gain searches): originally developed by Toshiyuki Nomura (NEC Corporation); Copyright (c)1996.
+  nec_exc_module.c (nec_syn_filt, nec_pw_filt, nec_zero_filt, nec_pw_imprs, nec_mk_target): originally developed
+    by Toshiyuki Nomura (NEC Corporation); Copyright (c)1996.
+  pan_lspqtz2_dd.c (two-stage split LSP vector quantiser with delayed decision): originally developed by Naoya
+    Tanaka (Matsushita Communication Industrial Co., Ltd.); Copyright (c)1996.
+  att_pc2lsf.c (predictor coefficients to line spectral frequencies): originally developed by P. Kabal (McGill
+    University) and Peter Kroon (Bell Laboratories, Lucent Technologies); Copyright (c) 1996.
+  phi_lsfr.c (FNevChebP): originally developed by Peter Kroon (Bell Laboratories, Lucent Technologies) and P. Kabal
+    (McGill University), modified by Andy Gerrits (Philips Research Laboratories); Copyright (c) 1996.
+The common notice, following "This software module was originally developed by <the developers above>":
+
+in the course of development of the
+MPEG-2 NBC/MPEG-4 Audio standard ISO/IEC 13818-7, 14496-1,2 and 3.
+This software module is an implementation of a part of one or more
+MPEG-2 NBC/MPEG-4 Audio tools as specified by the MPEG-2 NBC/MPEG-4 Audio
+standard. ISO/IEC  gives users of the MPEG-2 NBC/MPEG-4 Audio standards
+free license to this software module or modifications thereof for use in
+hardware or software products claiming conformance to the MPEG-2 NBC/
+MPEG-4 Audio  standards. Those intending to use this software module in
+hardware or software products are advised that this use may infringe
+existing patents. The original developer of this software module and
+his/her company, the subsequent editors and their companies, and ISO/IEC
+have no liability for use of this software module or modifications
+thereof in an implementation. Copyright is not released for non
+MPEG-2 NBC/MPEG-4 Audio conforming products. The original developer
+retains full right to use the code for his/her  own purpose, assign or
+donate the code to a third party and to inhibit third party from using
+the code for non MPEG-2 NBC/MPEG-4 Audio conforming products.
+This copyright notice must be included in all copies or derivative works.
+Copyright (c)1996.

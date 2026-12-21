@@ -2,18 +2,22 @@
 // Uncharted 2 voice chat (u2mp/voice.h); this file is the U3 side: per-connection speakers and the helper's API.
 #include "u3voice.h"
 
+#include "../celp/celp_nb.h"
 #include "../u2mp/voice.h"
 
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -116,6 +120,127 @@ struct Speaker {
 std::mutex play_mutex;
 std::unique_ptr<Speaker> speakers[kPeers];
 
+// put_ps3() -> playback thread: a PS3 player's CELP frames (8 kHz, 40 ms each), decoded at once and raised to
+// kSampleRate; playback starts once kPs3Start samples are queued (two frames: room for the packets' jitter)
+constexpr int kPs3FrameBytes = 20, kPs3FrameSamples = 320;
+constexpr size_t kPs3Start = 2 * 2 * kPs3FrameSamples, kPs3Max = kSampleRate / 2;   // 80 ms; at most 0.5 s queued
+static_assert(kSampleRate == 2 * 8000, "PS3 voice is raised from 8 kHz by a factor of 2");
+struct Ps3Speaker {
+    celp::NbDecoder decoder{true};   // with the reference decoder's postfilter: clearer speech
+    std::deque<int16_t> pcm;   // kSampleRate
+    bool playing = false;
+    int16_t last[3] = {};      // the last three 8 kHz samples (the interpolation's history)
+    int seen = 0, padded = 0;  // the first 100 frames: how many end in the 6 zero padding bits (154 of 160 bits used)
+};
+std::unique_ptr<Ps3Speaker> ps3_speakers[kPeers];
+uint32_t ps3_noted = 0;        // bit per connection: the first PS3 frames were logged
+
+// 8 kHz -> 16 kHz: every input sample, then a point halfway to the next one from a 4-point (cubic) interpolation;
+// one input sample of delay
+void upsample2(Ps3Speaker &sp, const int16_t *in, int n) {
+    for (int i = 0; i < n; i++) {
+        const int a = sp.last[0], b = sp.last[1], c = sp.last[2], d = in[i];
+        sp.pcm.push_back(int16_t(b));
+        sp.pcm.push_back(int16_t(std::clamp((9 * (b + c) - (a + d)) / 16, -32768, 32767)));
+        sp.last[0] = b;
+        sp.last[1] = c;
+        sp.last[2] = int16_t(d);
+    }
+    while (sp.pcm.size() > kPs3Max) sp.pcm.pop_front();
+}
+
+// The first PS3 voice of each game goes to ps3-voice-capture.bin beside the launcher's settings file (at most 6000
+// frames, 4 minutes): one record per call, connection (1 byte), frame count (1 byte), the frames. It shows what a
+// real PS3 sent when its voice sounds wrong.
+// UNCHARTED_VOICE_PS3_CAPTURE=1: the first 6000 frames from PS3 players go to ps3-voice-capture.bin beside the voice
+// settings (records of [connection, frame count, frames]), to look at the format; off by default.
+void save_ps3_voice(int peer, const uint8_t *data, int frames) {
+    static FILE *file = nullptr;
+    static int left = env("UNCHARTED_VOICE_PS3_CAPTURE", nullptr) ? 6000 : 0;
+    static bool opened = false;
+    if (left <= 0) return;
+    if (!opened) {
+        opened = true;
+        const std::filesystem::path settings = u2mp::voice::settings_path();
+        if (settings.empty()) return;
+        const std::filesystem::path path = settings.parent_path() / "ps3-voice-capture.bin";
+#ifdef _WIN32
+        file = _wfopen(path.c_str(), L"wb");
+#else
+        file = std::fopen(path.c_str(), "wb");
+#endif
+        const std::u8string shown = path.u8string();
+        say("PS3 voice is saved to %s", reinterpret_cast<const char *>(shown.c_str()));
+    }
+    if (!file) return;
+    const uint8_t head[2] = {uint8_t(peer), uint8_t(frames)};
+    std::fwrite(head, 1, 2, file);
+    std::fwrite(data, kPs3FrameBytes, size_t(frames), file);
+    std::fflush(file);
+    if ((left -= frames) <= 0) {
+        std::fclose(file);
+        file = nullptr;
+    }
+}
+
+// The microphone for PS3 players (take_ps3): kSampleRate down to 8 kHz through a half-band low-pass filter (a windowed
+// sinc), then CELP frames of 40 ms while you talk. Frames are made only within a second of take_ps3's last call.
+constexpr int kHalfBandTaps = 31;
+struct Ps3Mic {
+    celp::NbEncoder encoder;
+    float history[kHalfBandTaps - 1] = {};   // the last input samples, for the filter
+    int16_t pcm[kPs3FrameSamples];
+    int filled = 0;
+};
+std::unique_ptr<Ps3Mic> ps3_mic;              // the capture thread's (close_audio drops it once that thread stopped)
+std::deque<std::array<uint8_t, kPs3FrameBytes>> ps3_outgoing;   // under out_mutex
+std::atomic<int64_t> ps3_take_ms{0};
+
+const std::array<float, kHalfBandTaps> &half_band() {
+    static const std::array<float, kHalfBandTaps> h = [] {
+        std::array<float, kHalfBandTaps> c{};
+        const int mid = kHalfBandTaps / 2;
+        double sum = 0.0;
+        for (int i = 0; i < kHalfBandTaps; i++) {
+            const int n = i - mid;
+            const double sinc = n == 0 ? 0.5 : std::sin(0.5 * 3.14159265358979323846 * n) / (3.14159265358979323846 * n);
+            const double hann = 0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * (i + 1) / (kHalfBandTaps + 1));
+            c[size_t(i)] = float(sinc * hann);
+            sum += sinc * hann;
+        }
+        for (float &v : c) v = float(v / sum);   // gain 1 at 0 Hz
+        return c;
+    }();
+    return h;
+}
+
+// one kFrameSamples block of the microphone; `send`: you talk (open mic or push to talk, not muted)
+void feed_ps3(const int16_t *pcm, bool send) {
+    if (!ps3_mic) ps3_mic = std::make_unique<Ps3Mic>();
+    Ps3Mic &m = *ps3_mic;
+    const auto &h = half_band();
+    float buf[kHalfBandTaps - 1 + kFrameSamples];
+    std::copy(std::begin(m.history), std::end(m.history), buf);
+    for (int i = 0; i < kFrameSamples; i++) buf[kHalfBandTaps - 1 + i] = float(pcm[i]);
+    std::copy(buf + kFrameSamples, buf + kFrameSamples + kHalfBandTaps - 1, m.history);
+    if (!send) {   // a frame only of what you said
+        m.filled = 0;
+        return;
+    }
+    for (int j = 0; j < kFrameSamples / 2; j++) {
+        float y = 0.0f;
+        for (int k = 0; k < kHalfBandTaps; k++) y += h[size_t(k)] * buf[2 * j + k];
+        m.pcm[m.filled++] = int16_t(std::clamp(std::lround(y), -32768L, 32767L));
+        if (m.filled < kPs3FrameSamples) continue;
+        m.filled = 0;
+        std::array<uint8_t, kPs3FrameBytes> frame;
+        m.encoder.encode(m.pcm, frame.data());
+        std::lock_guard<std::mutex> lock(out_mutex);
+        ps3_outgoing.push_back(frame);
+        while (ps3_outgoing.size() > 8) ps3_outgoing.pop_front();   // 320 ms: nobody took them
+    }
+}
+
 void SDLCALL on_capture(void *, SDL_AudioStream *stream, int, int) {
     int16_t pcm[kFrameSamples];
     std::vector<uint8_t> packet;
@@ -124,7 +249,9 @@ void SDLCALL on_capture(void *, SDL_AudioStream *stream, int, int) {
         const bool voiced = gate.update(pcm, kFrameSamples);   // keeps the noise floor current
         const Mode mode = config().mode.load(std::memory_order_relaxed);
         const bool talk = mode != Mode::Off && (mode == Mode::PushToTalk ? ptt_down.load(std::memory_order_relaxed) : voiced);
-        if (!talk || mic_muted.load(std::memory_order_relaxed) || !encoder || !encoder->encode(pcm, packet)) continue;
+        const bool send = talk && !mic_muted.load(std::memory_order_relaxed);
+        if (now_ms() - ps3_take_ms.load(std::memory_order_relaxed) < 1000) feed_ps3(pcm, send);
+        if (!send || !encoder || !encoder->encode(pcm, packet)) continue;
         if (packet.empty() || packet.size() > 255) continue;
         std::lock_guard<std::mutex> lock(out_mutex);
         if (outgoing.size() < 25) outgoing.push_back(std::move(packet));   // 0.5 s: nobody took them
@@ -147,6 +274,18 @@ void SDLCALL on_playback(void *, SDL_AudioStream *stream, int additional, int) {
                 else if (out == JitterBuffer::Out::Lost)
                     ok = next.empty() ? sp->decoder.decode(nullptr, 0, pcm) : sp->decoder.decode(next.data(), next.size(), pcm, true);
                 if (ok) u2mp::voice::mix_into(mix, pcm, kFrameSamples, gain);
+            }
+            for (auto &sp : ps3_speakers) {   // PS3 players: kFrameSamples of the queued samples, after the start fill
+                if (!sp) continue;
+                if (!sp->playing && sp->pcm.size() < kPs3Start) continue;
+                if (sp->pcm.size() < size_t(kFrameSamples)) {   // ran dry: wait for the start fill again
+                    sp->playing = false;
+                    continue;
+                }
+                sp->playing = true;
+                std::copy_n(sp->pcm.begin(), kFrameSamples, pcm);
+                sp->pcm.erase(sp->pcm.begin(), sp->pcm.begin() + kFrameSamples);
+                u2mp::voice::mix_into(mix, pcm, kFrameSamples, gain);
             }
         }
         u2mp::voice::to_pcm16(mix, pcm, kFrameSamples);
@@ -191,6 +330,8 @@ void forget(int peer) {
     heard_ms[peer] = 0;
     std::lock_guard<std::mutex> lock(play_mutex);
     speakers[peer].reset();
+    ps3_speakers[peer].reset();
+    ps3_noted &= ~(1u << peer);
 }
 
 // queue frames (size byte + packet each) into a peer's jitter buffer
@@ -214,14 +355,17 @@ void close_audio() {
     if (playback) SDL_DestroyAudioStream(playback);
     capture = playback = nullptr;
     encoder.reset();
+    ps3_mic.reset();
     if (sdl_audio) SDL_QuitSubSystem(SDL_INIT_AUDIO);
     if (audio_open) say("closed");
     sdl_audio = audio_open = false;
     {
         std::lock_guard<std::mutex> lock(out_mutex);
         outgoing.clear();
+        ps3_outgoing.clear();
     }
     for (auto &speaker : speakers) speaker.reset();
+    for (auto &speaker : ps3_speakers) speaker.reset();
 }
 
 // The launcher's Voice chat settings changed while the game runs (u2mp/voice.h SettingsFile): mode, push-to-talk key,
@@ -248,24 +392,29 @@ void poll_settings() {
 }
 
 // ---- the API
+// The push-to-talk key and the own-microphone mute key, from take() and take_ps3() (a match may have only PS3
+// players, or only PC players). Under api_mutex.
+void read_keys(const Config &c) {
+    const bool *keys = SDL_GetKeyboardState(nullptr);
+    if (!keys) return;
+    if (c.mode == Mode::PushToTalk) ptt_down.store(keys[c.ptt], std::memory_order_relaxed);
+    // the own-microphone mute: the key with Ctrl held (default Ctrl+M), toggled on press
+    const bool ctrl = keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL];
+    const bool down = keys[c.mute_key] && (ctrl || env("UNCHARTED_VOICE_MUTE_KEY", nullptr));
+    if (down && !mute_key_was_down) {
+        mic_muted = !mic_muted;
+        say("your microphone is %s", mic_muted ? "muted" : "on");
+    }
+    mute_key_was_down = down;
+}
+
 int U3VOICE_ABI take(uint8_t *out, int cap, uint16_t *first_sequence) {
     Config &c = config();
     std::lock_guard<std::mutex> api(api_mutex);
     poll_settings();
     if (c.mode == Mode::Off || !out || cap <= 0) return 0;
     open_audio();
-    const bool *keys = SDL_GetKeyboardState(nullptr);
-    if (keys) {
-        if (c.mode == Mode::PushToTalk) ptt_down.store(keys[c.ptt], std::memory_order_relaxed);
-        // the own-microphone mute: the key with Ctrl held (default Ctrl+M), toggled on press
-        const bool ctrl = keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL];
-        const bool down = keys[c.mute_key] && (ctrl || env("UNCHARTED_VOICE_MUTE_KEY", nullptr));
-        if (down && !mute_key_was_down) {
-            mic_muted = !mic_muted;
-            say("your microphone is %s", mic_muted ? "muted" : "on");
-        }
-        mute_key_was_down = down;
-    }
+    read_keys(c);
     std::deque<std::vector<uint8_t>> batch;
     {
         std::lock_guard<std::mutex> lock(out_mutex);
@@ -336,7 +485,53 @@ void U3VOICE_ABI stop() {
     gate = Gate{};
 }
 
-const U3VoiceApi api_table = {1, take, put, set_muted, muted, reset, talking, volume, set_volume, stop};
+void U3VOICE_ABI put_ps3(int peer, const uint8_t *data, int frames) {
+    if (peer < 0 || peer >= kPeers || !data || frames <= 0) return;
+    std::lock_guard<std::mutex> api(api_mutex);
+    save_ps3_voice(peer, data, frames);
+    poll_settings();
+    if (config().mode == Mode::Off) return;
+    open_audio();
+    if (!playback || peer_muted[peer].load(std::memory_order_relaxed)) return;
+    if (!(ps3_noted & (1u << peer))) {
+        ps3_noted |= 1u << peer;
+        say("PS3 voice (CELP, 3850 bit/s) from connection %d", peer);
+    }
+    heard_ms[peer].store(now_ms(), std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(play_mutex);
+    auto &sp = ps3_speakers[peer];
+    if (!sp) sp = std::make_unique<Ps3Speaker>();
+    int16_t pcm[kPs3FrameSamples];
+    for (int i = 0; i < frames; i++) {
+        const uint8_t *frame = data + i * kPs3FrameBytes;
+        if (sp->seen < 100) {   // all 100 end in zero bits when the PS3 packs frames as we read them
+            sp->padded += (frame[kPs3FrameBytes - 1] & 0x3f) == 0;
+            if (++sp->seen == 100) say("PS3 voice from connection %d: %d of 100 frames end in the zero padding", peer, sp->padded);
+        }
+        sp->decoder.decode(frame, kPs3FrameBytes, pcm);
+        upsample2(*sp, pcm, kPs3FrameSamples);
+    }
+}
+
+int U3VOICE_ABI take_ps3(uint8_t *out, int cap) {
+    Config &c = config();
+    std::lock_guard<std::mutex> api(api_mutex);
+    poll_settings();
+    if (c.mode == Mode::Off || !out || cap < kPs3FrameBytes) return 0;
+    open_audio();
+    read_keys(c);
+    ps3_take_ms.store(now_ms(), std::memory_order_relaxed);   // the capture thread makes PS3 frames from now on
+    std::lock_guard<std::mutex> lock(out_mutex);
+    int frames = 0;
+    for (; frames < cap / kPs3FrameBytes && !ps3_outgoing.empty(); frames++) {
+        std::memcpy(out + frames * kPs3FrameBytes, ps3_outgoing.front().data(), kPs3FrameBytes);
+        ps3_outgoing.pop_front();
+    }
+    if (frames) sent_ms.store(now_ms(), std::memory_order_relaxed);
+    return frames;
+}
+
+const U3VoiceApi api_table = {2, take, put, set_muted, muted, reset, talking, volume, set_volume, stop, put_ps3, take_ps3};
 
 // UNCHARTED_VOICE_TEST=1: a thread takes the frames every 20 ms (with UNCHARTED_VOICE_LOOPBACK=1 you hear yourself
 // about 100 ms late): the microphone, gate, push to talk, own mute, codec, jitter buffer and playback without the helper

@@ -1,0 +1,1 @@
+MPEG-4 Audio (ISO/IEC 14496-3) reference software, CELP narrowband multi-pulse excitation decoder and encoder (reference software v1refsoft990809), ported to C++: the voice chat with PS3 players inside the game runtime (gow3_pc/src/celp).
