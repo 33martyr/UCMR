@@ -112,6 +112,9 @@ reasons.
 - Launcher: `launcher-qt/native/` (the core, pages, updates, game setup); the window is the rest of `launcher-qt/` (Qt).
 - Game runtime and tests: `gow3_pc/` (build with ninja; see its README).
 - New import or recipe steps: a C++ tool built with the launcher, run by the recipe like any other step.
+- Console package makers: `u3mp/ps4pkg-source/` and `u3mp/ps3pkg-source/` (the PS3 network layer in its `ppu/`). The
+  package builds ship the committed `u3mp/patcher/ps3pkg/ps3net.bin` and do not build it: a change under `ppu/`
+  rebuilds the layer and commits that file in the same pull request (`u3mp/docs/CONSOLE-PACKAGE-MAKERS.md`).
 
 ## Helper source: several people at once
 
