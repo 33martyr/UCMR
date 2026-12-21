@@ -5455,7 +5455,10 @@ static int rc_request(RcMem *m,uint32_t cmd,const uint8_t *data,uint32_t n){
  static uint64_t id EXT_BSS;static uint8_t o[0x400] EXT_BSS;if(n+15>sizeof(o))return 0;id++;
  o[0]=0;o[1]=(uint8_t)cmd;o[2]=(uint8_t)(cmd>>8);uint32_t sz=n+15;for(int i=0;i<4;i++)o[3+i]=(uint8_t)(sz>>(i*8));for(int i=0;i<8;i++)o[7+i]=(uint8_t)(id>>(i*8));
  for(uint32_t i=0;i<n;i++)o[15+i]=data[i];return rc_wr(m,o,sz);}
-static int rc_wait_reply(RcMem *m,uint32_t want,uint32_t *size){uint32_t c;for(;;){int t=rc_packet(m,&c,size);if(t<0)return 0;if(t==1&&c==want)return 1;}}
+/* v7.324: a notification that comes while a reply is awaited (the launcher replays its friend news right after the Login
+ * reply, while the ticket is asked) goes into the friend list as in the idle loop; dropping it kept a friend who had gone
+ * offline "in lobby" until the next change */
+static int rc_wait_reply(RcMem *m,uint32_t want,uint32_t *size){uint32_t c;for(;;){int t=rc_packet(m,&c,size);if(t<0)return 0;if(t==1&&c==want)return 1;if(t==2)so_notify(m,c,*size);}}
 /* Login reply: u8 error, online name, avatar url, u64 user id, friends {u32 n, {name, u8 online, comid[12], title, status, comment, {u32 n, data}}}, then three name lists */
 static void rc_parse_login(RcMem *m,uint32_t sz){
  const uint8_t *p=m->pkt+16,*e=m->pkt+sz;int32_t nf=0;
@@ -6158,7 +6161,7 @@ PLX static void so_notify(RcMem *m,uint32_t type,uint32_t sz){
   m->so_rebuild=1;so_pres_force=1;return;}
  if(type==7){if(!(nm=so_str(&p,e)))return;i=so_fr_find(m,nm);if(i>=0)so_fr_drop(m,i);m->so_rebuild=1;so_pres_force=1;return;}
  if(type==8){if(e-p<9)return;uint8_t on=*p;p+=9;if(!(nm=so_str(&p,e)))return;i=so_fr_find(m,nm);if(i<0)return;
-  if(on&&!m->on[i])so_toast(nm,0);   /* v7.279: a friend came online */
+  if(on&&!m->on[i]&&rc_state==RC_READY)so_toast(nm,0);   /* v7.279: a friend came online (v7.324: not for the news replayed at sign-in) */
   so_fr_store(m,i,0,on,0,0,0,0,0);so_ev_push(m,on?1:0,nm);return;}   /* RPCS3: presence cleared on a status change */
  if(type==11){if(!(nm=so_str(&p,e))||e-p<12)return;const uint8_t *com=p;p+=12;
   const char *ti=so_str(&p,e),*st=ti?so_str(&p,e):0;if(!st||!so_str(&p,e)||e-p<4)return;uint32_t dl=rc_le32(p);p+=4;if(dl>(uint32_t)(e-p))return;
