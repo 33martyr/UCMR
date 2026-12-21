@@ -138,6 +138,23 @@ When you work for a contributor:
 - **Port only the rows assigned to your contributor.** The old-versus-new tests (`tests/`) are retired; the group
   tests are maintainer-only.
 
+## A fix that needs a new helper: build it right away (maintainer)
+
+- **A change needs a new helper** when it changes `u3mp/helper-source/` (`u3x_fixes.cpp`, `u3_lan_profiles.cpp` and
+  its `.inc` files) or anything else the `Helper` workflow builds into the helper. Changes to the runtime, the
+  launcher, the import steps or the importer's image patches do not.
+- **The maintainer's agent starts the build itself, without being asked.** As soon as the pull requests that change
+  the helper source are merged, it runs the `Helper` workflow on main (by hand or through the API; see
+  `u3mp/helper-source/README.md`), then opens the pull request for the branch the workflow pushes (`helper-v<new>`)
+  and merges it when all checks are green. In a batch of fixes, build once, after the last helper pull request is
+  merged.
+- **A release never ships helper-source changes without their helper.** Before tagging, `git log <commit of the
+  latest helper build>..main -- u3mp/helper-source` must be empty.
+- **No helper-source change since the last helper build: no build.** The result would be the same helper.
+- **A change that needs a new image hook or stub** (a new flag in `u3_helper_build`'s `version_options`) cannot be
+  relinked on GitHub; the maintainer builds that one with the game (README, "Built on GitHub").
+- Contributors still never make a helper version (section above).
+
 ## Agent tools: context-mode and caveman lite, always on
 
 - **context-mode is always on.** Agents that have the context-mode connector (MCP server / plugin) use it for every
