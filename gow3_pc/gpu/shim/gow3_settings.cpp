@@ -155,6 +155,11 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.close_shortcut = i != 0;
     } else if (key == "display_mode") {
         v.display_mode = Gow3Graphics::ParseDisplayMode(value);
+    } else if (key == "window_display") {
+        int x = 0, y = 0;
+        v.window_display_set = std::sscanf(value.c_str(), "%d,%d", &x, &y) == 2;
+        v.window_display_x = x;
+        v.window_display_y = y;
     } else if (key == "vsync") {
         v.vsync = i != 0;
     } else if (key == "fps_limit") {
@@ -433,6 +438,9 @@ KeyValues Current() {
                  int(v.fsr1.load()), int(v.rcas.load()), v.rcas_strength.load(), v.frames_queued.load(),
                  int(v.deferred_readback.load()), int(v.stale_readback.load()),
                  int(v.restart_unconfirmed.load()));
+    if (v.window_display_set) {
+        Append(text, "window_display=%d,%d\n", v.window_display_x.load(), v.window_display_y.load());
+    }
     // Read by run.sh at start.
     Append(text, "live_resolution=%s\n", v.live_resolution < 0 ? "auto"
                                                   : v.live_resolution ? "1" : "0");
@@ -469,6 +477,9 @@ void Save() {
     // Keys the in-game menu left alone since the game last read or wrote the file keep the
     // file's value: the launcher may have changed them while the game ran (it used to be
     // overwritten with the game's older value, e.g. a 165 FPS limit after choosing 60).
+    // The menu (render thread) and the window thread (the monitor the window is on) both save.
+    static std::mutex save_mutex;
+    std::scoped_lock save_lock{save_mutex};
     const KeyValues ours = Current();
     const KeyValues file_values = ReadFile();
     std::string text = "# Uncharted settings (launcher and in-game menu: Insert / R3+L2)\n";

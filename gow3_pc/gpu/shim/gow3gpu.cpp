@@ -532,9 +532,10 @@ void WindowThreadIdle(SDL_Window* window) {
 }
 } // namespace
 
+// The refresh rate of the monitor the game window opens on (the one it was last on).
 double Gow3DisplayRefreshRate() {
     static const double hz = [] {
-        const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
+        const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(Frontend::StartDisplay());
         return mode && mode->refresh_rate > 0 ? double(mode->refresh_rate) : 0.0;
     }();
     return hz;
@@ -542,7 +543,7 @@ double Gow3DisplayRefreshRate() {
 
 u32 Gow3DisplayRefreshHz() {
     static const u32 hz = [] {
-        const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
+        const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(Frontend::StartDisplay());
         const u32 rate = mode && mode->refresh_rate > 0 ? u32(mode->refresh_rate + 0.5f) : 60;
         std::printf("GPU: vblank follows the display refresh rate, %u Hz\n", rate);
         return std::max<u32>(rate, 60);

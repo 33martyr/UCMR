@@ -81,6 +81,27 @@ const Placement& WindowPlacement() {
     }();
     return placement;
 }
+// gow3 21 Dec 2026 (owner: the game always came back on the first monitor): the monitor the window
+// is on is kept in the settings by its top-left corner, and saved when the window reaches another
+// one. Test windows (placed, or in the background) leave the player's setting alone.
+void RememberDisplay(SDL_Window* window) {
+    SDL_Rect bounds{};
+    if (WindowPlacement().on || Background() ||
+        !SDL_GetDisplayBounds(SDL_GetDisplayForWindow(window), &bounds)) {
+        return;
+    }
+    auto& s = Gow3Settings::Get();
+    if (s.window_display_set && s.window_display_x == bounds.x && s.window_display_y == bounds.y) {
+        return;
+    }
+    s.window_display_x = bounds.x;
+    s.window_display_y = bounds.y;
+    s.window_display_set = true;
+    Gow3Settings::Save();
+    std::printf("Window: on the monitor at %d,%d (%dx%d), remembered\n", bounds.x, bounds.y, bounds.w,
+                bounds.h);
+    std::fflush(stdout);
+}
 // gow3 21 Nov 2026: the whole window black at once, so nothing else shows before the first game
 // frame (Windows; SDL clears only on its first paint, and nothing paints between that and the
 // first frame). Window thread, before the swapchain exists.
@@ -115,6 +136,28 @@ void SendToBack(SDL_Window* window) {
 }
 } // namespace
 
+u32 StartDisplay() {
+    const auto& s = Gow3Settings::Get();
+    if (s.window_display_set) {
+        const SDL_Point corner{s.window_display_x, s.window_display_y};
+        int count = 0;
+        if (SDL_DisplayID* displays = SDL_GetDisplays(&count)) {
+            SDL_DisplayID found = 0;
+            for (int i = 0; i < count && !found; ++i) {
+                SDL_Rect bounds{};
+                if (SDL_GetDisplayBounds(displays[i], &bounds) && SDL_PointInRect(&corner, &bounds)) {
+                    found = displays[i];
+                }
+            }
+            SDL_free(displays);
+            if (found) {
+                return found;
+            }
+        }
+    }
+    return SDL_GetPrimaryDisplay();
+}
+
 WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}, height{height_} {
     // Exclusive fullscreen stays up when another window takes the focus (SDL minimizes it by
     // default; started from the launcher, the game window often starts without the focus).
@@ -140,12 +183,13 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
     }
     // Windowed: the requested size, made 16:9 and smaller than the desktop's usable area (a
     // 1920x1080 window on a 1920x1080 screen put its title bar off screen, over the taskbar).
+    const SDL_DisplayID display = StartDisplay();
     windowed_width = width_;
     windowed_height = height_;
     if (WindowPlacement().on) {
         windowed_width = WindowPlacement().w;
         windowed_height = WindowPlacement().h;
-    } else if (SDL_Rect usable{}; SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable) && usable.w > 0 &&
+    } else if (SDL_Rect usable{}; SDL_GetDisplayUsableBounds(display, &usable) && usable.w > 0 &&
                            usable.h > 0) {
         const int max_w = usable.w * 85 / 100, max_h = usable.h * 85 / 100;
         if (windowed_width > max_w || windowed_height > max_h) {
@@ -166,13 +210,13 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
     // fullscreen a borderless window covering the screen, shown once that is so and painted black.
     SDL_Rect screen{};
     const bool starts_full = !WindowPlacement().on && Gow3Settings::Get().display_mode != Gow3Graphics::Windowed &&
-                             SDL_GetDisplayBounds(SDL_GetPrimaryDisplay(), &screen) && screen.w > 0 && screen.h > 0;
+                             SDL_GetDisplayBounds(display, &screen) && screen.w > 0 && screen.h > 0;
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER,
-                          starts_full ? screen.x : WindowPlacement().on ? WindowPlacement().x : SDL_WINDOWPOS_CENTERED);
+                          starts_full ? screen.x : WindowPlacement().on ? WindowPlacement().x : SDL_WINDOWPOS_CENTERED_DISPLAY(display));
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER,
-                          starts_full ? screen.y : WindowPlacement().on ? WindowPlacement().y : SDL_WINDOWPOS_CENTERED);
+                          starts_full ? screen.y : WindowPlacement().on ? WindowPlacement().y : SDL_WINDOWPOS_CENTERED_DISPLAY(display));
     if (WindowPlacement().borderless || starts_full) {
         SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_BORDERLESS_BOOLEAN, true);
     }
@@ -222,6 +266,7 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
     SDL_ShowWindow(window);
     ApplyDisplayMode(Gow3Settings::Get().display_mode);
     PaintBlack(window); // until the first game frame
+    RememberDisplay(window);
     // The system cursor stays visible in every display mode (windowed, borderless, fullscreen) while the game does not
     // capture the mouse; mouse look's relative mode (Gow3Mouse::Update) hides it only while it captures (SDL).
     SDL_ShowCursor();
@@ -248,10 +293,11 @@ void WindowSDL::ApplyDisplayMode(int mode) {
             SDL_SetWindowBordered(window, !p.borderless);
             SDL_SetWindowSize(window, p.w, p.h);
             SDL_SetWindowPosition(window, p.x, p.y);
-        } else if (was_fullscreen) { // back at the windowed size, centered
+        } else if (was_fullscreen) { // back at the windowed size, centered on its monitor
+            const SDL_DisplayID on = SDL_GetDisplayForWindow(window);
             SDL_SetWindowBordered(window, true); // created borderless when started full screen
             SDL_SetWindowSize(window, windowed_width, windowed_height);
-            SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+            SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED_DISPLAY(on), SDL_WINDOWPOS_CENTERED_DISPLAY(on));
         }
     } else {
         // Borderless: a desktop-sized window. Fullscreen: exclusive, in the desktop's resolution
@@ -384,6 +430,9 @@ bool WindowSDL::PollEvents() {
             height = h;
             break;
         }
+        case SDL_EVENT_WINDOW_DISPLAY_CHANGED: // moved (or snapped) to another monitor
+            RememberDisplay(window);
+            break;
         case SDL_EVENT_QUIT:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
             is_open = false;

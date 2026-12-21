@@ -32,7 +32,7 @@ public:
     // gow3: GOW3_VBLANK_HZ=0 (uncapped presets): vblank runs at 480 Hz so a finished frame is
     // shown within ~2 ms instead of waiting for the next display-rate vblank (below the display
     // rate frames alternated 10/20 ms at 100 Hz: judder), and GetFrameLimit() caps the rate at
-    // the display refresh, at most 120 (above ~120 FPS movement timing breaks: running slows).
+    // the display refresh, at most 240 (above ~120 FPS movement timing broke once: running slowed).
     // An explicit GOW3_VBLANK_HZ is used as given, without a limit (measurements).
     u32 GetVblankFrequency() {
         static const u32 value = [] {
@@ -46,7 +46,7 @@ public:
         static const u32 value = [] {
             const long limit = Number("GOW3_FPS_LIMIT", -1);
             if (limit >= 0) return u32(limit);
-            return Number("GOW3_VBLANK_HZ", 60) > 0 ? 0u : std::min<u32>(Gow3DisplayRefreshHz(), 120);
+            return Number("GOW3_VBLANK_HZ", 60) > 0 ? 0u : std::min<u32>(Gow3DisplayRefreshHz(), 240);
         }();
         return value;
     }
