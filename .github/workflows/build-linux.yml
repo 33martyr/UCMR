@@ -644,6 +644,7 @@ jobs:
     env:
       QT_VERSION: 6.8.3
       BINUTILS_VERSION: '2.43'
+      BINUTILS_SHA256: b53606f443ac8f01d1d5fc9c39497f2af322d99e14cea5c0b4b124d630379365   # tools/fetch_gnu.sh checks the download
       BOX64_TAG: v0.4.4   # not BOX64_VERSION: box64 takes that variable as "print your version and exit"
       SDL3_VERSION: release-3.4.10   # the game runtime's (the gpu-tests job), for the launcher's Controls page
       IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
@@ -700,7 +701,7 @@ jobs:
         if: steps.deps.outputs.cache-hit != 'true'
         run: |
           # objdump that reads the PS4's x86-64 executables (the import's Havok tables), as the macOS build makes it
-          curl -fsSL -o "$RUNNER_TEMP/binutils.tar.xz" "https://ftp.gnu.org/gnu/binutils/binutils-$BINUTILS_VERSION.tar.xz"
+          bash "$GITHUB_WORKSPACE/tools/fetch_gnu.sh" "binutils/binutils-$BINUTILS_VERSION.tar.xz" "$BINUTILS_SHA256" "$RUNNER_TEMP/binutils.tar.xz"
           tar -C "$RUNNER_TEMP" -xJf "$RUNNER_TEMP/binutils.tar.xz"
           cd "$RUNNER_TEMP/binutils-$BINUTILS_VERSION"
           ./configure --enable-targets=x86_64-elf,x86_64-pe --disable-nls --disable-werror --disable-gdb --disable-gprof \
