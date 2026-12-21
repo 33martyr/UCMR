@@ -26,6 +26,14 @@
 //       boot-linked.bin (LAN loop 0), boot-loop-a.bin (1), boot-loop-b.bin (2). --install points the three LAN test
 //       launchers (.cmd files in the project folder, three levels above <new folder>) at the new build; it refuses
 //       while the game is running.
+//   u3_helper_build relink <earlier build folder> <helper.bin> <out folder> <new version>
+//       P4: the new helper's build folder (link.json, build.json, menu-shell.json) from an earlier build folder of
+//       v7.286 or later (u3mp/patcher/build/v*) and the container of P1, without the game or the reference images (see
+//       "P4 relink"); how GitHub builds a helper (tools/ci_build_helper.sh). <out folder> may be the earlier folder
+//       itself: everything is read before anything is written.
+//   u3_helper_build relink-check <ref folder> <earlier image> <helper.bin>
+//       P4 against P2 on the same inputs (test_u3_helper_build.sh, proof 3): <earlier image> relinked with <helper.bin>
+//       must be P2's image of <helper.bin> (LAN loop 0, every hook of v7.294 on) byte for byte.
 //
 // High BSS (on unless --no-high-bss): P1 links .bss.u3ext.x3x (NOBITS) at rw2+EXT_HIGH_OFF, above everything kept at
 // fixed rw2 offsets; P2 grows the rw2 segment to hold it. Without such a section both give the same bytes as before.
@@ -54,9 +62,12 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <optional>
 #include <regex>
 #include <sstream>
 #include <tuple>
+
+#include <zlib.h>
 
 namespace u3hb {
 
@@ -1265,6 +1276,270 @@ Bytes build_image(const Bytes &ref, const Bytes &ref_helper, const Bytes &helper
     return img;
 }
 
+// ------------------------------------------------------------------------------------------------ P4 relink (no game bytes)
+// The released form of an image is its link.json (mpimage.cpp apply_link): ops that copy stretches of the player's menu
+// shell, made from the player's own game, and insert the helper build's bytes. P2 changes nothing outside the helper's
+// regions that depends on the helper's contents: the hooks, stubs and patches are the same for every helper of a version
+// range, and only region D's length moves the D segment's end. So the image of a new helper is the image of an earlier
+// one (v7.286 on: the same hooks) with the regions replaced, read and written as ops: relink takes an earlier build's
+// link.json and the new container and writes the new link.json, without the game and without the reference images.
+// Every byte it writes is the helper's or zero (and two header numbers), and everything else stays the earlier op that
+// held it, so the copies of the game still come from the player's shell. That is how a build without the game (GitHub)
+// makes a helper. The image's hash is then not known when it is built; the importer checks the link.json's hash
+// (build.json "files") and the shell's instead, which fix the image just as well.
+//
+// What it reads: the header's flat image size (+8; imagepos = output size - size), the segment table entry of rw2 (found
+// by its va and protection among the inserted bytes), the va of the entry after it, D's (P2 appends D's entry last), and
+// region A's first 4 bytes (the entry check). All of them are the earlier helper build's own bytes, never copies. D's
+// entry is written whole: link_delta may have kept its last bytes as a copy, where they matched the shell by chance.
+const i64 X_WINDOW0 = 0x3a70, X_WINDOW1 = 0x44f8;   // rw2+: the old builder's fields in X that P2 keeps (from the reference)
+const i64 RW2_SEG_NMH = NMH_OFF + 0x4000;           // the rw2 segment's length since v7.286 (add_nmh48 grows it to the table)
+
+struct Piece {   // a stretch of the image: a copy of the shell (src) or inserted bytes (lit)
+    i64 len = 0;
+    bool copy = false;
+    i64 src = 0;
+    Bytes lit;
+};
+struct Ops {
+    std::vector<Piece> p;
+    i64 size() const {
+        i64 n = 0;
+        for (const Piece &q : p) n += q.len;
+        return n;
+    }
+    // the bytes [at, at + n) when every one of them is inserted (not a copy of the shell)
+    std::optional<Bytes> known(i64 at, i64 n) const {
+        Bytes out;
+        i64 s = 0;
+        for (const Piece &q : p) {
+            const i64 e = s + q.len;
+            if (e > at && s < at + n) {
+                if (q.copy) return std::nullopt;
+                const i64 from = std::max(at, s), to = std::min(at + n, e);
+                out.insert(out.end(), q.lit.begin() + std::ptrdiff_t(from - s), q.lit.begin() + std::ptrdiff_t(to - s));
+            }
+            s = e;
+        }
+        if (i64(out.size()) != n) return std::nullopt;
+        return out;
+    }
+    // [at, at + b.size()) becomes inserted bytes b; the pieces around it are cut
+    void put(i64 at, const Bytes &b) {
+        if (b.empty()) return;
+        const i64 end = at + i64(b.size());
+        need(end <= size(), "relink: write past the image end");
+        std::vector<Piece> o;
+        i64 s = 0;
+        bool placed = false;
+        auto part = [&](const Piece &q, i64 qs, i64 from, i64 to) {   // q's stretch [from, to) of the image (q starts at qs)
+            if (to <= from) return;
+            Piece r;
+            r.len = to - from;
+            r.copy = q.copy;
+            if (q.copy) r.src = q.src + (from - qs);
+            else r.lit.assign(q.lit.begin() + std::ptrdiff_t(from - qs), q.lit.begin() + std::ptrdiff_t(to - qs));
+            o.push_back(std::move(r));
+        };
+        for (const Piece &q : p) {
+            const i64 e = s + q.len;
+            if (e <= at || s >= end) {
+                if (s >= end && !placed) o.push_back({i64(b.size()), false, 0, b}), placed = true;
+                o.push_back(q);
+            } else {
+                part(q, s, s, at);
+                if (!placed) o.push_back({i64(b.size()), false, 0, b}), placed = true;
+                part(q, s, end, e);
+            }
+            s = e;
+        }
+        if (!placed) o.push_back({i64(b.size()), false, 0, b});
+        p = std::move(o);
+    }
+    void resize(i64 n) {   // cut at n, or grow with zeros
+        const i64 cur = size();
+        if (n > cur) {
+            p.push_back({n - cur, false, 0, Bytes(size_t(n - cur), 0)});
+            return;
+        }
+        std::vector<Piece> o;
+        i64 s = 0;
+        for (const Piece &q : p) {
+            if (s >= n) break;
+            Piece r = q;
+            if (s + q.len > n) {
+                r.len = n - s;
+                if (!r.copy) r.lit.resize(size_t(r.len));
+            }
+            o.push_back(std::move(r));
+            s += q.len;
+        }
+        p = std::move(o);
+    }
+};
+
+std::string b64_encode(const std::string &s) {
+    static const char *T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string o;
+    size_t i = 0;
+    for (; i + 2 < s.size(); i += 3) {
+        const uint32_t v = uint32_t(uint8_t(s[i])) << 16 | uint32_t(uint8_t(s[i + 1])) << 8 | uint8_t(s[i + 2]);
+        for (int k = 18; k >= 0; k -= 6) o += T[(v >> k) & 63];
+    }
+    if (i + 1 == s.size()) {
+        const uint32_t v = uint32_t(uint8_t(s[i])) << 16;
+        o += T[v >> 18], o += T[(v >> 12) & 63], o += "==";
+    } else if (i + 2 == s.size()) {
+        const uint32_t v = uint32_t(uint8_t(s[i])) << 16 | uint32_t(uint8_t(s[i + 1])) << 8;
+        o += T[v >> 18], o += T[(v >> 12) & 63], o += T[(v >> 6) & 63], o += '=';
+    }
+    return o;
+}
+std::string b64_decode(const std::string &s) {
+    std::string out;
+    uint32_t acc = 0;
+    int bits = 0;
+    for (char c : s) {
+        const char *T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const char *f = c ? std::strchr(T, c) : nullptr;
+        if (!f) continue;
+        acc = acc << 6 | uint32_t(f - T);
+        bits += 6;
+        if (bits >= 8) bits -= 8, out += char((acc >> bits) & 0xff);
+    }
+    return out;
+}
+
+Ops read_ops(const u3imp::Value &link) {
+    const u3imp::Value *z = link.get("ops_zlib_b64");
+    need(z && z->kind == u3imp::Value::String, "link.json without ops");
+    const std::string ops = u3imp::zlib_inflate(b64_decode(z->s));
+    Ops o;
+    auto u64 = [&](size_t at) {
+        need(at + 8 <= ops.size(), "link.json ops damaged");
+        uint64_t v;
+        std::memcpy(&v, &ops[at], 8);
+        return i64(v);
+    };
+    for (size_t at = 0; at < ops.size();) {
+        const char t = ops[at++];
+        if (t == 'C') {
+            o.p.push_back({u64(at + 8), true, u64(at), {}});
+            at += 16;
+        } else {
+            need(t == 'I', "link.json ops damaged");
+            const i64 n = u64(at);
+            at += 8;
+            need(n >= 0 && size_t(n) <= ops.size() - at, "link.json ops damaged");
+            o.p.push_back({n, false, 0, Bytes(ops.begin() + std::ptrdiff_t(at), ops.begin() + std::ptrdiff_t(at + size_t(n)))});
+            at += size_t(n);
+        }
+    }
+    return o;
+}
+std::string write_ops(const Ops &o) {   // adjacent inserts become one, adjacent copies of adjacent shell bytes too
+    std::string ops;
+    auto u64 = [&](i64 v) { ops.append(reinterpret_cast<const char *>(&v), 8); };
+    for (size_t i = 0; i < o.p.size();) {
+        if (o.p[i].copy) {
+            const i64 src = o.p[i].src;
+            i64 n = 0;
+            while (i < o.p.size() && o.p[i].copy && o.p[i].src == src + n) n += o.p[i++].len;
+            ops += 'C', u64(src), u64(n);
+        } else {
+            Bytes b;
+            while (i < o.p.size() && !o.p[i].copy) b.insert(b.end(), o.p[i].lit.begin(), o.p[i].lit.end()), i++;
+            if (b.empty()) continue;
+            ops += 'I', u64(i64(b.size()));
+            ops.append(reinterpret_cast<const char *>(b.data()), b.size());
+        }
+    }
+    return ops;
+}
+
+// the 24-byte segment table entry {va, len, prot} for va, among the inserted bytes of [0, end): its offset
+i64 find_segment_entry(const Ops &o, i64 end, i64 va, i64 prot) {
+    i64 found = -1, s = 0;
+    const Bytes want = U64(uint64_t(va));
+    for (const Piece &q : o.p) {
+        if (s >= end) break;
+        if (!q.copy)
+            for (i64 k = 0; k + 24 <= q.len; k++)
+                if (std::equal(want.begin(), want.end(), q.lit.begin() + std::ptrdiff_t(k)) && rd(q.lit, k + 16, 8) == uint64_t(prot)) {
+                    need(found < 0, "relink: two segment entries for " + hx(va));
+                    found = s + k;
+                }
+        s += q.len;
+    }
+    need(found >= 0, "relink: no inserted segment entry for " + hx(va));
+    return found;
+}
+
+// the new helper's image as ops, from an earlier image's (v7.286 on) and the new container
+void relink_ops(Ops &o, const Bytes &helper) {
+    const std::optional<Bytes> hdr = o.known(0, 16);
+    need(hdr && std::memcmp(hdr->data(), "G3PROBE5", 8) == 0, "relink: the image header is not the build's own bytes");
+    const i64 flat = i64(rd(*hdr, 8, 8)), ip = o.size() - flat;
+    need(ip > 0 && ip < 0x1000000, "relink: bad image layout");
+    const i64 rw2e = find_segment_entry(o, ip, RW2, 6), de = rw2e + 24;
+    const std::optional<Bytes> dva = o.known(de, 8);
+    need(dva && rd(*dva, 0, 8) == uint64_t(D_SEG), "relink: the entry after rw2's is not the D segment's");
+    const i64 rw2_len = i64(rd(*o.known(rw2e, 24), 8, 8)), d_len = flat - D_SEG;
+    need(rw2_len == RW2_SEG_NMH, "relink: the earlier image is not a v7.286 or later image (rw2 segment " + hx(rw2_len) + ")");
+    need(d_len > D_XSTUB && d_len % PAGE == 0, "relink: the earlier image does not end with the D segment");
+
+    const Regions nw = regions_of(helper);
+    const std::optional<Bytes> entry = o.known(ip + HELPER, 4);
+    need(entry && nw.a.size() >= 4 && std::equal(entry->begin(), entry->end(), nw.a.begin()),
+         "helper entry changed: " + tohex(slice(nw.a, 0, std::min<i64>(4, i64(nw.a.size())))) + "; something now links ahead of u3_profile_event");
+    need(nw.has_d, "relink needs a version-2 container (region D)");
+    need(i64(nw.a.size()) <= HELPER_LIMIT, "helper region A is " + hx(i64(nw.a.size())) + " bytes, limit " + hx(HELPER_LIMIT));
+    need(i64(nw.b.size()) <= B_LIMIT, "helper region B is " + hx(i64(nw.b.size())) + " bytes, limit " + hx(B_LIMIT));
+    const i64 cs = i64(nw.c.size());
+    need(nw.c_init <= EXT_DATA_SIZE, "helper region C initial data runs past " + hx(EXT_DATA_SIZE));
+    need(cs <= EXT_DATA_SIZE || (cs > EXT_HIGH_OFF && cs - EXT_HIGH_OFF <= EXT_HIGH_SIZE_D),
+         "helper region C is " + hx(cs) + " bytes (low limit " + hx(EXT_DATA_SIZE) + ", high BSS " + hx(EXT_HIGH_SIZE_D) + ")");
+    for (i64 i = X_WINDOW0; i < std::min(X_WINDOW1, cs); i++) need(nw.c[size_t(i)] == 0, "new helper has data in the X window");
+    need(i64(nw.d.size()) <= D_SIZE, "helper region D is " + hx(i64(nw.d.size())) + " bytes, limit " + hx(D_SIZE));
+
+    // the D segment's length and the flat image's end follow region D
+    const i64 nd_len = D_XSTUB + ((i64(nw.d.size()) + PAGE - 1) & ~(PAGE - 1)), nflat = D_SEG + nd_len;
+    o.resize(ip + nflat);
+    o.put(8, U64(uint64_t(nflat)));
+    o.put(de, U64(uint64_t(D_SEG)) + U64(uint64_t(nd_len)) + U64(5));
+    // the regions as P2 fills them: each region, then zeros to its area's end; rw2 up to the segment's end except the X
+    // window, which keeps the builder's bytes
+    auto region = [&](i64 va, const Bytes &r, i64 area) {
+        Bytes b = r;
+        b.resize(size_t(area), 0);
+        o.put(ip + va, b);
+    };
+    region(HELPER, nw.a, 0xe000);
+    region(RX2, nw.b, B_LIMIT);
+    Bytes c = nw.c;
+    c.resize(size_t(RW2_SEG_NMH), 0);
+    o.put(ip + RW2, slice(c, 0, X_WINDOW0));
+    o.put(ip + RW2 + X_WINDOW1, slice(c, X_WINDOW1, i64(c.size())));
+    region(D_HELPER, nw.d, nd_len - D_XSTUB);
+}
+
+// the new helper's link.json from an earlier build's (v7.286 on) and the new container
+u3imp::Value relink(const u3imp::Value &old_link, const Bytes &helper) {
+    Ops o = read_ops(old_link);
+    const u3imp::Value *osz = old_link.get("output_size");
+    need(osz && osz->i == o.size(), "link.json size differs from its ops");
+    relink_ops(o, helper);
+    const std::string ops = write_ops(o);
+    uLongf zn = compressBound(uLong(ops.size()));
+    std::string z(zn, '\0');
+    need(compress2(reinterpret_cast<Bytef *>(z.data()), &zn, reinterpret_cast<const Bytef *>(ops.data()), uLong(ops.size()), 9) == Z_OK,
+         "zlib compress failed");
+    z.resize(zn);
+    const u3imp::Value *shell = old_link.get("shell_sha256");
+    need(shell && shell->kind == u3imp::Value::String, "link.json without shell_sha256");
+    return u3imp::obj({{"shell_sha256", u3imp::str(shell->s)}, {"output_size", u3imp::num(o.size())}, {"ops_zlib_b64", u3imp::str(b64_encode(z))}});
+}
+
 // ------------------------------------------------------------------------------------------------ P3 driver
 bool game_running() {   // the game runtime's process (Uncharted.exe on Windows, Uncharted elsewhere)
     std::string out, err;
@@ -1473,13 +1748,54 @@ int main_utf8(std::vector<std::string> a) {
         std::printf("%s\n", u3imp::sha256_hex(img).c_str());
         return 0;
     }
+    if (a.size() == 5 && a[0] == "relink") {   // relink <earlier build folder> <helper.bin> <out folder> <new version>
+        const fs::path from = u3imp::P(a[1]), to = u3imp::P(a[3]);
+        const u3imp::Value old_info = u3imp::load_json(from / "build.json");
+        const std::string shell = u3imp::read_text(from / "menu-shell.json");
+        const u3imp::Value link = relink(u3imp::load_json(from / "link.json"), u3imp::read_bytes(u3imp::P(a[2])));
+        const std::string link_text = u3imp::dump_indent1(link) + "\n";
+        // build.json: the earlier one with the new version and link.json hash, and no image hash (unknown without the game)
+        u3imp::Value info = u3imp::Value::object();
+        for (const auto &[k, v] : old_info.fields)
+            if (k != "image_sha256") info.set(k, v);
+        info.set("version", u3imp::str(a[4]));
+        u3imp::Value files = u3imp::Value::object();
+        files.set("link.json", u3imp::str(u3imp::sha256_hex(link_text)));
+        info.set("files", files);
+        fs::create_directories(to);
+        u3imp::write_text(to / "link.json", link_text);
+        u3imp::write_text(to / "menu-shell.json", shell);
+        u3imp::write_text(to / "build.json", u3imp::dump_indent1(info) + "\n");
+        std::printf("%s: v%s, %lld bytes of image, link.json %s\n", a[3].c_str(), a[4].c_str(), link.get("output_size")->i,
+                    u3imp::sha256_hex(link_text).c_str());
+        return 0;
+    }
+    if (a.size() == 4 && a[0] == "relink-check") {   // relink-check <ref folder> <earlier image> <helper.bin>
+        // P4 against P2 on the same inputs: the earlier image (every byte inserted) relinked with <helper.bin> must be
+        // the image P2 builds from the frozen references for it (LAN loop 0, every hook of v7.294 and later)
+        const fs::path ref = u3imp::P(a[1]);
+        const Bytes helper = u3imp::read_bytes(u3imp::P(a[3]));
+        ImageOptions o = opt;
+        o.xp_hooks = o.ps3net_hooks = o.anim16_hooks = o.nmh48 = o.glass41 = o.latejoin289 = o.weaponnum290 = o.legacy294 = true;
+        const Bytes p2 = build_image(ref_image(ref, 0), u3imp::read_bytes(ref / "profile-helper.bin"), helper, 0, o);
+        Ops ops;
+        Bytes earlier = u3imp::read_bytes(u3imp::P(a[2]));
+        ops.p.push_back({i64(earlier.size()), false, 0, std::move(earlier)});
+        relink_ops(ops, helper);
+        const std::optional<Bytes> p4 = ops.known(0, ops.size());
+        const bool same = p4 && *p4 == p2;
+        std::printf("%s: relink %s P2 (%zu bytes)\n", a[3].c_str(), same ? "=" : "DIFFERS FROM", p2.size());
+        return same ? 0 : 1;
+    }
     if (a.size() == 3 && a[0] == "all") {
         p3_all(u3imp::P(a[1]), u3imp::P(a[2]), do_install, opt);
         return 0;
     }
     std::fprintf(stderr, "usage: u3_helper_build link [--no-high-bss] [--Os] [--region-d] <source.c> <out.bin>\n"
                          "       u3_helper_build image [--no-high-bss] <ref folder> <helper.bin> <lan loop 0|1|2> <out.bin> [--xp | --ps3net | --anim16] [--nmh48] [--glass41] [--latejoin289] [--weaponnum290] [--legacy294]\n"
-                         "       u3_helper_build all [--no-high-bss] <src folder> <new folder> [--install]\n");
+                         "       u3_helper_build all [--no-high-bss] <src folder> <new folder> [--install]\n"
+                         "       u3_helper_build relink <earlier build folder> <helper.bin> <out folder> <new version>\n"
+                         "       u3_helper_build relink-check <ref folder> <earlier image> <helper.bin>\n");
     return 2;
 }
 

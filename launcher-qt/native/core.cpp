@@ -1292,6 +1292,18 @@ std::string u3_imported_version() {
 }
 std::string title() { return std::string(APP_TITLE) + version_suffix(u3_imported_version()); }
 
+// whether an imported image is the shipped helper build's: by the image's hash, or, for a build made without the game
+// (u3_helper_build relink: its build.json has no image_sha256), by the hash of the link.json it was linked with, which
+// with the checked menu shell fixes the image just as well
+bool u3_image_is_release(const Value *image, const Value &release) {
+    if (!image || !image->is_object() || !release.is_object()) return false;
+    const std::string want = text(release, "image_sha256");
+    if (!want.empty()) return text(*image, "sha256") == want;
+    const Value *files = release.get("files");
+    const std::string link = files && files->is_object() ? text(*files, "link.json") : "";
+    return !link.empty() && text(*image, "link_sha256") == link;
+}
+
 // (ready, why not): an imported multiplayer image of the shipped build, and its overlays
 std::pair<bool, std::string> u3_ready(const Value &s) {
     const std::string status = text(s, "status");
@@ -1304,8 +1316,7 @@ std::pair<bool, std::string> u3_ready(const Value &s) {
     if (!broken.empty()) return {false, "the import step " + broken + " failed: press RE-IMPORT / UPDATE"};
     const Value &release = u3_release();
     const Value *image = s.get("image");
-    const std::string sha = image ? text(*image, "sha256") : "";
-    if (!release.is_object() || sha != text(release, "image_sha256")) return {false, "imported for another multiplayer build: import again"};
+    if (!u3_image_is_release(image, release)) return {false, "imported for another multiplayer build: import again"};
     if (!is_file(image ? text(*image, "path") : "")) return {false, "the multiplayer image is missing: import again"};
     bool any = false;
     if (const Value *o = s.get("overlays"))
@@ -1334,7 +1345,7 @@ std::string u3_pending(const Value &s) {
     std::vector<std::string> parts;
     const Value &release = u3_release();
     const Value *image = s.get("image");
-    if (release.is_object() && (image ? text(*image, "sha256") : "") != text(release, "image_sha256")) parts.push_back("image");
+    if (release.is_object() && !u3_image_is_release(image, release)) parts.push_back("image");
     const std::string shipped = u3_shipped_id();
     const std::string recorded = text(s, "recipe_id");
     if (!shipped.empty() && (!recorded.empty() ? recorded != shipped : text(s, "recipe_version") != u3_recipe_version())) {

@@ -1,0 +1,105 @@
+# The Uncharted 3 helper, built without the game (u3mp/helper-source/tools/ci_build_helper.sh): P1 compiles the helper
+# from u3mp/helper-source, P4 (u3_helper_build relink) makes its link.json and build.json from the committed build folder
+# u3mp/patcher/build/v<old>. No game file and no reference image is needed or used.
+#
+# Pull requests that touch the helper or its build tools: the helper is built as a check (read-only token), and the new
+# build folder is kept as the run's artifact.
+# Run by hand on main (Actions > Helper > Run workflow): the same build, then the job moves v<old> to v<new> (git mv),
+# puts the new link.json and build.json there and pushes the branch helper-v<new>. The maintainer opens its pull request
+# (so the Windows, Linux and macOS builds run on it as on any other) and merges it when they pass.
+name: Helper
+
+on:
+  pull_request:
+    paths:
+      - 'u3mp/helper-source/**'
+      - 'u3mp/patcher/build/**'
+      - 'u3mp/patcher/importer/mpimage.cpp'
+      - 'u3mp/patcher/importer/common.cpp'
+      - '.github/workflows/helper.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'New helper version (empty: the next one, e.g. 7.324 -> 7.325)'
+        required: false
+        default: ''
+      title:
+        description: 'What the new helper changes (the commit subject after "U3 helper v<new>: ")'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # LLVM 22: the clang the maintainer's builds use (MSYS2 CLANG64), so the container comes out as the same bytes
+      - name: LLVM 22
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang-22 lld-22 zlib1g-dev
+          echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
+
+      - name: Build the helper
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          clang --version | head -1
+          bash u3mp/helper-source/tools/ci_build_helper.sh "$RUNNER_TEMP/helper" $VERSION
+          new=$(cat "$RUNNER_TEMP/helper/out/VERSION")
+          {
+            echo "### Helper v$new"
+            echo '```'
+            sha256sum "$RUNNER_TEMP/helper/src/profile-helper.bin" | sed 's|  .*/| |'
+            cat "$RUNNER_TEMP/helper/out/v$new/build.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # only the build folder: the spliced source in src/ holds the generated block, which is never published
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helper-build
+          path: ${{ runner.temp }}/helper/out/
+
+  version:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write   # pushes the branch helper-v<new>
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: helper-build
+          path: ${{ runner.temp }}/out
+
+      - name: New version folder
+        env:
+          TITLE: ${{ inputs.title }}
+          OUT: ${{ runner.temp }}/out
+        run: |
+          set -euo pipefail
+          new=$(cat "$OUT/VERSION") old=$(cat "$OUT/OLD_VERSION")
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "helper-v$new"
+          git mv "u3mp/patcher/build/v$old" "u3mp/patcher/build/v$new"
+          cp "$OUT/v$new/link.json" "$OUT/v$new/build.json" "u3mp/patcher/build/v$new/"
+          git add "u3mp/patcher/build/v$new"
+          printf 'U3 helper v%s: %s\n\nThe helper built on GitHub from main (%s): build.json (version, link.json hash) and\nlink.json; the build folder renamed from v%s.\n' \
+            "$new" "$TITLE" "$GITHUB_SHA" "$old" | git commit -q -F -
+          git push origin "helper-v$new"
+          echo "Branch helper-v$new pushed: open its pull request ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...helper-v$new)" >> "$GITHUB_STEP_SUMMARY"

@@ -77,4 +77,12 @@ for l in 0 1 2; do
     rm -f "$E"
     ok "Proof 2 loop $l: outside unchanged, A/B/C = container regions (+ X window, zeros), x-stub area unchanged"
 done
+
+# --- Proof 3 (P4 relink, the build without the game): an earlier image relinked with a container is P2's image of it.
+# RELINK_EARLIER: a shipped image of v7.286 or later (default outputs/builds/lan-lobby-v7.324/boot-linked.bin);
+# RELINK_HELPERS: the containers to try (default its own and, when present, the region C / D size variants in U3HB_TEST).
+E3=${RELINK_EARLIER:-$P/outputs/builds/lan-lobby-v7.324/boot-linked.bin}
+for h in ${RELINK_HELPERS:-$P/outputs/builds/lan-lobby-v7.324/profile-helper.bin $(ls "$W"/var-*/profile-helper.bin 2>/dev/null)}; do
+    "$T" relink-check "$REF" "$E3" "$h" > /dev/null && ok "Proof 3: relink of ${E3##*/} with $h = P2" || bad "Proof 3: relink differs from P2 for $h"
+done
 echo "all proofs passed"

@@ -121,7 +121,8 @@ reasons.
 The Uncharted 3 helper's source is `u3mp/helper-source/` (see CONTRIBUTING.md, section 7).
 
 In short: the contributor syncs their fork, edits only `u3mp/helper-source/`, and opens a pull request; the
-maintainer merges it, builds and ships the next helper version. Nobody else changes a version number or builds. Each
+maintainer merges it, builds and ships the next helper version (on GitHub: the `Helper` workflow, run by hand on
+main, see `u3mp/helper-source/README.md`). Nobody else changes a version number or builds. Each
 person writes only in their own marked spots and ports only the rows assigned to them, so changes never collide.
 When you work for a contributor:
 
