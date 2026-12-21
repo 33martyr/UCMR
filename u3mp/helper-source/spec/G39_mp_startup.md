@@ -557,8 +557,12 @@ stage "sign-in" does, per frame:
   `u3h_level_sync(2)` (the helper loads the net script module again), then `u3h_level_sync(0)`; when that answers
   RUNNING (0), the stage becomes "sync" and the step ends. The sync stage polls `u3h_level_sync(1, &step, note)` each
   frame and shows the step (never below what the bar showed); RUNNING: ends; RESTART (3): toast the note, startup
-  phase 0, back page (s + 648 not null), the stage stays; KEPT (2) with a note: toast; then the stage is "sign-in"
-  again.
+  phase 0, back page (s + 648 not null), the stage stays; KEPT (2) when `u3h_level_sync(5)` answers UPDATE_DUE (17):
+  as RESTART (toast the note, which says to open the launcher; startup phase 0, back page). The import is older than
+  the launcher's recipe or not finished, so this PC's level data differs from current players'. Objects placed
+  from level data (Plunder's idol spawns by spawn point id, PS3 0x31308c -> 0x2fddd4) would then be in other places
+  than on the others' screens. PS3 too goes online only with the current update. Any other KEPT with a note: toast;
+  then the stage is "sign-in" again. (An older runtime answers op 5 as a poll, never 17: KEPT goes on as before.)
 - Otherwise (LAN, or the switch): when `u3h_level_sync(1)` answers RUNNING (a Play Online sync the player left still
   writes files), the step ends.
 - When the press asked for it (G13 4.1, v7.312), the press's sign-in check runs once (online only): G13
