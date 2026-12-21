@@ -827,7 +827,12 @@ int Importer::run() {
 #endif
     lg("=== u2mp import " + now_text() + (a.server_only ? (a.no_fetch ? " (server set before the game starts)" : " (server phase)") : "") +
        " (converter " + CONV_VERSION + ")");
-    if (a.server_only && a.no_fetch) return place();
+    if (a.server_only && a.no_fetch) {
+        const int placed = place();
+        if (placed != 4) return placed;
+        a.no_fetch = false;
+        a.no_check = true;   // this server's own copy, no server asked
+    }
     // a server phase leaves the import's status as it is (cut off part-way, the import stays "imported"; finish() puts
     // the previous set back when it fails)
     if (!a.server_only) state.set("status", str("running"));
@@ -2884,11 +2889,18 @@ void Importer::settle(bool force) {
 }
 
 // u2import --server-only --no-fetch: run by the launcher before the game starts, so the game never starts with the files
-// of a server other than the one its DNS names (as u3import place_main). That server's set when this PC has it, else
-// the import's own ("base"); a set still missing is made when the player picks Multiplayer. Asks no server, converts
-// nothing. Exit 0: in place; 1: no set fits (the import is not changed).
+// of a server other than the one its DNS names (as u3import place_main). That server's set when this PC has it. When it
+// has none for this import (a new server, or an update of the import made the old one stale) but this server's own game
+// data is on this PC from an earlier Multiplayer, the set is made now from that copy (exit 4: the server phase runs with
+// --no-check, which asks no server), so the game starts with this server's files and needs no restart at Multiplayer.
+// Only without such a copy does the import's own set ("base") go in place and the set get made at Multiplayer. Asks no
+// server. Exit 0: in place; 1: no set fits (the import is not changed); 4: make this server's set from its own copy now.
 int Importer::place() {
     const std::string id = servers::id_of(a.dns), to = servers::fallback_id(out, id, shipped_id_text());
+    if (to != id && !strip(a.dns).empty() && data2_usable(servers::folder(out, id) / "data2" / DATA2_ID / "USRDIR")) {
+        lg("server sets: server " + id + " has no set for this import: made now from its own game data on this PC");
+        return 4;
+    }
     const servers::Active act = servers::active(out);
     if (to.empty()) {
         lg("server sets: none of server " + id + " or of the import to put in place");

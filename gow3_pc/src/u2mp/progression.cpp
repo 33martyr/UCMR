@@ -163,12 +163,24 @@ std::string npid_of(const U2oScore *r) { return std::string(r->npid, strnlen(r->
 // ---------------------------------------------------------------------------------------------
 // The store file.
 
+// The career and the players met are one community server's (PS3 kept the career on its server): each server has its
+// own file, <user dir>/u2mp/servers/<id>/progression.bin, and without a server id (no DNS) <user dir>/u2mp/progression.bin
+// is used. The single file of earlier versions holds what play on every server added up to; it becomes the file of the
+// first server played with this version (moved, so no other server gets it).
 std::string store_path() {
     const char *env = std::getenv("UNCHARTED_U2MP_PROGRESSION");
     if (env && *env) return env;
     const char *dir = runtime_file_user_dir();
-    std::string path = (dir && *dir) ? dir : ".";
-    return path + "/u2mp/progression.bin";
+    const std::string root = (dir && *dir) ? dir : ".", shared = root + "/u2mp/progression.bin", server = server_rel();
+    if (server.empty()) return shared;
+    const std::filesystem::path own = root + "/" + server + "/progression.bin";
+    std::error_code ec;
+    if (!std::filesystem::exists(own, ec) && std::filesystem::exists(shared, ec)) {
+        std::filesystem::create_directories(own.parent_path(), ec);
+        std::filesystem::rename(shared, own, ec);
+        if (!ec) log("progression: the profile of earlier versions is now this server's (%s)", server.c_str());
+    }
+    return own.string();
 }
 
 // Loads the store once per process. A file that cannot be read is set aside rather than overwritten,
@@ -786,6 +798,14 @@ uint32_t progression_headshots() {
     if (!image.base) return 0;
     load_store();
     return g_store.headshots;
+}
+
+std::string server_rel() {
+    const char *id = std::getenv("UNCHARTED_U2MP_SERVER");
+    bool usable = id && *id;
+    for (size_t n = 0; usable && id[n]; ++n)
+        usable = n < 32 && ((id[n] >= 'a' && id[n] <= 'z') || (id[n] >= '0' && id[n] <= '9'));
+    return usable ? std::string("u2mp/servers/") + id : std::string();
 }
 
 }  // namespace u2mp

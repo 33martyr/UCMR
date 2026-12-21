@@ -1517,6 +1517,45 @@ std::optional<std::vector<SUnit>> u2_weapon_settings_units(const Mod &m, int64_t
     return out;
 }
 
+// Uncharted 2: the net games list (symbol 0x3b9a067d, *net-games*: {s32 count; record *} whose records sit one after
+// another in an 'array' object). PS3 records take 0x80 bytes, the remaster's 0x90: its four pointers (a null one
+// stays null) take 8 bytes each. The first 284 records of every PS3 net-patch9 are the remaster's own net.bin records
+// in the same order (checked word for word: every value at its place); a server's net-patch9 adds games on its own
+// maps after them, which the generic layout placed wrongly (records of varying size). Runs as for the weapon settings.
+constexpr uint32_t kU2NetGames = 0x3b9a067d;
+constexpr int64_t kU2NetGameBody = 0x80, kU2NetGameBody4 = 0x90;   // PS3 / PS4 record bytes
+constexpr WeaponRun kU2NetGameRuns[] = {
+    {0x0, 0x48, 0x0, 'W'},  {0x48, 0x4c, 0x48, 'P'}, {0x4c, 0x50, 0x50, 'P'}, {0x50, 0x68, 0x58, 'W'},
+    {0x68, 0x6c, 0x70, 'P'}, {0x6c, 0x74, 0x78, 'W'}, {0x74, 0x78, 0x80, 'P'}, {0x78, 0x80, 0x88, 'W'},
+};
+
+// the units of the net games array at [s3, e3) (its type word first) when the module's *net-games* points at it;
+// nullopt when it does not, or when a record does not fit the layout (it then keeps the learned / generic layout)
+std::optional<std::vector<SUnit>> u2_net_games_units(const Mod &m, int64_t s3, int64_t e3) {
+    const int64_t body = s3 + 4;
+    int64_t count = -1;
+    for (const auto &s : m.syms)
+        if (s.s == kU2NetGames && s.v + 8 <= m.d.size() && m.is_slot(s.v + 4) && int64_t(m.ptr(s.v + 4)) == body)
+            count = int64_t(m.u32(s.v));
+    if (count <= 0 || e3 - body < count * kU2NetGameBody) return std::nullopt;
+    std::vector<SUnit> out{{0, 0, 'T', false}};
+    for (int64_t k = 0; k < count; k++)
+        for (const WeaponRun &r : kU2NetGameRuns)
+            for (int64_t o = r.from; o < r.to; o += 4) {
+                const int64_t at = body + k * kU2NetGameBody + o;
+                if (r.kd == 'W' && m.is_slot(uint64_t(at))) return std::nullopt;
+                if (r.kd == 'P' && !m.is_slot(uint64_t(at)) && m.u32(uint64_t(at)) != 0) return std::nullopt;
+                out.push_back({at - s3, 4 + k * kU2NetGameBody4 + r.to4 + (o - r.from), r.kd, false});
+            }
+    // after the records up to the next object: padding and strings no pointer reaches (a server module leaves
+    // net25-*.pak.diff names there), which nothing can read; dropped. A pointer there keeps the other layout.
+    for (int64_t at = body + count * kU2NetGameBody; at + 4 <= e3; at += 4) {
+        if (m.is_slot(uint64_t(at))) return std::nullopt;
+        out.push_back({at - s3, -1, 'D', false});
+    }
+    return out;
+}
+
 // extend a learned unit list to cover n3 PS3 bytes by repeating its tail period
 std::optional<std::vector<SUnit>> periodic_units(const std::vector<SUnit> &units, int64_t n3) {
     if (units.empty()) return std::nullopt;
@@ -1693,6 +1732,25 @@ Bytes Converter::convert(const Bytes &d3, Counts *rep_) const {
     };
     const Graph g = graph(m, decide);
     std::vector<Plan> plans;
+    // Uncharted 2: the names the map table's records (symbol 0x0dec97a4: {s32 count; record *}, PS3 records of 0x28
+    // bytes) hold: their package name (+0x14) and the names in their level list (+0x1c: {s32 count; entry *}, PS3
+    // entries {name *, id} of 8 bytes)
+    std::set<int64_t> map_pak_names;
+    if (g_u2)
+        for (const auto &s : m.syms)
+            if (s.s == 0x0dec97a4 && s.v + 8 <= m.d.size() && m.is_slot(s.v + 4)) {
+                const uint64_t recs = m.ptr(s.v + 4);
+                for (uint64_t k = 0, n = m.u32(s.v); k < n && recs + k * 0x28 + 0x28 <= m.d.size(); k++) {
+                    const uint64_t r = recs + k * 0x28;
+                    if (m.is_slot(r + 0x14)) map_pak_names.insert(int64_t(m.ptr(r + 0x14)));
+                    if (!m.is_slot(r + 0x1c)) continue;
+                    const uint64_t list = m.ptr(r + 0x1c);
+                    if (list + 8 > m.d.size() || !m.is_slot(list + 4)) continue;
+                    const uint64_t e = m.ptr(list + 4);
+                    for (uint64_t j = 0, c = m.u32(list); j < c && e + 8 * j + 8 <= m.d.size(); j++)
+                        if (m.is_slot(e + 8 * j)) map_pak_names.insert(int64_t(m.ptr(e + 8 * j)));
+                }
+            }
     for (size_t i = 0; i < g.objs.size(); i++) {
         const Obj &ob = g.objs[i];
         const auto [s3, e3] = region(ob);
@@ -1732,6 +1790,29 @@ Bytes Converter::convert(const Bytes &d3, Counts *rep_) const {
             }
             rep["u2-weapon-settings-unfit"]++;
         }
+        // Uncharted 2: a map's package name (map table record +0x14) is text. In a server module a name without a type
+        // header can share its object with bytes nothing points to (the next object's header, other names), or end
+        // past it (another pointer aims inside the name): the generic layout then swapped the name in 4-byte words
+        // (Night Village's "village-night-multi-pak" came out "lliv-egahginum-t-itl"). It is written as the string it
+        // is, whole up to its NUL; an object starting inside it keeps its own copy, and the bytes after it that
+        // nothing points to are left out.
+        if (g_u2 && !ob.hdr && !has_slot && map_pak_names.count(ob.t)) {
+            int64_t z = ob.t;
+            while (z < int64_t(m.reloc) && z - ob.t < 128 && m.d[size_t(z)] >= 0x20 && m.d[size_t(z)] < 0x7f) z++;
+            if (z > ob.t && z < int64_t(m.reloc) && m.d[size_t(z)] == 0) {
+                rep["u2-map-pak-name"]++;
+                pl.kind = "str", pl.align = 1, pl.endround = 1, pl.e3 = z + 1;
+                plans.push_back(std::move(pl));
+                continue;
+            }
+        }
+        if (g_u2 && ob.hdr && *ob.hdr == 0x1ed2e0a2)   // the remaster's net games record layout
+            if (auto us = u2_net_games_units(m, s3, e3)) {
+                rep["u2-net-games"]++;
+                pl.kind = "units", pl.align = 16, pl.endround = 8, pl.units = std::move(*us);
+                plans.push_back(std::move(pl));
+                continue;
+            }
         if (!ent) {
             rep["key-unknown"]++;
             rep["unknown-keys"] += 0;

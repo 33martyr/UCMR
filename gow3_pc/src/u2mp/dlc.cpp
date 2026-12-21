@@ -36,7 +36,8 @@
 //    (sid 0xf5899ce4: golden-weapons.edat .. dlc1.edat, skin-dlc2/3.edat with bits 0x10..0x8000) is a
 //    PS3 leftover: no PS4 code looks it up.
 //
-// 3. Map table, dc symbol 0x0dec97a4 in net.bin: {s32 count; rec*} at +8, 25 records of 0x38 bytes
+// 3. Map table, dc symbol 0x0dec97a4 in net.bin: {s32 count; rec*} at +8, 25 records of 0x38 bytes (a community
+//    server's net-patch9 adds maps of its own after them; netpatch.cpp binds its table when it fits)
 //    {+0 map id, +4/+8/+0xc text and image ids, +0x10 s32 map pack, +0x18 pak name, +0x20 pak id,
 //    +0x30 co-op, +0x34 ...}. Map pack 1 = facility (bdb1db2a, 7069f592) and ruins (d9be0a6d,
 //    37be4d69); map pack 2 = highrise (fde0cbdd, b89e363e) and museum (6577a65a, ee1d78ce); 0 = base.
@@ -66,6 +67,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <system_error>
 
@@ -171,9 +173,36 @@ bool pack_available(int32_t pack) {
 // the base map (assets audit 2026-11-09, GOTY-only import); with the map pack it is the flooded one.
 bool is_ruins(uint32_t map) { return map == 0xd9be0a6du || map == 0x37be4d69u; }
 
+// A map only the community server has (netpatch.cpp binds the server's map table): offered when the import converted
+// it, i.e. the level registry names its package (record +0x18). The registry is read again after net-patch9 changed
+// (another server's files in place).
+bool server_map_imported(const uint8_t *rec) {
+    static std::mutex lock;   // the menus and the session's net thread both ask
+    static uint64_t read_for = 0;
+    static std::string registry;
+    const std::lock_guard<std::mutex> hold(lock);
+    if (read_for != netpatch_file_hash()) {
+        read_for = netpatch_file_hash();
+        registry = read_guest_file(std::string(kRoot) + "pak22_ps4.txt");
+    }
+    const char *name = reinterpret_cast<const char *>(uintptr_t(*reinterpret_cast<const uint64_t *>(rec + 0x18)));
+    if (!name || !registry_names(registry, name, true)) return false;
+    // and every level of its level list (+0x28: {s32 count; {name *, id} *}, entries of 16 bytes)
+    const uint8_t *list = reinterpret_cast<const uint8_t *>(uintptr_t(*reinterpret_cast<const uint64_t *>(rec + 0x28)));
+    if (!list) return true;
+    const int32_t count = *reinterpret_cast<const int32_t *>(list);
+    const uint8_t *entries = reinterpret_cast<const uint8_t *>(uintptr_t(*reinterpret_cast<const uint64_t *>(list + 8)));
+    for (int32_t i = 0; entries && i < count; ++i) {
+        const char *level = reinterpret_cast<const char *>(uintptr_t(*reinterpret_cast<const uint64_t *>(entries + 16 * uint64_t(i))));
+        if (level && !registry_names(registry, level, true)) return false;
+    }
+    return true;
+}
+
 bool map_available(const uint8_t *rec) {
     const uint32_t map = *reinterpret_cast<const uint32_t *>(rec);
     const int32_t pack = *reinterpret_cast<const int32_t *>(rec + MAP_PACK);
+    if (netpatch_server_map(map)) return server_map_imported(rec);
     if (pack_available(pack)) return true;
     if (is_ruins(map)) {
         static int base_ruins = -1;

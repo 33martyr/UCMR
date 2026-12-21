@@ -3308,7 +3308,12 @@ bool menu_recent_players(std::vector<MenuRecent> &rows, std::string &status) {
                 if (time > n.first) n = {time, game};
             }
         };
-        if (const char *user = runtime_file_user_dir(); user && *user) read(std::string(user) + "/data/u3-recent-players.txt", "Uncharted 3");
+        // Uncharted 3's players met on this same community server only: its list is kept per server
+        // (<user>/data/servers/<id>, runtime_file.cpp), and a DNS gives both games the same id
+        if (const char *user = runtime_file_user_dir(); user && *user)
+            if (const std::string server = server_rel(); !server.empty())
+                read(std::string(user) + "/data/servers/" + server.substr(server.rfind('/') + 1) + "/u3-recent-players.txt",
+                     "Uncharted 3");
         if (const char *u2 = std::getenv("UNCHARTED_U2MP_RECENT"); u2 && *u2) read(u2, "Uncharted 2");
         met.clear();
         for (const auto &[name, n] : newest) met.push_back({name, n.second, n.first.substr(0, 10)});
