@@ -67,6 +67,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <string>
 #include <system_error>
@@ -176,15 +177,7 @@ bool is_ruins(uint32_t map) { return map == 0xd9be0a6du || map == 0x37be4d69u; }
 // A map only the community server has (netpatch.cpp binds the server's map table): offered when the import converted
 // it, i.e. the level registry names its package (record +0x18). The registry is read again after net-patch9 changed
 // (another server's files in place).
-bool server_map_imported(const uint8_t *rec) {
-    static std::mutex lock;   // the menus and the session's net thread both ask
-    static uint64_t read_for = 0;
-    static std::string registry;
-    const std::lock_guard<std::mutex> hold(lock);
-    if (read_for != netpatch_file_hash()) {
-        read_for = netpatch_file_hash();
-        registry = read_guest_file(std::string(kRoot) + "pak22_ps4.txt");
-    }
+bool server_map_in_registry(const uint8_t *rec, const std::string &registry) {
     const char *name = reinterpret_cast<const char *>(uintptr_t(*reinterpret_cast<const uint64_t *>(rec + 0x18)));
     if (!name || !registry_names(registry, name, true)) return false;
     // and every level of its level list (+0x28: {s32 count; {name *, id} *}, entries of 16 bytes)
@@ -197,6 +190,25 @@ bool server_map_imported(const uint8_t *rec) {
         if (level && !registry_names(registry, level, true)) return false;
     }
     return true;
+}
+
+// The answer is kept per map: the custom game list builder 0x654c80 asks for the whole map table once per game type
+// and map, again and again while the menu is open, and searching the registry's text each time took seconds per frame.
+bool server_map_imported(const uint8_t *rec) {
+    static std::mutex lock;   // the menus and the session's net thread both ask
+    static uint64_t read_for = 0;
+    static std::string registry;
+    static std::map<uint32_t, bool> imported;   // by map id
+    const std::lock_guard<std::mutex> hold(lock);
+    if (read_for != netpatch_file_hash()) {
+        read_for = netpatch_file_hash();
+        registry = read_guest_file(std::string(kRoot) + "pak22_ps4.txt");
+        imported.clear();
+    }
+    const uint32_t map = *reinterpret_cast<const uint32_t *>(rec);
+    const auto known = imported.find(map);
+    if (known != imported.end()) return known->second;
+    return imported[map] = server_map_in_registry(rec, registry);
 }
 
 bool map_available(const uint8_t *rec) {
