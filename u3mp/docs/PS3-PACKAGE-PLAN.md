@@ -101,19 +101,24 @@ PC players are not. So the package carries **our own RPCN client inside the game
    console that is not signed in, until the R2 RPCN menu adds an account. For an RPCS3 test of the layer itself: set
    RPCS3's "PSN status" to Disconnected for the game, so only the layer talks to RPCN.
 7. **Output and version names** (owner): the PS3 package is named `1.19YYYYMMDDHHMM` and the PS4 one
-   `1.03YYYYMMDDHHMM` (local time of the MAKE), so several packages a day never share a name. PS3 output folder
-   `UCMR U3 PS3 1.19YYYYMMDDHHMM` (U2: `UCMR U2 PS3 1.10YYYYMMDDHHMM`, the GOTY update's APP_VER 01.10) with:
-   - `<TITLE ID>/PARAM.SFO` (the player's installed update's, category GD, APP_VER kept), `<TITLE ID>/USRDIR/EBOOT.BIN`
-     (the patched ELF as a signed NPDRM SELF, `u3mp/ps3pkg-source/selfsign.h`: key revision 0x000A, free licence, keys read from RPCS3's key files and the loader's curve table `ldr_curves`, both fetched by the launcher at fixed commits and checked by SHA-256, none in the source; PS3HEN, custom firmware and RPCS3 start it. Without those inputs: in a fake SELF, unsigned, which only RPCS3 and some custom firmware start), `<TITLE ID>/USRDIR/ucmr/build.txt` (no rpcn.cfg: installing a package
-     keeps the one the game wrote);
-   - `<CONTENT ID>.pkg` (Content ID `<prefix>-<TITLE ID>_00-V119YYYYMMDDHHMM`): the same files as a PS3 package of the
-     unsigned kind, which needs no key (its data is scrambled with a SHA-1 stream seeded by its own digest). RPCS3
-     installs it (File > Install Packages) over `dev_hdd0/game/<TITLE ID>`; copying the `<TITLE ID>` folder there does
-     the same.
-   - `package.conf` and `README.txt`: for a player who builds the .pkg with their own tools.
+   `1.03YYYYMMDDHHMM` (local time of the MAKE), so several packages a day never share a name. The PS3 maker writes one
+   file, straight into the folder the player chose (no folder of its own, nothing next to it):
+   `<CONTENT ID>.pkg` (Content ID `<prefix>-<TITLE ID>_00-V119YYYYMMDDHHMM`; U2: `...-V110...`, the GOTY update's
+   APP_VER 01.10), a PS3 package of the unsigned kind, which needs no key (its data is scrambled with a SHA-1 stream
+   seeded by its own digest). PS3HEN, custom firmware and RPCS3 (File > Install Packages) install it over
+   `dev_hdd0/game/<TITLE ID>`. It holds:
+   - `PARAM.SFO` (the player's installed update's, category GD, APP_VER kept);
+   - `USRDIR/EBOOT.BIN` (the patched ELF as a signed NPDRM SELF, `u3mp/ps3pkg-source/selfsign.h`: key revision 0x000A, free licence, keys read from RPCS3's key files and the loader's curve table `ldr_curves`, both fetched by the launcher at fixed commits and checked by SHA-256, none in the source; PS3HEN, custom firmware and RPCS3 start it. Without those inputs: in a fake SELF, unsigned, which only RPCS3 and some custom firmware start);
+   - `USRDIR/ucmr/build.txt` (no rpcn.cfg: installing a package keeps the one the game wrote).
+
+   The maker's log is the launcher's own `ps3pkg-<game>.log` (in its user folder), not a file in the chosen folder.
 8. **Launcher** (UCMR `launcher-qt/native` core.cpp / pages.cpp; UCMR builds the maker from this repository with `tools/console_makers.sh`): the MULTIPLAYER page's Crossplay card gets two PS3 rows,
    "PS3 package maker - Uncharted 2" and "... - Uncharted 3", next to the PS4 row; same password gate as the PS4 row;
-   a fold-out with the decrypted EBOOT, the installed update folder and the output folder (no RPCN fields: see 5).
+   a fold-out with the output folder only (no RPCN fields: see 5). The package is made from the player's own PS3 copy,
+   the one the multiplayer import uses: its installed update (newest version, never another title's) and that
+   update's decrypted EBOOT. With no copy known, MAKE asks for it as the import's setup takes it (a folder, or a package
+   with its RAP licence) and stores it there. The rest is the import's own preparation: the title's newest update is
+   downloaded from Sony when no install of it is there, and its EBOOT is decrypted with the keys from RPCS3's key files.
 
 ## Files
 

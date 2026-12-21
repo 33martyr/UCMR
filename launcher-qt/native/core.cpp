@@ -1596,7 +1596,8 @@ void settings_import();
 void settings_pending();
 bool ps3_preparing(const std::string &game);
 std::string ps3_prep_status(const std::string &game);
-void ps3_prepare(const std::string &game, std::function<void()> then);
+void ps3_prepare(const std::string &game, std::function<void()> then, bool package = false,
+                 std::function<void(const std::string &)> fail = nullptr);
 std::vector<std::string> ps3_found_installs(const std::vector<std::string> &chosen);
 std::string u3_elf_path(const std::string &chosen, const std::vector<std::string> &folders);
 // an EBOOT.elf named in launcher.json (chosen by hand before 0.86.039) or in an import's state; "" once that file is
@@ -3530,17 +3531,27 @@ Ps3Found ps3_found(const std::vector<std::string> &chosen) {
 }
 std::vector<std::string> ps3_found_installs(const std::vector<std::string> &chosen) { return ps3_found(chosen).installs; }
 
+// Installed updates the PS3 package maker found with an EBOOT.BIN that is not the game's own (a UCMR package or
+// another patch is installed over it), since MAKE was last pressed: it never makes a package from them (core.cpp
+// ps3pkg_ready). Main thread only.
+std::set<std::string> &ps3pkg_patched() {
+    static std::set<std::string> folders;
+    return folders;
+}
+
 // What Import prepares for a game (ps3_prepare), worked out on the main thread from launcher.json: the game folders the
 // player chose and their title ids, the folders an install of the game may be in, the update still to download (the
 // newest one of each title, unless an install of it or newer is already somewhere: an install with its own EBOOT.BIN;
 // the import reads only its EBOOT, so the versions before it, like Uncharted 2's 1.01 to 1.08, are not downloaded),
 // and where the EBOOT the import reads is or may come from. What the game folder's dump holds (ps3_found) counts:
 // an update installed there, its package there (installed from there, not downloaded), a decrypted EBOOT there
-// (Uncharted 2 then needs no update at all: its import reads only the EBOOT).
+// (Uncharted 2 then needs no update at all: its import reads only the EBOOT). `package`: the plan of the PS3 package
+// maker (ps3pkg_make), which needs the installed update of the player's own title, so the update is planned also
+// when an EBOOT is there and another title's update is never planned.
 struct Ps3Plan {
     bool u3 = false;
     std::string data, games, chosen_elf, elf;   // elf: the EBOOT.elf there now (elf_found)
-    std::vector<std::string> chosen, folders, own, raps;
+    std::vector<std::string> chosen, folders, own, raps, titles;   // titles: the title ids of the chosen game folders
     std::vector<const ps3updates::Package *> todo;
     // Sony's free update, for when the game folder's own EBOOT cannot be decrypted (a store copy without its RAP
     // licence): its EBOOT needs none
@@ -3548,7 +3559,7 @@ struct Ps3Plan {
     std::vector<uint64_t> sizes;   // the EBOOT builds the import reads (known_builds.h)
     Ps3Found found;                // in the game folders' dumps
 };
-Ps3Plan ps3_plan(const std::string &game) {
+Ps3Plan ps3_plan(const std::string &game, bool package = false) {
     Ps3Plan p;
     p.u3 = game == "u3";
     p.data = ps3_data(game);
@@ -3585,30 +3596,41 @@ Ps3Plan ps3_plan(const std::string &game) {
         if (std::find(ids.begin(), ids.end(), id) != ids.end() && std::find(titles.begin(), titles.end(), id) == titles.end())
             titles.push_back(id);
     }
+    // the package maker: an install whose EBOOT.BIN is not the game's own (ps3pkg_patched) does not count as
+    // installed, and its title is the player's, so Sony's update of that title is planned
+    if (package)
+        for (const std::string &t : ps3pkg_patched()) {
+            const std::string id = ps3titles::key(ps3::sfo_value(port::path_utf8(join(t, "PARAM.SFO")), "TITLE_ID"));
+            const auto &ids = p.u3 ? ps3titles::u3_ids() : ps3titles::u2_ids();
+            if (std::find(ids.begin(), ids.end(), id) != ids.end() && std::find(titles.begin(), titles.end(), id) == titles.end())
+                titles.push_back(id);
+        }
+    const auto counts = [package](const std::string &t) { return !package || !ps3pkg_patched().count(t); };
     for (const std::string &id : titles) {
         std::string have;
         for (const std::string &f : look_in)
             for (const std::string &t : ps3_titles(f))
-                if (ps3titles::key(port::utf8(port::path_utf8(t).filename())) == id && is_file(join(join(t, "USRDIR"), "EBOOT.BIN")))
+                if (counts(t) && ps3titles::key(port::utf8(port::path_utf8(t).filename())) == id && is_file(join(join(t, "USRDIR"), "EBOOT.BIN")))
                     have = std::max(have, ps3::sfo_value(port::path_utf8(join(t, "PARAM.SFO")), "APP_VER"));
         for (const std::string &t : p.found.installs)
-            if (ps3titles::key(ps3::sfo_value(port::path_utf8(join(t, "PARAM.SFO")), "TITLE_ID")) == id)
+            if (counts(t) && ps3titles::key(ps3::sfo_value(port::path_utf8(join(t, "PARAM.SFO")), "TITLE_ID")) == id)
                 have = std::max(have, ps3::sfo_value(port::path_utf8(join(t, "PARAM.SFO")), "APP_VER"));
         const ps3updates::Package *newest = nullptr;
         for (const auto &pkg : ps3updates::PACKAGES)
             if (pkg.title == id) newest = &pkg;   // the table lists each title's packages oldest first
         if (newest && std::string(newest->version) > have) p.todo.push_back(newest);
-        else if (newest) p.fallback.push_back(newest);   // installed already: only if that install's EBOOT is locked
+        else if (newest && !package) p.fallback.push_back(newest);   // installed already: only if that install's EBOOT is locked
     }
     // a title with no update on Sony's server (Uncharted 2's store copies, 1.10 from the start): the first Uncharted 2
     // release that has one (the order of ps3titles.h, US first); its EBOOT (1.09) is a build the import reads
-    if (!p.u3 && p.todo.empty() && p.fallback.empty())
+    if (!package && !p.u3 && p.todo.empty() && p.fallback.empty())
         for (const std::string &id : ps3titles::u2_ids()) {
             for (const auto &pkg : ps3updates::PACKAGES)
                 if (pkg.title == id) p.fallback.assign(1, &pkg);
             if (!p.fallback.empty()) break;
         }
-    if (!p.u3 && wanted_size(p.elf, p.sizes)) p.todo.clear();   // Uncharted 2's import reads only the EBOOT
+    if (!package && !p.u3 && wanted_size(p.elf, p.sizes)) p.todo.clear();   // Uncharted 2's import reads only the EBOOT
+    p.titles = titles;
     return p;
 }
 
@@ -3616,6 +3638,34 @@ Ps3Plan ps3_plan(const std::string &game) {
 // the folders, or any title in a folder the player chose as the game: `own`), kept as <data>/eboot/<title folder>/
 // EBOOT.elf. Only a build of the version the import reads (plan.sizes): an EBOOT of another version is skipped; a store
 // copy's only with its RAP licence. Empty when there is none. Runs in the background.
+// a title folder's USRDIR/EBOOT.BIN, decrypted: a store copy's only with its RAP licence (ps3_rap looks for it from
+// `raps`). False: `error` says why. Runs in the background.
+bool title_elf(const std::string &t, const std::vector<std::string> &raps, const ps3::Keys &keys, std::string &elf, std::string &error) {
+    const std::string bin = join(join(t, "USRDIR"), "EBOOT.BIN");
+    std::string self;
+    if (!is_file(bin) || !port::read(port::path_utf8(bin), self, 256ull << 20)) {
+        error = bin + " can't be read.";
+        return false;
+    }
+    ps3::SelfInfo info;
+    ps3::Key16 licence;
+    const ps3::Key16 *with = nullptr;
+    if (ps3::self_info(self, info) && info.npdrm && info.licence != 3) {   // a paid licence: its RAP
+        const std::string rap = ps3_rap(info.content_id, raps);
+        if (rap.empty()) {
+            error = "The RAP licence of your copy (" + info.content_id + ".rap) was not found. Put it next to your "
+                    "game folder, then try again.";
+            return false;
+        }
+        if (!ps3::rap_licence(port::path_utf8(rap), keys, licence, error)) return false;
+        with = &licence;
+    }
+    return ps3::decrypt_self(self, keys, with, elf, error);
+}
+// where the launcher keeps the EBOOT.elf it decrypted from a title folder
+std::string kept_elf(const std::string &data, const std::string &t) {
+    return join(join(join(data, "eboot"), port::utf8(port::path_utf8(t).filename())), "EBOOT.elf");
+}
 std::string auto_elf(const Ps3Plan &plan, const ps3::Keys &keys) {
     std::vector<std::string> titles;
     for (int chosen = 1; chosen >= 0; --chosen)   // the player's own game folders first, any title id
@@ -3626,19 +3676,9 @@ std::string auto_elf(const Ps3Plan &plan, const ps3::Keys &keys) {
                     titles.push_back(t);
     std::string error;
     for (const std::string &t : titles) {
-        const std::string bin = join(join(t, "USRDIR"), "EBOOT.BIN");
-        std::string self, elf;
-        if (!is_file(bin) || !port::read(port::path_utf8(bin), self, 256ull << 20)) continue;
-        ps3::SelfInfo info;
-        ps3::Key16 licence;
-        const ps3::Key16 *with = nullptr;
-        if (ps3::self_info(self, info) && info.npdrm && info.licence != 3) {   // a paid licence: its RAP
-            const std::string rap = ps3_rap(info.content_id, plan.raps);
-            if (rap.empty() || !ps3::rap_licence(port::path_utf8(rap), keys, licence, error)) continue;
-            with = &licence;
-        }
-        if (!ps3::decrypt_self(self, keys, with, elf, error) || std::find(plan.sizes.begin(), plan.sizes.end(), uint64_t(elf.size())) == plan.sizes.end()) continue;
-        const std::string kept = join(join(join(plan.data, "eboot"), port::utf8(port::path_utf8(t).filename())), "EBOOT.elf");
+        std::string elf;
+        if (!title_elf(t, plan.raps, keys, elf, error) || std::find(plan.sizes.begin(), plan.sizes.end(), uint64_t(elf.size())) == plan.sizes.end()) continue;
+        const std::string kept = kept_elf(plan.data, t);
         std::error_code ec;
         std::filesystem::create_directories(port::path_utf8(kept).parent_path(), ec);
         if (write_text_file(kept, elf)) return kept;
@@ -3651,7 +3691,8 @@ std::string auto_elf(const Ps3Plan &plan, const ps3::Keys &keys) {
 // EBOOT decrypted; else, when the import's EBOOT is still missing, the player's own EBOOT.BIN decrypted (auto_elf). The
 // keys come from RPCS3's key files (ps3_fetch_keys). Only what is missing: nothing is downloaded or decrypted when it
 // is there already. Then `then` starts the import; after a failure it does not start and the player is told why. The
-// line of what it does shows in the import step (ps3_prep_status).
+// line of what it does shows in the import step (ps3_prep_status). The PS3 package maker runs it too (`package`: the
+// updates of its plan only, the EBOOT it prepares itself); a failure then goes to `fail`, not to the import's step.
 struct Ps3Prep {
     std::atomic<bool> busy{false};
     std::mutex lock;
@@ -3704,12 +3745,12 @@ bool move_into(const std::filesystem::path &from, const std::filesystem::path &t
     std::filesystem::remove_all(from, ec);
     return true;
 }
-void ps3_prepare(const std::string &game, std::function<void()> then) {
+void ps3_prepare(const std::string &game, std::function<void()> then, bool package, std::function<void(const std::string &)> fail) {
     Ps3Prep &prep = ps3_prep(game);
     if (prep.busy) return;
-    const Ps3Plan plan = ps3_plan(game);
-    const bool need_elf = plan.chosen_elf.empty() && !wanted_size(plan.elf, plan.sizes);
-    if (plan.chosen.empty() || (plan.todo.empty() && !need_elf)) {   // nothing to prepare (or no game folder: the import says)
+    const Ps3Plan plan = ps3_plan(game, package);
+    const bool need_elf = !package && plan.chosen_elf.empty() && !wanted_size(plan.elf, plan.sizes);   // the maker prepares its own
+    if ((plan.chosen.empty() && !package) || (plan.todo.empty() && !need_elf)) {   // nothing to prepare (or no game folder: the import says)
         then();
         return;
     }
@@ -3793,7 +3834,7 @@ void ps3_prepare(const std::string &game, std::function<void()> then) {
                               "Sony's free update.";
             }
         },
-        [&prep, game, then, failed] {
+        [&prep, game, then, failed, fail] {
             prep.busy = false;
             {
                 std::lock_guard<std::mutex> l(prep.lock);
@@ -3804,6 +3845,7 @@ void ps3_prepare(const std::string &game, std::function<void()> then) {
                 then();
                 return;
             }
+            if (fail) return fail(*failed);   // the PS3 package maker's own line
             (game == "u3" ? g.u3 : g.u2).step = "Import failed: " + *failed;
             tell("error", "The import did not start: " + *failed);
         });
@@ -3852,6 +3894,19 @@ std::string u2_elf_path(const std::string &chosen, const std::string &ps3) {
                      ps3.empty() ? std::vector<std::string>{} : ps3_found({ps3}).elves);
 }
 
+// A folder for Uncharted 3's import list (u3mp_ps3_u3), the disc dump or RPCS3's game folder: it replaces the earlier
+// folder of its kind.
+void u3_add_folder(const std::string &folder, bool disc) {
+    Value list = array();
+    if (const Value *old = g.config.get("u3mp_ps3_u3"))
+        for (auto &f : old->items) {
+            const std::string o = text(&f);
+            if (o != folder && exists(o) && u3_disc_folder(o) != disc) list.items.push_back(f);
+        }
+    list.items.push_back(Value::text(folder));
+    change_config("u3mp_ps3_u3", list);
+}
+
 // A PS3 package chosen in step 2 (which "ps3": the game, config <prefix>ps3_pkg / <prefix>ps3_rap) or step 3 ("dlc":
 // a DLC map pack, <prefix>dlc_pkg / <prefix>dlc_rap; pages.cpp game_buttons), installed with its RAP into the game's
 // ps3_data, in its game/ folder, in the background (ps3::install_pkg: nothing is written unless the RAP unlocks the
@@ -3859,15 +3914,17 @@ std::string u2_elf_path(const std::string &chosen, const std::string &ps3) {
 // U2 1.09 / 1.10: free, no licence) need no RAP, as in RPCS3. Then the import uses it: Uncharted 3 gets that folder in
 // its list, Uncharted 2 an installed game's title folder as its game folder (its DLC search looks in that folder by
 // itself: u2_dlc_source). prefix: "u3mp_" or "u2mp_".
-void ps3_install(const std::string &prefix, const std::string &which) {
+void ps3_install(const std::string &prefix, const std::string &which, std::function<void(bool)> then = nullptr) {
     static std::atomic<bool> busy{false};
     if (busy) {
         tell("info", "A PS3 package is being installed: wait until it has finished.");
+        if (then) then(false);
         return;
     }
     const std::string pkg = text(g.config, (prefix + which + "_pkg").c_str()), rap = text(g.config, (prefix + which + "_rap").c_str());
     if (pkg.empty()) {
         tell("info", "Choose the PS3 package (.pkg) first.");
+        if (then) then(false);
         return;
     }
     busy = true;
@@ -3877,7 +3934,7 @@ void ps3_install(const std::string &prefix, const std::string &which) {
                                              : std::vector<uint64_t>{known_builds::U2_PS3_109_ELF, known_builds::U2_PS3_110_ELF};
     struct Result { std::string title, error; bool update = false, dlc = false; };
     auto result = std::make_shared<Result>();
-    tell("info", "Installing the PS3 package into " + games + ". This takes a few minutes; you are told when it is done.");
+    if (!then) tell("info", "Installing the PS3 package into " + games + ". This takes a few minutes; you are told when it is done.");
     background(
         [=] {
             ps3::Keys keys;
@@ -3893,6 +3950,7 @@ void ps3_install(const std::string &prefix, const std::string &which) {
             busy = false;
             if (!result->error.empty()) {
                 tell("warning", "The PS3 package was not installed: " + result->error);
+                if (then) then(false);
                 return;
             }
             const std::string title = join(games, result->title);
@@ -3907,6 +3965,7 @@ void ps3_install(const std::string &prefix, const std::string &which) {
                 change_config("u3mp_ps3_u3", list);
             } else if (!result->update && !result->dlc) change_config("u2mp_ps3", Value::text(title));   // the game folder
             g_cache.clear();
+            if (then) return then(true);   // the caller goes on by itself
             tell("info", result->dlc ? "DLC installed into " + title + ". The import now uses its map packs."
                                      : "Installed into " + title + ", with its EBOOT prepared. The import now uses it.");
         });
@@ -4574,14 +4633,14 @@ void ps4pkg_make() {
 // One maker per game ("u2", "u3"). The package carries the network layer ps3net.bin (from the maker's folder, so a
 // package made after a launcher update has the newer layer). The PS3 player's RPCN account, RPCN server and community
 // DNS are set in the game (its R2 RPCN menu), not here. The request file lies in a private temporary folder, removed as
-// soon as the maker reports. Inputs (launcher.json "ps3pkg_<game>_<input>"; empty = the launcher's choice): elf (the
-// decrypted EBOOT), update (the installed update folder, with PARAM.SFO), out.
+// soon as the maker reports. Only the package itself goes to the folder the player chose (launcher.json
+// "ps3pkg_<game>_out"; empty: "PS3 package" in the multiplayer data folder); the maker's log stays in the launcher's folder.
 struct Ps3PkgRun : PkgRun {
     std::string request_dir;          // the private folder of its request file
     bool preparing = false;           // the signing files are being looked up (ps3_sign_files), before the maker starts
     std::string unsigned_why;         // why this run's package is not signed; empty when it is
 };
-const char *const PS3PKG_INPUTS[] = {"elf", "update", "out"};
+const char *const PS3PKG_INPUTS[] = {"out"};
 Ps3PkgRun ps3pkg_u2, ps3pkg_u3;
 
 Ps3PkgRun &ps3pkg_of(const std::string &game) { return game == "u2" ? ps3pkg_u2 : ps3pkg_u3; }
@@ -4590,88 +4649,88 @@ std::string ps3pkg_program() { return join(join(g.u3mp_dir, "ps3pkg"), port::pro
 std::string ps3pkg_layer() { return join(join(g.u3mp_dir, "ps3pkg"), "ps3net.bin"); }
 std::string ps3pkg_chosen(const std::string &game, const char *input) { return text(g.config, ("ps3pkg_" + game + "_" + input).c_str()); }
 
-// the decrypted EBOOT: the chosen file, else the multiplayer import's
-std::string ps3pkg_elf(const std::string &game) {
-    std::string elf = ps3pkg_chosen(game, "elf");
-    if (!elf.empty()) return elf;
-    if (game == "u3") {
-        elf = elf_named(g.config, "u3mp_ps3_elf");
-        if (elf.empty()) elf = elf_named(u3_state(), "ps3_elf");
-        const std::string kept = join(join(join(u3_data(), "ps3-kept"), "elf"), "EBOOT.elf");
-        if (elf.empty() && is_file(kept)) elf = kept;
-        return elf;
-    }
-    elf = elf_named(g.config, "u2mp_ps3_elf");
-    const std::string game_folder = text(g.config, "u2mp_ps3");
-    if (elf.empty() && !game_folder.empty()) {   // as the import looks for it: EBOOT.elf in the game folder's USRDIR
-        const std::string guess = join(join(as_path(game_folder), "USRDIR"), "EBOOT.elf");
-        if (is_file(guess)) elf = guess;
-    }
-    return elf;
-}
+// What a PS3 package is made from: an installed update of the player's game (a folder with PARAM.SFO and
+// USRDIR/EBOOT.BIN, as in dev_hdd0/game/<title id>) and that update's decrypted EBOOT. Both come from the player's own
+// copy of the game, as the multiplayer import knows it (ps3_plan: launcher.json's PS3 folders and the import's store
+// <data>/game), so a player who imported presses MAKE and is asked nothing. Without a copy MAKE asks for it
+// (ps3pkg_ask_copy) and stores it where the import's setup does. The rest is automatic: the import's own preparation
+// (ps3_prepare) downloads the title's newest update from Sony when no install of it is there, and MAKE decrypts the
+// update's EBOOT when none fits.
 
-// The installed update folder (dev_hdd0/game/<title id>, with PARAM.SFO): the chosen one, else the first install of
-// the game found from the PS3 folders the launcher knows (ps3titles.h, as the DLC import looks for them), the title
-// named in those folders' paths first (Uncharted 2: GOTY, NPUA80698, before the others); Uncharted 2 GOTY's own game
-// folder is an install too. Looked up at most every 3 seconds (the page asks for it with every model).
-std::string ps3pkg_update_found(const std::string &game) {
-    struct Found { std::string folder; std::chrono::steady_clock::time_point at; bool known = false; };
-    static Found found[2];
-    Found &f = found[game == "u2" ? 0 : 1];
-    const auto now = std::chrono::steady_clock::now();
-    if (f.known && now - f.at < std::chrono::seconds(3)) return f.folder;
-    f = Found{"", now, true};
-    std::vector<std::string> named;   // the launcher's PS3 folders and files, as they are
-    for (const char *key : {"u2mp_ps3_data", "u2mp_ps3", "u3mp_ps3_u2", "u3mp_ps3_elf", "u2mp_ps3_elf"})
-        named.push_back(text(g.config, key));
-    if (const Value *list = g.config.get("u3mp_ps3_u3"))
-        for (auto &x : list->items) named.push_back(text(&x));
-    named.push_back(ps3pkg_chosen(game, "elf"));
-    std::vector<port::fs::path> roots;
-    for (const std::string &n : named)
-        if (!n.empty() && is_dir(as_path(n))) roots.push_back(port::path_utf8(as_path(n)));
-    const std::vector<std::string> &all = game == "u2" ? ps3titles::u2_ids() : ps3titles::u3_ids();
-    std::vector<std::string> ids;
-    if (game == "u2") ids.push_back("NPUA80698");
-    for (const std::string &id : all)   // a title id in one of the paths goes first
-        for (const std::string &n : named)
-            if (ps3titles::key(n).find(id) != std::string::npos && std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
-    for (const std::string &id : all)
-        if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
-    for (const auto &t : ps3titles::find(roots, ids)) {
-        const std::string folder = port::utf8(t.second);
-        if (is_file(join(folder, "PARAM.SFO"))) return f.folder = folder;
-    }
-    const std::string own = text(g.config, "u2mp_ps3");
-    if (game == "u2" && !own.empty() && is_file(join(as_path(own), "PARAM.SFO"))) f.folder = as_path(own);
-    return f.folder;
+// an installed update, as the maker takes it (maker.cpp): a folder whose PARAM.SFO has a title id, an update version
+// (APP_VER "NN.NN") and CATEGORY GD (a disc game's installed update) or HG (a PSN game's folder). A disc's own
+// PS3_GAME, a DLC folder or a game-data folder is none.
+bool ps3pkg_is_update(const std::string &folder) {
+    if (folder.empty()) return false;
+    const auto sfo = port::path_utf8(folder) / "PARAM.SFO";
+    const std::string app_ver = ps3::sfo_value(sfo, "APP_VER"), category = ps3::sfo_value(sfo, "CATEGORY");
+    return !ps3::sfo_value(sfo, "TITLE_ID").empty() && app_ver.size() == 5 && app_ver[2] == '.' && (category == "GD" || category == "HG");
 }
-std::string ps3pkg_update(const std::string &game) {
-    const std::string chosen = ps3pkg_chosen(game, "update");
-    return !chosen.empty() ? as_path(chosen) : ps3pkg_update_found(game);
+// the size of the decrypted EBOOT of an update version the import knows (known_builds.h); 0: another version
+uint64_t ps3pkg_elf_size(const std::string &game, const std::string &app_ver) {
+    if (game == "u3") return app_ver == "01.19" ? known_builds::U3_PS3_119_ELF : 0;
+    return app_ver == "01.10" ? known_builds::U2_PS3_110_ELF : app_ver == "01.09" ? known_builds::U2_PS3_109_ELF : 0;
+}
+// The update first: the newest installed update of the player's own title among the PS3 folders, the launcher's store
+// first. The title is the one of the chosen game folders; a package of another title would install into a game folder
+// the player does not have, so another title's update is never taken (with no game folder chosen: any release of the
+// game). Then its EBOOT: the update's own EBOOT.elf, the one the launcher decrypted from it (kept_elf), or one of the
+// import's when it is the build of the update's version. `elf` empty: the update's EBOOT.BIN is still to be decrypted.
+struct Ps3PkgInputs { std::string update, elf; };
+Ps3PkgInputs ps3pkg_inputs(const std::string &game, const Ps3Plan &plan) {
+    Ps3PkgInputs in;
+    std::vector<std::string> folders, own;   // every title folder (the store's first); those of the chosen game folders
+    for (const std::string &f : plan.own)
+        if (exists(f)) for (const std::string &t : ps3_titles(f)) own.push_back(t);
+    for (const std::string &t : ps3_titles(plan.games)) folders.push_back(t);
+    for (const std::string &f : plan.folders)
+        for (const std::string &t : ps3_titles(f)) folders.push_back(t);
+    folders.insert(folders.end(), plan.found.installs.begin(), plan.found.installs.end());
+    const auto &ids = plan.u3 ? ps3titles::u3_ids() : ps3titles::u2_ids();
+    const bool known = !plan.titles.empty() || !own.empty();
+    std::string version;
+    for (const std::string &t : folders) {
+        if (ps3pkg_patched().count(t) || !ps3pkg_is_update(t) || !is_file(join(join(t, "USRDIR"), "EBOOT.BIN"))) continue;
+        const auto sfo = port::path_utf8(t) / "PARAM.SFO";
+        const std::string id = ps3titles::key(ps3::sfo_value(sfo, "TITLE_ID")), v = ps3::sfo_value(sfo, "APP_VER");
+        const bool mine = known ? std::find(plan.titles.begin(), plan.titles.end(), id) != plan.titles.end() ||
+                                      std::find(own.begin(), own.end(), t) != own.end()
+                                : std::find(ids.begin(), ids.end(), id) != ids.end();
+        if (!mine || v <= version) continue;
+        version = v;
+        in.update = t;
+    }
+    if (in.update.empty()) return in;
+    const std::string beside = join(join(in.update, "USRDIR"), "EBOOT.elf"), kept = kept_elf(plan.data, in.update);
+    const uint64_t want = ps3pkg_elf_size(game, version);
+    const auto fits = [want](const std::string &elf) {
+        return !elf.empty() && is_file(elf) && want && known_builds::bytes_of(port::path_utf8(elf)) == want;
+    };
+    if (is_file(beside)) in.elf = beside;
+    else if (is_file(kept) && (!want || fits(kept))) in.elf = kept;
+    else {
+        std::vector<std::string> other = {plan.chosen_elf, plan.elf};
+        if (plan.u3) {
+            other.push_back(elf_named(u3_state(), "ps3_elf"));
+            other.push_back(join(join(join(u3_data(), "ps3-kept"), "elf"), "EBOOT.elf"));
+        }
+        for (const std::string &elf : other)
+            if (in.elf.empty() && fits(elf)) in.elf = elf;
+    }
+    return in;
 }
 std::string ps3pkg_out(const std::string &game) {
     const std::string chosen = ps3pkg_chosen(game, "out");
     return as_path(!chosen.empty() ? chosen : join(game == "u2" ? u2_dir() : u3_data(), "PS3 package"));
 }
-// one of the inputs, chosen or cleared
+// where the package goes, chosen or cleared
 void ps3pkg_input(const std::string &game, const std::string &key, bool choose) {
     const std::string config = "ps3pkg_" + game + "_" + key;
     if (!choose) return change_config(config, Value::text(""));
-    const auto set = [config](const Value &a) {
+    ask_path("directory", "Pick the folder the PS3 package goes to", "", array(), [config](const Value &a) {
         if (!text(&a).empty()) change_config(config, a);
-    };
-    if (key == "elf") {
-        Value types = array();
-        types.items = {pair("PS3 executable (ELF)", "*.elf"), pair("All files", "*.*")};
-        return ask_path("open", "Pick the EBOOT.elf of " + ps3pkg_title(game) + "'s installed update", "", types, set);
-    }
-    ask_path("directory",
-             key == "update" ? "Pick " + ps3pkg_title(game) + "'s installed update folder (the one with PARAM.SFO)"
-                             : "Pick the folder the PS3 package goes to",
-             "", array(), set);
+    });
 }
-
 // the request file's private folder goes as soon as the maker has read it
 void ps3pkg_forget_request(Ps3PkgRun &r) {
     if (r.request_dir.empty()) return;
@@ -4682,36 +4741,169 @@ void ps3pkg_forget_request(Ps3PkgRun &r) {
 
 void ps3pkg_start(const std::string &game, const std::string &elf, const std::string &update, const std::string &out, const SignFiles &sign);
 
-// MAKE: checks the inputs, gets the signing files in the background (ps3_sign_files: the package's EBOOT.BIN is signed,
-// so PS3HEN and custom firmware start it), then starts the maker (ps3pkg_start).
-void ps3pkg_make(const std::string &game) {
+void ps3pkg_make(const std::string &game, bool given = false);
+
+// MAKE's question when no copy of the game is known: the player's own copy, as the import's setup takes it (a folder,
+// or a package with its RAP licence, installed by ps3_install), stored where that setup stores it. Then MAKE goes on.
+void ps3pkg_ask_copy(const std::string &game) {
+    const std::string title = ps3pkg_title(game);
+    ask("yesno", "The PS3 package is made from your own PS3 copy of " + title + ". The launcher gets the rest by itself: the "
+                 "game's newest update from Sony and its prepared EBOOT.\n\nIs your copy a folder (a disc dump, or the game "
+                 "installed in RPCS3)?\n\nYes: you choose the folder.\nNo: you choose its package (.pkg) and RAP licence.",
+        [game, title](const Value &folder) {
+            if (folder.truthy())
+                return ask_path("directory", "Pick your PS3 " + title + " folder (a disc dump, or the game's folder in dev_hdd0/game)", "",
+                                array(), [game](const Value &a) {
+                                    std::string f = text(&a);
+                                    if (f.empty()) return;
+                                    if (ps3_title_id(f).empty() && ps3_titles(f).empty())
+                                        return tell("error", f + " is not a PS3 game folder: it has no PARAM.SFO and no USRDIR.");
+                                    const std::string id = ps3titles::key(ps3_title_id(f));
+                                    const auto &other = game == "u3" ? ps3titles::u2_ids() : ps3titles::u3_ids();
+                                    if (std::find(other.begin(), other.end(), id) != other.end())
+                                        return tell("error", f + " is a copy of " + ps3pkg_title(game == "u3" ? "u2" : "u3") + " (" + id +
+                                                             "), not of " + ps3pkg_title(game) + ".");
+                                    if (game == "u3") {
+                                        // a disc dump's PS3_GAME: the import's list takes its USRDIR
+                                        if (is_file(join(join(join(join(f, "USRDIR"), "build"), "main"), "pak23.psarc"))) f = join(f, "USRDIR");
+                                        u3_add_folder(f, u3_disc_folder(f));
+                                    } else change_config("u2mp_ps3", Value::text(f));
+                                    ps3pkg_make(game, true);
+                                });
+            Value types = array();
+            types.items = {pair("PS3 package", "*.pkg"), pair("All files", "*.*")};
+            ask_path("open", "Pick the package (.pkg) of your copy of " + title, "", types, [game](const Value &p) {
+                const std::string pkg = text(&p);
+                if (pkg.empty()) return;
+                Value types = array();
+                types.items = {pair("RAP licence", "*.rap"), pair("All files", "*.*")};
+                ask_path("open", "Pick the package's RAP licence (<content id>.rap). Cancel: it needs none (the game's own update)", "",
+                         types, [game, pkg](const Value &rap) {
+                             Ps3PkgRun &r = ps3pkg_of(game);
+                             if (r.preparing || process_running(r.run.proc)) return;
+                             const std::string prefix = game == "u3" ? "u3mp_" : "u2mp_";
+                             change_config(prefix + "ps3_pkg", Value::text(pkg));
+                             change_config(prefix + "ps3_rap", Value::text(text(&rap)));
+                             r.preparing = true;
+                             r.run.step = "Installing your PS3 package ...";
+                             ps3_install(prefix, "ps3", [game](bool installed) {
+                                 Ps3PkgRun &r = ps3pkg_of(game);
+                                 r.preparing = false;
+                                 r.run.step.clear();
+                                 if (installed) ps3pkg_make(game, true);
+                             });
+                         });
+            });
+        });
+}
+// nothing to make the package from in the player's copy: says so, and offers the question again
+void ps3pkg_none(const std::string &game) {
+    Ps3PkgRun &r = ps3pkg_of(game);
+    r.preparing = false;
+    r.run.step.clear();
+    const std::string title = ps3pkg_title(game);
+    ask("yesno", "The PS3 package of " + title + " can't be made from your copy: no installed update of it was found (a folder "
+                 "with PARAM.SFO and USRDIR/EBOOT.BIN), and Sony's server has none to download for it.\n\nChoose another copy of " +
+                 title + "?",
+        [game](const Value &again) {
+            if (again.truthy()) ps3pkg_ask_copy(game);
+        });
+}
+
+void ps3pkg_ready(const std::string &game, const std::string &out);
+
+// MAKE: with no copy of the game known it asks for one (ps3pkg_ask_copy; `given`: it just did). Then the import's own
+// preparation downloads and installs the update that is missing (ps3_prepare), and ps3pkg_ready goes on.
+void ps3pkg_make(const std::string &game, bool given) {
     Ps3PkgRun &r = ps3pkg_of(game);
     const std::string title = ps3pkg_title(game);
     if (r.preparing || process_running(r.run.proc))
         return tell("info", "The PS3 package of " + title + " is being made: wait until it has finished.");
+    if (ps3_preparing(game)) return tell("info", "The import is preparing your PS3 files: press MAKE when it has finished.");
     const std::string exe = ps3pkg_program();
     if (!is_file(exe) || !is_file(ps3pkg_layer())) return tell("info", "The PS3 package maker is not in this launcher package.");
-    const std::string elf = ps3pkg_elf(game), update = ps3pkg_update(game);
-    if (elf.empty() || !is_file(elf))
-        return tell("error", "Choose the EBOOT.elf of " + title + "'s installed update under \"PS3 package (" + title +
-                             "): what it is made from\".");
-    if (update.empty() || !is_file(join(update, "PARAM.SFO")))
-        return tell("error", "Choose " + title + "'s installed update folder (the one with PARAM.SFO, e.g. RPCS3's "
-                             "dev_hdd0/game/" + (game == "u2" ? "NPUA80698" : "BCES01670") + ") under \"PS3 package (" + title +
-                             "): what it is made from\".");
+    if (!given) ps3pkg_patched().clear();   // pressed by the player: every install is looked at again
+    const Ps3Plan plan = ps3_plan(game, true);
+    bool copy = false;   // a game folder that is there (one that is gone counts as none)
+    for (const std::string &f : plan.chosen) copy = copy || exists(f);
+    if (!copy && plan.todo.empty() && ps3pkg_inputs(game, plan).update.empty()) return given ? ps3pkg_none(game) : ps3pkg_ask_copy(game);
     const std::string out = ps3pkg_out(game);
     std::error_code ec;
     std::filesystem::create_directories(port::path_utf8(out), ec);
     if (ec || !is_dir(out)) return tell("error", "The folder " + out + " can't be written to.");
     r.preparing = true;
-    r.run.step = "Getting the signing files ...";
-    const std::vector<std::string> datas = {ps3_data(game), ps3_data(game == "u2" ? "u3" : "u2")};
-    const std::string own_curves = join(ps3_dir(), "ldr_curves");
-    auto sign = std::make_shared<SignFiles>();
-    background([=] { ps3_sign_files(datas, own_curves, *sign); }, [=] {
-        ps3pkg_of(game).preparing = false;
-        ps3pkg_start(game, elf, update, out, *sign);
+    r.run.step = "Preparing your PS3 files ...";
+    ps3_prepare(game, [game, out] { ps3pkg_ready(game, out); }, true, [game, title](const std::string &why) {
+        Ps3PkgRun &r = ps3pkg_of(game);
+        r.preparing = false;
+        r.run.step = "Stopped: " + why;
+        tell("error", "The PS3 package of " + title + " was not made: " + why);
     });
+}
+
+// The update is there: in the background its EBOOT is decrypted when no EBOOT.elf fits (kept in <data>/eboot), and the
+// signing files are fetched (ps3_sign_files: the package's EBOOT.BIN is signed, so PS3HEN and custom firmware start
+// it). Then the maker starts (ps3pkg_start).
+void ps3pkg_ready(const std::string &game, const std::string &out) {
+    Ps3PkgRun &r = ps3pkg_of(game);
+    const Ps3Plan plan = ps3_plan(game, true);
+    const Ps3PkgInputs in = ps3pkg_inputs(game, plan);
+    if (in.update.empty()) return ps3pkg_none(game);
+    r.preparing = true;
+    r.run.step = in.elf.empty() ? "Preparing the EBOOT ..." : "Getting the signing files ...";
+    const std::vector<std::string> datas = {ps3_data(game), ps3_data(game == "u2" ? "u3" : "u2")}, raps = plan.raps;
+    const std::string own_curves = join(ps3_dir(), "ldr_curves"), data = plan.data, update = in.update;
+    auto sign = std::make_shared<SignFiles>();
+    auto elf = std::make_shared<std::string>(in.elf);
+    auto error = std::make_shared<std::string>();
+    auto patched = std::make_shared<bool>(false);
+    // the build the update's version must decrypt to (0: a version the launcher does not know, taken as it is)
+    const uint64_t want = ps3pkg_elf_size(game, ps3::sfo_value(port::path_utf8(update) / "PARAM.SFO", "APP_VER"));
+    background(
+        [=] {
+            if (elf->empty()) {
+                ps3::Keys keys;
+                std::string text;
+                if (!ps3_fetch_keys(data, *error) || !ps3_keys(data, keys, *error) || !title_elf(update, raps, keys, text, *error)) return;
+                if (want && text.size() != want) {   // not the game's own EBOOT: nothing is kept of it
+                    *patched = true;
+                    return;
+                }
+                const std::string kept = kept_elf(data, update);
+                std::error_code ec;
+                std::filesystem::create_directories(port::path_utf8(kept).parent_path(), ec);
+                if (!write_text_file(kept, text)) {
+                    *error = kept + " can't be written.";
+                    return;
+                }
+                *elf = kept;
+            }
+            ps3_sign_files(datas, own_curves, *sign);
+        },
+        [=] {
+            Ps3PkgRun &r = ps3pkg_of(game);
+            r.preparing = false;
+            if (*patched) {
+                // A UCMR package (or another patch) is installed over this update. It is set aside; when Sony has the
+                // title's update MAKE starts again and installs that one, else the player is told what to do.
+                ps3pkg_patched().insert(update);
+                const std::string id = ps3titles::key(ps3::sfo_value(port::path_utf8(update) / "PARAM.SFO", "TITLE_ID"));
+                for (const auto &pkg : ps3updates::PACKAGES)
+                    if (pkg.title == id) {
+                        r.run.step.clear();
+                        return ps3pkg_make(game, true);
+                    }
+                r.run.step = "Stopped: the EBOOT.BIN of your copy is not the game's own.";
+                return tell("error", "The EBOOT.BIN of your copy (" + update + ") is not the game's own: a PS3 package made here "
+                                     "(or another patch) is installed over it, and Sony's server has no update of " + id +
+                                     " to take instead. Put the game's original EBOOT.BIN back, then press MAKE again.");
+            }
+            if (elf->empty()) {
+                r.run.step = "Stopped: " + *error;
+                return tell("error", "The EBOOT of your copy of " + ps3pkg_title(game) + " could not be prepared: " + *error);
+            }
+            ps3pkg_start(game, *elf, update, out, *sign);
+        });
 }
 
 // The maker's run, with the signing files MAKE found. Without them (sign.error says why) the maker writes an unsigned
@@ -4755,7 +4947,7 @@ void ps3pkg_start(const std::string &game, const std::string &elf, const std::st
     std::string error;
     close_process(r.run.proc);
     r.run = Import();
-    r.log = join(out, "ps3pkg.log");
+    r.log = join(g.user_dir, "ps3pkg-" + game + ".log");   // in the launcher's own folder: only the package goes to `out`
     r.run.proc = spawn_logged({ps3pkg_program(), "--request", request}, join(g.u3mp_dir, "ps3pkg"), r.log, false, error);
     if (!r.run.proc) {
         ps3pkg_forget_request(r);
@@ -4768,16 +4960,16 @@ void pkg_poll_all() {
     pkg_poll(ps4pkg_run, "@PS4PKG ", " (build the update package from it with your PKG tool)", [](bool) {});
     for (const char *game : {"u2", "u3"}) {
         Ps3PkgRun &r = ps3pkg_of(game);
-        const std::string done = r.unsigned_why.empty() ? " (what to do with it: its README.txt)"
-                                                        : " (NOT signed, so only RPCS3 and some custom firmware start it. " + r.unsigned_why + ")";
+        const std::string done = r.unsigned_why.empty()
+                                     ? " (install it over the game's update: on a PS3 with PS3HEN or custom firmware, or in RPCS3)"
+                                     : " (NOT signed, so only RPCS3 and some custom firmware start it. " + r.unsigned_why + ")";
         pkg_poll(r, "@PS3PKG ", done, [&r](bool) {
             if (!r.run.step.empty() && r.run.step != "Starting ...") ps3pkg_forget_request(r);   // read: off the disk
         });
     }
 }
 
-// what the page shows of the makers: their lines, the PS3 makers'
-// fallbacks (on the Multiplayer tabs only: the look-up reads the disk)
+// what the page shows of the makers: their lines, and where each PS3 package goes
 Value pkg_model() {
     Value m = Value::object();
     Value ps4 = Value::object();
@@ -4786,9 +4978,8 @@ Value pkg_model() {
     for (const char *game : {"u2", "u3"}) {
         const Ps3PkgRun &r = ps3pkg_of(game);
         Value p = Value::object();
-        p.set("status", Value::text(r.run.step));
-        p.set("elf", Value::text(ps3pkg_elf(game)));
-        p.set("update", Value::text(ps3pkg_update_found(game)));
+        // while the import's preparation works for the maker (ps3_prepare): its line, e.g. the download from Sony
+        p.set("status", Value::text(r.preparing && ps3_preparing(game) ? ps3_prep_status(game) : r.run.step));
         p.set("out", Value::text(ps3pkg_out(game)));
         m.set(std::string("ps3_") + game, p);
     }
@@ -4796,7 +4987,7 @@ Value pkg_model() {
 }
 
 // the makers' actions (pages.cpp act_mp): ps4pkg, ps4pkg_<input>_choose / _clear, ps3pkg_<game>,
-// ps3pkg_<game>_<input>_choose / _clear
+// ps3pkg_<game>_out_choose / _clear
 bool pkg_call(const std::string &name, const Value &v) {
     if (name == "ps4pkg") return ps4pkg_make(), true;
     if (name.compare(0, 7, "ps4pkg_") == 0) {
@@ -4932,16 +5123,7 @@ void call(const std::string &name, const Value *value) {
         const bool disc = name == "u3mp_disc_choose";
         ask_path("directory", disc ? "Pick your Uncharted 3 disc dump's PS3_GAME/USRDIR" : "Pick RPCS3's dev_hdd0/game folder",
                  "", array(), [disc](const Value &a) {
-                     const std::string folder = text(&a);
-                     if (folder.empty()) return;
-                     Value list = array();
-                     if (const Value *old = g.config.get("u3mp_ps3_u3"))
-                         for (auto &f : old->items) {
-                             const std::string o = text(&f);
-                             if (o != folder && exists(o) && u3_disc_folder(o) != disc) list.items.push_back(f);
-                         }
-                     list.items.push_back(Value::text(folder));
-                     change_config("u3mp_ps3_u3", list);
+                     if (!text(&a).empty()) u3_add_folder(text(&a), disc);
                  });
     }
     else if (name == "u3mp_data_change") {

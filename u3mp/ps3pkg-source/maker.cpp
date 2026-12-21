@@ -2,7 +2,7 @@
 //   ucmr_ps3pkg --request <request.json>
 // request.json: game ("u2" | "u3"), elf (the player's decrypted EBOOT), update (the installed update's folder, e.g.
 // RPCS3 dev_hdd0/game/BCES01670, holding PARAM.SFO and USRDIR/EBOOT.BIN), layer (ps3net.bin, or root = the launcher's
-// folder with u3mp/patcher/ps3pkg/ps3net.bin), out (the parent folder of the package folder), optional time
+// folder with u3mp/patcher/ps3pkg/ps3net.bin), out (the folder the .pkg is written to), optional time
 // ("YYYYMMDDHHMM", default: now, local time), layer_version. Progress goes to stdout as "@PS3PKG {json}" lines (step,
 // note, error, pkg = the .pkg file), like ucmr_ps4pkg. Optional rpcs3_keys (the folder holding RPCS3's key_vault.h and
 // key_vault.cpp, as the launcher keeps them) and ldr_curves (the loader's curve table, the file scetool reads as
@@ -10,14 +10,15 @@
 // the community DNS in the game itself (the R2 RPCN menu, ppu/rpcn_menu.cpp), which writes USRDIR/ucmr/rpcn.cfg on the
 // console. Older launchers' rpcn_* request keys are ignored.
 //
-// Output (u3mp/docs/PS3-PACKAGE-PLAN.md section 7): <out>/UCMR U3 PS3 1.19YYYYMMDDHHMM/ with
-//   <TITLE ID>/PARAM.SFO                  the update's, unchanged (CATEGORY GD, or HG for a PSN game folder)
-//   <TITLE ID>/USRDIR/EBOOT.BIN           the decrypted ELF with the layer injected (ps3elf.h), as a signed NPDRM SELF
-//                                         (selfsign.h: PS3HEN, custom firmware and RPCS3) when the keys are given,
-//                                         else in a fake SELF (fakeself.h: unsigned, no key) for RPCS3 and some CFW
-//   <TITLE ID>/USRDIR/ucmr/build.txt      what was made, from what
-//   <CONTENT ID>.pkg                      the same files as an unsigned PS3 package (pkgfile.h): RPCS3 installs it
-//   package.conf, README.txt              for a console that takes no fake SELF: the player signs with their own tools
+// Output (u3mp/docs/PS3-PACKAGE-PLAN.md section 7): <out>/<CONTENT ID>.pkg, nothing else. It is an unsigned PS3
+// package (pkgfile.h), which PS3HEN, custom firmware and RPCS3 install, holding:
+//   PARAM.SFO                  the update's, unchanged (CATEGORY GD, or HG for a PSN game folder)
+//   USRDIR/EBOOT.BIN           the decrypted ELF with the layer injected (ps3elf.h), as a signed NPDRM SELF
+//                              (selfsign.h: PS3HEN, custom firmware and RPCS3) when the keys are given,
+//                              else in a fake SELF (fakeself.h: unsigned, no key) for RPCS3 and some CFW
+//   USRDIR/ucmr/build.txt      what was made, from what
+// Optional unpacked (true): the same files also go, not packed, into <out>/<CONTENT ID>/<TITLE ID> (a maintainer's test
+// that copies them into RPCS3's folder, launcher-test/rpcs3-install-package.ps1).
 #include <cstdio>
 #include <ctime>
 #include <exception>
@@ -65,7 +66,6 @@ void write_file(const fs::path &p, const void *d, size_t n) {
     std::ofstream f(p, std::ios::binary | std::ios::trunc);
     if (!f.write((const char *)d, (std::streamsize)n)) throw std::runtime_error("cannot write " + p.u8string());
 }
-void write_text(const fs::path &p, const std::string &s) { write_file(p, s.data(), s.size()); }
 
 std::string text(const json::Value &v, const char *key) {
     const json::Value *f = v.get(key);
@@ -206,9 +206,6 @@ int make(const json::Value &req) {
                          (r.plans.tables.empty() ? "the hidden loading heap" : "the I/O loading heap") + " to code and data, for the layer");
 
     emit("step", "Writing the package");
-    const std::string ver = short_version(app_ver);
-    const fs::path pkg = out / fs::u8path("UCMR " + std::string(game == "u2" ? "U2" : "U3") + " PS3 " + ver + time);
-    const fs::path tdir = pkg / fs::u8path(title);
     const std::string build_txt = "game=" + game + "\ntitle_id=" + title + "\napp_ver=" + app_ver + "\nbuild=" + time +
                                   "\nlayer_version=" + layer_version + "\nlayer_bytes=" + std::to_string(layer.image.size()) +
                                   "\nimports=" + std::to_string(r.imports) + "\nmemory_moved_kib=" + std::to_string(r.budget_moved >> 10) +
@@ -237,8 +234,9 @@ int make(const json::Value &req) {
         emit("note", wrapped ? "EBOOT.BIN is a fake SELF (unsigned, for RPCS3 and some custom firmware; PS3HEN needs the signing keys)"
                              : "the update folder has no SELF EBOOT.BIN: the package's EBOOT.BIN is a bare ELF, which only RPCS3 starts");
     }
-    // The package's files, once: the .pkg holds them, and the <TITLE ID> folder next to it holds the same ones. No
-    // rpcn.cfg among them: installing the package over the game keeps the account the player set in the game.
+    // The package's files. No rpcn.cfg among them: installing the package over the game keeps the account the player
+    // set in the game. Only the .pkg is written, straight into `out`; with "unpacked" the same files also go, not
+    // packed, into <out>/<CONTENT ID>/<TITLE ID> (for a test that copies them into RPCS3's folder).
     PkgFile file;
     file.content_id = content_id;
     file.version[0] = uint8_t((app_ver[0] - '0') << 4 | (app_ver[1] - '0'));
@@ -248,53 +246,13 @@ int make(const json::Value &req) {
     file.items.push_back({"USRDIR/EBOOT.BIN", eboot_out, false});
     file.items.push_back({"USRDIR/ucmr", {}, true});
     file.items.push_back({"USRDIR/ucmr/build.txt", Bytes(build_txt.begin(), build_txt.end()), false});
-    fs::remove(tdir / "USRDIR/ucmr/rpcn.cfg", ec);   // (one left by an older maker in a package remade in the same minute)
-    for (const PkgItem &it : file.items)
-        if (!it.folder) write_file(tdir / fs::u8path(it.name), it.data.data(), it.data.size());
-    const fs::path pkg_file = pkg / fs::u8path(content_id + ".pkg");
+    if (const json::Value *u = req.get("unpacked"); u && u->truthy())
+        for (const PkgItem &it : file.items)
+            if (!it.folder) write_file(out / fs::u8path(content_id) / fs::u8path(title) / fs::u8path(it.name), it.data.data(), it.data.size());
+    const fs::path pkg_file = out / fs::u8path(content_id + ".pkg");
     const Bytes pkg_bytes = write_pkg(file);
     write_file(pkg_file, pkg_bytes.data(), pkg_bytes.size());
     emit("note", content_id + ".pkg, " + std::to_string(pkg_bytes.size()) + " bytes, " + std::to_string(file.items.size()) + " items");
-
-    const bool disc = title[0] == 'B';
-    write_text(pkg / "package.conf", "Content-ID = " + content_id +
-                                         "\nKlicensee = 0x00000000000000000000000000000000"
-                                         "\nDRMType = Free"
-                                         "\nContentType = GameData"
-                                         "\nPackageType = " + std::string(disc ? "DiscGamePatch" : "HDDGamePatch") +
-                                         "\nPackageVersion = " + app_ver + "\n");
-    write_text(pkg / "README.txt",
-               "UCMR " + std::string(game == "u2" ? "Uncharted 2" : "Uncharted 3") + " PS3 package " + ver + time + " (" + title + " " + app_ver + ")\n\n" +
-               content_id + ".pkg is the game's update with the UCMR network layer (RPCN instead of PSN, crossplay with PC).\n"
-               "The " + title + " folder holds the same files, not packed.\n\n"
-               "RPCS3:\n"
-               "  File > Install Packages/Raps/Edats, pick " + content_id + ".pkg. It goes over dev_hdd0/game/" + title + "\n"
-               "  (keep a copy of the old USRDIR/EBOOT.BIN). Copying the " + title + " folder over that folder does the same.\n"
-               "  To test the layer itself, set the game's \"PSN status\" to Disconnected in RPCS3, so only the layer talks to\n"
-               "  RPCN. The layer writes " + title + "/USRDIR/ucmr/ps3net.log.\n"
-               "  Game patches: RPCS3 ties them to the executable's hash (\"PPU executable hash\" in its log), and this\n"
-               "  EBOOT.BIN has another one than the stock update. Enable your patches again for the new hash; leave out a\n"
-               "  LAN-mode patch, which keeps the game off RPCN.\n\n"
-               "Real PS3:\n" +
-               (is_signed
-                    ? "  Needs PS3HEN or custom firmware: install the .pkg over the game's update.\n"
-                      "  Its EBOOT.BIN is a signed NPDRM SELF (the NPDRM keys of firmware 3.55, free licence), which PS3HEN,\n"
-                      "  custom firmware and RPCS3 start. A console with Sony's own firmware and no HEN does not start it.\n\n"
-                : wrapped
-                    ? "  Needs custom firmware (or HEN) that runs unsigned programs: install the .pkg over the game's update.\n"
-                      "  Its EBOOT.BIN is a fake SELF: not encrypted, not signed, made without any console key. A console with\n"
-                      "  Sony's own firmware does not start it. If yours shows error 80010017, its firmware does not take fake\n"
-                      "  SELFs: then sign USRDIR/EBOOT.BIN with your own tool and build a .pkg from package.conf and the\n"
-                      "  " + title + " folder with your own PKG tool.\n\n"
-                    : "  The EBOOT.BIN in this package is a bare program, not a SELF (the update folder had no SELF to take the\n"
-                      "  header from), so a console does not start it. Make the package again from the installed update's\n"
-                      "  folder with its own EBOOT.BIN in USRDIR.\n\n") +
-
-               "RPCN: the layer replaces PSN in the whole multiplayer. In the game's main menu, press R2 (|R2| RPCN" +
-                   std::string(r.prompt_table || r.help_bar ? "" : "; in this game R2 + SELECT") +
-                   ") to set the community DNS server, the RPCN server, your\n"
-               "RPCN account, password and token; the layer signs in at once and keeps them in " + title + "/USRDIR/ucmr/rpcn.cfg\n"
-               "(the password only in its derived form). Installing a newer package keeps that file.\n");
     emit("pkg", fs::path(pkg_file).make_preferred().u8string());
     return 0;
 }

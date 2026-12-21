@@ -1,6 +1,8 @@
 # Puts a PS3 package made by the launcher's PS3 package maker into RPCS3, for a test.
 # Usage: right-click > Run with PowerShell, or:
-#   powershell -ExecutionPolicy Bypass -File rpcs3-install-package.ps1 "<the made package folder>" "<RPCS3 folder>"
+#   powershell -ExecutionPolicy Bypass -File rpcs3-install-package.ps1 "<the unpacked package folder>" "<RPCS3 folder>"
+# The unpacked package folder is <out>\<CONTENT ID>, which the maker writes when its request has "unpacked": true
+# (the launcher writes the .pkg only; RPCS3 installs that with File > Install Packages).
 # Saves what it replaces in backup-rpcs3\<TITLE ID>\ and sets RPCS3's "PSN status" to Disconnected for that game
 # only (so the package's own RPCN client signs in, not RPCS3's). rpcs3-restore-package.ps1 undoes all of it.
 param(

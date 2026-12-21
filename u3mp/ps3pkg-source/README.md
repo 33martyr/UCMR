@@ -213,8 +213,8 @@ Matching2 signaling is needed. `rpcn::request` is the generic request (body + co
 ## Package output (`ucmr_ps3pkg`)
 
 request.json: `game` (u2 / u3), `elf`, `update`, `layer` (or `root` = the launcher folder holding
-`u3mp/patcher/ps3pkg/ps3net.bin`), `out`, optional `time` (YYYYMMDDHHMM, default now, local time), `layer_version`.
-No RPCN data: the player sets the account, the RPCN server and the community DNS in the game (R2 RPCN menu,
+`u3mp/patcher/ps3pkg/ps3net.bin`), `out`, optional `time` (YYYYMMDDHHMM, default now, local time), `layer_version`,
+`unpacked`. No RPCN data: the player sets the account, the RPCN server and the community DNS in the game (R2 RPCN menu,
 `ppu/rpcn_menu.cpp`); older launchers' `rpcn_*` keys are ignored.
 
 Checks: PARAM.SFO has a title id and APP_VER, CATEGORY GD (an installed disc-game update) or HG (a PSN game folder,
@@ -222,16 +222,15 @@ whose PARAM.SFO the patch keeps: U2 NPUA80698); a folder named like a title id m
 point and non-empty program headers must equal those inside the update's `USRDIR/EBOOT.BIN` (SELF headers are plain
 text; an ELF from an earlier package compares too).
 
-`<out>/UCMR U3 PS3 1.19YYYYMMDDHHMM/` (U2: `UCMR U2 PS3 <APP_VER>YYYYMMDDHHMM`):
-`<TITLE>/PARAM.SFO` (copied unchanged), `<TITLE>/USRDIR/EBOOT.BIN` (patched ELF as a signed NPDRM SELF, `selfsign.h`, or without the keys in a fake SELF, `fakeself.h`; with `rt::Config::prompt_table` =
-`find_prompt_table`'s answer), `<TITLE>/USRDIR/ucmr/build.txt`,
-`<CONTENT ID>.pkg` (the same three files and their two folders as an unsigned package, `pkgfile.h`; licence kind free,
-content kind game data, package flags 0x1E = a game's patch, version = APP_VER; RPCS3's File > Install Packages puts
-it into `dev_hdd0/game/<TITLE>`; the maker's `pkg` line names this file),
-`package.conf` (`Content-ID = EP9000-BCES01670_00-V119YYYYMMDDHHMM`: prefix from the title's region letter
-(E -> EP9000, U -> UP9000, J -> JP9000, A/H -> HP9000, K -> KP9000), label V + version digits + time, 16 characters;
-`Klicensee` 0, `DRMType Free`, `ContentType GameData`, `PackageType` DiscGamePatch for B* titles / HDDGamePatch for N*,
-`PackageVersion` = APP_VER) and `README.txt`.
+The maker writes one file, straight into `out`: `<CONTENT ID>.pkg` (`EP9000-BCES01670_00-V119YYYYMMDDHHMM`: prefix
+from the title's region letter (E -> EP9000, U -> UP9000, J -> JP9000, A/H -> HP9000, K -> KP9000), label V + version
+digits + time, 16 characters), an unsigned package (`pkgfile.h`; licence kind free, content kind game data, package
+flags 0x1E = a game's patch, version = APP_VER; RPCS3's File > Install Packages puts it into `dev_hdd0/game/<TITLE>`;
+the maker's `pkg` line names this file). It holds `PARAM.SFO` (copied unchanged), `USRDIR/EBOOT.BIN` (patched ELF as a
+signed NPDRM SELF, `selfsign.h`, or without the keys in a fake SELF, `fakeself.h`; with `rt::Config::prompt_table` =
+`find_prompt_table`'s answer) and `USRDIR/ucmr/build.txt`. With `"unpacked": true` in the request the same three files
+also go, not packed, into `<out>/<CONTENT ID>/<TITLE>/` (for `launcher-test/rpcs3-install-package.ps1`); the launcher
+never asks for that.
 
 The package file was checked on 2026-12-19 with RPCS3 0.0.44 (`rpcs3 --headless --installpkg <file.pkg>`, a copy of the
 program with only the stock 1.19 `PARAM.SFO` and `EBOOT.BIN` in `dev_hdd0/game/BCES01670`): "Successfully installed",
