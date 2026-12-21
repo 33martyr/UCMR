@@ -277,6 +277,7 @@ void frame(double) { hx::rec("grenades::frame"); }
 void hud_weapon_tick() { hx::rec("hud_weapon_tick"); }
 void loading_hide(const char *why) { hx::rec("loading_hide [%s]", why ? why : "(NULL)"); }
 void show_round_results() { hx::rec("show_round_results"); }
+bool netpatch_online_weapons() { return false; }
 bool tier2_patch_weapon_damage() {
     hx::rec("tier2_patch_weapon_damage");
     return true;

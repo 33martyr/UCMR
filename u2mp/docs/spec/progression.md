@@ -901,7 +901,14 @@ loader unbinds nothing either).
       (sid); next entry (no guest call).
     - ours = sid is in "our symbols". have = NULL when ours, else guest call `0xa15300(sid)` (a symbol an earlier
       load bound is never "the PS4 game's own").
-    - sid `0x837a26b6` and have is NULL: guest call `0xa15300(0x974cf651)`. When that is non-NULL: guest call
+    - sid `0x837a26b6` (the multiplayer weapon settings, PS3's own values: damage per hit, ammo, grenades), have is
+      NULL and the file's map fits the remaster's record layout (3.4.3): normal rules below (bound from the file, as
+      PS3 binds it), "online weapons" = true, log `netpatch: online weapon settings 0x%08x from net-patch9 (%d
+      weapons, PS3 multiplayer values)` (0x837a26b6, the map's count) once per file.
+    - sid `0x837a26b6`, have is NULL and the map does not fit (a file converted by an older import): log
+      `netpatch: net-patch9's online weapon settings have the old layout (%s): campaign values until the import runs
+      again` (the reason of 3.4.3) once per file, "online weapons" = false, then: guest call
+      `0xa15300(0x974cf651)`. When that is non-NULL: guest call
       `0xa16d70(0x837a26b6, pointer to an 8-byte copy of the u64 stored in the offline slot)`, add sid to "our
       symbols", bound + 1; when ours, rebound + 1, else log
       `netpatch: online weapon settings 0x%08x -> the PS4 offline map 0x%08x` (0x837a26b6, 0x974cf651); next
@@ -927,6 +934,10 @@ loader unbinds nothing either).
 result of 0 becomes 1. `netpatch_file_hash()` returns "file hash"; the unlocks module (unlocks.md) compares it with
 the hash of its own copy to build its tables again from a new file.
 
+`netpatch_online_weapons()` returns "online weapons" (false before any load). While it is true the session does not
+give the campaign weapon table player damage (`tier2_patch_weapon_damage`): the game reads the multiplayer map, and
+the campaign table stays as the campaign has it.
+
 #### 3.4.2 Validation (size Z, file bytes d; all arithmetic unsigned 64-bit, wrapping)
 
 The first failing rule gives the reason:
@@ -940,6 +951,18 @@ The first failing rule gives the reason:
 6. For every slot s = 0 .. L*8 - 1 in increasing order whose bit is set (bit s%8 of bitmap byte s/8, the bitmap
    starting at R + 4): if s*8 + 8 > R: `pointer slot past the data`; else if the u64 at s*8 is >= R:
    `pointer outside the module`.
+
+#### 3.4.3 Online weapon map fit (value v = the entry's relocated u64, block [b, b + Z))
+
+The map is `{s32 count, u32 0, u64 entries}`, an entry `{u32 weapon id, u32 0, u64 record}`, a record 0x2ec bytes
+after its type word `0x05dcf870`. The import (dctools/dcconv.cpp, U2 weapon settings layout) writes the remaster's
+layout, where the words at record +0x1c, +0x2c and +0x194 are padding (the layout of older imports has fields there). The first failing rule
+gives the reason:
+
+1. v outside [b, b + Z - 16): `map outside the module`.
+2. count < 1 or > 64, or entries outside the block or entries + 16*count past it: `bad map`.
+3. For every entry with a non-NULL record r: r - 4 < b or r + 0x2ec > b + Z: `record outside the module`; u32 at r - 4
+   != `0x05dcf870`: `record type`; any of the u32 at r + 0x1c, r + 0x2c, r + 0x194 non-zero: `record layout`.
 
 ### 3.5 Install (`install_netpatch(installed)`)
 
@@ -963,8 +986,9 @@ Build a module image in a temp folder and point `runtime_file_translate` at it.
 - X-5 fake relocate returning another slot, or not writing block + 0x20: relocation failed log.
 - X-6 entries: one 0x87b03989 (script log), one defined by the fake DcFind (kept), two undefined (bound, Bind
   arguments sid and pointer to the relocated value), weapon set 0x8cf8e1cc (final "defined").
-- X-7 0x837a26b6 undefined with 0x974cf651 defined: bound to the offline value, its log; with 0x974cf651 also
-  undefined: normal rules.
+- X-7 0x837a26b6 undefined with 0x974cf651 defined and a map that does not fit (3.4.3): the old-layout log, bound to
+  the offline value, its log; with 0x974cf651 also undefined: normal rules. X-7e a map that fits: bound from the file,
+  the net-patch9 log, `netpatch_online_weapons()` true.
 - X-8 "all" mode: defined entries bound too; summary without " (PS4 data wins)".
 - X-9 free list of 50 nodes and 10 undefined entries: room 50, two bound, eight "not bound".
 - X-10 after success, a further call returns the same bound count with no calls and no log.

@@ -2421,7 +2421,8 @@ void frame_work() {
             own_party_after_leave = false;
         }
     }
-    if (last_state == kPlayingState && frames % 60 == 0) tier2_patch_weapon_damage();
+    // campaign-table player damage only while net-patch9 has no usable multiplayer weapon map (an older import)
+    if (last_state == kPlayingState && frames % 60 == 0 && !netpatch_online_weapons()) tier2_patch_weapon_damage();
     hud_weapon_tick();
     mute_players_frame();
     voice::frame();
