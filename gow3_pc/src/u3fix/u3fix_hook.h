@@ -213,6 +213,8 @@ bool install_hudnet_fade_colour(unsigned char *image, uint64_t size);
 bool install_sound_errors_log(unsigned char *image, uint64_t size);
 // diagnostic: each script animate call (object, animation, script function) printed into the log (animate_log.cpp)
 bool install_animate_log(unsigned char *image, uint64_t size);
+// diagnostic: script spawn-particles-at-joint calls and their result in the log (particle_spawn_log.cpp)
+bool install_particle_spawn_log(unsigned char *image, uint64_t size);
 // in splitscreen the second local player's pad feeds the game's pad port 1 (split_pad.cpp, issue 31)
 bool install_split_pad(unsigned char *image, uint64_t size);
 // diagnostic: each step of a weapon pickup in a net game printed into the log (pickup_log.cpp)
