@@ -217,6 +217,7 @@ extern "C" int u3fix_install(unsigned char *image, uint64_t size) {
     applied += u3fix::install_hudnet_fade_colour(image, size) ? 1 : 0;
     applied += u3fix::install_sound_errors_log(image, size) ? 1 : 0;
     applied += u3fix::install_animate_log(image, size) ? 1 : 0;
+    applied += u3fix::install_particle_spawn_log(image, size) ? 1 : 0;
     applied += u3fix::install_split_pad(image, size) ? 1 : 0;
     applied += u3fix::install_split_view(image, size) ? 1 : 0;
     applied += u3fix::install_pickup_log(image, size) ? 1 : 0;
