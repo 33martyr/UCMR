@@ -99,6 +99,14 @@ int main(int argc, char **argv) {
         check(pg->find("\"PS4 update 1.02\"") != std::string::npos && pg->find("\"Update 1.02\"") == std::string::npos &&
                   pg->find("\"Game folder\"") != std::string::npos && pg->find("\"Game disc\"") == std::string::npos,
               pg == &u2_page ? "un_page multiplayer: setup step names" : "un_page u3mp: setup step names");
+    // the PS3 package maker asks on the page only where the package goes: what it is made from comes from the
+    // multiplayer import, or from MAKE's own questions
+    for (const std::string *pg : {&u2_page, &u3_page}) {
+        const std::string g = pg == &u2_page ? "u2" : "u3";
+        check(pg->find("row:ps3pkg:" + g + ":out\"") != std::string::npos && pg->find("ps3pkg:" + g + ":elf") == std::string::npos &&
+                  pg->find("ps3pkg:" + g + ":update") == std::string::npos && pg->find("\"PS3 package: where it goes\"") != std::string::npos,
+              pg == &u2_page ? "un_page multiplayer: PS3 package maker rows" : "un_page u3mp: PS3 package maker rows");
+    }
     for (const char *game : {"multiplayer", "u3mp"}) {
         const std::string id = std::string("native:") + game + ":voice";
         const std::string r =

@@ -2791,13 +2791,6 @@ const PkgInput PS4PKG_INPUTS[] = {
     {"out", "Where the update goes", "The folder the update's files and project.gp4 are written to.",
      "Not chosen: the multiplayer data folder."},
 };
-// What a PS3 package is made from (core.cpp ps3pkg_*: launcher.json "ps3pkg_<game>_<key>"; unset = the launcher's
-// choice, which the model says)
-const PkgInput PS3PKG_INPUTS[] = {
-    {"elf", "PS3 EBOOT (ELF)", "The EBOOT.elf of the installed update below.", "the multiplayer import's EBOOT"},
-    {"update", "Installed update folder", "The folder with PARAM.SFO, e.g. RPCS3's dev_hdd0/game/", "found by itself"},
-    {"out", "Where the package goes", "The folder the package's files are written to.", "the multiplayer data folder"},
-};
 
 // the makers' state from the core (core.cpp pkg_model): "ps4", "ps3_u2", "ps3_u3"
 const Value &pkg_of(const State &state, const std::string &maker) {
@@ -2813,30 +2806,26 @@ void pkg_status(const std::string &p, const std::string &key, const Value &m, st
     if (!status.empty()) rows.push_back(label(p + "line:" + key + "_status", status, DIM, CARD, 9));
 }
 
-// The PS3 package maker of one game: MAKE, then a fold-out with the files and folders it is made from. The PS3
-// player's RPCN account, RPCN server and community DNS are set in the game itself (its R2 RPCN menu), not here.
+// The PS3 package maker of one game: MAKE, then a fold-out with the folder the package goes to. It is made from the
+// player's own PS3 copy, the one the multiplayer import uses; with none known MAKE asks for the copy, and the launcher
+// gets the rest by itself, as the import does (core.cpp ps3pkg_make). The PS3 player's RPCN account, RPCN server and
+// community DNS are set in the game itself (its R2 RPCN menu), not here.
 void ps3pkg_rows(const State &state, const std::string &p, const std::string &game, std::vector<Value> &rows) {
-    const std::string title = game == "u2" ? "Uncharted 2" : "Uncharted 3", id = game == "u2" ? "NPUA80698" : "BCES01670";
+    const std::string title = game == "u2" ? "Uncharted 2" : "Uncharted 3";
     rows.push_back(row(p + "row:crossplay_ps3", "PS3 package maker",
                        "Makes an update package of " + title + " for a PS3 (or RPCS3) that plays online through RPCN, so "
-                       "PS3 players can play with you. It is made from your own PS3 game: its EBOOT and "
-                       "installed update.",
+                       "PS3 players can play with you. It is made from your own PS3 copy: the one your multiplayer import "
+                       "uses, or the one MAKE asks for. The launcher gets the rest by itself.",
                        button(p + "crossplay:ps3_" + game, "MAKE", "primary")));
     const Value &m = pkg_of(state, "ps3_" + game);
+    const std::string key = "ps3pkg:" + game + ":out", chosen = config_set(state, "ps3pkg_" + game + "_out");
     std::vector<Value> inputs;
-    for (const PkgInput &in : PS3PKG_INPUTS) {
-        const std::string key = "ps3pkg:" + game + ":" + in.key;
-        inputs.push_back(row(p + "row:" + key, in.title, std::string(in.hint) + (in.key == std::string("update") ? id + "." : ""),
-                             buttons_box(p, key, {{"choose", "Choose"}, {"clear", "Clear"}})));
-        const std::string chosen = config_set(state, "ps3pkg_" + game + "_" + in.key);
-        const std::string fallback = str_or(m.get(in.key), "");
-        inputs.push_back(label(p + "line:" + key,
-                               !chosen.empty()     ? chosen
-                               : !fallback.empty() ? fallback + "  (not chosen: " + in.unset + ")"
-                                                   : std::string("Not chosen and not found: choose it."),
-                               DIM, CARD, 9));
-    }
-    rows.push_back(folded_group(p + "ps3pkg_" + game, "PS3 package: what it is made from", std::move(inputs)));
+    inputs.push_back(row(p + "row:" + key, "Where the package goes", "The folder the .pkg file is written to.",
+                         buttons_box(p, key, {{"choose", "Choose"}, {"clear", "Clear"}})));
+    inputs.push_back(label(p + "line:" + key,
+                           !chosen.empty() ? chosen : str_or(m.get("out"), "") + "  (not chosen: the multiplayer data folder)", DIM, CARD,
+                           9));
+    rows.push_back(folded_group(p + "ps3pkg_" + game, "PS3 package: where it goes", std::move(inputs)));
     pkg_status(p, "ps3pkg_" + game, m, rows);
 }
 
@@ -2869,7 +2858,7 @@ Value crossplay_section(const State &state, const std::string &p, const std::str
 
 // The makers' buttons and text boxes on a Multiplayer tab (crossplay_section) -> core.cpp pkg_call: "crossplay:ps4" ->
 // "ps4pkg", "ps4pkg:<input>:choose" -> "ps4pkg_<input>_choose", "crossplay:ps3_<game>" -> "ps3pkg_<game>",
-// "ps3pkg:<game>:<input>:choose" -> "ps3pkg_<game>_<input>_choose".
+// "ps3pkg:<game>:out:choose" -> "ps3pkg_<game>_out_choose".
 bool act_pkg(const std::string &key, const std::string &kind, const Value &, Changes &changes) {
     auto call = [&changes](std::string name) {
         for (auto &c : name) if (c == ':') c = '_';
