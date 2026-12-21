@@ -35,4 +35,8 @@ keeps shipping the old layer.
 ## Keys
 
 No key is part of this source. The PS3 maker signs the package's EBOOT.BIN only when the request names RPCS3's key
-files and the player's loader curve table (`selfsign.h`).
+files and the loader's curve table (`selfsign.h`). The launcher gets both by itself when MAKE is pressed
+(`launcher-qt/native/core.cpp`, `ps3_sign_files`): each file is fetched at one fixed commit of its public repository
+(RPCS3's `key_vault.h` / `key_vault.cpp`; the curve table `data/ldr_curves` from webMAN MOD) and used only when its
+SHA-256 is the expected one. A player's own `ps3/ldr_curves` in the launcher's folder is used first. When the files
+cannot be had, the package is made unsigned and the maker's status line says so.

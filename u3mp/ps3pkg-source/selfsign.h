@@ -7,7 +7,7 @@
 //
 // No key is part of this source. The keys come from RPCS3's own key files (rpcs3/Crypto/key_vault.h and
 // key_vault.cpp, the files the launcher already fetches for its EBOOT decryption); the loader's curve table, which RPCS3
-// does not have, comes from the player's scetool or TrueAncestor SELF Resigner folder (data/ldr_curves). The layout
+// does not have, is the file scetool reads as data/ldr_curves (the launcher fetches it, or the player gives their own). The layout
 // follows the SELF format as RPCS3 reads it and as scetool writes it (https://github.com/RPCS3/rpcs3, GPL v2; scetool
 // by naehrwert and flatz); the code is written from the format, not copied.
 #pragma once

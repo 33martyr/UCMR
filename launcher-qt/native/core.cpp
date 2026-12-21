@@ -3334,10 +3334,9 @@ bool ps3_keys(const std::string &data, ps3::Keys &keys, std::string &error) {
 }
 // Downloads RPCS3's key files into <data>/keys when they are not there (or not the expected ones). Runs in the
 // background.
-bool ps3_fetch_keys(const std::string &data, std::string &error) {
-    static std::mutex one;   // both games' imports may ask at once
+bool rpcs3_fetch_key_files(const std::string &data, std::string &error) {
+    static std::mutex one;   // both games' imports and a package maker may ask at once
     std::lock_guard<std::mutex> l(one);
-    if (is_file(ps3_keys_file())) return true;
     for (const auto &f : RPCS3_KEY_FILES) {
         std::string text;
         if (rpcs3_key_text(data, f, text)) continue;
@@ -3358,6 +3357,59 @@ bool ps3_fetch_keys(const std::string &data, std::string &error) {
         }
     }
     return true;
+}
+// the imports' keys: nothing is downloaded when the player has their own key file
+bool ps3_fetch_keys(const std::string &data, std::string &error) {
+    return is_file(ps3_keys_file()) || rpcs3_fetch_key_files(data, error);
+}
+
+// The loader's curve table, which the PS3 package's signing needs besides RPCS3's keys (the maker's selfsign.h) and
+// RPCS3 does not have: the file scetool reads as data/ldr_curves, fetched from webMAN MOD's repository at one fixed
+// commit and used only when its SHA-256 is the one below; none of it is part of this source
+const char *const LDR_CURVES_COMMIT = "5c1b73b831d15d1d4be97d480a24b35a08f0c025";
+const char *const LDR_CURVES_SHA256 = "2e4c829a6d798acd2b4de476eba0f36462ac1a06d05321a68ff5eb6aed74a66d";
+
+// What the PS3 package's signing reads: the folder of RPCS3's key files and the curve table. error: why there is none.
+struct SignFiles {
+    std::string keys, curves, error;
+};
+// Finds them, and downloads what is missing: RPCS3's key files as an import keeps them (either game's data folder,
+// else fetched into the first), and the curve table (the player's own file first, else the fetched one beside the key
+// files). Runs in the background.
+void ps3_sign_files(const std::vector<std::string> &datas, const std::string &own_curves, SignFiles &s) {
+    for (const std::string &data : datas) {
+        std::string text;
+        if (rpcs3_key_text(data, RPCS3_KEY_FILES[0], text) && rpcs3_key_text(data, RPCS3_KEY_FILES[1], text)) {
+            s.keys = join(data, "keys");
+            break;
+        }
+    }
+    if (s.keys.empty()) {
+        if (!rpcs3_fetch_key_files(datas[0], s.error)) return;
+        s.keys = join(datas[0], "keys");
+    }
+    if (is_file(own_curves)) {
+        s.curves = own_curves;
+        return;
+    }
+    const std::string file = join(s.keys, "ldr_curves");
+    std::string bytes;
+    if (!port::read(port::path_utf8(file), bytes, 1 << 20) || sha256_of(bytes) != LDR_CURVES_SHA256) {
+        if (!web::get(std::string("https://raw.githubusercontent.com/aldostools/webMAN-MOD/") + LDR_CURVES_COMMIT + "/data/ldr_curves",
+                      bytes, s.error, 1 << 20)) {
+            s.error = "The loader's curve table could not be downloaded (" + s.error + ").";
+            return;
+        }
+        if (sha256_of(bytes) != LDR_CURVES_SHA256) {
+            s.error = "The downloaded curve table is not the expected file, so it was not used.";
+            return;
+        }
+        if (!write_text_file(file, bytes)) {
+            s.error = "This file cannot be written: " + file;
+            return;
+        }
+    }
+    s.curves = file;
 }
 
 Value list_of(const Value *v);
@@ -4515,6 +4567,8 @@ void ps4pkg_make() {
 // decrypted EBOOT), update (the installed update folder, with PARAM.SFO), out.
 struct Ps3PkgRun : PkgRun {
     std::string request_dir;          // the private folder of its request file
+    bool preparing = false;           // the signing files are being looked up (ps3_sign_files), before the maker starts
+    std::string unsigned_why;         // why this run's package is not signed; empty when it is
 };
 const char *const PS3PKG_INPUTS[] = {"elf", "update", "out"};
 Ps3PkgRun ps3pkg_u2, ps3pkg_u3;
@@ -4615,10 +4669,15 @@ void ps3pkg_forget_request(Ps3PkgRun &r) {
     r.request_dir.clear();
 }
 
+void ps3pkg_start(const std::string &game, const std::string &elf, const std::string &update, const std::string &out, const SignFiles &sign);
+
+// MAKE: checks the inputs, gets the signing files in the background (ps3_sign_files: the package's EBOOT.BIN is signed,
+// so PS3HEN and custom firmware start it), then starts the maker (ps3pkg_start).
 void ps3pkg_make(const std::string &game) {
     Ps3PkgRun &r = ps3pkg_of(game);
     const std::string title = ps3pkg_title(game);
-    if (process_running(r.run.proc)) return tell("info", "The PS3 package of " + title + " is being made: wait until it has finished.");
+    if (r.preparing || process_running(r.run.proc))
+        return tell("info", "The PS3 package of " + title + " is being made: wait until it has finished.");
     const std::string exe = ps3pkg_program();
     if (!is_file(exe) || !is_file(ps3pkg_layer())) return tell("info", "The PS3 package maker is not in this launcher package.");
     const std::string elf = ps3pkg_elf(game), update = ps3pkg_update(game);
@@ -4633,6 +4692,28 @@ void ps3pkg_make(const std::string &game) {
     std::error_code ec;
     std::filesystem::create_directories(port::path_utf8(out), ec);
     if (ec || !is_dir(out)) return tell("error", "The folder " + out + " can't be written to.");
+    r.preparing = true;
+    r.run.step = "Getting the signing files ...";
+    const std::vector<std::string> datas = {ps3_data(game), ps3_data(game == "u2" ? "u3" : "u2")};
+    const std::string own_curves = join(ps3_dir(), "ldr_curves");
+    auto sign = std::make_shared<SignFiles>();
+    background([=] { ps3_sign_files(datas, own_curves, *sign); }, [=] {
+        ps3pkg_of(game).preparing = false;
+        ps3pkg_start(game, elf, update, out, *sign);
+    });
+}
+
+// The maker's run, with the signing files MAKE found. Without them (sign.error says why) the maker writes an unsigned
+// EBOOT.BIN, which only RPCS3 and some custom firmware start: the status line then says so.
+void ps3pkg_start(const std::string &game, const std::string &elf, const std::string &update, const std::string &out, const SignFiles &sign) {
+    Ps3PkgRun &r = ps3pkg_of(game);
+    r.run.step.clear();
+    r.unsigned_why = !sign.curves.empty() ? "" : !sign.error.empty() ? sign.error : "The signing files are missing.";
+    if (!r.unsigned_why.empty())
+        tell("warning", "The PS3 package of " + ps3pkg_title(game) + " is made without a signature, because the signing files could "
+                        "not be had:\n\n" + r.unsigned_why + "\n\nRPCS3 and some custom firmware start an unsigned package; "
+                        "PS3HEN does not. Press MAKE again later for a signed one.");
+    std::error_code ec;
     // the request, in a folder only this user may open, inside the launcher's own folder
     // (nothing goes to the system's temporary folder); removed when the package is made
     ps3pkg_forget_request(r);
@@ -4650,18 +4731,11 @@ void ps3pkg_make(const std::string &game) {
     q.set("layer", Value::text(ps3pkg_layer()));
     q.set("out", Value::text(out));
     q.set("layer_version", Value::text(sys("launcher_version", g.root)));
-    // The signing (the maker's selfsign.h: an EBOOT.BIN that PS3HEN and custom firmware start): RPCS3's key files as the
-    // imports keep them (either game's, only the expected ones) and the loader's curve table the player put in their
-    // own PS3 folder (<data>/ps3/ldr_curves, from scetool's or TrueAncestor SELF Resigner's data folder). Without
-    // them the maker writes an unsigned EBOOT.BIN.
-    for (const std::string &data : {ps3_data(game), ps3_data(game == "u2" ? "u3" : "u2")}) {
-        std::string text;
-        if (rpcs3_key_text(data, RPCS3_KEY_FILES[0], text) && rpcs3_key_text(data, RPCS3_KEY_FILES[1], text)) {
-            q.set("rpcs3_keys", Value::text(join(data, "keys")));
-            break;
-        }
+    // the signing (the maker's selfsign.h): RPCS3's key files and the loader's curve table
+    if (!sign.curves.empty()) {
+        q.set("rpcs3_keys", Value::text(sign.keys));
+        q.set("ldr_curves", Value::text(sign.curves));
     }
-    if (is_file(join(ps3_dir(), "ldr_curves"))) q.set("ldr_curves", Value::text(join(ps3_dir(), "ldr_curves")));
     const std::string request = join(r.request_dir, "request.json");
     if (!write_text_file(request, json::dump(q, true))) {
         ps3pkg_forget_request(r);
@@ -4671,7 +4745,7 @@ void ps3pkg_make(const std::string &game) {
     close_process(r.run.proc);
     r.run = Import();
     r.log = join(out, "ps3pkg.log");
-    r.run.proc = spawn_logged({exe, "--request", request}, join(g.u3mp_dir, "ps3pkg"), r.log, false, error);
+    r.run.proc = spawn_logged({ps3pkg_program(), "--request", request}, join(g.u3mp_dir, "ps3pkg"), r.log, false, error);
     if (!r.run.proc) {
         ps3pkg_forget_request(r);
         return tell("error", "The PS3 package maker doesn't start: " + error);
@@ -4683,7 +4757,9 @@ void pkg_poll_all() {
     pkg_poll(ps4pkg_run, "@PS4PKG ", " (build the update package from it with your PKG tool)", [](bool) {});
     for (const char *game : {"u2", "u3"}) {
         Ps3PkgRun &r = ps3pkg_of(game);
-        pkg_poll(r, "@PS3PKG ", " (what to do with it: its README.txt)", [&r](bool) {
+        const std::string done = r.unsigned_why.empty() ? " (what to do with it: its README.txt)"
+                                                        : " (NOT signed, so only RPCS3 and some custom firmware start it. " + r.unsigned_why + ")";
+        pkg_poll(r, "@PS3PKG ", done, [&r](bool) {
             if (!r.run.step.empty() && r.run.step != "Starting ...") ps3pkg_forget_request(r);   // read: off the disk
         });
     }
