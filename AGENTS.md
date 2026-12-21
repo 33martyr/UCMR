@@ -146,12 +146,13 @@ When you work for a contributor:
   (`*.md`), `spec/` and the test and scan tools (`tools/check_helper_built.sh` has the list). Changes to the runtime,
   the launcher, the import steps or the importer's image patches do not.
 - **The build starts by itself.** Every merge to main that changes the helper's source runs the `Helper` workflow,
-  which pushes `helper-v<new>`; with the repository secret `HELPER_BOT_TOKEN` the same run opens its pull request and
-  merges it once the builds on it pass. Runs on main go one at a time, so a batch ends in one helper version.
+  which builds the next helper version and puts its build folder on main: it opens the pull request
+  `helper-v<new>` and merges it at once with the workflow's own token (no other token or secret). Runs on main go one at a time, so a batch ends in
+  one helper version.
 - **The maintainer's agent checks that it happened, without being asked.** After merging a helper change it follows
-  the `Helper` run on main; without `HELPER_BOT_TOKEN`, or when the run left its pull request open (a build failed),
-  it opens or fixes and merges the `helper-v<new>` pull request itself. When the owner asks for a new helper, it runs
-  the workflow by hand on main (also when the source is unchanged).
+  the `Helper` run on main; if it failed or left the `helper-v<new>` branch or pull request unmerged, it fixes that
+  and gets the version onto main itself. When the owner asks for a new helper, it runs the workflow by
+  hand on main (also when the source is unchanged).
 - **A release never ships helper-source changes without their helper.** `tools/check_helper_built.sh` stops
   `tools/release.sh` and the release build until the latest helper version holds them.
 - **A change that needs a new image hook or stub** (a new flag in `u3_helper_build`'s `version_options`) cannot be
