@@ -8,7 +8,10 @@
 #      build.json (no image hash: the importer checks the link.json and the menu shell instead), menu-shell.json.
 # <new version>: default the next one (7.324 -> 7.325). Clang: clang, clang++ and ld.lld on PATH (GitHub: LLVM 22, the
 # version the maintainer builds with, so the container is the same bytes), or U3MP_CLANG / U3X_CLANGXX.
-# Nothing in the repository changes; the workflow (or the maintainer) moves <work>/out/v<new> into place with git mv.
+# GAME=<PS4 game folder> REF=<frozen v7.212 build folder> (maintainer only, for a helper that needs a new image hook):
+# step 3 builds the full image instead and its link.json against the game's menu shell (u3_helper_build link-game);
+# build.json then has the image hash too.
+# Nothing in the repository changes: run ship_helper.sh (or the workflow) to move <work>/out/v<new> into place.
 set -euo pipefail
 R=$(cd "$(dirname "$0")/../../.." && pwd)
 mkdir -p "$1"
@@ -33,8 +36,16 @@ cp "$R"/u3mp/helper-source/*.cpp "$R"/u3mp/helper-source/*.inc "$R"/u3mp/helper-
 "$W/bin/u3x_splice$exe" "$W/src" "$W/src/u3x_private.cpp" --opt=Os
 (cd "$W/src" && "$W/bin/u3_helper_build$exe" link --Os --region-d u3_lan_profiles.cpp profile-helper.bin)
 
-echo "== link.json from v$old (P4)"
 rm -rf "$W/out"
-"$W/bin/u3_helper_build$exe" relink "${builds[0]}" "$W/src/profile-helper.bin" "$W/out/v$new" "$new"
+if [[ -n ${GAME:-} ]]; then
+    # a helper with a new image hook, on the maintainer's PC: the full image (P2, the frozen v7.212 references in REF)
+    # and its link.json against the menu shell made from the PS4 game (P5)
+    echo "== image and link.json with the game (P5)"
+    "$W/bin/u3_helper_build$exe" link-game "${builds[0]}" "$W/src/profile-helper.bin" "${REF:?set REF to the frozen v7.212 build folder}" \
+        "$GAME" "$W/out/v$new" "$new"
+else
+    echo "== link.json from v$old (P4)"
+    "$W/bin/u3_helper_build$exe" relink "${builds[0]}" "$W/src/profile-helper.bin" "$W/out/v$new" "$new"
+fi
 echo "$new" > "$W/out/VERSION"
 echo "$old" > "$W/out/OLD_VERSION"

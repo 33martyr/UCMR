@@ -25,11 +25,14 @@ Never add or commit such a block.
 script `tools/ci_build_helper.sh`): it compiles the helper (P1, LLVM 22), then `u3_helper_build relink` (P4) takes the
 committed build folder `u3mp/patcher/build/v<old>` and writes the new `link.json` and `build.json`. A pull request that
 touches this folder or the build tools gets that build as a check. The maintainer runs the workflow by hand on main to
-make a new helper version: it pushes the branch `helper-v<new>` (the build folder moved with `git mv`), and the
-maintainer opens its pull request. Such a `build.json` has no `image_sha256` (the image is only made on the player's
+make a new helper version: `tools/ship_helper.sh` pushes the branch `helper-v<new>` (the build folder moved with
+`git mv`), and the maintainer opens its pull request. Such a `build.json` has no `image_sha256` (the image is only made on the player's
 PC); the importer checks the `link.json` hash and the menu shell instead, and the launcher identifies the import by the
 `link.json` hash. Relink keeps every hook and stub of the earlier image, so a change that needs a new image hook or
-stub (a new flag in `u3_helper_build all`) is still built by the maintainer with the game. `tools/test_u3_helper_build.sh`
+stub (a new flag in `u3_helper_build`'s `version_options`) is built by the maintainer with the game, with the same
+scripts: `GAME=<PS4 game folder> REF=<frozen v7.212 build folder> tools/ci_build_helper.sh <work folder>` (the full
+image and its `link.json` against the game's menu shell: `u3_helper_build link-game`), then `tools/ship_helper.sh
+<work folder> "<title>" --push`. `tools/test_u3_helper_build.sh`
 (proof 3, `u3_helper_build relink-check`) checks relink against the full build on the same inputs.
 
 **Tests.** The old-versus-new tests that used to be in `tests/` are retired: the code they compared against has been

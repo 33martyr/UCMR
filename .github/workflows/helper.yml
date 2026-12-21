@@ -84,22 +84,15 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: helper-build
-          path: ${{ runner.temp }}/out
+          path: ${{ runner.temp }}/helper/out
 
       - name: New version folder
         env:
           TITLE: ${{ inputs.title }}
-          OUT: ${{ runner.temp }}/out
         run: |
           set -euo pipefail
-          new=$(cat "$OUT/VERSION") old=$(cat "$OUT/OLD_VERSION")
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git switch -c "helper-v$new"
-          git mv "u3mp/patcher/build/v$old" "u3mp/patcher/build/v$new"
-          cp "$OUT/v$new/link.json" "$OUT/v$new/build.json" "u3mp/patcher/build/v$new/"
-          git add "u3mp/patcher/build/v$new"
-          printf 'U3 helper v%s: %s\n\nThe helper built on GitHub from main (%s): build.json (version, link.json hash) and\nlink.json; the build folder renamed from v%s.\n' \
-            "$new" "$TITLE" "$GITHUB_SHA" "$old" | git commit -q -F -
-          git push origin "helper-v$new"
+          bash u3mp/helper-source/tools/ship_helper.sh "$RUNNER_TEMP/helper" "$TITLE" --push
+          new=$(cat "$RUNNER_TEMP/helper/out/VERSION")
           echo "Branch helper-v$new pushed: open its pull request ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...helper-v$new)" >> "$GITHUB_STEP_SUMMARY"

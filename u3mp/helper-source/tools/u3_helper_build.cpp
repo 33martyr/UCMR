@@ -34,6 +34,11 @@
 //   u3_helper_build relink-check <ref folder> <earlier image> <helper.bin>
 //       P4 against P2 on the same inputs (test_u3_helper_build.sh, proof 3): <earlier image> relinked with <helper.bin>
 //       must be P2's image of <helper.bin> (LAN loop 0, every hook of v7.294 on) byte for byte.
+//   u3_helper_build link-game <earlier build folder> <helper.bin> <ref folder> <PS4 game folder> <out folder> <new version>
+//       P5, for a helper that needs a new image hook (relink keeps the earlier image's): P2 with the hooks of <new
+//       version> from the frozen v7.212 references (<ref folder>), then link.json against the menu shell made from the
+//       PS4 game (copies of everything the shell holds), and build.json with the image hash. Needs the game: run by the
+//       maintainer (ci_build_helper.sh with GAME and REF set), never on GitHub.
 //
 // High BSS (on unless --no-high-bss): P1 links .bss.u3ext.x3x (NOBITS) at rw2+EXT_HIGH_OFF, above everything kept at
 // fixed rw2 offsets; P2 grows the rw2 segment to hold it. Without such a section both give the same bytes as before.
@@ -66,6 +71,7 @@
 #include <regex>
 #include <sstream>
 #include <tuple>
+#include <unordered_map>
 
 #include <zlib.h>
 
@@ -1645,6 +1651,21 @@ Bytes ref_image(const fs::path &ref, int loop) {
     return u3imp::read_bytes(ref / REF_IMAGE_NAME[loop]);
 }
 
+// the image hooks of a helper version: v7.245 on the crossplay hooks; v7.253 on subs 26..30 (a helper version below has
+// no answer for their sub ids); then each later hook from its version on
+ImageOptions version_options(int major, int minor, ImageOptions o) {
+    auto from = [&](int m) { return major > 7 || (major == 7 && minor >= m); };
+    o.xp_hooks = from(245);
+    o.ps3net_hooks = from(253);
+    o.anim16_hooks = from(274);
+    o.nmh48 = from(286);
+    o.glass41 = from(287);
+    o.latejoin289 = from(289);
+    o.weaponnum290 = from(290);
+    o.legacy294 = from(294);
+    return o;
+}
+
 void p3_all(const fs::path &src, const fs::path &newdir, bool do_install, const ImageOptions &opt) {
     if (do_install && game_running()) fail("game running, nothing done");
     const fs::path root = fs::absolute(newdir).parent_path().parent_path().parent_path();   // <u3mp-project>/outputs/builds/<new>
@@ -1675,15 +1696,7 @@ void p3_all(const fs::path &src, const fs::path &newdir, bool do_install, const 
     need(old == cur, "helper entry changed: " + tohex(cur) + " against " + tohex(old) + "; something now links ahead of u3_profile_event");
     fs::remove(newdir / "profile-helper.o");
     const fs::path ref = root / "outputs/builds/lan-lobby-v7.212";
-    ImageOptions xopt = opt;   // v7.245 on: the crossplay hooks; v7.253 on: subs 26..30 (a helper version below has no answer for their sub ids)
-    xopt.xp_hooks = major > 7 || (major == 7 && minor >= 245);
-    xopt.ps3net_hooks = v7253;
-    xopt.anim16_hooks = major > 7 || (major == 7 && minor >= 274);
-    xopt.nmh48 = major > 7 || (major == 7 && minor >= 286);
-    xopt.glass41 = major > 7 || (major == 7 && minor >= 287);
-    xopt.latejoin289 = major > 7 || (major == 7 && minor >= 289);
-    xopt.weaponnum290 = major > 7 || (major == 7 && minor >= 290);
-    xopt.legacy294 = major > 7 || (major == 7 && minor >= 294);
+    const ImageOptions xopt = version_options(major, minor, opt);
     const Bytes ref_helper = u3imp::read_bytes(ref / "profile-helper.bin");
     std::map<std::string, std::string> sha;
     for (int loop = 0; loop < 3; loop++) {
@@ -1693,6 +1706,120 @@ void p3_all(const fs::path &src, const fs::path &newdir, bool do_install, const 
         std::printf("%s %s\n", REF_IMAGE_NAME[loop], sha[REF_IMAGE_NAME[loop]].c_str());
     }
     if (do_install) install(root, newdir, ver, sha);
+}
+
+// ------------------------------------------------------------------------------------------------ P5 with the game
+// For a helper that needs a new image hook (relink keeps the earlier image's hooks): the release image by P2 (LAN loop
+// 0, the hooks of <new version>), then its link.json as the importer reads it: every stretch of 32 bytes or more that
+// the player's menu shell holds (made here from the PS4 game, as on the player's PC) becomes a copy, and only the rest,
+// the helper build's own bytes, is inserted. Refused when an inserted 32-byte window is in the shell (game bytes).
+uint64_t hash32(const uint8_t *w) {
+    uint64_t h = 1469598103934665603ull;
+    for (int x = 0; x < 32; x++) h = (h ^ w[x]) * 1099511628211ull;
+    return h;
+}
+std::string delta_ops(const Bytes &img, const Bytes &shell) {
+    std::unordered_map<uint64_t, uint64_t> index;   // the shell's 32-byte windows at 16-aligned offsets (first occurrence)
+    index.reserve(shell.size() / 16 + 1);
+    for (uint64_t o = 0; o + 32 <= shell.size(); o += 16) index.emplace(hash32(&shell[o]), o);
+    std::string ops;
+    auto put = [&](uint64_t v) { ops.append(reinterpret_cast<const char *>(&v), 8); };
+    size_t pos = 0, lit = 0;
+    int64_t shift = 0;   // the last copy's offset difference: tried first (keeps the image aligned)
+    auto match_len = [&](uint64_t s, size_t p) {
+        size_t n = 0;
+        while (p + n < img.size() && s + n < shell.size() && img[p + n] == shell[s + n]) n++;
+        return n;
+    };
+    auto insert = [&](size_t end) {
+        if (end <= lit) return;
+        ops += 'I';
+        put(end - lit);
+        ops.append(reinterpret_cast<const char *>(&img[lit]), end - lit);
+        // no 32-byte window of the inserted bytes may be in the shell (a run of one byte value is no game content)
+        for (size_t k = lit; k + 32 <= end; k++) {
+            bool flat = true;
+            for (int q = 1; q < 32; q++) flat = flat && img[k + q] == img[k];
+            if (flat) continue;
+            auto f = index.find(hash32(&img[k]));
+            need(f == index.end() || std::memcmp(&shell[f->second], &img[k], 32) != 0,
+                 "inserted bytes at image offset " + hx(i64(k)) + " are also in the menu shell at " + hx(i64(f == index.end() ? 0 : f->second)));
+        }
+    };
+    while (pos + 32 <= img.size()) {
+        std::optional<uint64_t> s;
+        const int64_t e = int64_t(pos) + shift;
+        if (e >= 0 && uint64_t(e) + 48 <= shell.size() && match_len(uint64_t(e), pos) >= 32) s = uint64_t(e);
+        if (!s) {
+            auto f = index.find(hash32(&img[pos]));
+            if (f != index.end() && match_len(f->second, pos) >= 32) {
+                uint64_t so = f->second;   // back up to where the match starts, within the pending insert
+                size_t po = pos;
+                while (po > lit && so > 0 && img[po - 1] == shell[so - 1]) po--, so--;
+                if (match_len(so, po) >= 32) pos = po, s = so;
+            }
+        }
+        if (!s) {
+            pos++;
+            continue;
+        }
+        const size_t n = match_len(*s, pos);
+        insert(pos);
+        ops += 'C';
+        put(*s);
+        put(n);
+        shift = int64_t(*s) - int64_t(pos);
+        pos += n;
+        lit = pos;
+    }
+    insert(img.size());
+    return ops;
+}
+
+// the new helper's build folder from an earlier one (for its build.json and menu shell), the container, the frozen v7.212
+// references of P2 and the PS4 game
+void link_game(const fs::path &from, const Bytes &helper, const fs::path &ref, const fs::path &game, const fs::path &to, const std::string &ver) {
+    const size_t dot = ver.find('.');
+    need(dot != std::string::npos, "bad version " + ver);
+    const ImageOptions o = version_options(std::stoi(ver.substr(0, dot)), std::stoi(ver.substr(dot + 1)), ImageOptions{});
+    const Bytes img = build_image(ref_image(ref, 0), u3imp::read_bytes(ref / "profile-helper.bin"), helper, 0, o);
+    const std::string old_ver = u3imp::S(from.filename()).substr(1);   // v<version>
+    const u3imp::BuildInfo b = u3imp::build_info(from.parent_path().parent_path(), old_ver);
+    const fs::path work = fs::temp_directory_path() / "u3hb-link-game";
+    fs::create_directories(work);
+    const Bytes raw = u3imp::prepare_base(game, work, b, [](const std::string &l) { std::printf("%s\n", l.c_str()); }, std::nullopt);
+    const std::string shell_text = u3imp::read_text(from / "menu-shell.json");
+    u3imp::Value shell_delta;
+    need(json::parse(shell_text, shell_delta), "menu-shell.json is not JSON");
+    const Bytes shell = u3imp::apply_menu_shell(raw, shell_delta);
+    u3imp::rmtree(work);
+    const std::string ops = delta_ops(img, shell), want = u3imp::sha256_hex(img);
+    uLongf zn = compressBound(uLong(ops.size()));
+    std::string z(zn, '\0');
+    need(compress2(reinterpret_cast<Bytef *>(z.data()), &zn, reinterpret_cast<const Bytef *>(ops.data()), uLong(ops.size()), 9) == Z_OK,
+         "zlib compress failed");
+    z.resize(zn);
+    const u3imp::Value link = u3imp::obj({{"shell_sha256", u3imp::str(u3imp::sha256_hex(shell))},
+                                          {"output_sha256", u3imp::str(want)},
+                                          {"output_size", u3imp::num((long long)img.size())},
+                                          {"ops_zlib_b64", u3imp::str(b64_encode(z))}});
+    need(u3imp::sha256_hex(u3imp::apply_link(shell, link)) == want, "link.json round trip failed");
+    const std::string link_text = u3imp::dump_indent1(link) + "\n";
+    // build.json: the earlier one with the new version, image hash (after menu_shell_sha256) and link.json hash
+    u3imp::Value info = u3imp::Value::object();
+    for (const auto &[k, v] : b.info.fields) {
+        if (k == "image_sha256") continue;
+        info.set(k, k == "version" ? u3imp::str(ver) : v);
+        if (k == "menu_shell_sha256") info.set("image_sha256", u3imp::str(want));
+    }
+    u3imp::Value files = u3imp::Value::object();
+    files.set("link.json", u3imp::str(u3imp::sha256_hex(link_text)));
+    info.set("files", files);
+    fs::create_directories(to);
+    u3imp::write_text(to / "link.json", link_text);
+    u3imp::write_text(to / "menu-shell.json", shell_text);
+    u3imp::write_text(to / "build.json", u3imp::dump_indent1(info) + "\n");
+    std::printf("%s: v%s, image %s, link.json %s\n", u3imp::S(to).c_str(), ver.c_str(), want.c_str(), u3imp::sha256_hex(link_text).c_str());
 }
 
 int main_utf8(std::vector<std::string> a) {
@@ -1770,6 +1897,10 @@ int main_utf8(std::vector<std::string> a) {
                     u3imp::sha256_hex(link_text).c_str());
         return 0;
     }
+    if (a.size() == 7 && a[0] == "link-game") {   // link-game <earlier build folder> <helper.bin> <ref folder> <PS4 game> <out folder> <new version>
+        link_game(u3imp::P(a[1]), u3imp::read_bytes(u3imp::P(a[2])), u3imp::P(a[3]), u3imp::P(a[4]), u3imp::P(a[5]), a[6]);
+        return 0;
+    }
     if (a.size() == 4 && a[0] == "relink-check") {   // relink-check <ref folder> <earlier image> <helper.bin>
         // P4 against P2 on the same inputs: the earlier image (every byte inserted) relinked with <helper.bin> must be
         // the image P2 builds from the frozen references for it (LAN loop 0, every hook of v7.294 and later)
@@ -1795,7 +1926,8 @@ int main_utf8(std::vector<std::string> a) {
                          "       u3_helper_build image [--no-high-bss] <ref folder> <helper.bin> <lan loop 0|1|2> <out.bin> [--xp | --ps3net | --anim16] [--nmh48] [--glass41] [--latejoin289] [--weaponnum290] [--legacy294]\n"
                          "       u3_helper_build all [--no-high-bss] <src folder> <new folder> [--install]\n"
                          "       u3_helper_build relink <earlier build folder> <helper.bin> <out folder> <new version>\n"
-                         "       u3_helper_build relink-check <ref folder> <earlier image> <helper.bin>\n");
+                         "       u3_helper_build relink-check <ref folder> <earlier image> <helper.bin>\n"
+                         "       u3_helper_build link-game <earlier build folder> <helper.bin> <ref folder> <PS4 game folder> <out folder> <new version>\n");
     return 2;
 }
 
