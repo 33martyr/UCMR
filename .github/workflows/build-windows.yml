@@ -23,6 +23,7 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-latest
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}   # a tag's release: the update signing key
     timeout-minutes: 150
     defaults:
       run:
@@ -207,6 +208,17 @@ jobs:
           while IFS= read -r l; do if [[ $l == FAIL* ]]; then echo "::error::ps4save_smoke: $l"; fi; done < ps4save.log
           exit $status
 
+      # the update's signature check (updater.cpp, update_keys.h) with known signatures of both official keys
+      - name: Launcher core checks (update signature)
+        run: |
+          clang++ -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Ilauncher-qt/native launcher-qt/native/core_smoke.cpp \
+            -o core_smoke.exe
+          status=0
+          ./core_smoke.exe --signature "$(cygpath -w "$PWD/launcher-qt/native/uncharted_native.dll")" > signature.log || status=$?
+          cat signature.log
+          while IFS= read -r l; do if [[ $l == FAIL* ]]; then echo "::error::core_smoke: $l"; fi; done < signature.log
+          exit $status
+
       # the launcher's window starts from the package root (UCMR_Launcher.exe finds Qt in launcher-qt\ through its
       # manifest)
       - name: Launcher window check
@@ -287,6 +299,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          UCMR_UPDATE_KEY: ${{ secrets.UCMR_UPDATE_KEY }}   # signs the files (tools/ci_release_files.sh)
         run: |
           cp dist/UCMR_windows.zip dist/UCMR_windows_x64.zip
           bash tools/ci_release_files.sh dist/UCMR_windows_x64.zip
@@ -309,6 +322,7 @@ jobs:
   windows-arm64:
     name: Windows on Arm (arm64)
     runs-on: windows-11-arm
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}   # a tag's release: the update signing key
     timeout-minutes: 90
     defaults:
       run:
@@ -418,6 +432,9 @@ jobs:
           clang++ -std=c++17 -O2 -Ilauncher-qt/native launcher-qt/native/core_smoke.cpp -o core_smoke.exe
           ./core_smoke.exe --online "$(cygpath -w "$PWD/$pkg/u3mp/patcher/online/u3_online.dll")" ||   # a full path, as the launcher gives
             { echo "::error title=package::the online library does not answer"; exit 1; }
+          # the arm64 launcher core's update signature check (known signatures of both official keys)
+          ./core_smoke.exe --signature "$(cygpath -w "$PWD/$pkg/launcher/native/uncharted_native.dll")" ||
+            { echo "::error title=package::the update signature check failed"; exit 1; }
 
       - name: Compiler cache after the build
         if: always()
@@ -458,4 +475,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          UCMR_UPDATE_KEY: ${{ secrets.UCMR_UPDATE_KEY }}   # signs the files (tools/ci_release_files.sh)
         run: bash tools/ci_release_files.sh dist/UCMR_windows_arm64.zip

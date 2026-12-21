@@ -117,7 +117,7 @@ Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000
 
 ## Contributing
 
-A small number of regular contributors are welcome through fork-based pull requests. Official builds and releases come from the maintainer only (they need the maintainer key); without the key everything still builds as an unofficial test build, so you can test a change before sending it.
+A small number of regular contributors are welcome through fork-based pull requests. Official builds and releases come from the maintainer only (they need the maintainer key); without the key everything still builds as an unofficial test build, so you can test a change before sending it. Every release file is also signed (`<file>.sig`, `tools/update_signing/`), and the launcher installs an update only when its signature checks out, so a file that did not come from UCMR's release build is never installed.
 
 **In scope:** Game-breaking glitches (crashes, freezes, soft-locks, broken audio or controls) and visual issues (colours, textures, geometry, effects or HUD).
 

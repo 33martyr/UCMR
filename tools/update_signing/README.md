@@ -1,0 +1,21 @@
+# Update signing
+
+A launcher installs an update only when the release file's signature checks out (`launcher-qt/native/updater.cpp`,
+`check_signature`). Every release file carries `<file>.sig`: an ECDSA P-256 signature over the file's SHA-256,
+DER-encoded, as `openssl dgst -sha256 -sign` writes it. `tools/ci_release_files.sh` makes them in each package job of a
+tag's release and checks each one against `public_primary.pem` before uploading; without the key, or with a wrong one,
+nothing is uploaded and the release stays a draft. A release without signatures is never offered to a launcher.
+
+| File | What it is |
+|---|---|
+| `public_primary.pem` | the public half of the signing key. Its private half is `UCMR_UPDATE_KEY`, the secret of the repository's `release` environment (the PEM as one base64 line), which only tag builds can read |
+| `public_backup.pem` | a second key, kept offline, that the launcher also accepts: if the signing key is lost or leaks, releases switch to it without breaking anyone's update |
+| `test_key.pem`, `public_test.pem` | a test key, public on purpose: the launcher accepts it only while `UNCHARTED_UPDATE_API` (a local releases list for the update tests) is set |
+
+The points the launcher accepts are in `launcher-qt/native/update_keys.h`; `core_smoke` (`signature_checks`) checks
+them with a known signature of each official key on every build.
+
+**Changing the signing key** (only when it is lost or has leaked): put the backup's private key into `UCMR_UPDATE_KEY`,
+have `tools/ci_release_files.sh` check against `public_backup.pem`, then make a new backup pair, add its point to
+`update_keys.h` and its PEM here, and release. Launchers that have the backup key take that release; the old key is
+removed from `update_keys.h` one release later.
