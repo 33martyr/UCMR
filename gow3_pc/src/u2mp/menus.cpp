@@ -885,6 +885,15 @@ uint8_t *find_entry(uint32_t cond) {
 
 }  // namespace
 
+bool net_game_names(int32_t index, std::string &type, std::string &map) {
+    const uint8_t *game = net_game_record(index);
+    if (!game) return false;
+    const uint8_t *type_rec = game_type_record(get<int32_t>(game + 0x0c));
+    type = type_rec ? game_text(get<uint32_t>(type_rec)) : "";
+    map = map_name(get<uint32_t>(game + 4));
+    return true;
+}
+
 std::vector<std::string> friend_card_lines(int i) {
     online::FriendView v;
     if (!online::friend_view(i, v)) return {};

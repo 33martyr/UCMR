@@ -24,6 +24,7 @@
 #include "runtime_mouselook.h"
 #include "runtime_gamesettings.h"
 #include "near_reserve.h"
+#include "runtime_discord.h"
 #if !defined(__x86_64__) || !defined(__GNUC__)
 #error This prototype requires x86-64 GCC or Clang (including MinGW).
 #endif
@@ -1487,6 +1488,7 @@ static int probe_main(int argc, char **argv) {
     u3fix::set_split_view_sink(gow3gpu_split_view);   /* split_view.cpp: the presenter learns each frame's screen */
     u3fix::set_split_emblem_sink(gow3gpu_split_emblem);   /* split_emblem.cpp: and each screen's player's emblem */
     u3fix_install(image, size);   /* src/u3fix (C++): Uncharted 3 fixes found by their bytes */
+    discord_presence::start();   /* runtime_discord.cpp: the Discord "Playing" card, when the Discord app runs */
     /* the multiplayer entry's sync: the server level registry's changes into the running game (none: a restart reads
      * them); Uncharted 3's updater with its fixes, Uncharted 2's in src/runtime_level_table_u2.cpp */
     u3fix::set_guest_tcb(runtime_thread_guest_tcb);

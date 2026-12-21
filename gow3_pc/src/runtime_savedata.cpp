@@ -9,6 +9,7 @@
 #endif
 #include "runtime.h"
 #include "gpu/gow3gpu.h" /* gow3gpu_thumbnail_save: the save list pictures */
+#include "runtime_discord.h" /* the Discord card shows the chapter of the campaign save */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -335,6 +336,7 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint32
     pthread_mutex_unlock(&lock);
     printf("Runtime: save data '%s' mounted at %s (%s%s)\n",dir->data,result->point.data,
            exists ? "existing" : "created",(mode & MODE_RDONLY) ? ", read-only" : "");
+    if (exists && (mode & MODE_RDONLY)) { Param p; read_param(meta,&p); discord_presence::set_chapter_from_save(p.subtitle); }
     return 0;
 }
 static ABI int32_t save_mount(const Mount1 *m, MountResult *result) {
@@ -393,6 +395,7 @@ static ABI int32_t save_set_param(const MountPoint *point, uint32_t type, const 
     }
     write_param(slots[slot].meta,&p);
     pthread_mutex_unlock(&lock);
+    if (type==0 || type==2) discord_presence::set_chapter_from_save(p.subtitle);
     return 0;
 bad:
     pthread_mutex_unlock(&lock);
