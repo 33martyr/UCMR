@@ -49,6 +49,15 @@ jobs:
         with:
           submodules: recursive
 
+      # a release never ships changes to the helper's source without the helper version built from them
+      # (tools/check_helper_built.sh); the history without file contents is enough for it
+      - name: Helper built
+        if: env.IS_RELEASE == 'true'
+        shell: bash
+        run: |
+          git fetch -q --filter=blob:none --unshallow origin
+          bash tools/check_helper_built.sh
+
       - name: Maintainer key
         uses: ./.github/actions/maintainer-key
         with:

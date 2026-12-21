@@ -34,6 +34,8 @@ if [[ $(git rev-parse --abbrev-ref HEAD) != main ]]; then
     exit 1
 fi
 
+git pull -q --rebase --autostash origin main
+bash tools/check_helper_built.sh   # no helper source changes without their helper version
 echo "$version" > tools/VERSION
 git add tools/VERSION
 git commit -q -m "Release $version"
