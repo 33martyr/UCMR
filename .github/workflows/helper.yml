@@ -4,9 +4,14 @@
 #
 # Pull requests that touch the helper or its build tools: the helper is built as a check (read-only token), and the new
 # build folder is kept as the run's artifact.
-# Run by hand on main (Actions > Helper > Run workflow): the same build, then the job moves v<old> to v<new> (git mv),
-# puts the new link.json and build.json there and pushes the branch helper-v<new>. The maintainer opens its pull request
-# (so the Windows, Linux and macOS builds run on it as on any other) and merges it when they pass.
+# A merge to main that changes the helper (the push paths below, the same list as tools/check_helper_built.sh), or a
+# run by hand on main (Actions > Helper > Run workflow): the same build, then the job "version" moves v<old> to v<new>
+# (git mv), puts the new link.json and build.json there and pushes the branch helper-v<new>. With the secret
+# HELPER_BOT_TOKEN (a token that may push branches, open pull requests and merge them in this repository) it also opens
+# the branch's pull request, waits until the Windows, Linux and macOS builds on it are done and merges it when none
+# failed. Without that secret the maintainer opens and merges the pull request.
+# Runs on main wait for each other (one at a time; a newer one waiting replaces an older one waiting), so a batch of
+# merges ends in one helper version that holds all of them.
 name: Helper
 
 on:
@@ -17,6 +22,14 @@ on:
       - 'u3mp/patcher/importer/mpimage.cpp'
       - 'u3mp/patcher/importer/common.cpp'
       - '.github/workflows/helper.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'u3mp/helper-source/**'
+      - '!u3mp/helper-source/**/*.md'
+      - '!u3mp/helper-source/spec/**'
+      - '!u3mp/helper-source/tools/public_scan.cpp'
+      - '!u3mp/helper-source/tools/test_u3_helper_build.sh'
   workflow_dispatch:
     inputs:
       version:
@@ -31,15 +44,23 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('helper-pr-{0}', github.event.pull_request.number) || 'helper-main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      sha: ${{ steps.src.outputs.sha }}
     steps:
+      # a run on main builds main as it is now (a run that waited sees the helper versions merged meanwhile)
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name != 'pull_request' && 'main' || '' }}
+
+      - id: src
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       # LLVM 22: the clang the maintainer's builds use (MSYS2 CLANG64), so the container comes out as the same bytes
       - name: LLVM 22
@@ -73,26 +94,111 @@ jobs:
 
   version:
     needs: build
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 150
     permissions:
-      contents: write   # pushes the branch helper-v<new>
+      contents: write   # pushes the branch helper-v<new> (without HELPER_BOT_TOKEN)
+    env:
+      BOT_TOKEN: ${{ secrets.HELPER_BOT_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+          fetch-depth: 0
+          # a branch pushed and a pull request opened with the workflow's own token start no other workflow, so the
+          # builds would never run on it: the bot token's do
+          token: ${{ secrets.HELPER_BOT_TOKEN || github.token }}
 
       - uses: actions/download-artifact@v4
         with:
           name: helper-build
           path: ${{ runner.temp }}/helper/out
 
-      - name: New version folder
+      # by hand: the title given; after a merge: the subjects of the helper changes since the last helper version
+      - name: Title
+        id: title
         env:
           TITLE: ${{ inputs.title }}
+        run: |
+          set -euo pipefail
+          if [[ -z $TITLE ]]; then
+            TITLE=$(bash tools/check_helper_built.sh --list | paste -sd ';' | sed 's/;/; /g')
+            [[ -n $TITLE ]] || TITLE="rebuilt from main"
+            (( ${#TITLE} <= 160 )) || TITLE="${TITLE:0:157}..."
+          fi
+          { echo 'text<<EOF'; echo "$TITLE"; echo EOF; } >> "$GITHUB_OUTPUT"
+
+      # a helper pull request left open by an earlier run (its builds failed) is replaced: this build holds all of main
+      - name: Close older helper pull requests
+        if: env.BOT_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ secrets.HELPER_BOT_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number,headRefName \
+              --jq '.[] | select(.headRefName | startswith("helper-v")) | .number' |
+          while read -r n; do
+            gh pr close "$n" --repo "$GITHUB_REPOSITORY" --delete-branch \
+                --comment "Replaced by the helper built from $(git rev-parse --short HEAD)."
+          done
+          new=$(cat "$RUNNER_TEMP/helper/out/VERSION")
+          git push -q origin --delete "helper-v$new" 2>/dev/null || true
+
+      - name: New version folder
+        env:
+          TITLE: ${{ steps.title.outputs.text }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           bash u3mp/helper-source/tools/ship_helper.sh "$RUNNER_TEMP/helper" "$TITLE" --push
           new=$(cat "$RUNNER_TEMP/helper/out/VERSION")
-          echo "Branch helper-v$new pushed: open its pull request ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...helper-v$new)" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -z $BOT_TOKEN ]]; then
+            echo "Branch helper-v$new pushed: open its pull request ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...helper-v$new)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # the pull request merges like any other: only once every build on it is done and none failed. A run that a
+      # lost runner ended is run again by rerun-lost-runners.yml, so a failure counts only when it stays for 10 minutes.
+      - name: Pull request, merged when the builds pass
+        if: env.BOT_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ secrets.HELPER_BOT_TOKEN }}
+          TITLE: ${{ steps.title.outputs.text }}
+        run: |
+          set -euo pipefail
+          new=$(cat "$RUNNER_TEMP/helper/out/VERSION")
+          R=$GITHUB_REPOSITORY
+          url=$(gh pr create --repo "$R" --base main --head "helper-v$new" --title "U3 helper v$new: $TITLE" \
+              --body "The helper built by the Helper workflow from main ($(git rev-parse --short HEAD~1)), run $GITHUB_SERVER_URL/$R/actions/runs/$GITHUB_RUN_ID. The same run merges it once the builds on it pass.")
+          n=${url##*/}
+          echo "Pull request $url" >> "$GITHUB_STEP_SUMMARY"
+          sha=$(git rev-parse HEAD)
+          failed_for=0
+          sleep 120
+          for _ in $(seq 130); do
+            out=$(gh api "repos/$R/commits/$sha/check-runs?per_page=100" --jq '[
+                (.check_runs | length),
+                ([.check_runs[] | select(.status != "completed")] | length),
+                ([.check_runs[] | select(.status == "completed" and
+                    ((.conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral") | not))] | length)
+              ] | @tsv') || { sleep 60; continue; }
+            read -r total pending bad <<< "$out"
+            if (( total > 0 && pending == 0 )); then
+              if (( bad == 0 )); then
+                gh pr merge "$n" --repo "$R" --squash --delete-branch
+                echo "Merged." >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+              failed_for=$(( failed_for + 1 ))
+              if (( failed_for >= 10 )); then
+                echo "A build on $url failed: left open for the maintainer." | tee -a "$GITHUB_STEP_SUMMARY"
+                exit 1
+              fi
+            else
+              failed_for=0
+            fi
+            sleep 60
+          done
+          echo "The builds on $url did not finish in time: left open." | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1

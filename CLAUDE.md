@@ -31,16 +31,16 @@ Always on, every session (see AGENTS.md, "Agent tools: context-mode and caveman 
   code, comments, commits, PRs and docs stay normal prose.
 
 Helper source (`u3mp/helper-source/`), in short: a contributor syncs their fork, edits only that folder, and opens a
-pull request; the maintainer merges it, then builds and ships the next helper version. So: never make or rename a helper
+pull request; the maintainer merges it, and the merge builds the next helper version on GitHub by itself. So: never make or rename a helper
 version, never touch the generated block at the end of `u3_lan_profiles.cpp`, write only between the contributor markers,
 and port only the rows assigned to you (see AGENTS.md, "Helper source: several people at once", and CONTRIBUTING.md,
 section 7).
 
-Maintainer's agent: when a merged fix changes `u3mp/helper-source/`, start the new helper build yourself, without being
-asked: run the `Helper` workflow on main, then open and merge (when green) the pull request for the `helper-v<new>`
-branch it pushes; once per batch, after the last helper pull request. Never tag a release with helper-source changes
-that no helper build contains, and never build when the helper source has not changed (AGENTS.md, "A fix that needs a
-new helper: build it right away").
+Maintainer's agent: a merge to main that changes the helper's source starts the `Helper` workflow by itself (it pushes
+`helper-v<new>` and, with the secret `HELPER_BOT_TOKEN`, opens and merges its pull request when the builds pass). After
+merging a helper change, follow that run without being asked; if it left no merged helper pull request, open or fix and
+merge it yourself. When the owner asks for a new helper, run the workflow by hand on main. `tools/check_helper_built.sh`
+stops any release whose helper source changes are not in a helper version (AGENTS.md, "A fix that needs a new helper").
 
 ## Portable code: Windows, Linux and macOS, x86-64 and arm64
 

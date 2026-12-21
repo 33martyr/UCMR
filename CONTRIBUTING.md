@@ -142,7 +142,8 @@ its code at the same time, so these rules keep pull requests from colliding:
 2. Edit only the files in `u3mp/helper-source/`.
 3. Open a **Pull Request**.
 4. GitHub builds the helper from your branch (the `Helper` check), so you see at once whether it compiles and fits.
-5. The maintainer merges it, then ships the next helper version (also built on GitHub).
+5. The maintainer merges it. The merge builds the next helper version on GitHub by itself (a pull request
+   `U3 helper v<new>`, merged once the Windows, Linux and macOS builds on it pass), so it is in the next release.
 
 **What the GitHub build gives you:**
 
@@ -164,8 +165,8 @@ its code at the same time, so these rules keep pull requests from colliding:
 
 **How nobody gets in each other's way:**
 
-- **Never change a version number or commit a build.** Only the maintainer makes helper versions, once per batch of
-  rows (the `Helper` workflow, run by hand on `main`).
+- **Never change a version number or commit a build.** Helper versions are made only on `main`: the `Helper` workflow
+  builds one by itself after each merged helper change (a batch of merges ends in one version).
 - **Write only in your own marked spots** (between the "contributor" marker lines, details below). The maintainer
   writes only at the very end of `u3x_fixes.cpp`, so two people never change the same lines.
 - **Port only the rows assigned to you** in the current split file, so two people never work on the same function.
@@ -174,7 +175,10 @@ The details:
 
 **Only the maintainer makes helper versions.**
 - Never change a helper version: no new or renamed `u3mp/patcher/build/v*` folder, no `build.json`, no version
-  number anywhere. The maintainer merges the open helper PRs, then makes **one** new helper version per batch.
+  number anywhere. The maintainer merges the open helper PRs; each merge to `main` that changes the helper's source
+  starts the `Helper` workflow, which builds the next version and opens and merges its pull request
+  (`helper-v<new>`). Builds on `main` run one at a time, so a batch of merges ends in **one** new helper version.
+  A release never ships helper changes without their helper: `tools/check_helper_built.sh` stops it.
 - Never commit a built helper or anything generated: not `profile-helper.bin`, and no generated block at the end of `u3_lan_profiles.cpp` (from the line `u3x (C++): generated from
   u3x_fixes.cpp` to the end of the file). Every build adds that block in its own work folder; it is not published,
   and the file here ends with a note where it goes.
@@ -197,7 +201,8 @@ The details:
    [helper source README](u3mp/helper-source/README.md)); the group tests are maintainer-only, and the maintainer
    runs them on your change.
 3. Open the PR with the rows you ported, and check that its `Helper` check is green (fix what its log shows). The
-   maintainer reviews, merges, checks it in the game and ships the next helper version with it.
+   maintainer reviews and merges it; the merge builds the next helper version by itself, and the maintainer checks it
+   in the game.
 4. After a new helper version ships, update your branch from `main` (`git pull --rebase` on your branch) before you
    continue. Your sections and wrappers carry over.
 
