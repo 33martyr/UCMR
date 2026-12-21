@@ -1463,6 +1463,60 @@ std::vector<SUnit> generic_units(const Mod &m, int64_t s3, int64_t e3, const std
     return out;
 }
 
+// Uncharted 2: a player weapon settings record (type word 0x05dcf870, the id of "player-weapon-settings"): one per
+// weapon, in the campaign map dc1/player-weapon-settings.bin and in the multiplayer map of the server module
+// net-patch9 (symbol 0x837a26b6). The remaster lays the record out with more padding than the learned schema can
+// place: each {name pointer, name id} pair takes 16 bytes, the four attach-point entries (pointer, id, two 16-byte
+// vectors) start 16-aligned, and the record grows from 0x2a4 to 0x2ec bytes. The generic layout put every field after
+// +0x20 at the wrong offset, so the game could not read the multiplayer map. The fixed layout below is the one of the
+// remaster's own campaign records (checked word for word against the PS3 / PS4 campaign module pair: every value at
+// its place, every other PS4 word zero). Runs of PS3 body offsets [from, to) go to PS4 body offset `to4` onwards;
+// to4 -1 drops the PS3 words (zero padding the remaster does not have).
+struct WeaponRun {
+    int64_t from, to, to4;
+    char kd;
+};
+constexpr uint32_t kU2WeaponSettingsType = 0x05dcf870;
+constexpr int64_t kU2WeaponSettingsBody = 0x2a4;   // PS3 body bytes (PS4: 0x2ec)
+constexpr WeaponRun kU2WeaponSettingsRuns[] = {
+    {0x0, 0x4, 0x0, 'P'},       {0x4, 0x18, 0x8, 'W'},      {0x18, 0x1c, 0x20, 'P'},    {0x1c, 0x20, 0x28, 'W'},
+    {0x20, 0x178, 0x30, 'W'},   {0x178, 0x17c, 0x188, 'P'}, {0x17c, 0x180, 0x190, 'W'}, {0x180, 0x184, 0x198, 'P'},
+    {0x184, 0x188, 0x1a0, 'W'}, {0x188, 0x18c, 0x1a8, 'P'}, {0x18c, 0x190, 0x1b0, 'W'}, {0x190, 0x194, 0x1b8, 'P'},
+    {0x194, 0x198, 0x1c0, 'W'}, {0x198, 0x19c, 0x1c8, 'P'}, {0x19c, 0x1a0, 0x1d0, 'W'}, {0x1a0, 0x1a4, 0x1d8, 'P'},
+    {0x1a4, 0x1ac, 0x1e0, 'W'}, {0x1ac, 0x1b0, 0x1f0, 'P'}, {0x1b0, 0x1b8, 0x1f8, 'W'}, {0x1b8, 0x1c0, -1, 'D'},
+    {0x1c0, 0x1e0, 0x200, 'W'}, {0x1e0, 0x1e4, 0x220, 'P'}, {0x1e4, 0x1ec, 0x228, 'W'}, {0x1ec, 0x1f0, -1, 'D'},
+    {0x1f0, 0x210, 0x230, 'W'}, {0x210, 0x214, 0x250, 'P'}, {0x214, 0x21c, 0x258, 'W'}, {0x21c, 0x220, -1, 'D'},
+    {0x220, 0x240, 0x260, 'W'}, {0x240, 0x244, 0x280, 'P'}, {0x244, 0x24c, 0x288, 'W'}, {0x24c, 0x250, -1, 'D'},
+    {0x250, 0x280, 0x290, 'W'}, {0x280, 0x284, 0x2c0, 'P'}, {0x284, 0x288, 0x2c8, 'P'}, {0x288, 0x2a4, 0x2d0, 'W'},
+};
+
+// the units of a weapon settings record at [s3, e3) (its type word first); nullopt when the record does not fit the
+// layout (shorter, a pointer where the layout has none, or a non-zero word where it drops one): it then keeps the
+// learned / generic layout
+std::optional<std::vector<SUnit>> u2_weapon_settings_units(const Mod &m, int64_t s3, int64_t e3) {
+    const int64_t body = s3 + 4;
+    if (e3 - body < kU2WeaponSettingsBody) return std::nullopt;
+    std::vector<SUnit> out{{0, 0, 'T', false}};
+    auto zero = [&](int64_t o) { return !m.is_slot(uint64_t(o)) && m.u32(uint64_t(o)) == 0; };
+    for (const WeaponRun &r : kU2WeaponSettingsRuns)
+        for (int64_t o = r.from; o < r.to; o += 4) {
+            const int64_t at = body + o;
+            if (r.kd == 'D') {
+                if (!zero(at)) return std::nullopt;
+                out.push_back({at - s3, -1, 'D', false});
+                continue;
+            }
+            if (r.kd == 'W' && m.is_slot(uint64_t(at))) return std::nullopt;
+            if (r.kd == 'P' && !m.is_slot(uint64_t(at)) && m.u32(uint64_t(at)) != 0) return std::nullopt;
+            out.push_back({at - s3, 4 + r.to4 + (o - r.from), r.kd, false});
+        }
+    for (int64_t at = body + kU2WeaponSettingsBody; at + 4 <= e3; at += 4) {   // PS3 padding up to the next object
+        if (!zero(at)) return std::nullopt;
+        out.push_back({at - s3, -1, 'D', false});
+    }
+    return out;
+}
+
 // extend a learned unit list to cover n3 PS3 bytes by repeating its tail period
 std::optional<std::vector<SUnit>> periodic_units(const std::vector<SUnit> &units, int64_t n3) {
     if (units.empty()) return std::nullopt;
@@ -1668,6 +1722,15 @@ Bytes Converter::convert(const Bytes &d3, Counts *rep_) const {
         if (ks == "O" && !any_nonzero(m.d, s3, e3)) {   // PS3 alignment padding before the first object
             rep["lead-pad-dropped"]++;
             continue;
+        }
+        if (g_u2 && ob.hdr && *ob.hdr == kU2WeaponSettingsType) {   // the remaster's weapon settings record layout
+            if (auto us = u2_weapon_settings_units(m, s3, e3)) {
+                rep["u2-weapon-settings"]++;
+                pl.kind = "units", pl.align = 16, pl.endround = 8, pl.units = std::move(*us);
+                plans.push_back(std::move(pl));
+                continue;
+            }
+            rep["u2-weapon-settings-unfit"]++;
         }
         if (!ent) {
             rep["key-unknown"]++;

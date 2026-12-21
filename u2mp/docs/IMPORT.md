@@ -123,6 +123,27 @@ The import was first written in Python and moved to C++ on 2026-11-14. Every out
 `--validate` report and the twin validation are byte-identical to the Python versions' (except the 3 sound banks the
 last Python run could no longer convert).
 
+## Multiplayer weapon settings (`dc1/ps4/net-patch9.bin`, step `net-patch`, `u2dc2`)
+
+PS3 1.10 multiplayer reads its weapon tuning from net-patch9's map `0x837a26b6` (one record per weapon, keyed by the
+weapon's name id): damage per hit to players and to NPCs, magazine size, ammo carried, the grenade count (hand
+grenade: 2) and the rest. The campaign map `0x974cf651` (`dc1/player-weapon-settings.bin`) has other values (hand
+grenade 4; no player damage on the enemy weapons). The disc `weapons.bin`, `damage-settings.bin`,
+`player-grenade.bin`, `player-health-settings.bin`, `player-settings.bin` and `player-weapon-settings.bin` hold the same
+values on PS3 and PS4 (compared object by object), so only the multiplayer map was missing.
+
+The records' type word is `0x05dcf870` ("player-weapon-settings"). The learned schema has no layout for them (the
+remaster pads each {name pointer, name id} pair to 16 bytes and starts the four attach-point entries 16-aligned; the
+record grows from 0x2a4 to 0x2ec bytes), so up to `u2dc1` the converter laid them out generically: every field after
++0x20 landed 4 to 24 bytes early, the game asserted on the map, and the runtime bound the campaign map in its place
+(with the campaign table's NPC damage copied to player damage). Since `u2dc2` the converter (`dctools/dcconv.cpp`,
+`u2_weapon_settings_units`, Uncharted 2 only) writes the remaster's record layout: a fixed run table of PS3 -> PS4
+offsets, used only when the record fits it (a pointer only where the layout has one, the dropped words zero); a record
+that does not fit keeps the learned / generic layout and the report counts `u2-weapon-settings-unfit`. Checked on the
+player's files: the PS3 campaign module converts to records word for word equal to the remaster's own (38 of 38,
+every other PS4 word zero), and every converted net-patch9 record equals its PS3 words under the table (32 of 32).
+The runtime (netpatch.cpp, spec progression.md 3.4.3) binds the file's map when its records have that layout.
+
 ## Sound records (`dc1/ps4/audio.bin`, step `net-patch`)
 
 The PS4 game keeps its own `audio.bin` (one DC symbol per sound; PS3 records 0x5c bytes, PS4 0x68: the name pointer

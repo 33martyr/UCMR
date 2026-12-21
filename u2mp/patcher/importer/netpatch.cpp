@@ -20,7 +20,7 @@
 
 namespace u2imp {
 
-const char *NETPATCH_VERSION = "u2dc1";   // bump when the schema or the conversion changes
+const char *NETPATCH_VERSION = "u2dc2";   // bump when the schema or the conversion changes (u2dc2: weapon settings layout)
 
 namespace {
 
@@ -155,7 +155,8 @@ Bytes convert_net_patch(const Context &c, const Bytes &data, std::string &note) 
     const Bytes out = u3_to_u2(u3::dcconv::Converter({schema}).convert(data, &rep), data);
     const auto [nsym, nptr] = check_module(out);
     // the fallbacks among the report's events, in the order they first occurred
-    static const std::set<std::string> FALLBACKS = {"key-unknown", "layout-extend-failed", "slot-not-ptr", "ptr-target-missing", "sym-target-missing"};
+    static const std::set<std::string> FALLBACKS = {"key-unknown", "layout-extend-failed", "slot-not-ptr", "ptr-target-missing", "sym-target-missing",
+                                                     "u2-weapon-settings-unfit"};
     std::string fb;
     for (const std::string &k : rep.order)
         if (FALLBACKS.count(k) && rep.n.at(k)) fb += (fb.empty() ? "" : ", ") + fmt("'%s': %lld", k.c_str(), (long long)rep.n.at(k));

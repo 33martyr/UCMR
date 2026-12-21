@@ -6,6 +6,10 @@
 // module relocator fix up its pointers and binds its root entries with the game's own BindSymbol. Symbols
 // the PS4 game already defines are kept unless UNCHARTED_U2MP_NETPATCH=all. No game code is patched.
 //
+// The multiplayer weapon settings map 0x837a26b6 (PS3's damage per hit, ammo and grenade counts) is bound from the
+// file when its records have the remaster's layout (imports since u2dc2); a file of an older import binds the
+// campaign map 0x974cf651 in its place, as before.
+//
 // Like PS3, which downloaded and loaded the module each time it went online, the file is read again on every
 // Multiplayer entry: when it changed (the in-game sync put another server's file in place), the new module is
 // loaded and bound, the symbols the earlier one bound get the new values (BindSymbol replaces a bound value), and a
@@ -121,9 +125,33 @@ const char *validate(const std::vector<uint8_t> &file) {
     return nullptr;
 }
 
+// Whether net-patch9's online weapon settings map (relocated value v, module block [b, b + size)) has the remaster's
+// record layout that the import writes since NETPATCH_VERSION u2dc2: returns the reason it does not, or NULL. Older
+// imports laid the records out generically (fields where the remaster has padding); the game then read the wrong words.
+constexpr uint32_t kWeaponSettingsType = 0x05dcf870;   // the records' type word ("player-weapon-settings")
+constexpr uint64_t kWeaponRecordSize = 0x2ec;
+
+const char *online_weapons_unfit(uint64_t v, const uint8_t *block, uint64_t size) {
+    const uint64_t b = uint64_t(uintptr_t(block)), e = b + size;
+    if (v < b || v + 16 > e) return "map outside the module";
+    const int32_t count = get<int32_t>(reinterpret_cast<const uint8_t *>(uintptr_t(v)));
+    const uint64_t entries = get<uint64_t>(reinterpret_cast<const uint8_t *>(uintptr_t(v + 8)));
+    if (count < 1 || count > 64 || entries < b || entries + 16 * uint64_t(count) > e) return "bad map";
+    for (int32_t i = 0; i < count; ++i) {
+        const uint64_t r = get<uint64_t>(reinterpret_cast<const uint8_t *>(uintptr_t(entries + 16 * uint64_t(i) + 8)));
+        if (!r) continue;
+        if (r < b + 4 || r + kWeaponRecordSize > e) return "record outside the module";
+        const uint8_t *rec = reinterpret_cast<const uint8_t *>(uintptr_t(r));
+        if (get<uint32_t>(rec - 4) != kWeaponSettingsType) return "record type";
+        if (get<uint32_t>(rec + 0x1c) || get<uint32_t>(rec + 0x2c) || get<uint32_t>(rec + 0x194)) return "record layout";
+    }
+    return nullptr;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Module state.
 
+std::atomic<bool> g_online_weapons{false};   // the last load bound net-patch9's own online weapon settings map
 bool g_ready = false;
 int g_bound = 0;                  // symbols the last load bound
 std::vector<uint8_t> g_tried;     // the file the last load read (bound, or rejected: an unchanged file is not tried again)
@@ -153,6 +181,7 @@ uint64_t netpatch_hash(const uint8_t *data, size_t size) {
 }
 
 uint64_t netpatch_file_hash() { return g_hash.load(std::memory_order_acquire); }
+bool netpatch_online_weapons() { return g_online_weapons.load(std::memory_order_acquire); }
 
 int netpatch_load() {
     if (!g_ready) {
@@ -230,8 +259,24 @@ int netpatch_load() {
         const bool ours = g_ours.count(sid) != 0;
         // the PS4 game's own symbol (one an earlier load bound is ours, whatever DcFind finds now)
         const uint8_t *have = ours ? nullptr : dc_find(sid);
+        bool alias_offline = false, online_fit = false;
         if (sid == kOnlineWeaponSettings && !have) {
-            // PS4 renamed the player weapon settings; the online name points at the offline map.
+            // The multiplayer weapon settings (PS3's damage per hit, ammo and grenades): bound from the file as PS3
+            // binds it when the import wrote the remaster's record layout; a file of an older import keeps the
+            // campaign map (the PS4 game has no online map of its own).
+            const char *why = online_weapons_unfit(value, block, size);
+            g_online_weapons.store(false, std::memory_order_release);   // set once the map is bound
+            online_fit = why == nullptr;
+            if (why)
+                log("netpatch: net-patch9's online weapon settings have the old layout (%s): campaign values until the "
+                    "import runs again",
+                    why);
+            else
+                log("netpatch: online weapon settings 0x%08x from net-patch9 (%d weapons, PS3 multiplayer values)", sid,
+                    get<int32_t>(reinterpret_cast<const uint8_t *>(uintptr_t(value))));
+            alias_offline = why != nullptr;
+        }
+        if (alias_offline) {
             if (const uint8_t *offline = dc_find(kOfflineWeaponSettings)) {
                 const uint64_t copy = get<uint64_t>(offline);
                 bind_symbol(kOnlineWeaponSettings, &copy);
@@ -257,6 +302,7 @@ int netpatch_load() {
         const uint64_t bound_value = value;
         bind_symbol(sid, &bound_value);
         g_ours.insert(sid);
+        if (online_fit) g_online_weapons.store(true, std::memory_order_release);
         ++bound;
         if (ours) ++rebound;
     }
