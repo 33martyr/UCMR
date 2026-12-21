@@ -10,7 +10,7 @@ case $(uname -s) in
 MINGW* | MSYS* | CYGWIN*)
     C=${U3MP_ROOT:?set U3MP_ROOT to the project folder}
     export PATH=/c/msys64/clang64/bin:$PATH
-    exe=.exe flags=(-municode -static -Wl,--gc-sections) libs=(-lbcrypt -lshell32 -lole32 -luuid -ladvapi32) ;;
+    exe=.exe flags=(-municode -static -Wl,--gc-sections) libs=(-lz -lbcrypt -lshell32 -lole32 -luuid -ladvapi32) ;;
 Darwin)
     C=${U3MP_ROOT:?set U3MP_ROOT to the project folder}
     exe= flags=(-Wl,-dead_strip) libs=(-lz) ;;

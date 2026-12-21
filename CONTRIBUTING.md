@@ -141,7 +141,8 @@ its code at the same time, so these rules keep pull requests from colliding:
 1. Click **Sync fork** on your fork of this repo (always before you start, and again after each new helper version).
 2. Edit only the files in `u3mp/helper-source/`.
 3. Open a **Pull Request**.
-4. The maintainer merges it, then builds and ships the next helper version.
+4. The maintainer merges it, then builds and ships the next helper version. Your pull request already gets a check
+   (`Helper`) that builds the helper on GitHub from your branch, so a compile error or a size limit shows there.
 
 **How nobody gets in each other's way:**
 

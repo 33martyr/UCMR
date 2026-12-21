@@ -627,13 +627,17 @@ Value build_image(const fs::path &patcher, const fs::path &game, const fs::path 
     std::error_code ec0;
     if (!fs::is_regular_file(b.folder / "link.json", ec0)) throw ImageError("link.json of build " + version + " is missing (private files out of step?)");
     const Bytes link_raw = read_bytes(b.folder / "link.json");
-    if (const Value *files = b.info.get("files"))
-        if (const Value *want = files->get("link.json"); want && want->s != sha256_hex(link_raw)) throw ImageError("link.json is damaged (sha256 mismatch)");
+    const Value *files = b.info.get("files");
+    const Value *want_link = files ? files->get("link.json") : nullptr;
+    if (want_link && want_link->s != sha256_hex(link_raw)) throw ImageError("link.json is damaged (sha256 mismatch)");
+    if (!want_link && text_of(b.info, "image_sha256").empty()) throw ImageError("build.json of build " + version + " names no hash of its image or link.json");
     Value link;
     if (!json::parse(std::string(link_raw.begin(), link_raw.end()), link)) throw ImageError("link.json is damaged (not JSON)");
     Bytes image = apply_link(shell, link);
-    const std::string digest = sha256_hex(image);
-    if (digest != text_of(b.info, "image_sha256"))
+    const std::string digest = sha256_hex(image), link_sha = sha256_hex(link_raw);
+    // a build made without the game (u3_helper_build relink, on GitHub) has no image hash: there the checked link.json
+    // (build.json "files") and the checked menu shell fix the image
+    if (!text_of(b.info, "image_sha256").empty() && digest != text_of(b.info, "image_sha256"))
         throw ImageError(fmt("the linked image differs from the v%s release (sha256 %s..., expected %s...)", version.c_str(), digest.substr(0, 12).c_str(),
                              text_of(b.info, "image_sha256").substr(0, 12).c_str()));
     apply_game_code_fixes(image, lg);
@@ -647,6 +651,7 @@ Value build_image(const fs::path &patcher, const fs::path &game, const fs::path 
     lg("  multiplayer image v" + version + " ok (sha256 " + digest + ")");
     return obj({{"version", str(version)},
                 {"sha256", str(digest)},
+                {"link_sha256", str(link_sha)},
                 {"path", str(S(out / "boot-linked.bin"))},
                 {"base_sha256", str(text_of(b.info, "base_sha256"))},
                 {"file_sha256", str(sha256_hex(image))},
