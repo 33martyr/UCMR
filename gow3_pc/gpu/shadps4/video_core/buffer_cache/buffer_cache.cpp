@@ -306,9 +306,14 @@ static std::string WindowWriters(u64 window) {
 static constexpr size_t GDS_BUFFER_SIZE = 64_KB;
 // gow3: 512 MiB (GOW3_STREAM_MB overrides; 64-2048): with two frames queued Uncharted 2's heavy
 // scenes wrapped the 128 MiB ring in under two frames and waited for the GPU (1.3 s per 5 s).
-static size_t StreamBufferSize() {
+// gow3 21 Dec 2026: 128 MiB on an integrated GPU in low video memory mode, where the ring takes the
+// memory the game and the textures need (a Mac with 8 GB ran out of it while Uncharted 3 loaded the
+// museum). Uncharted 1, 2 and 3 now stream at most 5.5 MB per frame, so it still holds 20 frames.
+static size_t StreamBufferSize(const Vulkan::Instance& instance) {
     const char* env = std::getenv("GOW3_STREAM_MB");
-    const size_t mb = env ? std::clamp<size_t>(std::strtoull(env, nullptr, 10), 64, 2048) : 512;
+    const size_t wanted = instance.IsLowVideoMemory() && instance.IsIntegrated() ? 128 : 512;
+    const size_t mb =
+        env ? std::clamp<size_t>(std::strtoull(env, nullptr, 10), 64, 2048) : wanted;
     return mb * 1_MB;
 }
 
@@ -452,7 +457,7 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
       staging_pool{runtime_.GetStagingPool()}, liverpool{liverpool_},
       memory{Core::Memory::Instance()}, texture_cache{texture_cache_},
       memory_tracker{std::make_unique<MemoryTracker>(tracker)},
-      stream_buffer{instance, scheduler, MemoryType::Stream, StreamBufferSize()},
+      stream_buffer{instance, scheduler, MemoryType::Stream, StreamBufferSize(instance)},
       gds_buffer{instance, 0, GDS_BUFFER_SIZE, MemoryType::Stream, "GDS Buffer"},
       memory_semaphore{instance} {
     page_manager = &tracker;
@@ -4490,7 +4495,12 @@ void BufferCache::ReclaimArenaMemory() {
     }();
     arena_limit_bytes = limit; // for GiveBackArenaMemory
     if (!sparse_arenas) {
-        ReclaimFullArenas(limit, age_epochs);
+        // gow3 21 Dec 2026: these arenas only shrink here. After a level change the old level's
+        // stayed for a minute beside the new one's; close to the memory budget (where the texture
+        // cache starts to collect) they go after 10 s.
+        constexpr u16 NearBudgetEpochs = 5;
+        ReclaimFullArenas(limit, texture_cache.IsNearMemoryBudget() ? std::min(age_epochs, NearBudgetEpochs)
+                                                                    : age_epochs);
         return;
     }
     if ((resident_in_use_blocks << block_shift) <= limit) {
