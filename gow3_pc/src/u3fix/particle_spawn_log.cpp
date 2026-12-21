@@ -65,6 +65,60 @@ __attribute__((sysv_abi)) void joint_particles_spawned(uint32_t group, const uns
     std::fflush(stdout);
 }
 
+// the module lines: the module's name id and kind (0 wanted, 1 loaded); each name id at most 4 times per kind
+constexpr unsigned kSeen = 512;
+std::atomic<uint64_t> g_seen[kSeen];
+std::atomic<unsigned> g_module_lines{0};
+
+__attribute__((sysv_abi)) void particle_module_event(uint32_t module, uint32_t kind) {
+    if (g_module_lines.load() >= 400) return;
+    const uint64_t key = (uint64_t(module) << 4 | (kind & 1) << 3 | 4) << 8;   // low byte: times printed
+    bool counted = false;
+    for (unsigned k = 0; k < 32 && !counted; k++) {
+        std::atomic<uint64_t> &slot = g_seen[(module * 2654435761u + kind + k) % kSeen];
+        uint64_t seen = slot.load();
+        if (seen == 0 && slot.compare_exchange_strong(seen, key)) seen = key;
+        if ((seen & ~uint64_t(0xff)) != key) continue;
+        if ((seen & 0xff) >= 4) return;
+        slot.fetch_add(1);
+        counted = true;
+    }
+    ++g_module_lines;
+    const long long ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - g_start).count();
+    const char *name = module == kDesertVillageMulti ? " (part-desert-village-multi)"
+                       : module == kSandNavigation   ? " (part-sand-navigation)"
+                                                     : "";
+    std::printf("Uncharted 3 particles: t %lld.%03lld module #%08x%s %s\n", ms / 1000, ms % 1000, module, name,
+                kind ? "loaded (got its pool block)" : "wanted");
+    std::fflush(stdout);
+}
+
+// the want list's add, once the module is known and not wanted yet: add r14,0x10; mov [rbp-0x38],r12d (r12d: the
+// module) | mov dword [rbp-0x34],1; lea rdx,[rbp-0x38]; mov rdi,r14; mov esi,r12d
+constexpr unsigned char kWantSite[] = {0x49, 0x83, 0xc6, 0x10, 0x44, 0x89, 0x65, 0xc8, 0xc7, 0x45, 0xcc, 0x01, 0x00,
+                                       0x00, 0x00, 0x48, 0x8d, 0x55, 0xc8, 0x4c, 0x89, 0xf7, 0x44, 0x89, 0xe6};
+constexpr unsigned kWantLength = 8;
+// the pool's block found for a wanted module: mov [r10+0x8d0],esi (r14d: the module) | test esi,esi; jns
+constexpr unsigned char kLoadSite[] = {0x41, 0x89, 0xb2, 0xd0, 0x08, 0x00, 0x00, 0x85, 0xf6, 0x79, 0x3e};
+constexpr unsigned kLoadLength = 7;
+
+bool install_module_lines(unsigned char *image, uint64_t size) {
+    const uint64_t want = find_unique(image, size, kWantSite, sizeof kWantSite);
+    const uint64_t load = find_unique(image, size, kLoadSite, sizeof kLoadSite);
+    if (want == kNotFound || load == kNotFound) return false;
+    // mov edi,r12d; xor esi,esi
+    const unsigned char *a = call_stub(image, size, {0x44, 0x89, 0xe7, 0x31, 0xf6},
+                                       reinterpret_cast<uint64_t>(&particle_module_event), image + want, kWantLength,
+                                       want + kWantLength);
+    if (!a || !jump_to(image, want, kWantLength, a)) return false;
+    // mov edi,r14d; mov esi,1
+    const unsigned char *b = call_stub(image, size, {0x44, 0x89, 0xf7, 0xbe, 0x01, 0x00, 0x00, 0x00},
+                                       reinterpret_cast<uint64_t>(&particle_module_event), image + load, kLoadLength,
+                                       load + kLoadLength);
+    return b && jump_to(image, load, kLoadLength, b);
+}
+
 // shl rdx,10; or edx,eax; mov rax,rdx | mov rcx,[r13]; cmp rcx,[rbp-0x30]; jne; add rsp,0x1c8; pop rbx; pop r12; ...
 constexpr unsigned char kSite[] = {0x48, 0xc1, 0xe2, 0x0a, 0x09, 0xc2, 0x48, 0x89, 0xd0, 0x49, 0x8b, 0x4d, 0x00,
                                    0x48, 0x3b, 0x4d, 0xd0, 0x75, 0x12, 0x48, 0x81, 0xc4, 0xc8, 0x01, 0x00};
@@ -91,8 +145,10 @@ bool install_particle_spawn_log(unsigned char *image, uint64_t size) {
                   reinterpret_cast<uint64_t>(&joint_particles_spawned), image + at + kEnd, kEndLength,
                   at + kEnd + kEndLength);
     if (!stub || !jump_to(image, at + kEnd, kEndLength, stub)) return false;
-    std::printf("Uncharted 3: script spawn-particles-at-joint calls go to the log (%#llx)%s\n",
-                static_cast<unsigned long long>(at + kEnd), g_manager ? "" : " (particle modules unknown)");
+    const bool modules = install_module_lines(image, size);
+    std::printf("Uncharted 3: script spawn-particles-at-joint calls go to the log (%#llx)%s%s\n",
+                static_cast<unsigned long long>(at + kEnd), g_manager ? "" : " (particle modules unknown)",
+                modules ? "; particle module wants and loads too" : "");
     std::fflush(stdout);
     return true;
 }
