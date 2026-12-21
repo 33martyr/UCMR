@@ -620,6 +620,7 @@ bool g_running = false, g_started = false;
 int g_game = 3;   // the game of the sync started last (one at a time)
 bool g_restart[2] = {};   // Uncharted 2, 3: a sync of this run needed a restart
 int g_result = LEVEL_SYNC_NONE;
+bool g_update_due = false;   // the last finished sync was kept because the import is not current (op 5)
 Progress g_progress;
 std::string g_note;
 std::set<std::string> g_opened;   // path keys of the files below an import's folder the game opened
@@ -900,6 +901,7 @@ void work() {
     if (net_changed) g_net_stale[game_index(g_game)] = true;
     g_note = note;
     g_result = result;
+    g_update_due = result == LEVEL_SYNC_KEPT && p.finished && p.status == "later";
     g_running = false;
 }
 
@@ -986,6 +988,9 @@ extern "C" int runtime_level_sync_game(int game, int op, uint32_t *step, char *n
         return LEVEL_SYNC_DONE;
     }
     if (op == 4) return g_net_stale[game_index(game)] ? LEVEL_SYNC_RELOAD : LEVEL_SYNC_DONE;
+    if (op == 5)   // the last finished sync of this game was kept because the import is not current
+        return g_started && g_game == game && !g_running && !g_taking && g_update_due ? LEVEL_SYNC_UPDATE_DUE
+                                                                                         : LEVEL_SYNC_DONE;
     if (op == 0) {
         if (g_running || g_taking) return g_game == game ? LEVEL_SYNC_RUNNING : LEVEL_SYNC_NONE;
         if (config(game).argv.empty()) return LEVEL_SYNC_NONE;
@@ -994,6 +999,7 @@ extern "C" int runtime_level_sync_game(int game, int op, uint32_t *step, char *n
         g_result = LEVEL_SYNC_RUNNING;
         g_progress = Progress();
         g_note.clear();
+        g_update_due = false;
         g_take.clear();   // a change not taken yet is found again by content after this sync
         try {
             std::thread(work).detach();

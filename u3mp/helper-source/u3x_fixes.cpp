@@ -31552,6 +31552,7 @@ constexpr uint32_t UNLOAD_FRAMES = 600;
 constexpr uintptr_t G_MODULE_STEP = 0x11f7f40;   // (bool): one step of the module loader (loads and unloads) (v7.313)
 constexpr int LEVEL_SYNC_RUNNING = 0, LEVEL_SYNC_KEPT = 2, LEVEL_SYNC_RESTART = 3;   // runtime_level_sync.h
 constexpr int LEVEL_SYNC_RELOAD = 4, LEVEL_SYNC_AVAILABLE = 16;                       // runtime_level_sync.h (v7.312)
+constexpr int LEVEL_SYNC_UPDATE_DUE = 17;                                               // runtime_level_sync.h, op 5
 constexpr uintptr_t G_MODULE_RELEASE = 0x11f8740;   // (u32 module id, bool wait): one reference less (v7.312)
 constexpr uintptr_t G_MODULE_MANAGER = 0x1b3aea0;   // +8: its list of loaded modules: next +0, id +0x10, references +0x24
 constexpr uint32_t SYM_LIVE_LEVELS = 0x4e45f19f, SYM_LIVE_ACTORS = 0x5a4731d2;
@@ -31647,6 +31648,13 @@ U3X_FN void netinit_step(uintptr_t base, void *s) {
         if (r == LEVEL_SYNC_RUNNING) return;
         if (r == LEVEL_SYNC_RESTART) {
             // a file the game had already read changed: this run cannot use the new data online
+            u3h_toast(note);
+            startup_stop(base, s);
+            return;
+        }
+        if (r == LEVEL_SYNC_KEPT && u3h_level_sync(5, nullptr, nullptr, 0) == LEVEL_SYNC_UPDATE_DUE) {
+            // the import is not current (the launcher's update is due): its level data differs from the other
+            // players' (idol spawn points ...), so no online play with it, as PS3 asks for the current update first
             u3h_toast(note);
             startup_stop(base, s);
             return;

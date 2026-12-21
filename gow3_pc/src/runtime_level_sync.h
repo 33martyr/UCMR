@@ -50,6 +50,10 @@
 #define LEVEL_SYNC_RELOAD 4       // op 4: a sync changed the net script module the game holds (after op 2): the caller
                                   // loads it again from the new file before the game goes online, then says so (op 3)
 #define LEVEL_SYNC_AVAILABLE 16   // op 2's answer: this game has a sync command (NONE: it has none)
+#define LEVEL_SYNC_UPDATE_DUE 17  // op 5's answer: the last sync ended KEPT because the import itself is not current
+                                  // (the launcher's update is due or not finished): the level data differs from the
+                                  // players who have it, so the game does not go online with it (PS3: the current
+                                  // update before online play). An older runtime treats op 5 as a poll: never 17.
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,6 +63,8 @@ extern "C" {
 // change is no reason for a restart from now on (switch UNCHARTED_U3_NET_RELOAD=0: not taken, a restart as before);
 // answers AVAILABLE when the game has a sync command, NONE when it has none. op 4: RELOAD while the net script module
 // the game holds is older than its file (a sync changed it), else DONE; op 3: the caller has loaded it again (DONE).
+// op 5 (starts nothing): UPDATE_DUE after a finished sync of this game that was kept because the import is not
+// current (the importer's status "later"), else DONE.
 // An older runtime treats ops 2 to 4 as a poll: never AVAILABLE or RELOAD. *step: the Connecting bar's step (0..18) to show; note: a short text for the player (UTF-8,
 // NUL-ended, cut to cap), for KEPT and RESTART.
 int runtime_level_sync_game(int game, int op, uint32_t *step, char *note, uint32_t cap);

@@ -317,8 +317,12 @@ after it undone:
 3. The net menu mode (image 0x17d603c) = 2.
 4. T = `u3h_nmh(base)`; native 1 (T).
 5. The u8 at T + 0 is 0 (no game types): E = 3, end. (The net menu mode stays 2.)
-6. Native 2 (address of image 0x17cb060, N, null, 0xc), with N = 0 when the split-screen co-op flag (u8 at image
-   0x17d6065) is not 0, else N = 6.
+6. Native 2 (address of image 0x17cb060, 0, null, 0xc): net game 0, whatever the split-screen co-op flag (u8 at image
+   0x17d6065) says. This is what PS3 1.19 does (the lobby action handler 0x28dbf8, case 0x7d593924). The net game
+   table is in PS3 order (net18), and its record 0 is Team Deathmatch on Yemen. Native 3 (step 7) keeps the selected
+   map and only changes the game type (PS4 0x750a90 matches type and map through 0x7511f0). So the first selection
+   decides the map the lobby opens with. An earlier version used 6 for competitive games, an index from the old PS4
+   table order, which in the PS3 order is Team Deathmatch on City of Brass.
 7. Native 3 (T, 0).
 8. O = `u3h_online_backend(base)` (asked first, always), then `u3h_lan_backend()` (asked always). When the latter
    is 0, O is not null and the match session's backend pointer (u64 at image 0x17d6420 + 8) is 0: slot 3 of O,

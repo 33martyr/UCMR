@@ -482,6 +482,7 @@ static void whole_sync() {
     assert(r == LEVEL_SYNC_DONE);      // NET.bin is another file here
 #endif
     assert(step == 18 && reindexed == 1);
+    assert(runtime_level_sync(5, &step, note, sizeof note) == LEVEL_SYNC_DONE);   // synced: no update due
     std::FILE *f = std::fopen("level-sync-test.log", "rb");
     assert(f);
     char buf[4096];

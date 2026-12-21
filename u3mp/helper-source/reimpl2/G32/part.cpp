@@ -235,7 +235,9 @@ U3X_FN void u3x_custom_game(uintptr_t base, void *s) {
     uint8_t *types = u3h_nmh(base);
     game_call<void>(refresh_types, types);
     if (types[0] == 0) { result = 3; return; }
-    const int32_t net_game = at<uint8_t>(base + G_COOP_FLAG) != 0 ? 0 : 6;
+    // net game 0 (Team Deathmatch on Yemen in the PS3-order table), as PS3 opens a custom game; the type select
+    // below keeps the map
+    const int32_t net_game = 0;
     game_call<void>(select_net_game, reinterpret_cast<void *>(base + G_NET_GAME_MANAGER), net_game,
                     static_cast<void *>(nullptr), static_cast<uint32_t>(0xc));
     game_call<void>(select_type, types, static_cast<int32_t>(0));
