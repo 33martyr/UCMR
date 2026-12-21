@@ -141,12 +141,31 @@ its code at the same time, so these rules keep pull requests from colliding:
 1. Click **Sync fork** on your fork of this repo (always before you start, and again after each new helper version).
 2. Edit only the files in `u3mp/helper-source/`.
 3. Open a **Pull Request**.
-4. The maintainer merges it, then builds and ships the next helper version. Your pull request already gets a check
-   (`Helper`) that builds the helper on GitHub from your branch, so a compile error or a size limit shows there.
+4. GitHub builds the helper from your branch (the `Helper` check), so you see at once whether it compiles and fits.
+5. The maintainer merges it, then ships the next helper version (also built on GitHub).
+
+**What the GitHub build gives you:**
+
+- **You find out yourself whether your change builds.** The `Helper` check compiles and links the whole helper
+  from your branch, with the maintainer's exact compiler version (LLVM 22), and runs every check of the real build:
+  compile and link errors, the size limit of each helper region, the helper's entry point, and the reserved area in
+  region C (the X window). A red check shows the error in its log. No game, no private files and nothing to install
+  are needed.
+- **You can play your change before it is merged.** The check keeps the built helper as a download (`helper-build`
+  on the check's run page, under Artifacts). It holds a folder `v<version>` with `link.json` and `build.json`: put it
+  into your launcher's `u3mp/patcher/build/` folder (launcher 0.86.083 or later), and the launcher offers the
+  multiplayer update. The import makes the helper's image from your own game, as for any release. To go back to the
+  official helper, delete that folder again and take the update the launcher then offers.
+- **The same source gives the same helper.** The build is reproducible: the check's helper is byte for byte the one
+  the maintainer ships from the same source. Anyone can check that a released helper comes from the public code.
+- **You can build it on your own PC too:** `bash u3mp/helper-source/tools/ci_build_helper.sh <empty work folder>`
+  with LLVM 22 (`clang`, `clang++`, `ld.lld`) on the `PATH`, on Windows (MSYS2 CLANG64), Linux or macOS. The new
+  build folder is in `<work folder>/out`.
 
 **How nobody gets in each other's way:**
 
-- **Never change a version number or build anything.** Only the maintainer does that, once per batch of rows.
+- **Never change a version number or commit a build.** Only the maintainer makes helper versions, once per batch of
+  rows (the `Helper` workflow, run by hand on `main`).
 - **Write only in your own marked spots** (between the "contributor" marker lines, details below). The maintainer
   writes only at the very end of `u3x_fixes.cpp`, so two people never change the same lines.
 - **Port only the rows assigned to you** in the current split file, so two people never work on the same function.
@@ -157,8 +176,8 @@ The details:
 - Never change a helper version: no new or renamed `u3mp/patcher/build/v*` folder, no `build.json`, no version
   number anywhere. The maintainer merges the open helper PRs, then makes **one** new helper version per batch.
 - Never commit a built helper or anything generated: not `profile-helper.bin`, and no generated block at the end of `u3_lan_profiles.cpp` (from the line `u3x (C++): generated from
-  u3x_fixes.cpp` to the end of the file). The maintainer's build adds that block locally; it is not published, and
-  the file here ends with a note where it goes.
+  u3x_fixes.cpp` to the end of the file). Every build adds that block in its own work folder; it is not published,
+  and the file here ends with a note where it goes.
 
 **Write only in your own places.**
 - New C++ goes into `u3x_fixes.cpp` between `===== contributor section =====` and
@@ -177,8 +196,8 @@ The details:
 2. Port the rows. The old-versus-new tests that used to be in `u3mp/helper-source/tests/` are retired (see the
    [helper source README](u3mp/helper-source/README.md)); the group tests are maintainer-only, and the maintainer
    runs them on your change.
-3. Open the PR with the rows you ported. The maintainer reviews, merges, builds, checks it in
-   the game and ships the next helper version with it.
+3. Open the PR with the rows you ported, and check that its `Helper` check is green (fix what its log shows). The
+   maintainer reviews, merges, checks it in the game and ships the next helper version with it.
 4. After a new helper version ships, update your branch from `main` (`git pull --rebase` on your branch) before you
    continue. Your sections and wrappers carry over.
 
