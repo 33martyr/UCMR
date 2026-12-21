@@ -33,8 +33,10 @@ int main() {
     assert(G::EffectiveFps(0, 120) == 120 && G::EffectiveFps(240, 120) == 120 && G::EffectiveFps(60, 240) == 60);
     // The present thread has its own cap, unrelated to the simulation rate: values within the
     // cap pass through, while 0 and anything faster than the cap become the cap.
-    for (const int kept : {120, 30}) assert(G::PresentLimit(kept) == kept);
-    for (const int capped : {240, 0, G::MaxFpsLimit + 1}) assert(G::PresentLimit(capped) == G::MaxFpsLimit);
+    for (const int kept : {240, 165, 144, 120, 30}) assert(G::PresentLimit(kept) == kept);
+    for (const int capped : {480, 0, G::MaxFpsLimit + 1}) assert(G::PresentLimit(capped) == G::MaxFpsLimit);
+    assert(G::ParseFpsLimit(144) == 144 && G::ParseFpsLimit(360) == 240 && G::ParseFpsLimit(0) == 240);
+    assert(G::ParseFpsLimit(130) == 60);  // not listed
 
     const char* path = "graphics-settings-test.ini";
     {
@@ -48,7 +50,7 @@ int main() {
     auto& v = Gow3Settings::Get();
     Gow3Settings::Load();
     assert(v.display_mode == G::Borderless && !v.vsync);
-    assert(v.fps_limit == G::MaxFpsLimit && !v.async_shaders);  // 240 was clamped
+    assert(v.fps_limit == 240 && !v.async_shaders);  // 240 is listed
     assert(v.render_resolution == 3 && v.engine_fps == 240 && !v.deferred_readback && v.stale_readback);
     assert(v.fsr1 && !v.rcas && v.rcas_strength == 40 && v.frames_queued == 2);
     assert(!Gow3Settings::GraphicsNeedRestart());

@@ -65,6 +65,10 @@ struct Values {
     std::atomic<bool> actor_watch_supported{false};
     // Graphics (gow3_graphics.h). Live: applied on the next frame.
     std::atomic<int> display_mode{0};
+    /// The monitor the game window was last on, by its top-left corner in desktop coordinates
+    /// (window_display=x,y); the window opens there next time. Unset: the primary monitor.
+    std::atomic<int> window_display_x{0}, window_display_y{0};
+    std::atomic<bool> window_display_set{false};
     std::atomic<bool> vsync{true};
     std::atomic<int> fps_limit{60};
     std::atomic<bool> async_shaders{true};

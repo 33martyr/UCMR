@@ -39,8 +39,8 @@ const Pairs &ini_defaults() {
     return d;
 }
 
-const int MAX_FPS = 120;
-const int FPS_LIMITS[] = {30, 40, 45, 50, 55, 60, 75, 90, 100, MAX_FPS};
+const int MAX_FPS = 240;   // the runtime's Gow3Graphics::MaxFpsLimit
+const int FPS_LIMITS[] = {30, 40, 45, 50, 55, 60, 75, 90, 100, 120, 144, 165, MAX_FPS};
 
 struct Preset {
     const char *name, *title, *summary, *detail, *resolution, *upscale;
@@ -132,7 +132,7 @@ bool is_setting(const std::string &line) {
 
 std::string key_of(const std::string &line) { return trim(line.substr(0, line.find('='))); }
 
-// keeps a value from FPS_LIMITS as is; 0 (no cap) or anything above MAX_FPS (older builds let you pick 144-240) is
+// keeps a value from FPS_LIMITS as is; 0 (no cap) or anything above MAX_FPS is
 // clamped to MAX_FPS, and everything else turns into 60
 std::string fps_limit(const std::string &value) {
     for (int v : FPS_LIMITS)

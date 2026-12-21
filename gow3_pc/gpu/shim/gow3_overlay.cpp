@@ -583,10 +583,10 @@ void PerformanceTab() {
     auto& s = Gow3Settings::Get();
     ImGui::SeparatorText("Live");
     if (BeginRows("##live")) {
-        static const char* const fps_labels[] = {"30", "40", "45", "50", "55", "60", "75", "90", "100", "120"};
+        static const char* const fps_labels[] = {"30", "40", "45", "50", "55", "60", "75", "90", "100", "120", "144", "165", "240"};
         static_assert(std::size(fps_labels) == G::FpsLimits.size());
         ChoiceRow("Frame rate limit", s.fps_limit, fps_labels, G::FpsLimits.data(), int(G::FpsLimits.size()),
-                  "Caps the frame rate, live. 60 is the PS4's; above 120 the game's movement breaks. With VSync, "
+                  "Caps the frame rate, live. 60 is the PS4's; above 120 the game's movement may break. With VSync, "
                   "a limit at or above the display's refresh rate makes the game follow the display (75 on a 75 Hz "
                   "monitor): the steadiest frame times. 40-55 are for tests.");
         // At a 60 Hz vblank the game waits for the next vblank: above 60 FPS needs the faster

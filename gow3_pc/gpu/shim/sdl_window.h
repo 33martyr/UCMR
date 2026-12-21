@@ -19,6 +19,10 @@ struct WindowSystemInfo {
     WindowSystemType type = WindowSystemType::Headless;
 };
 
+/// The monitor (SDL display id) the game window opens on: the one it was last on (window_display
+/// in the settings) while that monitor is still connected, else the primary one.
+u32 StartDisplay();
+
 class WindowSDL {
 public:
     WindowSDL(s32 width, s32 height, const char* title);

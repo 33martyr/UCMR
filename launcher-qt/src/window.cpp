@@ -1234,10 +1234,14 @@ void LauncherWindow::restoreGeometry(bool show)
         resize(sw, sh);
     else   // no usable saved size: the default one, never under the minimum (the window must fit the screen)
         resize(std::max(width(), minimumWidth()), std::max(height(), minimumHeight()));
-    if (QScreen *s = screen()) {
-        const QRect g = s->geometry(), avail = s->availableVirtualGeometry();
-        if (sx >= g.x() - 50 && sx <= g.x() + avail.width() - 200 && sy >= g.y() && sy <= g.y() + avail.height() - 200)
+    // back on the monitor it was on, whichever that is (it used to come back only on the primary one): the screen that
+    // holds the top of its title bar; none when that monitor is gone, then the window opens on the primary one
+    for (QScreen *s : saved.contains("x") && saved.contains("y") ? QGuiApplication::screens() : QList<QScreen *>()) {
+        if (s->availableGeometry().contains(QPoint(sx + 100, sy + 10))) {
+            setScreen(s);
             setPosition(sx, sy);
+            break;
+        }
     }
     // shown first, then maximized as the title button does: a window without a system frame that is shown already
     // maximized never leaves that state on Windows (restoring it did nothing)
@@ -1272,6 +1276,14 @@ void LauncherWindow::saveGeometry()
         saved.setValue("y", y());
         saved.setValue("width", width());
         saved.setValue("height", height());
+    } else if (QScreen *s = screen()) {
+        // maximized: the normal place saved before stays, unless it is on another monitor; then a place on this one,
+        // so the window opens maximized on this monitor again
+        const QPoint at(saved.value("x", -1).toInt() + 100, saved.value("y", -1).toInt() + 10);
+        if (!saved.contains("x") || !saved.contains("y") || !s->availableGeometry().contains(at)) {
+            saved.setValue("x", s->availableGeometry().x() + 40);
+            saved.setValue("y", s->availableGeometry().y() + 40);
+        }
     }
     saved.sync();
 }
