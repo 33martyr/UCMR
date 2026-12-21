@@ -106,11 +106,13 @@ bool jump_to(unsigned char *image, uint64_t at, unsigned length, const unsigned 
 }
 
 unsigned char *call_stub(unsigned char *image, uint64_t size, std::initializer_list<unsigned char> arguments,
-                         uint64_t handler, const unsigned char *tail, unsigned tail_length, uint64_t back) {
+                         uint64_t handler, const unsigned char *tail, unsigned tail_length, uint64_t back,
+                         bool keep_flags) {
     unsigned char *stub = stub_page_near(image, size);
     if (!stub) return nullptr;
     unsigned n = 0;
     auto put = [&](std::initializer_list<unsigned char> b) { for (unsigned char ch : b) stub[n++] = ch; };
+    if (keep_flags) put({0x9c});                                                         // pushfq
     put({0x50, 0x57, 0x56, 0x52, 0x51, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53});   // push rax..r11 (9)
     put({0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xe4, 0xf0});                               // push rbp; mov rbp,rsp; and rsp,-16
     put({0x48, 0x81, 0xec, 0x00, 0x01, 0x00, 0x00});                                     // sub rsp,0x100
@@ -131,6 +133,7 @@ unsigned char *call_stub(unsigned char *image, uint64_t size, std::initializer_l
     for (unsigned x = 0; x < 16; x++) xmm(0x6f, x);
     put({0x48, 0x89, 0xec, 0x5d});                                                       // mov rsp,rbp; pop rbp
     put({0x41, 0x5b, 0x41, 0x5a, 0x41, 0x59, 0x41, 0x58, 0x59, 0x5a, 0x5e, 0x5f, 0x58});   // pop r11..rax
+    if (keep_flags) put({0x9d});                                                         // popfq
     if (tail_length) std::memcpy(stub + n, tail, tail_length);
     n += tail_length;
     put({0xff, 0x25, 0, 0, 0, 0});                                                       // jmp [rip]: back
