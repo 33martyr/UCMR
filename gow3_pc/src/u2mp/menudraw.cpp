@@ -39,6 +39,7 @@
 // row while a multiplayer session is up, as PS3 (u2mp/docs/MENUS.md 3.2); and (install_carousel_open) a closed
 // carousel opens only on X there, left / right move the highlight as on PS3.
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -639,6 +640,38 @@ void install_leaderboard_title(int &installed) {
         double(kLeaderboardTitleAlpha), (unsigned long long)kTitleAlphaSite);
     ++installed;
 }
+
+// ---- friends list: every row on the same pixel grid ----------------------------------------------------------
+// The list control's row pitch (0x585990) is in menu units (1280 x 720), drawn at 1.5 pixels per unit. A pitch whose
+// pixel size has a fraction puts the visible slots on different sub-pixel offsets, so some slots always look softer
+// (owner: the 2nd friend row is blurrier, whoever is in it). For LIST_FRIENDS the pitch becomes a whole number of
+// pixels, so every slot sits where the first one does. u2mp/docs/PORT-MENUDRAW.md, install_friends_row_pitch.
+constexpr uint64_t fListRowPitch = 0x585990;      // float (list control, layout)
+constexpr uint64_t kCallRowPitchDraw = 0x5835d1;  // the list draw 0x582d80: y step between visible rows
+constexpr uint64_t kCallRowPitchSize = 0x5868c9;  // the list size: header + rows x pitch
+constexpr uint32_t kCondFriendsList = 36;         // LIST_FRIENDS (record +0x34)
+constexpr float kPixelsPerUnit = 1.5f;            // 1920 x 1080 frame / 1280 x 720 menu units
+
+U2MP_GUEST float friends_row_pitch(unsigned char *list, void *layout) {
+    const float pitch = guest<float(U2MP_GUEST *)(unsigned char *, void *)>(fListRowPitch)(list, layout);
+    unsigned char *record = nullptr;
+    std::memcpy(&record, list + 0x80, sizeof record);
+    uint32_t cond = 0;
+    if (record) std::memcpy(&cond, record + 0x34, sizeof cond);
+    if (cond != kCondFriendsList || !(pitch > 0.0f)) return pitch;
+    const float pixels = std::nearbyint(pitch * kPixelsPerUnit);
+    return pixels > 0.0f ? pixels / kPixelsPerUnit : pitch;
+}
+
+void install_friends_row_pitch(int &installed) {
+    void *host = reinterpret_cast<void *>(&friends_row_pitch);
+    if (!retarget_call(kCallRowPitchDraw, fListRowPitch, host, "menu draw: friends row pitch (draw)"))
+        return;
+    if (!retarget_call(kCallRowPitchSize, fListRowPitch, host, "menu draw: friends row pitch (size)"))
+        log("menu draw: list size call differs, the friends list height keeps the shipped pitch");
+    log("menu draw: friends list rows one whole number of pixels apart (0x585990 at 0x5835d1, 0x5868c9)");
+    ++installed;
+}
 }  // namespace
 
 void install_menudraw(int &installed) {
@@ -649,6 +682,7 @@ void install_menudraw(int &installed) {
     install_variation_open(installed);
     install_leaderboard_outline(installed);
     install_leaderboard_title(installed);
+    install_friends_row_pitch(installed);
 
     static const unsigned char mov_size[] = {0xbf, 0x00, 0x00, 0x03, 0x00, 0xe8};
     static const unsigned char or_flags[] = {0x48, 0x0d, 0x00, 0x00, 0x0c, 0x00};

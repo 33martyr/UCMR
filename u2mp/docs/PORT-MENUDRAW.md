@@ -148,6 +148,25 @@ the list holds: a box with one blank row (owner report 2026-12-16).
 - Only the Variation row; a map with two or more games (Gold Rush: two of its maps) opens its box as before.
 - Log: `menu draw: the Variation drop-down opens only when there is a variation to choose`.
 
+## Friends list: every row on the same pixel grid (install_friends_row_pitch)
+
+The menus are laid out in 1280 x 720 units and drawn into the 1920 x 1080 frame, so one unit is 1.5 pixels. The
+list control (class vtable `0x1007120`, draw `0x582d80`) places its visible rows one row pitch apart: the pitch is
+`0x585990` (the height of an empty text line at the list's text scale, 0.75 unless flag 4, plus 4 units, plus 20
+with flag 0x400). The draw reads it at `0x5835d1` and adds it to the row y for every visible slot (`0x584148`); the
+list's height reads it at `0x5868c9` (header + rows x pitch). Text is drawn at the y it is given (no snapping), and
+the slots differ only in y: the slot code draws every slot the same way (the current and previous rows only get the
+highlight styles, which follow the data row, not the slot). When pitch x 1.5 is not a whole number of pixels, the
+slots fall on different sub-pixel offsets and some of them always come out softer, whichever friend is in them:
+the owner's "the 2nd row is always blurrier, also after scrolling" (report 2026-12-21). The friends list was a `ret`
+stub on PS4, so this pitch was never seen there; PS3 draws its menus at 720p, one unit per pixel.
+
+- Both call sites are checked (`call 0x585990`) and retargeted to one wrapper. The wrapper calls `0x585990`; for
+  the LIST_FRIENDS control (record `[list+0x80]`, condition `+0x34` = 36) it rounds pitch x 1.5 to the nearest
+  whole pixel and returns that over 1.5 (a change of at most 1/3 unit per row). Every slot then sits on the first
+  slot's sub-pixel offset. Other lists keep the shipped pitch.
+- Log: `menu draw: friends list rows one whole number of pixels apart (0x585990 at 0x5835d1, 0x5868c9)`.
+
 ## Left / to check
 
 - In game: the Profile page draws completely, also over the Multiplayer page; the log shows the
