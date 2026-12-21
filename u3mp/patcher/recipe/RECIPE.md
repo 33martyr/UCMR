@@ -65,7 +65,7 @@ A step runs again only when something it uses changed (its fingerprint, recorded
   into u3fix.exe a hash of exactly the compiled objects that step runs (the object defining its function and every
   object it needs, found through the symbols), so a change in another step's code, or a comment, reruns nothing;
 * `inputs`: `"fingerprint_inputs"` (1.28.0: `netgame-order-119` and `booster-table` follow the server's
-  net18.bin), the whole PS3 game data (DATA2) for steps that need it, and the paks a higher overlay hides;
+  net18.bin; 1.36.15: `convert-dc1` follows the disc's goty-patch.psarc), the whole PS3 game data (DATA2) for steps that need it, and the paks a higher overlay hides;
 * `dlc`: the DLC map packs found (which of dlc-map1..4, and whether the GOTY disc has them), for steps with
   `"uses_dlc": true` and copy steps whose list reads DLC data. A pack added to the RPCS3 folder later reruns only these
   steps; the other steps stay as they are. A record without this part gets it filled in without a rerun.

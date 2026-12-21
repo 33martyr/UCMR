@@ -6,7 +6,8 @@
 // is pointed at file offset 0xc (the zero upper dword of the header's relocation offset), as in the first batch. Every
 // entry is checked first: type and option sid, the old target and its value, and the option's default in each PS3
 // version (patch18, patch13, goty-patch, disc: read from the player's PS3 archives, or from <job>/p3/<version>/ when
-// such extracts are there), which must all be 0 and found at least once. One failed check writes nothing. Dry run by
+// such extracts are there), which must all be 0 and found at least once. One failed check writes nothing. A script the
+// import does not have (convert-dc1 writes some ss-multiplayer scripts only from a Game of the Year disc) is left out. Dry run by
 // default; --apply backs each file up once to work/backup-coop-audit/overlay-r3-dc1/; --restore copies the backups
 // back. Replaces apply_option_defaults_2.py (same messages).
 #include "u3fix.hpp"
@@ -118,6 +119,10 @@ int coop_audit(const std::vector<std::string> &argv) {
     int bad = 0;
     std::vector<std::pair<std::string, Bytes>> todo;
     for (const std::string &f : files) {
+        if (!fs::exists(upath(dc + f))) {   // not in this import: convert-dc1 found no PS3 source for it (no GOTY disc)
+            std::printf("%s not in this import (its PS3 module is not in the player's PS3 data): nothing to fix\n", f.c_str());
+            continue;
+        }
         const Bytes d = read_file(upath(dc + f));
         Bytes ba = d;
         int n = 0;
