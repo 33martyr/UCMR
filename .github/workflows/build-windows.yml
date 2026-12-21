@@ -171,24 +171,11 @@ jobs:
           "$smoke" --online "$(cygpath -w "$PWD/u3mp/patcher/online/u3_online.dll")" ||
             { echo "::error title=package::the online library does not answer"; exit 1; }
 
-      # The console package makers (u3mp/patcher/ps4pkg, ps3pkg; the Multiplayer tabs' Crossplay rows), built here from
-      # their own private repository: the variable PACKAGE_PKG_REPO names it, PACKAGE_PKG_TOKEN (else the older
-      # PACKAGE_EXTRA_TOKEN) reads it. Without them: a package without the makers (a release needs them).
+      # The console package makers (u3mp/patcher/ps4pkg, ps3pkg; the Multiplayer tabs' Crossplay rows), built from their
+      # source in u3mp/ps4pkg-source and u3mp/ps3pkg-source, next to the data files committed there.
       - name: Console package makers
-        env:
-          PKG_REPO: ${{ vars.PACKAGE_PKG_REPO }}
-          PKG_TOKEN: ${{ secrets.PACKAGE_PKG_TOKEN || secrets.PACKAGE_EXTRA_TOKEN }}
         run: |
-          if [[ -z $PKG_REPO || -z $PKG_TOKEN ]]; then
-            [[ $IS_RELEASE == true ]] && { echo "::error::the console package makers are not set up"; exit 1; }
-            echo "no console package makers: building without them"
-            exit 0
-          fi
-          src="$(cygpath -u "$RUNNER_TEMP")/pkg-makers"
-          git clone -q --depth 1 "https://x-access-token:${PKG_TOKEN}@github.com/${PKG_REPO}.git" "$src" > /dev/null 2>&1 ||
-            { echo "::error::the console package makers could not be fetched"; exit 1; }
-          bash tools/console_makers.sh "$src"
-          rm -rf "$src"
+          bash tools/console_makers.sh
 
       - name: Package
         run: |
@@ -357,24 +344,11 @@ jobs:
           pacboy: >-
             toolchain:p cmake:p ninja:p ccache:p pkgconf:p vulkan-headers:p qt6-base:p qt6-declarative:p sdl3:p
 
-      # The console package makers (u3mp/patcher/ps4pkg, ps3pkg; the Multiplayer tabs' Crossplay rows), built here from
-      # their own private repository: the variable PACKAGE_PKG_REPO names it, PACKAGE_PKG_TOKEN (else the older
-      # PACKAGE_EXTRA_TOKEN) reads it. Without them: a package without the makers (a release needs them).
+      # The console package makers (u3mp/patcher/ps4pkg, ps3pkg; the Multiplayer tabs' Crossplay rows), built from their
+      # source in u3mp/ps4pkg-source and u3mp/ps3pkg-source, next to the data files committed there.
       - name: Console package makers
-        env:
-          PKG_REPO: ${{ vars.PACKAGE_PKG_REPO }}
-          PKG_TOKEN: ${{ secrets.PACKAGE_PKG_TOKEN || secrets.PACKAGE_EXTRA_TOKEN }}
         run: |
-          if [[ -z $PKG_REPO || -z $PKG_TOKEN ]]; then
-            [[ $IS_RELEASE == true ]] && { echo "::error::the console package makers are not set up"; exit 1; }
-            echo "no console package makers: building without them"
-            exit 0
-          fi
-          src="$(cygpath -u "$RUNNER_TEMP")/pkg-makers"
-          git clone -q --depth 1 "https://x-access-token:${PKG_TOKEN}@github.com/${PKG_REPO}.git" "$src" > /dev/null 2>&1 ||
-            { echo "::error::the console package makers could not be fetched"; exit 1; }
-          bash tools/console_makers.sh "$src"
-          rm -rf "$src"
+          bash tools/console_makers.sh
 
       - name: Wait for the x64 package
         shell: bash

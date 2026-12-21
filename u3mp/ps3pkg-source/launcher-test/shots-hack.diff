@@ -1,0 +1,80 @@
+diff --git a/launcher-qt/src/shots.cpp b/launcher-qt/src/shots.cpp
+index bd25fa6a..c298b6ef 100644
+--- a/launcher-qt/src/shots.cpp
++++ b/launcher-qt/src/shots.cpp
+@@ -15,6 +15,9 @@
+ #include <QQuickItem>
+ #include <QQuickWindow>
+ #include <QTimer>
++#include <QKeyEvent>
++#include <QSettings>
++#include <algorithm>
+ 
+ #include <cstdio>
+ #include <deque>
+@@ -104,6 +107,30 @@ void tabSteps(Run &r, const QString &game, const QString &name, std::deque<std::
+     const QString base = game + "-" + name;
+     out.push_back({0, [&r, name] { r.backend->showTab(name); }});
+     out.push_back({1200, [&r, base] { r.save(base); }});
++    if (game == "u3" && name == "u3mp") {   // LOCAL HACK (never committed): the Crossplay card, from the page's end up
++        for (int k : {0, 1, 2, 3, 4, 0}) {
++            out.push_back({k ? 0 : 2500, [&r, k] {
++                std::function<QQuickItem *(QQuickItem *)> biggest = [&](QQuickItem *item) -> QQuickItem * {
++                    if (!item->isVisible()) return nullptr; QQuickItem *best = item->property("contentHeight").isValid() && item->property("contentY").isValid() ? item : nullptr;
++                    for (QQuickItem *c : item->childItems())
++                        if (QQuickItem *b = biggest(c); b && (!best || b->property("contentHeight").toDouble() > best->property("contentHeight").toDouble()))
++                            best = b;
++                    return best;
++                };
++                if (QQuickItem *f = biggest(r.window->contentItem())) {
++                    auto *inner = f->property("contentItem").value<QQuickItem *>();
++                    const double h = inner ? std::max(inner->childrenRect().bottom(), f->property("contentHeight").toDouble())
++                                           : f->property("contentHeight").toDouble();
++                    f->setProperty("contentHeight", h);
++                    f->setProperty("contentY", std::max(0.0, h - f->height() - 560.0 * k));
++                    std::printf("hack k=%d class=%s h=%g ch=%g height=%g cy=%g\n", k, f->metaObject()->className(), h,
++                                f->property("contentHeight").toDouble(), f->height(), f->property("contentY").toDouble());
++                    std::fflush(stdout);
++                }
++            }});
++            out.push_back({900, [&r, base, k] { r.save(base + "-crossplay-" + QString::number(k) + (QFile::exists(QDir(r.dir).filePath(base + "-crossplay-" + QString::number(k) + ".png")) ? "b" : "")); }});
++        }
++    }
+     out.push_back({0, [&r] {
+         if (QQuickItem *box = findWith(r.window->contentItem(), "navCount")) {
+             const QPointF c = box->mapToScene(QPointF(box->width() / 2, box->height() / 2));
+@@ -137,6 +164,13 @@ void tabSteps(Run &r, const QString &game, const QString &name, std::deque<std::
+ void startScreenshots(QQuickWindow *window, Backend *backend, Navigator *navigator, const QString &dir)
+ {
+     QDir().mkpath(dir);
++    {   // LOCAL HACK: the package makers' fold-outs open (the check's own settings file)
++        QSettings s;
++        s.beginGroup(QStringLiteral("folded"));
++        for (const char *t : {"PS3 package (Uncharted 2): what it is made from", "PS3 package (Uncharted 3): what it is made from",
++                              "PS4 package: the folders it is made from"})
++            s.setValue(QString::fromUtf8(t), QStringLiteral("true"));
++    }
+     auto *run = new Run;
+     run->window = window;
+     run->backend = backend;
+@@ -164,6 +198,20 @@ void startScreenshots(QQuickWindow *window, Backend *backend, Navigator *navigat
+                 "message box, so the line height shows too.", "Details: a second paragraph.");
+         }});
+         r.steps.push_back({700, [&r] { r.save("dialog"); }});
++        r.steps.push_back({0, [&r] {   // LOCAL HACK: Escape closes it, then the package makers' password box
++            QKeyEvent press(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
++            QCoreApplication::sendEvent(r.window, &press);
++        }});
++        r.steps.push_back({400, [&r] {
++            emit r.backend->messageRequested(9998, "password", "",
++                "The PS3 package maker is not finished yet. Enter its password to use it.", "");
++        }});
++        r.steps.push_back({700, [&r] { r.save("dialog-password"); }});
++        r.steps.push_back({0, [&r] {   // something typed: the dots
++            QKeyEvent a(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, "abcdefgh");
++            QCoreApplication::sendEvent(r.window, &a);
++        }});
++        r.steps.push_back({500, [&r] { r.save("dialog-password-typed"); }});
+         r.steps.push_back({0, [] { QCoreApplication::exit(0); }});
+         r.go();
+     };

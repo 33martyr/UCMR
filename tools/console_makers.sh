@@ -1,27 +1,24 @@
 #!/usr/bin/env bash
 # The console package makers into u3mp/patcher/ps4pkg and u3mp/patcher/ps3pkg (the launcher's Crossplay rows,
-# launcher-qt/native/core.cpp ps4pkg_* / ps3pkg_*): each maker is built from a checkout of the makers' private
-# repository (its <maker>-source/build.sh), next to the data files that checkout ships ready-made in
-# launcher-files/u3mp/patcher/<maker> (the PS4 helper link, the PS3 network layer). A maker the checkout lacks is
-# left out: the launcher then says it is not in the package.
+# launcher-qt/native/core.cpp ps4pkg_* / ps3pkg_*): each program is built from its source in u3mp/<maker>-source
+# (build.sh --install) and put next to the ready-made data file committed there (the PS4 helper link, the PS3 network
+# layer). Then the PS3 maker's self-test runs. See u3mp/docs/CONSOLE-PACKAGE-MAKERS.md.
 #
-# Usage: tools/console_makers.sh <checkout>      (CXX picks the compiler; default clang++)
+# Usage: tools/console_makers.sh      (CXX picks the compiler; default clang++)
 set -euo pipefail
-src=$1
 repo=$(cd "$(dirname -- "$0")/.." && pwd)
+export CXX=${CXX:-clang++}
 for m in ps4pkg ps3pkg; do
-    [[ -f $src/$m-source/build.sh ]] || { echo "$m: not in the checkout, left out"; continue; }
-    # no compiler output in the log: it would quote the private source
-    CXX=${CXX:-clang++} sh "$src/$m-source/build.sh" > /dev/null 2>&1 ||
-        { echo "::error::the $m maker did not build"; exit 1; }
-    dest=$repo/u3mp/patcher/$m
-    rm -rf "$dest"
-    mkdir -p "$dest"
-    if [[ -d $src/launcher-files/u3mp/patcher/$m ]]; then   # the ready-made data files, not the checked-in program
-        find "$src/launcher-files/u3mp/patcher/$m" -maxdepth 1 -type f ! -name "ucmr_$m*" -exec cp {} "$dest/" \;
-    fi
-    exe=$src/$m-source/ucmr_$m
-    [[ -f $exe.exe ]] && exe=$exe.exe
-    install -m 755 "$exe" "$dest/"
-    echo "$m: $(cd "$dest" && ls | tr '\n' ' ')"
+    sh "$repo/u3mp/$m-source/build.sh" --install || { echo "::error::the $m maker did not build"; exit 1; }
+done
+tool=$repo/u3mp/ps3pkg-source/ps3pkg_tool
+[[ -f $tool.exe ]] && tool=$tool.exe
+"$tool" selftest || { echo "::error::the PS3 maker's self-test failed"; exit 1; }
+for f in ps4pkg/u3mp-ps4.link ps3pkg/ps3net.bin; do
+    [[ -s $repo/u3mp/patcher/$f ]] || { echo "::error::u3mp/patcher/$f is missing"; exit 1; }
+done
+for m in ps4pkg ps3pkg; do
+    exe=$repo/u3mp/patcher/$m/ucmr_$m
+    [[ -f $exe || -f $exe.exe ]] || { echo "::error::ucmr_$m was not installed"; exit 1; }
+    echo "$m: $(cd "$repo/u3mp/patcher/$m" && ls | tr '\n' ' ')"
 done

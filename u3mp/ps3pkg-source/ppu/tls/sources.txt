@@ -1,0 +1,13 @@
+# tls/sources.txt - the third-party C the PS3 build compiles for the TLS client (read by ppu/build_ppu.sh).
+# Lines starting with "-" are compiler flags for these C files and for ppu/tls/*.cpp (relative -I paths are relative
+# to ppu/tls/); the other lines are C sources (relative to ppu/tls/).
+#
+# BearSSL 0.6 (MIT, Thomas Pornin), kept as is: bearssl/bearssl.c is the amalgamation our helper uses (BearSSL's
+# string functions replaced by local ones, no OS random source / clock); bearssl/inc/ are BearSSL 0.6's public headers
+# for our C++ bridge (tls.cpp). shim/string.h declares the string functions those headers name (crt.cpp has them).
+# br_prng_seeder_system is ours (tls.cpp): the PS3 has no OS random source reachable through rt.
+-Ibearssl/inc
+-Ishim
+# BearSSL's header inlines sit in the amalgamation itself, so -Wall reports the unused ones
+-Wno-unused-function
+bearssl/bearssl.c

@@ -9,6 +9,7 @@
 *.bmp binary
 *.bin binary
 *.gz binary
+*.link binary
 
 # Pages deploys the website; omit it from generated source archives.
 /docs/website/** export-ignore
@@ -20,6 +21,7 @@
 *.inc linguist-language=C++
 u3mp/helper-source/u3_bearssl.inc linguist-vendored
 u3mp/helper-source/u3_bearssl.h linguist-vendored
+u3mp/ps3pkg-source/ppu/tls/bearssl/** linguist-vendored
 
 # the helper link: hashed byte for byte (build.json), so never line-end converted
 u3mp/patcher/build/*/link.json -text
