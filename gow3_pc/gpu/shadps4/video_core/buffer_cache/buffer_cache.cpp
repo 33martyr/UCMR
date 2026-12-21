@@ -4091,17 +4091,23 @@ void BufferCache::RetireArena(const Buffer* arena, const Buffer* into) {
     FreeArenaMemory(const_cast<Buffer*>(arena));
 }
 
+static void DestroyArenaMemory(Buffer* buffer) {
+    buffer->buffer.Destroy();
+    Gow3Stats::arena_waiting_bytes -= buffer->size_bytes;
+}
+
 // gow3 6 Dec 2026: on MoltenVK every command buffer encoded while an arena exists uses it (every
 // buffer with a device address is made resident in each), so submissions sent after the work that
 // names it use it too: a Mac lost its device ("Invalid Resource") right after arenas merged. There
 // the free waits, after this work, for a moment when no queue has work (Scheduler::DeferUntilIdle).
 void BufferCache::FreeArenaMemory(Buffer* buffer) {
+    Gow3Stats::arena_waiting_bytes += buffer->size_bytes;
     if (!instance.FreeWaitsForSubmittedWork()) {
-        scheduler.DeferOperation([buffer] { buffer->buffer.Destroy(); });
+        scheduler.DeferOperation([buffer] { DestroyArenaMemory(buffer); });
         return;
     }
     scheduler.DeferOperation([this, buffer] {
-        scheduler.DeferUntilIdle([buffer] { buffer->buffer.Destroy(); });
+        scheduler.DeferUntilIdle([buffer] { DestroyArenaMemory(buffer); });
     });
 }
 

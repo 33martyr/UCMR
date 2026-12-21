@@ -1355,6 +1355,20 @@ void Instance::ReportAllocatorMemory() const {
     std::fflush(stdout);
 }
 
+Instance::AllocatorMemory Instance::GetAllocatorMemory() const {
+    std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> budgets{};
+    vmaGetHeapBudgets(allocator, budgets.data());
+    const auto props = physical_device.getMemoryProperties();
+    AllocatorMemory total{};
+    for (u32 heap = 0; heap < props.memoryHeapCount; ++heap) {
+        if (props.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
+            total.taken += budgets[heap].statistics.blockBytes;
+            total.used += budgets[heap].statistics.allocationBytes;
+        }
+    }
+    return total;
+}
+
 u64 Instance::GetDeviceMemoryUsage() const {
     vk::PhysicalDeviceMemoryBudgetPropertiesEXT memory_budget_props{};
     vk::PhysicalDeviceMemoryProperties2 props = {

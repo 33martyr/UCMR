@@ -792,9 +792,11 @@ void VideoOutDriver::Flip(const Request& req) {
                 const u64 private_mib = std::max(host.private_mib, 0ll);
                 const u64 working_mib = std::max(host.resident_mib, 0ll);
                 const bool vram = instance.CanReportMemoryUsage();
+                const auto allocator = instance.GetAllocatorMemory();
                 std::printf("Memory: RAM %llu MiB private, %llu MiB working set; video memory %llu of "
                             "%llu MiB (driver); buffer arenas %llu MiB (%llu in use, %llu given back "
-                            "so far), images %llu MiB (%llu)\n",
+                            "so far, %llu waiting for the GPU), images %llu MiB (%llu); allocator "
+                            "%llu MiB taken, %llu used\n",
                             static_cast<unsigned long long>(private_mib),
                             static_cast<unsigned long long>(working_mib),
                             static_cast<unsigned long long>(vram ? instance.GetDeviceMemoryUsage() >> 20 : 0),
@@ -802,8 +804,11 @@ void VideoOutDriver::Flip(const Request& req) {
                             static_cast<unsigned long long>(Gow3Stats::arena_memory_bytes.load() >> 20),
                             static_cast<unsigned long long>(Gow3Stats::arena_in_use_bytes.load() >> 20),
                             static_cast<unsigned long long>(Gow3Stats::arena_released_bytes.load() >> 20),
+                            static_cast<unsigned long long>(Gow3Stats::arena_waiting_bytes.load() >> 20),
                             static_cast<unsigned long long>(Gow3Stats::image_bytes.load() >> 20),
-                            static_cast<unsigned long long>(Gow3Stats::images_live.load()));
+                            static_cast<unsigned long long>(Gow3Stats::images_live.load()),
+                            static_cast<unsigned long long>(allocator.taken >> 20),
+                            static_cast<unsigned long long>(allocator.used >> 20));
                 // The system's side: a game slowed down by a full RAM shows swap written in the
                 // window (an 8 GB Mac at 5 FPS, 9 Dec 2026). Only the numbers this system has.
                 {
