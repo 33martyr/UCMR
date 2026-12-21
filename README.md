@@ -25,6 +25,20 @@
   <a href="https://discord.com/invite/T545xWcpSw"><img src="https://img.shields.io/badge/JOIN-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white"></a>
 </p>
 
+<h1 align="center">🎮 CROSSPLAY IS HERE: PC ⇄ PS3</h1>
+<p align="center">
+  <a href="#crossplay-pc-and-ps3-together"><img src="https://img.shields.io/badge/WINDOWS-%E2%9C%94-118a06?style=for-the-badge"></a>
+  <a href="#crossplay-pc-and-ps3-together"><img src="https://img.shields.io/badge/LINUX-%E2%9C%94-118a06?style=for-the-badge"></a>
+  <a href="#crossplay-pc-and-ps3-together"><img src="https://img.shields.io/badge/MACOS-%E2%9C%94-118a06?style=for-the-badge"></a>
+  &nbsp;<b>⇄</b>&nbsp;
+  <a href="#crossplay-pc-and-ps3-together"><img src="https://img.shields.io/badge/PS3%20CONSOLE-%E2%9C%94-0070d1?style=for-the-badge&logo=playstation3&logoColor=white"></a>
+  <a href="#crossplay-pc-and-ps3-together"><img src="https://img.shields.io/badge/RPCS3-%E2%9C%94-0070d1?style=for-the-badge"></a>
+</p>
+<p align="center">
+  <b>Uncharted multiplayer now supports crossplay between every PC platform and the PS3.</b><br>
+  Windows, Linux and macOS players share matches with PS3 players, on a real console or in RPCS3.
+</p>
+
 A free, **NON-COMMERCIAL** fan project that aims to run PS4 *Uncharted: The Nathan Drake Collection* natively on Windows & Linux and macOS, using your own copy. Includes *Drake's Fortune*, *Among Thieves* and *Drake's Deception*, plus **Among Thieves & Drake's Deception multiplayer restoration**.
 
 The games' x86-64 code runs directly on your PC, with a runtime for PS4 system libraries and a Vulkan renderer.
@@ -66,7 +80,16 @@ Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000
 
 ## Multiplayer (beta)
 
-**Status:** Around 90% ported for both U2 and U3: competitive, co-op and LAN party modes are restored. Our [**progress**](/docs/DEVELOPMENT_PLAN.md) page has the long-term plan: crossplay by introducing All PCs (Windows, Linux, macOS), PS3, PS4 and PS5 together. **Crossplay between PS3 and PC platforms is ALREADY available!** Join our [**Discord server**](https://discord.com/invite/T545xWcpSw) to play with the community, report any issues/feature requests or just provide feedback!
+**Status:** Around 90% ported for both U2 and U3: competitive, co-op and LAN party modes are restored. Our [**progress**](/docs/DEVELOPMENT_PLAN.md) page has the long-term plan: crossplay by introducing All PCs (Windows, Linux, macOS), PS3, PS4 and PS5 together. **Crossplay between PS3 and every PC platform is ALREADY available: see below!** Join our [**Discord server**](https://discord.com/invite/T545xWcpSw) to play with the community, report any issues/feature requests or just provide feedback!
+
+### Crossplay: PC and PS3 together
+
+> [!IMPORTANT]
+> **PC players (Windows, Linux, macOS) and PS3 players now play in the same matches**, over community RPCN servers.
+
+- **On PC:** the multiplayer import below is all you need.
+- **On a PS3 or in RPCS3:** open the **MULTIPLAYER** tab's **Crossplay** section and press **MAKE** under *PS3 package maker*. The launcher builds a package from your own PS3 copy that signs in to RPCN instead of PlayStation Network. Install it on your console (PS3HEN or custom firmware) or in RPCS3, press **R2** in the game's main menu to open the RPCN page, and sign in with your RPCN account.
+- **Status:** an Uncharted 3 match between a real PS3 and the PC version has been played. Uncharted 2's PS3 package is still being tested on a console.
 
 **Install:** 
 
