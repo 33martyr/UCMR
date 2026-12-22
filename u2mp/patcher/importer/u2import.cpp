@@ -55,6 +55,7 @@
 #include "u2conv.hpp"
 #include "dcconv.hpp"        // u3mp/patcher/tools/fixes/dctools: aim_settings_convert
 #include "servers.hpp"       // u3mp/patcher/importer: the server sets
+#include "folder_lock.h"   // launcher-qt/native/folder_lock.h: one importer at a time
 #include "log_history.h"   // launcher-qt/native/log_history.h
 #include "port.h"          // launcher-qt/native/port.h: library names
 
@@ -3111,6 +3112,9 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
                 return 2;
             }
         }
+        // before the Importer reads state.json: a second run sees what the first one made
+        std::optional<port::FolderLock> alone;
+        if (!a.out.empty()) alone.emplace(P(a.out));
         if ((a.keep_ps3_only || a.keep_ps3_off) && !a.out.empty()) return Importer(a).keep_command();   // no import
         // without --ps3 the import reads the kept PS3 files, when they are complete
         const auto kept = a.out.empty() ? std::nullopt : try_json(P(a.out) / KEPT / "manifest.json");
