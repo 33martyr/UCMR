@@ -87,7 +87,7 @@ given there.
 | `u3x_level_want_entry` | `uint8_t *u3x_level_want_entry(uintptr_t base, uint32_t sid)` | G39 4.1: the first entry of the **level** want list with this sid, or null (also null when that list's pointer is not plausible or its count is above 4096); reads only |
 | `u3x_actor_want` | `int u3x_actor_want(uintptr_t base, void *s, const char *name)` | G39 4.2 with Clarification 1: wants an actor package without waiting (appends {hash, sid, 0, flags 1} to the actor want list); 1 = already in a want list, 2 = added, 0 = cannot |
 | `u3x_level_state` | `uint32_t u3x_level_state(uintptr_t base, void *s, uint32_t sid)` | G39 2.4: low 8 bits of the level's state (8 = loaded) through native 42, 0xff without the level or without native 42 |
-| `u3x_netgame_type` | `int32_t u3x_netgame_type(uintptr_t base, void *s)` | the existing one-liner (G40 2.4): the s32 at +0xc of the current net game entry, 0 when there is none |
+| `u3x_netgame_type` | `int32_t u3x_netgame_type(uintptr_t base, void *s)` | the existing one-liner (G40 section 4): the s32 at +0xc of the current net game entry, 0 when there is none |
 | `u3h_stage_unwant` | `int u3h_stage_unwant(uintptr_t base, uint32_t sid)` | removes every entry with this sid from both want lists, closing the gaps; result = number of entries removed |
 | `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *text)` | the game's 32-bit name id of a text (G39 2.4: CRC-32, polynomial 0x04C11DB7, MSB first, start 0, no final inversion) |
 | `u3h_so_note` | `void u3h_so_note(const char *a, const char *name, int32_t v, const char *b)` | one line for the session log: a fixed prefix, `a` (when not null), `name` (when not null, at most 20 characters), `v` in decimal (only when v ≥ 0), `b` (when not null) |
@@ -328,13 +328,13 @@ the game's own match setup fills the table only later (after this call).
 ## 5. Tables
 
 - **Emblem module ids (3 values):** resolved; read from the game's code at 0x66b756 / 0x66b808 / 0x66b8aa (3.5).
-- **Multi-all actor list (45 names, old literal `g01_names` in the C part; the first 12 are the weapon preview set:
+- **Multi-all actor list (45 names; the first 12 are the weapon preview set:
   10 multiplayer gun actors and their two bases; the rest are the other actors of PS3's multi-all level group that
   PS4 ships, in PS3 dlc-patch18 pak23.txt order inside each part; `anim-proto-multiplayer` is left out because 4.2
   handles it, and three PS3 actors without a PS4 package are left out):** the PS4 executable does not hold this
   list (it has no multi-all group; only 4 of the 45 names occur in it, as unrelated texts), and no rule generates
-  it. **Open question 1.** Until it is settled the new code takes the names only through `u3h_multi_all_actor(i)`
-  (2.2); the C part may keep serving them from the existing literal list, so nothing of it is copied into the C++.
+  it. The names come from the player's own PS3 files (open question 1, settled), only through
+  `u3h_multi_all_actor(i)` (2.2).
 - Single names and ids (3.5) are interoperability facts used at one place each; `anim-proto-multiplayer` is read
   from the image; `multi-all` and `anim-shade-mp` are PS3-only texts (one own text each, like G39's default stage
   name).
@@ -405,13 +405,11 @@ weapon preview, the kill chime and the Shade animations need the live game.
 
 ## 9. Open questions
 
-1. **Multi-all actor list (45 names):** where should the names come from? The PS4 executable has no copy. Options:
-   (a) the C part keeps its literal list behind the new export `u3h_multi_all_actor(i)` (no change of behaviour,
-   but the list stays in the helper's source); (b) the PS4 "multi-all" level that 4.7 wants may list its actors in
-   its package data, so the names could be read from the loaded level object at run time (not checked: needs a
-   look at the level object's layout, and the actors would then only be known after the level has loaded); (c) the
-   import writes the list into a file the helper reads. Needs the owner's decision; the spec works with any of
-   them through the export.
+1. **Multi-all actor list (45 names):** where should the names come from? The PS4 executable has no copy.
+   **Settled:** the import reads them from the player's own PS3 files into `u3-ps3-values.bin` (record kind 4), the C
+   part takes them from there at the start of the game and answers `u3h_multi_all_actor(i)` with them; no name is in
+   the source. Without the file or the record the list is empty and no actor of it is wanted: the weapon pages of the
+   menu show no gun.
 2. `multi-all` and `anim-shade-mp` stay as two own texts (PS3-only names; the PS4 executable holds neither). If the
    owner wants them provided like G51's civilian package names (a C export), the interface is one more
    `u3h_...` text function.

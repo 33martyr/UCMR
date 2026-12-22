@@ -1,770 +1,740 @@
-# G30. Post-match handler: match counters, page routing, submits; and the search re-arm
+# G30. What happens when a multiplayer match ends
 
-Behaviour description for a reimplementation (reimpl2 pipeline, describer's document). It says what the functions
-do, not how the old ones were written. All offsets are hexadecimal when prefixed with 0x. "Image offset X" means the
-address `base + X`, where `base` is the game image base every function receives. All multi-byte values are
-little-endian; "u8 / u16 / s16 / u32 / s32 / u64" are unsigned / signed integers of that width, "pointer" is 8
-bytes. A "float pattern" is the 32-bit pattern of a single-precision float, carried in a u32. Additions to counters
-and record fields are plain 32-bit additions (wrapping).
+The code: `../reimpl2/G30/redone.cpp`, written from this text only. Section 10 describes the functions of the group
+that stayed as they were. The play time (6.2) came to the code after its test.
 
-## 1. Purpose and callers
+Behaviour description: what the code must achieve, not how. Numbers with
+`0x` are hexadecimal. "Image X" means the address `base + X`. All values are little-endian. All additions to counters
+and record fields are 32-bit additions that wrap.
 
-When a multiplayer match ends, the game calls its post-match handler once. The PS4 game carries the handler of
-PS3 version 1.10 (image 0x678b00). The builder replaces it by a stub of kind 67, so that the helper runs the 1.19
-behaviour instead: clear the "in a match" mark of the profile and save it, reset the menus, ask for the menu level,
-route the page stack (leaving, back to the Custom Game lobby, or back to matchmaking), tell the session backend and
-the party, and, for each local user, add the match to the counters of the multiplayer record (co-op, unranked or
-competitive: games, wins / ties / losses with 1.19's weekly fields, booster and kickback use, challenges), save
-the record and send the leaderboard scores.
+## 1. Purpose
 
-Call chain today: `u3_profile_event` (C, stub kind 67, only with a non-zero `base`) -> C `lb_kind` ->
-`u3x_lb_kind` (G29) -> C export `u3h_pm119` -> C `pm119` -> `u3x_pm119`. One call per match end, on the game's
-main thread. Nothing in this group runs on another thread and nothing takes a lock.
+When a multiplayer match ends, the game hands control to one end-of-match routine. The helper supplies it so that the
+PC game behaves like the PS3 version 1.19: the profile leaves its "in a match" state, menus and timers are put back,
+the menu level is requested, the session backend and the party are told whether this console leaves or stays, each
+local user's multiplayer record gets the match counted (co-op, competitive or not counted at all), and the page stack
+is set to where the player goes next (lobby, matchmaking, a fresh search, or out of multiplayer).
 
-The group also holds the small queries about the current net game that the handler and other groups use, and the
-"search re-arm": after a matchmade match that the helper's offline matchmaking stand-in started, the page stack
-goes back to the matchmaking page and a new search of the same playlist is armed.
+The group also holds three small tools other code uses: the "do this match's results count" test, the page-stack push
+and the menu reset; and the weapon-statistics block a session lead fills for the match.
 
-Three parts, to be written independently:
+Network-visible parts: the backend calls (leave the room, room flags, two attributes), party message 0x117, game
+message 0x105, the order in which these go out, and the leaderboard submits made by an existing function this group
+calls. Everything else is local state.
 
-- **Part A, queries and tools** (12 small functions): the current net game's record, type, co-op test, the
-  "results count" test, session lead, a backend call, the page id stack, the menu reset, the playlist key, the
-  re-arm switch.
-- **Part B, one user's match** (3 functions): the counters of one local user, the weapon statistics block, the
-  leaderboard blob and submits.
-- **Part C, the handler and the re-arm** (2 functions).
+## 2. What the new code must provide
 
-`net_game` (old file, near line 7611; the inventory lists it here) is NOT part of this group: G19 covers it.
+All of it goes into the helper's C++ part (appended to `u3x_fixes.cpp`) under `reimpl2/CONVENTIONS.h`.
 
-## 2. Interface
+| Name | Signature | Linkage |
+|---|---|---|
+| `u3x_pm_ranked` | `int u3x_pm_ranked(uintptr_t base, void *s)` | `extern "C"`, `U3X_FN` |
+| `u3x_pm_pg_push` | `void u3x_pm_pg_push(uintptr_t base, uint32_t id)` | `extern "C"`, `U3X_FN` |
+| `u3x_pm_menu_reset` | `void u3x_pm_menu_reset(uintptr_t base, uintptr_t menu)` | `extern "C"`, `U3X_FN` |
+| `u3x_pm_user` | `void u3x_pm_user(uintptr_t base, void *s, uint32_t u)` | `extern "C"`, `U3X_FN` |
+| `u3x_pm_weapon_stats` | `void u3x_pm_weapon_stats(uintptr_t base)` | `extern "C"`, `U3X_FN` |
+| `u3x_pm119` | `void u3x_pm119(uintptr_t base, void *s, uint8_t *param)` | `extern "C"`, `U3X_FN` |
 
-No function takes or returns a float by value. All are `extern "C"`. "existing" = exported today, keeps name and
-signature. "new" = a new exported name.
+These names are declared elsewhere in `u3x_fixes.cpp` and in the C part and are called from there, so each keeps
+exactly this name and signature. Everything else (internal helpers, namespaces, constant names) is free.
 
-### 2.1 Part A
+Callers, for context: `u3x_pm119` is called once per match end by a C wrapper on the game thread (nothing here runs
+on another thread, nothing is locked). `u3x_pm_ranked` is also called by a C wrapper and by `u3x_pm_lb_submits`.
+`u3x_pm_pg_push` is also called by the C part and by `u3x_n13_rearm`. `u3x_pm_user` and `u3x_pm_weapon_stats` are
+called only by this group; `u3x_pm_menu_reset` only by `u3x_pm119`.
 
-| Function | Signature | Status | Called by |
-|---|---|---|---|
-| net game record | `uint8_t *u3x_pm_ngentry(uintptr_t base, void *s)` | existing | this group; G22 (`u3x_pm_challenge`); C `pm_ngentry` (and through it the C export `u3h_netgame_entry`) |
-| game type | `int32_t u3x_pm_type(uintptr_t base, void *s)` | existing | this group; G22; C `pm_type` (export `u3h_pm_type`) |
-| co-op test | `int u3x_pm_coop(uintptr_t base, void *s)` | existing | this group; G22; C `pm_coop` (exports `u3h_pm_coop`, `u3h_coop`) |
-| results count | `int u3x_pm_ranked(uintptr_t base, void *s)` | existing | this group; C `pm_ranked` (the co-op score code) |
-| session lead | `int u3x_pm_leader_of(uintptr_t base, uintptr_t obj)` | existing | this group only (C declares it, no C caller) |
-| backend call | `void u3x_pm_party_vcall(uintptr_t base, uint32_t off, int arg, int three)` | existing | this group only |
-| stack clear | `void u3x_pm_pg_clear(uintptr_t base)` | existing | this group; C `pm_pg_clear` |
-| stack push | `void u3x_pm_pg_push(uintptr_t base, uint32_t id)` | existing | this group; C `pm_pg_push` |
-| menu reset | `void u3x_pm_menu_reset(uintptr_t base, uintptr_t menu)` | existing | this group only |
-| playlist key | `uint32_t u3x_pm_map(uintptr_t base, void *s)` | existing | this group only |
-| playlist test | `int u3x_pm_map_is(uintptr_t base, void *s, uint32_t id)` | existing | this group only |
-| re-arm switch | `int u3x_n13_on(void)` | existing | this group only |
+Parameters: `base` = load address of the game image; `s` = the helper's state object (opaque, only handed on);
+`id` = a page id; `menu` = the image offset of a menu object (5.4); `u` = local user index (the handler passes 0 and
+1); `param` = the object the game passes to its end-of-match routine (5.8).
 
-Parameters: `s` = the helper's state object (opaque; only handed on). `obj` = the image offset of a session (3.4).
-`off` = byte offset of an entry in the backend's function table (a multiple of 8); `arg` = the third argument;
-`three` = non-zero: the call has three arguments, zero: two. `menu` = the image offset of a menu object (3.5).
-`id` = a page id, or a playlist key for `u3x_pm_map_is`.
+## 3. Build constraints
 
-The C wrappers `pm_ngentry`, `pm_type`, `pm_coop`, `pm_ranked`, `pm_pg_clear`, `pm_pg_push` stay as they are (one
-line each, same arguments).
+- Flags as in CONVENTIONS.h: freestanding, `-mno-sse`, no library, no exceptions, no RTTI, no jump tables.
+- Every function `U3X_FN`; constant byte arrays (the text `_weapon-stats`) `U3X_RO`; no string literals elsewhere;
+  no static tables of game values. No float or double passed or returned by value between non-inlined functions.
+- Float arithmetic only through the CONVENTIONS.h helpers (`f_from_int`, `f_div`, `f_add`, ...) or a few lines of
+  inline assembly of your own (for example a signed 64-bit integer to float conversion, which CONVENTIONS.h lacks).
+- Reading the processor's time-stamp counter (6.6, matchmaking outcome) needs the x86 `rdtsc` instruction as inline assembly.
+- Game functions: `game_call<Result>(base + offset, args...)` with exactly the argument types given in 5.9 (the
+  callee's calling convention depends on them); a function whose address is stored in game memory is called the same
+  way with that address. Game data `at<T>(base + offset)`, fields `rd<T>(pointer, offset)`.
+- Diagnostic words: `ext_ea()[n]` of CONVENTIONS.h.
 
-### 2.2 Part B
+## 4. Existing project functions the new code may call
 
-| Function | Signature | Status | Called by |
-|---|---|---|---|
-| one user's match | `void u3x_pm_user(uintptr_t base, void *s, uint32_t u)` | new (the old file-private `pm_user`) | part C |
-| weapon statistics | `void u3x_pm_weapon_stats(uintptr_t base)` | existing | this part |
-| leaderboard submits | `void u3x_pm_lb_submits(uintptr_t base, void *s, uint32_t u)` | existing | this part |
+Declare them `extern "C"` exactly as written.
 
-`u` = local user index, 0 or 1.
-
-### 2.3 Part C
-
-| Function | Signature | Status | Called by | C wrapper passes |
-|---|---|---|---|---|
-| the handler | `void u3x_pm119(uintptr_t base, void *s, uint8_t *param)` | existing | C `pm119` | its three arguments |
-| search re-arm | `void u3x_n13_rearm(uintptr_t base, void *s)` | new (C `n13_rearm`) | this part; C `n13_rearm` | `base`, `s` |
-
-`param` = the first argument the game gave its own handler (word 0 of the stub's event): an object described in
-3.9. `s` of `u3x_n13_rearm` is not used.
-
-The C function `n13_rearm` becomes a one-line wrapper. Its only C user is the export `u3h_n13_rearm`, whose only
-user was the old handler; the new handler calls `u3x_n13_rearm` directly, so wrapper and export are left without a
-caller (the integrator may drop them).
-
-### 2.4 Functions of other groups, of the C part and of the shared tools that this group calls
-
-Declare them; do not reimplement them.
-
-| Name | Signature | What it does | Part |
-|---|---|---|---|
-| `u3h_ext` | `uint8_t *u3h_ext(void)` | the helper's own state block (3.1). In CONVENTIONS.h | A, B, C |
-| `u3h_lg_profile` | `uint8_t *u3h_lg_profile(uintptr_t base, uint32_t user)` | profile object of a local user: the pointer at image 0x17dd610 plus `user` · 0x7b00, or null when that pointer is null. A plain address accessor | A, B, C |
-| `u3h_lg_rec` | `uint8_t *u3h_lg_rec(uintptr_t base, void *s, uint8_t *profile)` | the multiplayer record of a profile object (G22 4.1): returns `profile` + 0x248; on its first call for a profile in a certain state it resets the record first. The profile is not tested for null | A, B, C |
-| `u3h_publish` | `int u3h_publish(uintptr_t base, void *s, uint8_t *profile)` | saves the multiplayer record of a profile object (file and, when signed in, the upload to the online service); result not used | B, C |
-| `u3h_party_send` | `int u3h_party_send(uintptr_t base, uint32_t msg, const void *data, uint32_t len)` | hands a party message to the online interface (its sender entry; offline it does nothing); result not used | C |
-| `u3h_m03` | `uint32_t *u3h_m03(void)` | the helper's matchmaking stand-in state (3.10) | C |
-| `u3h_n09_reset` | `void u3h_n09_reset(uintptr_t base)` | NEW one-line C export, to be added by the integrator: calls the C function `n09_reset(base)` (the helper's own reset of the difficulty vote) | C |
-| `u3h_n02_arm` | `void u3h_n02_arm(uint32_t now)` | NEW one-line C export, to be added by the integrator: sets the C part's two search-popup words: "popup gone" count = 0 and "armed at" = `now` (C statics `n02_gone`, `n02_tarm`) | C |
-| `u3x_sym_table` | `uint8_t *u3x_sym_table(void *s, uint32_t id)` | data of a script symbol through the state's lookup function, or null (G22 2) | A |
-| `u3x_lg_beta` | `int u3x_lg_beta(uintptr_t base)` | G22 4.2: 1 when the running title is one of the demo / beta titles, else 0. Pure read | A |
-| `u3x_session_host` | `int u3x_session_host(const uint8_t *session)` | G12: non-zero when the session has no room id (u64 at +0x18 is 0) or its own member id (+0x12e4) equals its host member id (+0x12e8) | A |
-| `u3x_net_player_id` | `uint32_t u3x_net_player_id(const uint8_t *np)` | a net player's id (G12 3.1) | B, C |
-| `u3x_menu_set_state` | `void u3x_menu_set_state(uintptr_t base, uint8_t *menu, uint32_t state)` | G33: announces a menu state change to the menu's listeners (game calls 0xf23970 and 0x6534e0, see 4.9) and writes the state | A |
-| `u3x_shows_match_stats` | `int u3x_shows_match_stats(uint32_t mode, int private_party)` | 1 when `mode` is not 0, 3 or 8 and `private_party` is 0 | C |
-| `u3x_lb_off` | `int u3x_lb_off(void)` | G29: non-zero when the leaderboard feature is switched off (ea[1] bit 4) | B |
-| `u3x_lb_submit` | `int u3x_lb_submit(uintptr_t base, void *s, uint32_t board, int64_t score, const uint8_t *blob)` | G29: queues one score with its 0x40-byte blob for a leaderboard and sends it to the online service (the function that sends; this group never talks to a server itself); result not used | B |
-| `u3x_pm_challenge` | `void u3x_pm_challenge(uintptr_t base, void *s, uint32_t u, uint32_t id, int32_t v, int bit)` | G22 4.10: one challenge counter | B |
-| `u3x_pm_365c5c` | `void u3x_pm_365c5c(uintptr_t base, void *s, uint32_t u, int32_t mine, int32_t theirs)` | G22 4.11: the win challenge of the game type | B |
-| `u3x_pm_365da8` | `void u3x_pm_365da8(uintptr_t base, void *s, uint32_t u, uint32_t map, int32_t a3)` | G22 4.12: co-op map counters and difficulty challenges | B |
-
-`u3h_ext`, `u3h_lg_profile` and `u3h_m03` are address accessors: how often they are called is not part of the
-behaviour. For `u3h_lg_rec` see 3.3.
-
-### 2.5 Strays (old functions in no work group that this document covers)
-
-All are described here and delivered by the part named:
-
-- `u3x_pm_type` (in none of the inventory's lists), `u3x_pm_coop`, `u3x_pm_leader_of`, `u3x_pm_pg_clear`,
-  `u3x_pm_map`, `u3x_pm_map_is`, `u3x_n13_on` (inventory: "trivial" list): part A.
-- File-private pieces of the old file that disappear into the new code: the record fetch and "add to a record
-  field" helpers (3.3), the accessor of the re-arm mark (ea[94]), the title compare (replaced by `u3x_lg_beta`,
-  4.4), the 64-bit integer to float conversion (6.1 step 14).
-- The second literal copy of the demo / beta title ids (STRAYS.md, noted by the G22 describer) is gone: 4.4.
-
-## 3. Game and helper facts
-
-### 3.1 The helper's state block (address from `u3h_ext()`)
-
-Counter array "ea": u32 words from offset 0x3c50 (`ext_ea()` of CONVENTIONS.h). Switch array "ec": u32 words from
-offset 0x4450 (ec[n] at 0x4450 + 4·n; CONVENTIONS.h has no accessor for it).
-
-| Word | Meaning |
+| Declaration | What it does |
 |---|---|
-| ea[59] | handler runs |
-| ea[60] | leaderboard submit rounds (one per user handled) |
-| ea[61] | handler runs that reached the end of the return routing |
-| ea[91] | leaving runs with the re-arm mark set |
-| ea[92] | re-arms |
-| ea[93] | the routing word of the last run (6.1 step 2) |
-| ea[94] | the re-arm mark: non-zero = the running match was started by the matchmaking stand-in (set by the C part) |
-| ec[3] | switches; bit 8 (0x100) set = the re-arm is off |
+| `uint8_t *u3h_lg_profile(uintptr_t base, uint32_t user);` | Profile object of local user `user` (an address; never tested for null here). |
+| `uint8_t *u3h_lg_rec(uintptr_t base, void *s, uint8_t *profile);` | Multiplayer record of a profile. NOT a plain query: the first call for a profile in one particular load state resets the whole record (see 6.0). |
+| `int u3h_publish(uintptr_t base, void *s, uint8_t *profile);` | Saves the profile's multiplayer record (file, and upload when online). Result unused. |
+| `int u3h_party_send(uintptr_t base, uint32_t msg, const void *data, uint32_t len);` | Sends a party message to the PC party members. Result unused. |
+| `void u3x_pmsg_ps3(uintptr_t base, uint32_t type, const void *d, uint32_t n);` | Relays a party message to the PS3 members of the party. |
+| `int u3x_session_host(const uint8_t *session);` | Non-zero when the session leads (no room, or own member id equals the host's). Pure. |
+| `uint32_t u3x_net_player_id(const uint8_t *np);` | Id of a net player. Pure. |
+| `int u3x_match_stats_shown(uintptr_t base, uint32_t mode, int flag);` | 1 when the match-statistics page belongs on the stack for this ended match (`mode` = the ended match's mode word, `flag` = the session-abort byte). Pure. |
+| `int u3x_lg_beta(uintptr_t base);` | Non-zero when the running title is a demo / beta title. Pure. |
+| `void u3x_menu_set_state(uintptr_t base, uint8_t *menu, uint32_t state);` | Announces a menu state change to the menu's listeners and writes the state. |
+| `void u3x_pm_challenge(uintptr_t base, void *s, uint32_t u, uint32_t id, int32_t v, int bit);` | Adds to one challenge counter of user `u`. It does nothing for a non-co-op match while the search word (image 0x17d5c98) is 0. |
+| `void u3x_pm_365c5c(uintptr_t base, void *s, uint32_t u, int32_t mine, int32_t theirs);` | Win challenges of the game type (through `u3x_pm_challenge`). |
+| `void u3x_pm_365da8(uintptr_t base, void *s, uint32_t u, uint32_t map, int32_t a3);` | Co-op map counters and difficulty challenges. |
+| `uint8_t *u3x_pm_ngentry(uintptr_t base, void *s);` | Pointer to the record describing the running net game; null if none. Treat as pure. |
+| `int32_t u3x_pm_type(uintptr_t base, void *s);` | Game type of that record (s32 at record + 0xc), 0 without a record. Treat as pure. |
+| `int u3x_pm_coop(uintptr_t base, void *s);` | 1 when a record exists and its type is one of 4, 8, 9, 11, 13, 16, 17, 18; else 0. Treat as pure. |
+| `uint32_t u3x_pm_map(uintptr_t base, void *s);` | The playlist key (fixed key, or the one in user 0's record). Makes no game call. |
+| `int u3x_pm_map_is(uintptr_t base, void *s, uint32_t id);` | Non-zero when looking up the active key's playlist entry (game 0x73f7d0) finds one whose key is `id`. |
+| `void u3x_pm_party_vcall(uintptr_t base, uint32_t off, int arg, int three);` | Calls entry `off` of the match session's backend function table, with (backend, match session, `arg`) when `three` is non-zero, else (backend, match session); nothing without a backend or entry. |
+| `void u3x_pm_pg_clear(uintptr_t base);` | Depth of MENU's page stack = 0. |
+| `int u3x_n13_on(void);` | Non-zero when the re-arm feature is switched on. Pure. |
+| `void u3x_n13_rearm(uintptr_t base, void *s);` | Puts the page stack on FIND (STATS on top when due), resets the votes, arms a new search of the helper's matchmaking stand-in, net state 20. |
+| `void u3x_pm_lb_submits(uintptr_t base, void *s, uint32_t u);` | Sends user `u`'s leaderboard scores (reads the record) and counts ea[60]. |
 
-ea[57] belongs to G22's challenge counter.
+Backend entries used (through `u3x_pm_party_vcall`): Leave = `(base, 0x38, 0, 0)`; RoomFlags = `(base, 0x58, 0, 1)`;
+SetAttr4 = `(base, 0x68, 0, 1)`; SetAttr = `(base, 0x40, 0, 1)`.
 
-### 3.2 Short names for game objects
+## 5. Records and globals
 
-| Name | Image offset | What |
+### 5.1 Game objects (image offsets)
+
+| Short name | Image | What |
 |---|---|---|
-| NET | 0x17d5c58 | the net state |
-| NGM | 0x17cb060 | the net game manager |
-| MS | 0x17d6420 | the match session (G12 3.2) |
-| PS | 0x17dc298 | the party session (same layout, G21 3) |
-| MENU | 0x17bd080 | the menu of screen 0 |
-| MENU2 | 0x17bfa10 | the menu of screen 1 |
-| SM | 0x17dd778 | the match score object |
-| CLOCK | 0x17b4ba4 | s32, the game clock, 300 ticks per second |
-| ABORT | 0x16e7170 | u8, the "leaving the match" mark |
+| NGM | 0x17cb060 | net game manager |
+| NET | 0x17d5c58 | net state |
+| MS | 0x17d6420 | match session |
+| PS | 0x17dc298 | party session (same layout as MS) |
+| SM | 0x17dd778 | match score object |
+| WS | 0x17d3630 | weapon statistics object |
+| MENU, MENU2 | 0x17bd080, 0x17bfa10 | menus of screen 0 and screen 1 |
+| CLOCK | 0x17b4ba4 | s32 game clock |
+| ABORT | 0x16e7170 | u8 "this console leaves the match" byte |
+| SEARCH | 0x17d5c98 (NET + 0x40) | u32, non-zero = matchmade match (a search is running) |
+| ROOMID | 0x17d5cd0 (NET + 0x78) | u64 id of the match room |
 
-### 3.3 Profiles and the multiplayer record
-
-"REC(u)" = `u3h_lg_rec(base, s, u3h_lg_profile(base, u))`: the multiplayer record of local user u (G22 3.5). The
-old code fetched it anew for every field it touched. The new code may fetch it less often, with one rule: the
-first fetch for a user is made before the first read or write of that user's record (the first fetch can reset the
-record). The number of fetches is not part of the behaviour. Null profiles are not tested for anywhere.
-
-"Add v to field F of REC(u)" = the s32 at REC(u) + F grows by v (v is first widened to 32 bits as said for each
-value).
-
-Record fields this group uses (offsets from the record):
-
-| Offset | Type | Use here |
-|---|---|---|
-| 0x52c | u32 | the key of the playlist the profile picked (read from user 0 only) |
-| 0x558 | u32 | "in a match" mark; the handler clears it for user 0 |
-| 0x5a4, 0x5a8 | s32 | competitive totals fed by stat words W8 and WC (3.7) |
-| 0x5ac | s32 | wins |
-| 0x5b0 | s32 | losses (also counted for an aborted match) |
-| 0x5b4 | s32 | competitive total fed by stat word W48 |
-| 0x5b8 | s32 | competitive total fed by the member value V14 |
-| 0x5bc, 0x5c0 | s32 | co-op totals fed by TOTAL and V14 |
-| 0x60c | s32 | ties |
-| 0x614, 0x618 | s32 | wins, losses of two-team games while NGM byte 0x34d is set (and 0x34e is not) |
-| 0x61c, 0x620 | s32 | wins, losses of two-team games while NGM byte 0x34e is set |
-| 0x654, 0x658 | s32 | totals of POINTS for game type 2, for game type 0xf |
-| 0x65c | s32 | total fed by stat word WA |
-| 0x65c + 4·X, X = 1..4 | s32 | co-op games at difficulty step X (0x660, 0x664, 0x668, 0x66c) |
-| 0x13fc + 4·r | s32 | uses of booster r (written as offset 4·(r + 0x4fd) + 8) |
-| 0x14fc + 4·r | s32 | uses of kickback r (written as offset 4·(r + 0x53d) + 8) |
-| 0x15fc, 0x1600 | s32 | co-op games, co-op games ended with mode 4 |
-| 0x1604 | s32 | competitive games |
-| 0x1c54, 0x1c58 | s32 | leaderboard totals fed by W8 and WC |
-| 0x1eac | u32 | copied into the leaderboard blob |
-| 0x1f24 | s32 | weekly losses |
-| 0x1f28, 0x1f2c | s32 | weekly co-op totals (V14, TOTAL) |
-| 0x1f30 | s32 | weekly competitive total (V14) |
-| 0x1f34 | s32 | weekly wins |
-| 0x1f38 | s32 | read only: the score of board 0x515 |
-
-For the two "uses" rows the offset is computed in 32-bit unsigned arithmetic, ((u32)(r + 0x4fd)) · 4 + 8 (or with
-0x53d), and added as an unsigned 32-bit number to the record address: r = −1 gives 0x13f8 (0x14f8).
-
-### 3.4 Sessions (MS and PS)
-
-| Offset | Type | Meaning |
-|---|---|---|
-| 0x08 | pointer | backend object, null = none. Its first 8 bytes point to its function table (8-byte entries) |
-| 0x18 | u64 | room id, 0 = none |
-| 0xc8 | u8 | non-zero while the session is in a room |
-| 0x12e4, 0x12e8 | u32 | own member id, host member id |
-| 0x1334 | u8 | (PS) "leave asked": 1 makes the game's party machine leave the party room |
-| 0x1339 | u8 | (MS) non-zero = the match was aborted for the whole session |
-
-Backend function table entries used (names as in G14): entry 7 at byte 0x38 "Leave" (backend, session); entry 8
-at 0x40 "SetAttr" (backend, session, int); entry 11 at 0x58 "RoomFlags" (backend, session, int); entry 13 at 0x68
-"SetAttr4" (backend, session, int). No result is used.
-
-### 3.5 Menus (MENU, MENU2)
-
-| Offset | Type | Meaning |
-|---|---|---|
-| 0x008 | u32 | UI state |
-| 0xdb4 | u32 | transition timer |
-| 0xdb8 | float pattern | transition speed |
-| 0xef8 | s32 | depth of the page id stack |
-| 0xefc + 4·k | u32 | page id number k of the stack (the top one is k = depth) |
-
-Page ids: 0x37656388 (the root page of the stack), 0x53cbb5f2 (multiplayer page), 0xb99a3235 (the lobby),
-0xe35f0f1a (matchmaking page), 0x0c3a3716 (match statistics page), 0xb808d03c (the page shown when leaving).
-0x5ef96af1 is the second argument of every "show page" call here.
-
-### 3.6 NET and NGM fields
+### 5.2 Object fields
 
 | Field | Type | Meaning |
 |---|---|---|
-| NET + 0x08 (image 0x17d5c60) | u8 | LAN byte |
-| NET + 0x09 (image 0x17d5c61) | u8 | multiplayer-active byte |
-| NET + 0x40 (image 0x17d5c98) | u32 | non-zero = the match came from matchmaking (a search runs / goes on) |
-| NET + 0x78 (image 0x17d5cd0) | u64 | the match room id |
-| NET + 0x3e4 (image 0x17d603c) | s32 | the net menu mode (G18 3.7; 2 = Custom Game). Only the value 1 matters here: results of a match played in mode 1 count |
-| NET + 0x40d (image 0x17d6065) | u8 | the co-op byte of LAN mode |
-| NGM + 0x34d, + 0x34e | u8 | two marks that choose which win / loss pair of 3.3 counts |
-| NGM + 0x370 + 8·u | pointer | the net player of local user u (u = 0, 1), null = none |
-| NGM + 0x380 | pointer | the net player message 0x105 goes to (the old notes call it the host's; G14 3.1 lists the same field as "the local net player") |
-| NGM + 0x390 + 0x9c0·i, i = 0..9 | record | net player slot i: u8 at +0xe1 non-zero = joined; u32 at +0x21c = team |
-| NGM + 0x661c | s16 | index of the current net game |
-| NGM + 0x6808 | u32 | match state (0 = no match) |
-| NGM + 0x680c | u32 | the "mode" word of the ended match (the argument of `u3x_shows_match_stats`) |
-| NGM + 0x6a24 (image 0x17d1a84) | u8 | non-zero = film playback |
-| NGM + 0x6a48 (image 0x17d1aa8) | u32 | co-op difficulty step "X" |
+| NGM + 0x34d, + 0x34e | u8 | marks choosing the two-team win/loss pair (6.2) |
+| NGM + 0x370 + 8·u | pointer | net player of local user u, null = none |
+| NGM + 0x380 | pointer | net player that message 0x105 goes to; its u32 at +0x5b4 is a connection id |
+| NGM + 0x390 + 0x9c0·i, i = 0..9 | record | player slot i: u8 at +0xe1 non-zero = joined; u32 at +0x21c = team |
+| NGM + 0x6808 | u32 | match state |
+| NGM + 0x680c | u32 | mode word of the ended match |
+| NGM + 0x6a24 | u8 | replay byte (non-zero while a recorded film plays) |
+| NGM + 0x6a48 | u32 | co-op difficulty step |
+| MS / PS + 0x08 | pointer | backend object |
+| MS / PS + 0x18 | u64 | room id, 0 = none |
+| MS + 0xc8 | u8 | non-zero while in a room |
+| PS + 0x1334 | u8 | 1 = the game's party code leaves the party room |
+| MS + 0x1339 | u8 | session-abort byte (non-zero: every console of the session dropped this match) |
+| SM + 0x08 | u32 | number of member records |
+| SM + 0xe8 | u32 | number of weapon entries |
+| SM + 0xec + 0x28·i | record | weapon entry i: u16 at +2 and u16 at +4 (an entry counts only when both are non-zero); u8 at +0xc = weapon index |
+| SM + 0x50ec + 0xa4·i | record | member record i: u32 at +0 = net player id; u8 at +7 = team; s32 at +0x14 = M14 |
+| SM + 0x5c14 + 0x130·t | record | team block t: s16 at +0 = place (1 = winning place); s16 at +2 = score |
+| SM + 0x60d4 + 0x130·i | record | stat block of member i (5.3) |
+| WS + 0x1118 + 0xa0·i | record | output block i: 14-byte name at +0, u32 at +0x14, u64 at +0x18 |
+| WS + 0x24a0 | u32 | number of weapons in WS |
+| WS + 0x24a4 + 4·i | u8 | per-weapon number (one byte; the next three bytes are not part of it) |
+| WS + 0x2528 + 8·i | u64 | per-weapon value |
 
-A net player (pointer of NGM + 0x370 / 0x380): id by `u3x_net_player_id`; u32 at +0x5b4 = its connection id.
+### 5.3 Stat block and member record values
 
-### 3.7 The match score object SM
+Stat block: PTS = s16 at +2; S8 = u16 at +8; SA = u16 at +0xa; SC = u16 at +0xc; TOT = s32 at +0x24; S48 = u16 at
++0x48. Member record: M14 = s32 at +0x14, team = u8 at +7. u16 values are zero-extended, PTS is sign-extended to 32
+bits. A default member record lives at image 0x1b7f070 and a default stat block at image 0x1b7f114.
 
-| Offset | Type | Meaning |
+### 5.4 Menus and the page stack
+
+Menu: u32 state at +8. Page stack of MENU: s32 depth at MENU + 0xef8; page id k (u32) at MENU + 0xefc + 4·k, k taken
+as a signed number. The ids of a stack built here sit at k = 1 .. depth; the top is k = depth.
+
+Page ids: ROOT 0x37656388, MP 0x53cbb5f2, LOBBY 0xb99a3235, FIND 0xe35f0f1a (matchmaking), STATS 0x0c3a3716 (match
+statistics), EXIT 0xb808d03c (the page for leaving). Show-page call: game 0x751aa0(page, 0x5ef96af1).
+
+Every page stack the handler builds (6.6) replaces the whole stack: the given ids at k = 1, 2, ... and the depth =
+their number, whatever the depth was before; the word at k = 0 and the words above the new depth are left as they
+are. One exception, from the push rule of 6.3: when the word at k = 0 already holds ROOT, ROOT is missing from the
+built stack and the remaining ids sit one position lower (example: lobby route -> depth 2, MP at k = 1, LOBBY at
+k = 2; STATS, when due, at k = 3).
+
+### 5.5 The multiplayer record REC(u)
+
+REC(u) = `u3h_lg_rec(base, s, u3h_lg_profile(base, u))`. Fields (offsets from the record, s32 or u32):
+
+| Offset | Meaning |
+|---|---|
+| 0x52c | playlist key (read by `u3x_pm_map`, user 0 only) |
+| 0x558 | "in a match" word |
+| 0x5a4, 0x5a8 | competitive totals of S8, SC |
+| 0x5ac | wins |
+| 0x5b0 | losses |
+| 0x5b4, 0x5b8 | competitive totals of S48, TIME (6.2) |
+| 0x5bc, 0x5c0 | co-op totals of TOT, TIME |
+| 0x60c | ties |
+| 0x614, 0x618 | two-team wins, losses while NGM + 0x34d is set and + 0x34e is not |
+| 0x61c, 0x620 | two-team wins, losses while NGM + 0x34e is set |
+| 0x654, 0x658 | PTS totals of game type 2, of game type 0xf |
+| 0x65c | SA total |
+| 0x660, 0x664, 0x668, 0x66c | co-op games at difficulty step 1, 2, 3, 4 |
+| 0x13fc + 4·r | uses of booster r, for the ids the game gives (r >= -1; r = -1 gives 0x13f8); other r not judged |
+| 0x14fc + 4·r | uses of kickback r, for r >= -1 (r = -1 gives 0x14f8); other r not judged |
+| 0x15fc | co-op games |
+| 0x1600 | co-op games ended with mode word 4 |
+| 0x1604 | competitive games |
+| 0x1c54, 0x1c58 | leaderboard totals of S8, SC |
+| 0x1f24 | weekly losses |
+| 0x1f28, 0x1f2c | weekly co-op totals of TIME, TOT |
+| 0x1f30 | weekly competitive total of TIME |
+| 0x1f34 | weekly wins |
+
+### 5.6 Other game data
+
+| Image | Type | Meaning |
 |---|---|---|
-| 0x08 | u32 | number of member records |
-| 0xe8 | u32 | number of weapon entries |
-| 0xec + 0x28·i | record | weapon entry i: u16 at +2, u16 at +4 (both must be non-zero for the entry to count), u8 at +0xc = weapon stat index |
-| 0x50ec + 0xa4·i | record | member record i: u32 at +0 = the net player id, u8 at +7 = team, s32 at +0x14 = "V14" |
-| 0x5c14 + 0x130·t, t = 0..2 (image 0x17e338c + 0x130·t) | record | team block t: s16 at +0 = place (1 = first), s16 at +2 = score |
-| 0x60d4 + 0x130·i | record | stat block of member i |
+| 0x13a6170 + 4·b, b = 0..18 | u32 | the game's weapon id of weapon index b |
+| 0x1443b34, 0x1443b38, 0x1443b3c | float | game constants K0, K2, KT |
+| 0x145e7f2 | text | the game's NUL-terminated name of the menu level (handed over by address, never copied) |
+| 0x16e7171, 0x16e7172 | u8 | two bytes set to 1 on the way back to the lobby |
+| 0x16e7918 | u64 | time-stamp-counter ticks per second (F) |
+| 0x1702720 | pointer | a game function (int, const char *, int) -> u32: the id of a name |
+| 0x17b9d18 | float | game setting K1 |
+| 0x17bb860 | block | u8 state at +0, floats at +4 and +8 (6.6) |
+| 0x17c3b40 | object | booster manager; its u32 words at +0, +4 and +0x14 are cleared by the handler |
+| 0x17c3ba8 | object | film stream of the match |
+| 0x17d603c | s32 | net menu mode |
+| 0x17d5c60 | u8 | LAN byte |
+| 0x17d5c61 | u8 | multiplayer-active byte |
+| 0x17d6065 | u8 | LAN co-op byte |
+| 0x17d79e0 | float | matchmaking time (6.6, matchmaking outcome) |
+| 0x17d79f0 + 0xc·u | block | argument of the kickback call for user u |
+| 0x17d7b27 | u8 | debug option byte |
+| 0x17fa983 | u8 | player-custom mark, cleared by the handler |
+| 0x1afcf10 | object | level manager |
+| 0x1b68810, 0x1b68814 | u32, u32 | net state word and the clock value at which it was last set ("net state X" below sets both: state X, clock CLOCK) |
+| 0x1b68a18 + 4·u | u32 | results-written flag of user u |
+| 0x1b68a20 | u8 | left-match byte |
 
-Stat block fields: s16 at +2 "POINTS"; u16 at +8 "W8"; u16 at +0xa "WA"; u16 at +0xc "WC"; s32 at +0x24 "TOTAL";
-u16 at +0x48 "W48". The game keeps an all-default member record at image 0x1b7f070 and an all-default stat block at
-image 0x1b7f114; they stand in for a user who has no entry.
+Script symbol 0x9e354807 (value through game 0x11f2e30): u32 count at +0, pointer at +8 to u32 weapon ids of the
+weapon indexes 19 and up.
 
-### 3.8 Other game data
+### 5.7 Diagnostic words (ea[n] = `ext_ea()[n]`)
 
-| Image offset | Type | Meaning |
-|---|---|---|
-| 0x13a6170 | 19 × u32 | the game's weapon ids of stat indexes 0 .. 0x12 (read at run time) |
-| 0x1443b34, 0x1443b38, 0x1443b3c | float patterns | three constants of the game (read at run time; 6.1 steps 8 and 14) |
-| 0x145e7f2 | text | the game's own NUL-terminated name of the menu level ("multi-menu"; read at run time, not copied) |
-| 0x16e7171, 0x16e7172 | u8 | two marks set to 1 when the stack goes back to the lobby |
-| 0x16e7918 | u64 | time-stamp-counter ticks per second |
-| 0x1702720 | pointer to function | (int 0, const char *name, int flag) -> u32: the id of a name |
-| 0x17b9d18 | float pattern | a setting (0x17b6368 + 0x39b0) |
-| 0x17bb670 | u8 | non-zero = the playlist key is fixed (4.10) |
-| 0x17bb860 | block | u8 state at +0, float patterns at +4 and +8 (6.1 step 8) |
-| 0x17c3b40 | object | the booster manager: its u32 at +0, +4 and +0x14 are cleared by the handler |
-| 0x17c3ba8 | object | the film stream |
-| 0x17d3630 | object | the weapon statistics object "WS" (5.2) |
-| 0x17d7760, 0x17d7761 | u8 | map vote: open, closed |
-| 0x17d79e0 | float pattern | a matchmaking time in seconds (6.1 step 14) |
-| 0x17d79e4 | u8 | the "leave Find Game" mark |
-| 0x17d79f0 | block | argument of game function 0x74e6d0 (5.1 step 4) |
-| 0x17d7b27 | u8 | a debug option |
-| 0x17fa983 | u8 | a mark of the player custom manager (0x17f9938 + 0x104b), cleared by the handler |
-| 0x1afcf10 | object | the level manager |
-| 0x1b68810, 0x1b68814 | u32, u32 | the game's net state word and the clock value of its last change |
-| 0x1b68a18 + 4·u | u32 | "match recorded" mark of user u |
-| 0x1b68a20 | u8 | "left the match" mark |
+ea[59] handler runs; ea[61] runs that reached a page route (6.6 route rows 2-4); ea[91] leaving runs with the re-arm mark;
+ea[92] re-arms; ea[93] routing word of the last run; ea[94] re-arm mark (set elsewhere when the helper's matchmaking
+stand-in started the match).
 
-Script symbols: 0x3b9a067d = the net game definitions: s32 count at +0, pointer at +8 to records of 0xd0 bytes;
-record + 0xc = game type (s32), record + 0xb8 = map index (u32). 0x9e354807 = the extra weapon ids (5.2).
+### 5.8 The handler's parameter
 
-Game functions (System V calling convention, integer arguments only):
+`param`: pointer at +8 to an object Q; u32 at +0x18; u32 at +0x1c. Q: u8 at +0x198; floats at +0x19c and +0x1a0.
+Neither `param` nor Q is tested for null.
 
-| Image offset | Arguments | Result | Meaning |
+### 5.9 Game calls and their argument types
+
+| Image | Arguments (C++ types to pass) | Result | Kind |
 |---|---|---|---|
-| 0x10e95b0 | (const char *name) | u64 | 64-bit hash of a level name |
-| 0x10eb990 | (level manager, pointer to a request) | none | asks for a level |
-| 0x11f2e30 | (u32 id) | pointer or null | value of a script symbol |
-| 0x6534e0, 0xf23970 | | | only inside `u3x_menu_set_state` |
-| 0x688160 | (address of image 0x17c3b40, u64 user, int slot, int −1) | s32 | the booster of a user's slot |
-| 0x6a3130 | (address of image 0x17c3ba8) | none | ends the film stream of the match |
-| 0x6b85a0 | (u32 connection id, int message, pointer data, int length) | none | sends a game message |
-| 0x7210a0 | (NGM) | s32 | number of teams of the game type: 2 or 3 matter here |
-| 0x729b10 | (NGM) | int | a test of the net game (non-zero = the leaderboard totals count) |
-| 0x73f7d0 | (NGM, u32 key) | pointer or null | the playlist entry of a key; its first u32 is the entry's key |
-| 0x748ef0 | (WS, u32 weapon id) | none | adds a weapon to the weapon statistics object |
-| 0x74b290 | () | none | resets the pending player-state sends |
-| 0x74d1f0 | (u64 room id) | none | tells the matchmaking code which room the match was in |
-| 0x74e6d0 | (pointer, int −1, int co-op) | s32 | the kickback of a user |
-| 0x751aa0 | (u32 page, u32 0x5ef96af1) | none | shows a page |
-| 0x781ea0 | (profile object) | u32 | the rank word of a profile (G22 3.6; answered by G22's kind 64 in the patched game) |
+| 0x688160 | (`uintptr_t` image 0x17c3b40, `uint64_t` user, `int` slot, `int` -1) | s32 booster id | see 6.0 |
+| 0x74e6d0 | (`uintptr_t` image 0x17d79f0 + 0xc·u, `int` -1, `int` co-op flag) | s32 kickback id | see 6.0 |
+| 0x729b10 | (`uintptr_t` image NGM) | int | test, see 6.0 |
+| 0x7210a0 | (`uintptr_t` image NGM) | s32 number of teams | test, see 6.0 |
+| 0x11f2e30 | (`uint32_t` 0x9e354807) | pointer or null | test, see 6.0 |
+| 0x748ef0 | (`uint8_t *` WS, `uint32_t` weapon id) | none | effect: appends a weapon to WS |
+| 0x10e95b0 | (`const char *` name) | u64 name hash | test |
+| [image 0x1702720] | (`int` 0, `const char *` name, `int` 0) | u32 name id | test |
+| 0x10eb990 | (`uint8_t *` image 0x1afcf10, pointer to the 0x18-byte request) | none | effect |
+| 0x74b290 | () | none | effect: drops pending player-state sends |
+| 0x6a3130 | (`uint8_t *` image 0x17c3ba8) | none | effect: ends the film stream |
+| 0x74d1f0 | (`uint64_t` room id) | none | effect: hands the room id of the match to matchmaking |
+| 0x6b85a0 | (`uint32_t` connection id, `int` 0x105, pointer to the 16 bytes, `int` 0x10) | none | effect: sends a game message |
+| 0x751aa0 | (`uint32_t` page, `uint32_t` 0x5ef96af1) | none | effect: shows a page |
 
-### 3.9 The handler's parameter
+## 6. Rules
 
-`param`: pointer at +8 to an object "Q" (not tested for null); u32 at +0x18; u32 at +0x1c. Q: u8 at +0x198; float
-patterns at +0x19c and +0x1a0.
+### 6.0 Effects, tests and the record fetch
 
-### 3.10 The matchmaking stand-in state (`u3h_m03()`)
+- Pure (count and order free; arguments as stated when made): `u3x_session_host`, `u3x_net_player_id`,
+  `u3x_match_stats_shown`, `u3x_lg_beta`, `u3x_n13_on`, `u3x_pm_ngentry`, `u3x_pm_type`, `u3x_pm_coop`,
+  `u3x_pm_map`, `u3x_pm_ranked`, `u3h_lg_profile`, game 0x11f2e30 (script symbol value). Where a rule says at which
+  point a value is taken (the read timing of 6.2 for type, coopflag and key; W and Z of the route in 6.6), a value
+  used there must be the one as it is at that point.
+- Game tests of unknown purity: each is made exactly once in the situation this spec names and never otherwise;
+  its position among the other calls is free. These are 0x688160 (once per slot 0 and 1 of each user processed),
+  0x74e6d0 (once per user processed), 0x729b10, 0x7210a0, `u3x_pm_map_is` (with its 0x73f7d0), 0x10e95b0 and the
+  name-id function (once each per handler run).
+- Record fetch: the first `u3h_lg_rec` call for a profile comes before the first read or write of that record; how
+  often it is fetched after that is free. `u3x_pm_user` itself fetches nothing for a user whose net player is null
+  (the handler's own work on REC(0), 6.6, is separate from this).
+- Everything else named in this section is an effect: its count, arguments and the orders stated are required.
 
-u32 words: word 0 = "armed" (a search will start when the matchmaking page is up), word 1 = "running". The other
-words are not touched here.
+### 6.1 `u3x_pm_ranked`: is this match scored
 
-### 3.11 Tables of game values
+"Reason present" = at least one of: the debug option byte (image 0x17d7b27) is non-zero; `u3x_lg_beta(base)` is
+non-zero; the net menu mode (image 0x17d603c) is 1; the current game type (`u3x_pm_type`) is one of 4, 8, 9, 11, 13,
+16, 17 (a co-op type other than 18).
 
-This group holds no table of game values. Three sets of values were literal in the old code:
+| Row | Replay byte (NGM + 0x6a24) | Reason present | LAN byte | LAN co-op byte | Result |
+|---|---|---|---|---|---|
+| 1 | non-zero | any | any | any | 0 |
+| 2 | 0 | no | any | any | 0 |
+| 3 | 0 | yes | 0 | any | 1 |
+| 4 | 0 | yes | non-zero | 0 | 0 |
+| 5 | 0 | yes | non-zero | non-zero | 1 |
 
-- The demo / beta title ids and content words (old `u3x_pm_ranked`): no longer present here; `u3x_lg_beta` (G22)
-  reads them from the running game (G22 3.11 b).
-- The co-op game types: a rule, not data of the image: a type is a co-op type when it is 4, 8, 9, 11, 13, 16, 17
-  or 18 (PS3 1.19's set; the same rule is used by other groups).
-- The weapon ids of stat indexes 0 .. 0x12: the running game holds them at image 0x13a6170 (19 × u32); the rest
-  come from script symbol 0x9e354807. Both are read at run time (the old code did so already).
+No game call, no store.
 
-The text "_weapon-stats" (5.2) is a name the game's statistics reader expects, not a table.
+### 6.2 `u3x_pm_user(base, s, u)`: scoring for local user u
 
-## 4. Behaviour, part A
+P = the pointer at NGM + 0x370 + 8·u. **P null: nothing at all happens** (no call, no fetch, no store).
 
-### 4.1 `u3x_pm_ngentry`
+Match values (all read from game memory). The table defines each symbol; it implies no reading order. When each
+value is read is fixed only by the read-timing rule after it.
 
-i = the s16 at NGM + 0x661c. T = `u3x_sym_table(s, 0x3b9a067d)`. Result null when T is null, i < 0, i >= the s32
-at T + 0, or the pointer at T + 8 is null; otherwise that pointer + i · 0xd0. One lookup per call, no other
-effect.
+| Symbol | Value |
+|---|---|
+| Z, W, X | Z = the session-abort byte (MS + 0x1339); W = the mode word (NGM + 0x680c); X = the u32 at NGM + 0x6a48 |
+| key, NR | key = `u3x_pm_map`; NR = 0x5242014b (a special playlist key, see the competitive table and Result) |
+| type, coopflag | type = `u3x_pm_type`; coopflag = `u3x_pm_coop` (types 4, 8, 9, 11, 13, 16, 17, 18) |
+| J0, J1 | number of player slots 0..9 that are joined with team word 0, with team word 1; both 0 when the multiplayer-active byte is 0 |
+| Score[t], Place[t] | the s16 at +2 and +0 of team block t (any t 0..255; no range limit) |
+| team | u8 at M + 7 |
+| M, S | the first i in 0 .. (u32 at SM + 8) - 1 whose member record id equals `u3x_net_player_id(P)` gives M = member record i and S = stat block i; when there is none (or the count is 0), M and S are the defaults (5.3) |
+| TIME | the seconds the player was in the match: M14, or the match clock's time ("Play time" below) |
+| A | the value of ABORT |
+| N | the team count 0x7210a0(NGM); asked only where Result says (its position among the calls: 6.0) |
 
-### 4.2 `u3x_pm_type`
+Read timing (the booster and kickback calls below can change game memory, so this is part of the contract):
 
-The s32 at `u3x_pm_ngentry(base, s)` + 0xc; 0 when there is no record.
+| Value | Taken |
+|---|---|
+| Z, W, key | after the booster and kickback calls |
+| X; the stat block values of S (PTS, S8, SA, SC, TOT, S48), M14 and TIME | after the booster and kickback calls |
+| Place[t] (every t); Score[t] for t above 2 | after the booster and kickback calls |
+| Score[0], Score[1], Score[2] | a snapshot taken before the booster and kickback calls decides the outcome (win, tie, loss); the two score arguments passed to `u3x_pm_365c5c` are the scores as they are at that call (after the booster and kickback calls) |
+| type and coopflag; J0 and J1 | before the booster and kickback calls (coopflag is also an argument of the kickback call) |
+| M and S (which member record and stat block), team | before the booster and kickback calls |
+| A | when the function is entered, before any of its game calls |
 
-### 4.3 `u3x_pm_coop`
+**Play time.** The game works M14 out with a wall clock that this version always reads as 0, so M14 stays near 0. TIME
+uses the match clock instead where that is the case:
 
-0 when there is no record. Otherwise 1 when the u32 at record + 0xc is one of 4, 8, 9, 11, 13, 16, 17, 18 (compared
-as a whole u32), else 0.
+- TIME = M14 when the u32 at SM + 0xd4 is not 0, or when the u32 at image 0x17d5c64 is 0. (The second one is the match
+  clock at the start of the first round; 0 = no round has begun.)
+- Otherwise TIME = the whole seconds from that start to now on the match clock, which counts 300 a second. Now = the u32
+  at +0xc of the object the pointer at image 0x17c3580 names, or the u32 at image 0x17b4ca4 when that pointer is null.
+- A difference of 0 or less (as a signed 32-bit number) or of 86400 seconds or more is not believed: TIME = M14.
 
-`u3x_pm_ngentry`, `u3x_pm_type` and `u3x_pm_coop` are pure queries (one script lookup each). Where sections 5 and
-6 say "type" or "co-op", the value is the one these functions give at that moment; nothing the handler calls
-changes it, so how often they are asked inside one function is not part of the behaviour (the tester's lookup stub
-must not count).
+**Every kind (P not null):** for slot 0 and slot 1: r = 0x688160(image 0x17c3b40, u, slot, -1); add 1 to the
+booster-r uses field of REC(u). r = 0x74e6d0(image 0x17d79f0 + 0xc·u, -1, coopflag); add 1 to the kickback-r uses
+field. (Two slots returning the same r add 2 to one field.)
 
-### 4.4 `u3x_pm_ranked`: do the results of this match count
+**Kind:**
 
-Result 1 or 0. Evaluated in this order, each step only when the earlier ones did not decide:
-
-1. "Counted kind": co-op (4.3) with a type other than 0x12; or the net menu mode (image 0x17d603c) is 1; or the
-   debug byte (image 0x17d7b27) is non-zero; or `u3x_lg_beta(base)` is non-zero. None of the four: result 0.
-2. Film playback (u8 at NGM + 0x6a24 non-zero): result 0.
-3. LAN byte (image 0x17d5c60) non-zero: result 1 when the co-op byte of LAN mode (image 0x17d6065) is non-zero,
-   else 0.
-4. Result 1.
-
-No game call. (The old function compared the title texts itself with up to three calls of the game's string
-compare, image 0x139c710, a plain `strcmp`; the new one asks `u3x_lg_beta`, which gives the same answer from the
-same bytes. The tester must not expect calls of 0x139c710.)
-
-### 4.5 `u3x_pm_leader_of`
-
-`u3x_session_host(address of image offset obj)`.
-
-### 4.6 `u3x_pm_party_vcall`: a call into the match session's backend
-
-B = the pointer at MS + 8. B null: nothing. F = the pointer at (function table of B) + `off`; the table pointer
-itself is not tested. F null: nothing. Otherwise F is called with (B, address of MS, `arg`) when `three` is
-non-zero, with (B, address of MS) when it is zero. It always works on MS, whatever session the caller thinks of.
-
-### 4.7 `u3x_pm_pg_clear`
-
-The depth of MENU's page id stack (s32 at MENU + 0xef8) becomes 0.
-
-### 4.8 `u3x_pm_pg_push`
-
-d = the depth (s32). Nothing happens when d > 0x9f (signed), or when the top id, the u32 at MENU + 0xefc + 4·d
-(d taken as a signed number), equals `id`. Otherwise the depth becomes d + 1 and the u32 at MENU + 0xefc + 4·(d + 1)
-becomes `id`.
-
-### 4.9 `u3x_pm_menu_reset`
-
-M = address of image offset `menu`. When the u32 at M + 8 is 0, 5 or 6: nothing. Otherwise
-`u3x_menu_set_state(base, M, 5)`. (Its effects, for the test: game call 0xf23970(event buffer, 0, 0); game call
-0x6534e0(M, event buffer, 3); u32 at M + 8 = 5, u32 at M + 0xdb4 = 0, float pattern at M + 0xdb8 = 0x3f800000
-(1.0); game call 0x6534e0(M, event buffer, 0).)
-
-### 4.10 `u3x_pm_map`: the playlist key
-
-0x0b70ed28 when the u8 at image 0x17bb670 is non-zero; otherwise the u32 at REC(0) + 0x52c (always user 0).
-
-### 4.11 `u3x_pm_map_is`
-
-E = game call 0x73f7d0(address of NGM, `u3x_pm_map(base, s)`). Result 1 when E is not null and the u32 at E equals
-`id`, else 0. Exactly one game call per call.
-
-### 4.12 `u3x_n13_on`
-
-1 when bit 8 of ec[3] is clear, else 0.
-
-## 5. Behaviour, part B
-
-### 5.1 `u3x_pm_user`: one local user's match
-
-P = the pointer at NGM + 0x370 + 8·u. P null: return; nothing at all happens for this user.
-
-Values taken first, before any game call of this function:
-
-- A = the u8 at ABORT.
-- S (stat block) and M (member record): the defaults at image 0x1b7f114 and 0x1b7f070. When the u32 at SM + 8 (n)
-  is not 0: k = `u3x_net_player_id(P)`; the first i in 0 .. n − 1 whose member record has id k gives M = member
-  record i and S = stat block i (3.7); none: the defaults stay.
-- team = the u8 at M + 7. Scores sc0, sc1, sc2 = the s16 at +2 of team blocks 0, 1, 2.
-- Players per team c0, c1: only when the multiplayer-active byte (image 0x17d5c61) is non-zero, count the net
-  player slots i = 0 .. 9 that are joined (u8 at +0xe1 non-zero) by their team word (u32 at +0x21c); c0 = team 0,
-  c1 = team 1. With the byte 0 both are 0.
-
-Then, in this order:
-
-1. Boosters: for slot 0, then slot 1: r = game call 0x688160(address of image 0x17c3b40, u, slot, −1); add 1 to
-   the "uses of booster r" field of REC(u) (3.3). (Call, add, call, add.)
-2. Kickback: r = game call 0x74e6d0(address of image 0x17d79f0 + 0xc·u, −1, co-op (4.3)); add 1 to the "uses of
-   kickback r" field.
-3. TOTAL is read from S now. The kind of match:
-   - co-op (4.3) and type not 0x12: step 4;
-   - otherwise `u3x_pm_ranked(base, s)` is asked once: 0: step 5; non-zero: step 6.
-4. **Co-op.**
-   - Add TOTAL to 0x5bc and to 0x1f2c; add V14 to 0x5c0 and to 0x1f28.
-   - u32 at image 0x1b68a18 + 4·u = 1.
-   - Only when the u8 at MS + 0x1339 is 0: add 1 to 0x15fc; add WA (unsigned 16 bits) to 0x65c; and, only when
-     the u32 at NGM + 0x680c is 4:
-     - add 1 to 0x1600;
-     - E = `u3x_pm_ngentry(base, s)`; when not null: `u3x_pm_365da8(base, s, u, the u32 at E + 0xb8, WC)` (WC as
-       an unsigned 16-bit value);
-     - then X = the u32 at NGM + 0x6a48: for X = 1, 2, 3 or 4 add 1 to 0x65c + 4·X.
-   - Continue at step 7 with "save" = yes.
-5. **Not counted.** Continue at step 7 with "save" = yes.
-6. **Competitive.** "save" = no. In this order:
-   1. When `u3x_session_host(MS)` is non-zero and u = 0: `u3x_pm_weapon_stats(base)`.
-   2. u32 at image 0x1b68a18 + 4·u = 1.
-   3. When (the u8 at MS + 0x1339 is non-zero or A is non-zero) and not co-op: add 1 to 0x5b0 and to 0x1f24.
-   4. Add 1 to 0x1604.
-   5. When A is 0: `u3x_pm_map_is(base, s, 0x5242014b)` is asked (only then); non-zero:
-      `u3x_pm_challenge(base, s, u, 0x78b, 1, 0)`.
-   6. When the type is none of 0x12, 0xf, 2: add W8 to 0x5a4 and WC to 0x5a8 (unsigned 16-bit values).
-   7. Leaderboard totals. When `u3x_pm_map(base, s)` is 0x5242014b: nothing, and no game call. Otherwise game
-      call 0x729b10(address of NGM) is made (exactly once); when its result is non-zero or the type is 10 or 0xe,
-      and the type is neither 0xf nor 2: add W8 to 0x1c54 and WC to 0x1c58.
-   8. Add W48 (unsigned 16 bits) to 0x5b4; add V14 to 0x5b8 and to 0x1f30; add WA to 0x65c.
-   9. Type 0xf: add POINTS (signed 16 bits) to 0x658, then `u3x_pm_challenge(base, s, u, 0x765, POINTS, 0)`.
-      Type 2: add POINTS to 0x654.
-   10. Result of the match. Only when `u3x_pm_map(base, s)` is not 0x5242014b and the u32 at NGM + 0x680c is 2, 6
-       or 9: N = game call 0x7210a0(address of NGM) (exactly once). "Mine" = team block number `team` (address
-       image 0x17e338c + 0x130·team, also for a team above 2: no range test in the two-team case).
-       - N = 2: when c0 and c1 are both non-zero: a tie when sc0 = sc1; otherwise a loss when the place of Mine
-         (s16 at +0) is not 1; otherwise a win. When c0 or c1 is 0: a win. Then, before the common effects:
-         on a win add 1 to 0x61c when the u8 at NGM + 0x34e is non-zero, else to 0x614 when the u8 at NGM + 0x34d
-         is non-zero; on a loss the same with 0x620 and 0x618; on a tie nothing.
-       - N = 3 and team <= 2: a loss when the place of Mine is not 1; otherwise a tie when another team's score
-         (of the three, sc0 .. sc2) equals the score of team `team`; otherwise a win.
-       - anything else: no result, nothing more in this step.
-       - Common effects. Win: add 1 to 0x5ac and to 0x1f34, then `u3x_pm_365c5c(base, s, u, the s16 at Mine + 2,
-         the s16 at Other + 2)`, Other = team block 1 when `team` is 0, else team block 0. Tie: add 1 to 0x60c.
-         Loss: add 1 to 0x5b0 and to 0x1f24.
-7. When "save": `u3h_publish(base, s, u3h_lg_profile(base, u))`.
-8. `u3x_pm_lb_submits(base, s, u)` (every kind of match).
-
-### 5.2 `u3x_pm_weapon_stats`: the weapon statistics block of the match
-
-WS = address of image 0x17d3630. Fields of WS used: u32 at +0x24a0 = number of weapons in it; u8 at +0x24a4 + 4·i =
-a per-weapon number; u64 at +0x2528 + 8·i = a per-weapon value; and one output block per weapon of 0xa0 bytes from
-+0x1118: a name text at +0x1118 + 0xa0·i, a u32 at +0x112c + 0xa0·i, a u64 at +0x1130 + 0xa0·i.
-
-1. u32 at WS + 0x24a0 = 0.
-2. For each weapon entry i = 0 .. (u32 at SM + 0xe8) − 1, in order (3.7): skip it when its u16 at +2 or its u16
-   at +4 is 0. Otherwise b = its u8 at +0xc, and X = game call 0x11f2e30(0x9e354807) (made for every entry not
-   skipped so far, also when b < 0x13). X, when not null: s32 count at +0, pointer at +8 to u32 ids.
-   - b < 0x13: id = the u32 at image 0x13a6170 + 4·b.
-   - b >= 0x13: skip the entry when X is null or b − 0x13 >= the count (unsigned compare); else id = ids[b − 0x13].
-   - game call 0x748ef0(WS, id).
-3. Then for i = 0 .. (u32 at WS + 0x24a0, as the calls of step 2 left it) − 1: the 14 bytes at
-   WS + 0x1118 + 0xa0·i become the text "_weapon-stats" with its NUL (bytes after them are not written); the u32
-   at WS + 0x112c + 0xa0·i = (u8 at WS + 0x24a4 + 4·i) + 100; the u64 at WS + 0x1130 + 0xa0·i = the u64 at
-   WS + 0x2528 + 8·i.
-
-### 5.3 `u3x_pm_lb_submits`: the leaderboard blob and the scores
-
-p = `u3h_lg_profile(base, u)`, R = REC(u). A blob of 0x40 bytes, all 0, then:
-
-| Blob offset | Type | Value |
+| Row | Condition | Kind |
 |---|---|---|
-| 0x00 | u32 | game call 0x781ea0(p) (exactly one call, always) |
-| 0x04 | s32 | field 0x1f30 + field 0x1f28 of R |
-| 0x08 | u32 | field 0x1c58 |
-| 0x0c | u32 | field 0x1f24 |
-| 0x10 | u32 | field 0x1eac |
+| 1 | type is 4, 8, 9, 11, 13, 16 or 17 | co-op |
+| 2 | row 1 does not hold, `u3x_pm_ranked` non-zero | competitive |
+| 3 | rows 1 and 2 do not hold | not counted |
 
-Then, only when `u3x_lb_off()` is 0:
+**Co-op kind.**
 
-- co-op (4.3; here type 0x12 counts as co-op too): `u3x_lb_submit(base, s, 0x517, field 0x1f2c, blob)`, then
-  `u3x_lb_submit(base, s, 0x515, field 0x1f38, blob)`;
-- otherwise, when `u3x_pm_ranked(base, s)` (asked once, only here) is non-zero: boards 0x514 with field 0x1c54,
-  0x515 with field 0x1f38, 0x516 with field 0x1f34, in this order;
-- otherwise nothing.
+| Field / effect | Change | When |
+|---|---|---|
+| image 0x1b68a18 + 4·u | = 1 | always |
+| 0x5bc | + TOT | always |
+| 0x5c0 | + TIME | always |
+| 0x65c | + SA | Z = 0 |
+| 0x65c + 4·X | + 1 | Z = 0, W = 4 and X is 1, 2, 3 or 4 |
+| 0x15fc | + 1 | Z = 0 |
+| 0x1600 | + 1 | Z = 0 and W = 4 |
+| 0x1f28 | + TIME | always |
+| 0x1f2c | + TOT | always |
+| `u3x_pm_365da8(base, s, u, u32 at E + 0xb8, SC)` | call | Z = 0, W = 4 and E = `u3x_pm_ngentry` is not null |
 
-Every score is the s32 field sign-extended to 64 bits. The board numbers and scores are all this group knows of
-the submit; where it goes is `u3x_lb_submit`'s business (the configured value of the online service).
+**Competitive kind.** "Result" is defined below. "AL" (abort loss) holds when coopflag is 0 and at least one of A,
+Z is non-zero. "LT" (leaderboard totals) is given by the LT table below.
 
-Last, in every case: ea[60] += 1.
+| Field / effect | Change | When |
+|---|---|---|
+| image 0x1b68a18 + 4·u | = 1 | always |
+| 0x5a4 | + S8 | type is none of 2, 0xf, 0x12 |
+| 0x5a8 | + SC | type is none of 2, 0xf, 0x12 |
+| 0x5ac | + 1 | Result = win |
+| 0x5b0 | + 1 for AL, + 1 for Result = loss (both can apply: + 2) | |
+| 0x5b4 | + S48 | always |
+| 0x5b8 | + TIME | always |
+| 0x60c | + 1 | Result = tie |
+| 0x614 / 0x618 | + 1 | teams N = 2, NGM + 0x34e = 0, NGM + 0x34d non-zero, Result win / loss |
+| 0x61c / 0x620 | + 1 | teams N = 2, NGM + 0x34e non-zero, Result win / loss |
+| 0x654 | + PTS | type 2 |
+| 0x658 | + PTS | type 0xf |
+| 0x65c | + SA | always |
+| 0x1604 | + 1 | always |
+| 0x1c54, 0x1c58 | + S8, + SC | LT holds |
+| 0x1f24 | + 1 for AL, + 1 for Result = loss | |
+| 0x1f30 | + TIME | always |
+| 0x1f34 | + 1 | Result = win |
+| `u3x_pm_weapon_stats(base)` | call | `u3x_session_host(MS)` non-zero and u = 0 |
+| `u3x_pm_challenge(base, s, u, 0x78b, 1, 0)` | call | A = 0 and `u3x_pm_map_is(base, s, NR)` non-zero |
+| `u3x_pm_challenge(base, s, u, 0x765, PTS, 0)` | call | type 0xf |
+| `u3x_pm_365c5c(base, s, u, Score[team], Score[o])`, o = 1 when team = 0, else o = 0 | call | Result = win |
 
-## 6. Behaviour, part C
+LT table (rows disjoint):
 
-### 6.1 `u3x_pm119`: the handler
+| Row | type | key | LT |
+|---|---|---|---|
+| 1 | 2 or 0xf | any | no |
+| 2 | 10 or 0xe | NR | no |
+| 3 | 10 or 0xe | not NR | yes |
+| 4 | any other | NR | no |
+| 5 | any other | not NR | yes when 0x729b10(NGM) is non-zero |
 
-"Lead(X)" = `u3x_session_host(address of X)`. "Push id" = `u3x_pm_pg_push(base, id)`; "clear" =
-`u3x_pm_pg_clear(base)`. "Backend(off, three)" = `u3x_pm_party_vcall(base, off, 0, three)`. "Show page P" = game
-call 0x751aa0(P, 0x5ef96af1). ABORT is a byte of the game: wherever a step says "ABORT now", it is read from
-memory at that moment (game calls and step 9 can change it).
+0x729b10 is asked (once) exactly when the kind is competitive and key is not NR, whatever the type;
+`u3x_pm_map_is` exactly when the kind is competitive and A = 0.
 
-1. ea[59] += 1.
-2. n13 = `u3x_n13_on()` non-zero and ea[94] non-zero. Then ea[94] = 0 (always).
-   ea[93] = (u32 at NET + 0x40) · 0x100 OR (n13 ? 0x10 : 0) OR (ABORT now, as a number).
-3. u32 at REC(0) + 0x558 = 0; `u3h_publish(base, s, u3h_lg_profile(base, 0))`.
-4. u32 at `param` + 0x1c = 0.
-5. Game call 0x74b290(). Game call 0x6a3130(address of image 0x17c3ba8).
-6. Q = the pointer at `param` + 8: float patterns at Q + 0x1a0 and Q + 0x19c = 0x3f800000 (1.0); u32 at
-   `param` + 0x18 = CLOCK.
-7. `u3x_pm_menu_reset(base, 0x17bd080)`, then `u3x_pm_menu_reset(base, 0x17bfa10)`. u8 at image 0x17fa983 = 0.
-8. The block at image 0x17bb860: when its u8 at +0 is not 1: it becomes 1, and with c = (CLOCK converted to
-   float) / (float at image 0x1443b34): float at +4 = c + (float at image 0x17b9d18); float at +8 = c + (float
-   at image 0x1443b38). Single precision, one rounding per operation (`f_from_int`, `f_div`, `f_add`).
-9. When the u8 at MS + 0x1339 is non-zero: when the u64 at PS + 0x18 is not 0, u8 at PS + 0x1334 = 1; and
-   ABORT = 1.
-10. u32 at NGM + 0x6808 = 0; u32 at image 0x17c3b40, 0x17c3b44 and 0x17c3b54 = 0; u8 at image 0x1b68a20 = 0.
-11. The menu level. N = address of image 0x145e7f2 (the game's text). A request of 0x18 bytes, all 0, then:
-    u64 at +0 = game call 0x10e95b0(N); u32 at +8 = the function whose address is stored at image 0x1702720,
-    called with (0, N, 0); u8 at +0xe = 0x0a. (The two calls in this order.) Then game call
-    0x10eb990(address of image 0x1afcf10, the request).
-12. Leaving or staying, by ABORT now:
-    - **Non-zero (leaving).** Clear; push 0x37656388; push 0x53cbb5f2; then: when the u32 at NET + 0x40 is 0 and
-      not n13: push 0xb99a3235; when n13 (whatever NET + 0x40 is): ea[91] += 1 and no push. Push 0xb808d03c.
-      Then the party: when Lead(PS): with the u32 at NET + 0x40 = 0: `u3h_party_send(base, 0x117, address of
-      NET + 0x78, 8)` (the 8 bytes of the match room id); else u8 at PS + 0x1334 = 1. When not Lead(PS): u8 at
-      PS + 0x1334 = 1 only when the u8 at Q + 0x198 is 0.
-      Then game call 0x74d1f0(the u64 at MS + 0x18 when the u8 at MS + 0xc8 is non-zero, else 0). Then
-      Backend(0x38, 0) (Leave). Then u8 at image 0x1b68a20 = 1; u32 at NET + 0x40 = 0; u32 at image 0x1b68810 =
-      0x26; u32 at image 0x1b68814 = CLOCK.
-    - **Zero (staying).** Backend(0x58, 1) (RoomFlags with 0). Then, when the pointers at NGM + 0x370 (L) and at
-      NGM + 0x380 (H) are both not null: a message of 0x10 bytes: u32 at +0 = `u3x_net_player_id(L)`, u32 at
-      +4 = 0, u64 at +8 = the u64 at NET + 0x78; game call 0x6b85a0(the u32 at H + 0x5b4, 0x105, the message,
-      0x10).
-13. `u3x_pm_user(base, s, 0)`, then `u3x_pm_user(base, s, 1)`.
-14. The return routing:
-    - ABORT now non-zero: return (ea[61] is not counted).
-    - n13: `u3x_n13_rearm(base, s)`; ea[92] += 1; ea[61] += 1; return.
-    - The u32 at NET + 0x40 (read now) is 0, **back to the lobby**: u8 at image 0x16e7171 = 1 and at 0x16e7172 =
-      1; Backend(0x38, 0) (Leave); clear; push 0x37656388, 0x53cbb5f2, 0xb99a3235; show page 0xb99a3235; then
-      `u3x_pm_ranked(base, s)` is asked (once, always); when it is non-zero and
-      `u3x_shows_match_stats(the u32 at NGM + 0x680c, the u8 at MS + 0x1339)` is non-zero: push 0x0c3a3716.
-      u32 at image 0x1b68810 = 3 when Lead(MS), else 0x12; u32 at image 0x1b68814 = CLOCK.
-    - Otherwise, **back to matchmaking**: the float at image 0x17d79e0 = (q + r / f) + (float at image
-      0x1443b3c), where t = the processor's time-stamp counter (the `rdtsc` instruction, 64 bits), F = the u64
-      at image 0x16e7918, D = t / F as an unsigned 64-bit division (0 when F is 0), E = t − D·F; q, r and f are D,
-      E and F converted from signed 64-bit integers to single precision (the `cvtsi2ss` instruction with a
-      64-bit source: CONVENTIONS.h has only the 32-bit `f_from_int`); the division, then the inner addition,
-      then the outer addition are `f_div`, `f_add`, `f_add`. With F = 0 this is t / 0, plus infinity.
-      Then clear; push 0x37656388, 0x53cbb5f2, 0xe35f0f1a; show page 0xe35f0f1a; when
-      `u3x_shows_match_stats(the u32 at NGM + 0x680c, the u8 at MS + 0x1339)`: push 0x0c3a3716. When Lead(MS):
-      Backend(0x68, 1) (SetAttr4 with 0), then Backend(0x40, 1) (SetAttr with 0).
-    - ea[61] += 1.
+**Result** (competitive kind only). There is no result when key is NR or W is not 2, 6 or 9; otherwise N is asked
+(once) and:
 
-### 6.2 `u3x_n13_rearm`: back to the matchmaking page with a new search armed
+| Row | Condition | Result |
+|---|---|---|
+| 1 | N is neither 2 nor 3 | none |
+| 2 | N = 3, team > 2 | none |
+| 3 | N = 3, team <= 2, Place[team] = 1, every t in 0..2 other than team has Score[t] != Score[team] | win |
+| 4 | N = 3, team <= 2, Place[team] = 1, some t in 0..2 other than team has Score[t] = Score[team] | tie |
+| 5 | N = 3, team <= 2, Place[team] != 1 | loss |
+| 6 | N = 2, J0 and J1 non-zero, Score[0] != Score[1], Place[team] != 1 | loss |
+| 7 | N = 2, J0 and J1 non-zero, Score[0] != Score[1], Place[team] = 1 | win |
+| 8 | N = 2, J0 and J1 non-zero, Score[0] = Score[1] | tie |
+| 9 | N = 2, J0 = 0 or J1 = 0 (a team with no joined slot) | win |
 
-In this order (only memory and one game call):
+**Not counted kind:** no change beyond the booster and kickback uses.
 
-1. Clear; push 0x37656388, 0x53cbb5f2, 0xe35f0f1a; show page 0xe35f0f1a.
-2. When `u3x_shows_match_stats(the u32 at NGM + 0x680c, the u8 at MS + 0x1339)`: push 0x0c3a3716.
-3. u8 at image 0x17d7760 = 0 and at 0x17d7761 = 0; `u3h_n09_reset(base)`.
-4. u8 at image 0x17d79e4 = 0.
-5. now = CLOCK (as u32). Word 0 of `u3h_m03()` = 1, word 1 = 0; `u3h_n02_arm(now)`.
-6. u32 at image 0x1b68810 = 20; u32 at image 0x1b68814 = now.
+**Save and submit.** When the kind is co-op or not counted: `u3h_publish(base, s, u3h_lg_profile(base, u))`, made
+after every record change of this run for user u (the challenge and co-op-map calls included). Then, for every kind:
+`u3x_pm_lb_submits(base, s, u)`, made after all of user u's record changes and after the save. The record changes and
+the calls of the tables above may happen in any order among themselves.
 
-The C part's search tick then sees "armed" with net state 20 and a fresh clock (what the "Starting in" popup's ok
-leaves behind) and starts the search once the matchmaking page is up.
+### 6.3 `u3x_pm_pg_push(base, id)`
 
-## 7. Test scenarios
+d = depth (s32 at MENU + 0xef8); top = the u32 at MENU + 0xefc + 4·d (d signed; d = -1 is the depth word itself).
 
-All three parts run against a fake image (zero-filled memory of at least 0x1b80000 bytes as `base`) with
-call-recording stubs. Nothing needs the live game for the old-versus-new comparison; a live check (one Custom Game,
-one Find Game match of the stand-in, one aborted match) is only the final confirmation.
+| Row | Condition | Effect |
+|---|---|---|
+| 1 | d > 0x9f | none |
+| 2 | d <= 0x9f, top = id | none |
+| 3 | d <= 0x9f, top != id | depth = d + 1; u32 at MENU + 0xefc + 4·(d + 1) = id |
 
-Stubs: the state's lookup function (through `u3x_sym_table`: not counted, see 4.3); recording stubs at the game
-function offsets of 3.8 with scripted results; a function pointer stored at image 0x1702720; a fake backend object
-with a function table for MS; stand-ins for `u3h_lg_profile` / `u3h_lg_rec` (a profile array in the fake image;
-not counted), `u3h_publish`, `u3h_party_send`, `u3h_m03`, `u3h_n09_reset`, `u3h_n02_arm`, `u3x_lb_submit`,
-`u3x_lb_off`, `u3x_lg_beta`, `u3x_menu_set_state`, and for part B's test of G22's three challenge functions
-(recording). Compare memory, results, and order and arguments of the recorded calls.
+### 6.4 `u3x_pm_menu_reset(base, menu)`
 
-Part A:
+M = image `menu`. State (u32 at M + 8) 0, 5 or 6: nothing. Any other state: `u3x_menu_set_state(base, M, 5)`.
 
-1. `u3x_pm_ngentry`: no table; index −1, 0, count − 1, count; null record pointer.
-2. `u3x_pm_type` / `u3x_pm_coop`: no record; every type 0 .. 20; type 0x10004.
-3. `u3x_pm_ranked`: each of the four "counted kind" reasons alone and none; co-op with type 0x12 (not a reason);
-   film byte; LAN byte with the co-op byte 0 and non-zero.
-4. `u3x_pm_party_vcall`: no backend; null entry; two and three arguments; several offsets.
-5. Page stack: push after clear onto a stack whose word at +0xefc equals / differs from the id; pushing the top id
-   again; depth 0x9f and 0xa0; negative depth.
-6. `u3x_pm_menu_reset`: states 0 .. 8.
-7. `u3x_pm_map` / `u3x_pm_map_is`: fixed-key byte set; lookup null; lookup with equal and different key.
-8. `u3x_n13_on`: bit 8 of ec[3] set and clear.
+### 6.5 `u3x_pm_weapon_stats(base)`
 
-Part B:
+- The weapon count (WS + 0x24a0) is 0 before the first add-weapon call.
+- Then the counting entries (u16 at +2 and +4 both non-zero) among weapon entries 0 .. n - 1, n = the u32 at SM +
+  0xe8 as it is at the start, each add one call 0x748ef0(WS, id), in increasing entry order (the game appends, so
+  the order is the order of the list):
+  - weapon index b < 19: id = u32 at image 0x13a6170 + 4·b;
+  - b >= 19: X = 0x11f2e30(0x9e354807); when X is not null and b - 19 < u32 at X + 0 (unsigned), id = the u32
+    number b - 19 of the array the pointer at X + 8 points to; otherwise the entry adds nothing.
+- Afterwards, for every weapon i below the count the calls left: output block i gets the 14 bytes `_weapon-stats`
+  plus NUL at +0 (the 6 bytes after them untouched), u32 at +0x14 = (u8 at WS + 0x24a4 + 4·i) + 100, u64 at +0x18 =
+  u64 at WS + 0x2528 + 8·i.
 
-9. No net player for the user: nothing happens.
-10. Lookup of S and M: member count 0; id found at index 0 and at a later index; not found; a net player with
-    byte +0x1ec set and low id part 0 / not 0.
-11. Boosters and kickback: results −1, 0, 5; user 0 and 1 (the kickback argument address for user 1).
-12. Co-op: aborted byte set / clear; mode 4 and not; X = 0 .. 5; no net game record.
-13. Not counted: only the save and the submits.
-14. Competitive: session lead and user 0 / 1 (weapon statistics once); aborted byte or A with co-op 0;
-    A = 0 with the playlist test true / false; every type among 0, 2, 10, 0xe, 0xf, 0x12 and one other; the
-    playlist key 0x5242014b (no 0x729b10 call, no result step); 0x729b10 answering 0 and 1; mode 0 .. 10.
-15. Result, two teams: both teams populated with equal scores, with place 1 and not 1; one team empty; the marks
-    at NGM + 0x34d / 0x34e in all four combinations; team 0 and 1 (the "other" score).
-16. Result, three teams: place not 1; place 1 with no equal score, with team 0 / 1 / 2 equal to another; team 3
-    (no result); N = 1 or 4 (no result).
-17. Weapon statistics: entries with a zero u16; index below 0x13; index above with and without the script data,
-    at and beyond its count; the stub of 0x748ef0 raising the count so that step 3 writes blocks.
-18. Submits: feature off; co-op (also type 0x12); counted and not counted; negative scores.
+### 6.6 `u3x_pm119(base, s, param)`: the handler
 
-Part C:
+**Values at entry.** R (re-arm) = `u3x_n13_on()` non-zero and ea[94] non-zero. A0 = ABORT, S0 = SEARCH, both at entry.
 
-19. Re-arm mark set / clear with the switch on / off; ea[93] for several values.
-20. Menu states that reset and that do not; block at 0x17bb860 already 1 and not (float results bit for bit).
-21. Aborted byte of MS with and without a party room.
-22. Leaving: NET + 0x40 zero / non-zero, with and without n13; party lead or not, Q + 0x198 zero / non-zero; MS in
-    a room or not; no backend.
-23. Staying: no backend; local or other net player missing; the message bytes.
-24. Return routing: ABORT set by the per-user stubs; n13; lobby with "counted" yes / no, modes 0, 3, 8, other,
-    aborted byte, lead or not; matchmaking with stats page or not, lead or not.
-25. The time of step 14 comes from `rdtsc`: with F = 0 the result is exactly plus infinity (bit for bit, for both
-    old and new); with a real F compare old and new called back to back with a tolerance of the elapsed time.
-26. `u3x_n13_rearm`: stats page rule; the six memory effects; the two export calls with their arguments.
+**Diagnostics.** ea[59] + 1; ea[94] = 0; ea[93] = ((S0 · 0x100) mod 2^32) OR (R ? 0x10 : 0) OR A0.
 
-## 8. Oddities of the old code, to be kept
+**Stores of the reset (end state; all made before the leave/stay actions):**
 
-1. The first push after a clear compares the new id with the word at MENU + 0xefc, which no push here ever writes:
-   a stale equal value there drops that push.
-2. `u3x_pm_party_vcall` always uses MS and does not test the backend's function table pointer.
-3. The kickback call takes image 0x17d79f0 + 0xc·u, although other code steps through that block by 0x30 per user;
-   for user 0 it is the same address.
-4. The playlist key is always read from user 0's record, also for user 1.
-5. A user without a net player gets nothing, not even the submits (normally user 1).
-6. A competitive match can count two losses: one for the abort (5.1 step 6.3) and one for the result (step 6.10).
-7. Field 0x65c takes WA in co-op (not aborted) and in competitive matches.
-8. Three teams: the "other" score handed to `u3x_pm_365c5c` is still team 1's for team 0 and team 0's otherwise.
-9. Two teams: the own team block is addressed without a range test of the team number.
-10. `u3x_pm_lb_submits` treats type 0x12 as co-op, while the match kind of 5.1 does not.
-11. The blob takes field 0x1eac (a tournament field of 1.19) although the tournament parts are not ported.
-12. Weapon statistics: the script symbol is looked up again for every counted entry; the per-weapon number is read
-    as one byte at a 4-byte step.
-13. Leaving with the re-arm mark set pushes no lobby page, and ea[91] counts it whatever NET + 0x40 holds.
-14. Neither Q (the pointer at `param` + 8) nor any profile pointer is tested for null.
-15. The handler writes the booster manager's three words to 0 before the per-user booster calls read from it.
-16. Competitive results are not saved by this handler ("save" = no); the co-op and not-counted cases are.
+| Store | Value |
+|---|---|
+| REC(0) + 0x558 | 0 (before the profile-0 save) |
+| `param` + 0x18 | CLOCK |
+| `param` + 0x1c | 0 |
+| Q + 0x19c, Q + 0x1a0 (Q = pointer at `param` + 8) | 0x3f800000 (1.0) |
+| image 0x17fa983 | 0 |
+| NGM + 0x6808 | 0 |
+| image 0x17c3b40, 0x17c3b44, 0x17c3b54 | 0 (before any booster call of 6.2) |
+| left-match byte (image 0x1b68a20) | 0 (becomes 1 in the leaving row, after its Leave call) |
+| timer block (image 0x17bb860) | when its u8 at +0 is not 1: u8 at +0 = 1, float at +4 = CLOCK / K0 + K1, float at +8 = CLOCK / K0 + K2 (CLOCK as a number; K0, K1, K2 of 5.6; tolerance in 7). When it is 1: untouched |
+| session-abort rule | when the session-abort byte is non-zero: ABORT = 1, and PS + 0x1334 = 1 if the u64 at PS + 0x18 is not 0 |
 
-## 9. What stays as it is
+**Reset calls:** `u3h_publish(base, s, u3h_lg_profile(base, 0))` (the profile-0 save); 0x74b290(); 0x6a3130(image
+0x17c3ba8); `u3x_pm_menu_reset(base, 0x17bd080)`; `u3x_pm_menu_reset(base, 0x17bfa10)`; the level request: a 0x18-byte
+block, all zero except u64 at +0 = 0x10e95b0(name), u32 at +8 = name-id function (0, name, 0), u8 at +0xe = 0x0a,
+with name = image 0x145e7f2, handed to 0x10eb990(image 0x1afcf10, block).
 
-- The C wrappers and exports (`pm_ngentry`, `pm_type`, `pm_coop`, `pm_ranked`, `pm_pg_clear`, `pm_pg_push`,
-  `pm119`, `u3h_pm119`, `u3h_pm_type`, `u3h_pm_coop`, `u3h_coop`, `u3h_netgame_entry`): one-line forwards.
-- `n09_reset`, the search-popup words and the matchmaking stand-in (`m03`, its tick, the place that sets ea[94]):
-  the helper's own logic in the C part; this group only reaches them through `u3h_m03`, `u3h_n09_reset` and
-  `u3h_n02_arm`.
-- `u3x_shows_match_stats`, `u3x_session_host`, `u3x_net_player_id`, `u3x_sym_table`: existing small functions
-  (one-line rules, or written new earlier); called, not delivered again.
-- `u3x_lb_submit`, `u3x_lb_off` (G29), `u3x_menu_set_state` (G33), the three challenge functions and
-  `u3x_lg_beta` (G22): their own groups.
+**Leave or stay**, chosen by ABORT as it is after the session-abort rule:
 
-## 10. Open questions
+*Leaving (ABORT non-zero):*
 
-1. `u3x_pm_ranked` now uses `u3x_lg_beta` instead of three calls of the game's `strcmp` (4.4). Same answer, no
-   game call. If the coordinator wants the calls kept, the rule is: title text at image 0x17b9ca0 compared with
-   the three texts of G22 3.11 (b) in their order, each compare only when the earlier ones differed, made only
-   when the first three reasons of step 1 failed.
-2. Two new one-line C exports are needed (`u3h_n09_reset`, `u3h_n02_arm`); names are proposals.
-3. The meaning of several fields is only known by use (stat words W8 / WA / WC / W48, V14, NGM + 0x34d / 0x34e,
-   the block at 0x17bb860, the page 0xb808d03c). The offsets and effects are certain; the names are labels.
-4. The text at image 0x145e7f2 and the three float constants at 0x1443b34 .. 0x1443b3c are read from the image as
-   the old code read them; their values were not looked at.
-5. Party message 0x117: the old handler called the sender entry of the online interface itself (the function
-   pointer at byte 8 of the block `u3h_ona()` returns, never null). `u3h_party_send` makes exactly that call; a
-   tester that stands in for the interface block instead of the export sees the same call (base, 0x117, address
-   of NET + 0x78, 8).
-6. `u3x_pm_menu_reset` goes through `u3x_menu_set_state`. The old function made the same four steps itself with
-   an event buffer of 0x80 bytes that it did not clear first (`u3x_menu_set_state` clears its buffer of 0xa0
-   bytes before the game fills it). The game calls, their order and arguments and the menu fields are the same.
+| Item | Outcome |
+|---|---|
+| Page stack, R or SEARCH non-zero | depth 3: ROOT, MP, EXIT. No show-page call. |
+| Page stack, neither R nor SEARCH | depth 4: ROOT, MP, LOBBY, EXIT. No show-page call. |
 
-## 11. Clarifications (tester, 2026-11-14)
+The page stack is built from SEARCH as it is after the reset calls (read when the stack is built; the entry value S0
+is not used), so it is built after the reset calls and before the SEARCH = 0 of the end state.
 
-Facts confirmed by the differential test (`reimpl2\G30\test_g30.cpp`, old v7.212 against the new parts A, B, C; all
-plain cases equal at -O1 and -O2). Items 1 to 3 are read-order facts of the old code that the sections above leave
-open; they can only show when a function called in between changes the value named, which nothing the game does
-there is known to do.
+Party action ("PS leads" = `u3x_session_host(PS)` non-zero; Q' = the pointer at `param` + 8 at this moment). The rows
+are disjoint:
 
-1. **5.2 step 2: the number of weapon entries is taken once.** The u32 at SM + 0xe8 is read before the first entry
-   and that value bounds the whole loop. A change of the word by game call 0x11f2e30 or 0x748ef0 during the loop
-   has no effect on how many entries are looked at. (Step 3 is the other way round in the old code, the u32 at
-   WS + 0x24a0 is read again before every block, but nothing is called inside step 3 and no block write reaches
-   that word for fewer than 32 weapons, so there the moment of the read cannot be observed.)
-2. **6.1 step 12, leaving, not Lead(PS): Q is fetched again.** The byte tested is at +0x198 of the pointer that
-   `param` + 8 holds at that moment (after the calls of steps 7 and 11), not of the pointer taken in step 6. The
-   two are the same object unless one of those calls stores another pointer at `param` + 8.
-3. **6.1 step 6: order of the three stores.** Q + 0x1a0, then `param` + 0x18 (CLOCK), then Q + 0x19c. The order
-   only matters if Q + 0x19c or Q + 0x1a0 were the same four bytes as `param` + 0x18 (Q overlapping the parameter),
-   which the game's objects do not do: then the word ends as 1.0 where the old order wrote Q + 0x19c last.
-4. **4.6, `off` not a multiple of 8.** The old code used entry number `off` / 8 (rounded down) of the function
-   table; reading the pointer at byte `off` is the same for every multiple of 8. All callers pass 0x38, 0x40, 0x58
-   or 0x68.
-5. **4.3 / 5.1: when type and co-op are asked.** The old `pm_user` asked the co-op test and the type again at every
-   use (after the booster calls, after 0x729b10, ...). As 4.3 says this is free; the test changes the net game
-   record during a run only to list where the two sides ask, and counts nothing there.
-6. **Null pointers.** With a null pointer at `param` + 8 the handler faults in step 6 (before `param` + 0x18 is
-   written); with a null profile pointer (image 0x17dd610) `u3x_pm_map`, `u3x_pm_lb_submits`, `u3x_pm_user` and
-   the handler fault in the record getter; with a backend whose function table pointer is null
-   `u3x_pm_party_vcall` faults; with a null id pointer in the data of symbol 0x9e354807 and an index in range
-   `u3x_pm_weapon_stats` faults. Old and new fault at the same point with the same memory written before it.
-7. **Open question 1 (title test).** Settled: `u3x_lg_beta` gives the old answer for every title text tried (each
-   of the three titles, one character short, one more, one changed, empty, random) and both content words, and
-   the new code asks it exactly in the cases where the old code made its first title compare (only when the first
-   three reasons of 4.4 step 1 fail). No call of 0x139c710 is made by the new code.
-8. **Open question 5 (party message 0x117).** Settled: one call (base, 0x117, address of NET + 0x78, 8), at the same
-   place in the call sequence, only when Lead(PS) and the u32 at NET + 0x40 is 0.
-9. **Open question 6 (`u3x_pm_menu_reset`).** Settled: with `u3x_menu_set_state` standing in as G33 describes it,
-   the calls 0xf23970(buffer, 0, 0), 0x6534e0(menu, same buffer, 3), 0x6534e0(menu, same buffer, 0), their order
-   and the three menu fields are the same as the old function's, for states 0 to 8 and any other value (only 0, 5
-   and 6 do nothing).
-10. **6.1 step 14, lobby.** `u3x_shows_match_stats` is a pure rule; the old code applied it only after
-    `u3x_pm_ranked` gave non-zero. Asking it or not when the match does not count cannot be observed.
-11. **5.1, user index.** `u` = 2 or 3 (never passed by the handler) behaves like 0 / 1 with the addresses that the
-    formulas of 5.1 give; old and new agree there too.
-12. **6.1 step 14, the time.** With the time-stamp counter value t given to both sides, the float stored at image
-    0x17d79e0 is bit for bit the same for every t and F tried (F = 0, 1, 2, 3, 1000, real rates, 2^63 − 1, 2^63,
-    2^64 − 1; t = 0, 1, 2^63 − 1, 2^63, 2^64 − 1 and random): D, E and F are converted as SIGNED 64-bit values
-    (values from 2^63 up become negative floats), as 6.1 says.
+| Outcome | Condition |
+|---|---|
+| nothing | PS does not lead, u8 at Q' + 0x198 non-zero |
+| PS + 0x1334 = 1 | PS does not lead and u8 at Q' + 0x198 = 0; or PS leads and SEARCH != 0 |
+| party message 0x117 with the 8 bytes of ROOMID: `u3h_party_send(base, 0x117, image ROOMID, 8)` and `u3x_pmsg_ps3(base, 0x117, image ROOMID, 8)` | PS leads and SEARCH = 0 |
+
+| Item | Outcome |
+|---|---|
+| Room note | 0x74d1f0(the u64 at MS + 0x18 when the u8 at MS + 0xc8 is non-zero, else 0) |
+| Leave | backend Leave |
+| End state | after Leave, in any order among themselves: net state 0x26 with its clock word, SEARCH = 0, left-match byte = 1 |
+| ea[91] | + 1 when R; it may be written at any point of the handler run |
+
+*Staying (ABORT = 0):* backend RoomFlags; then, when L = pointer at NGM + 0x370 and H = pointer at NGM + 0x380 are
+both non-null, game message 0x105 to the connection id (u32 at H + 0x5b4): 16 bytes = u32 `u3x_net_player_id(L)`,
+u32 0, u64 ROOMID. Message bytes example: id 0x1001, room 0x0102030405060708 ->
+`01 10 00 00 00 00 00 00 08 07 06 05 04 03 02 01`.
+
+**Users:** `u3x_pm_user(base, s, 0)`, then `u3x_pm_user(base, s, 1)`.
+
+**Route**, chosen after both users by ABORT and SEARCH as they are then:
+
+| Row | ABORT | R | SEARCH | Outcome |
+|---|---|---|---|---|
+| 1 | non-zero | any | any | nothing more (ea[61] unchanged) |
+| 2 | 0 | yes | any | `u3x_n13_rearm(base, s)`; ea[92] + 1; ea[61] + 1 |
+| 3 | 0 | no | 0 | Lobby outcome; ea[61] + 1 |
+| 4 | 0 | no | non-zero | Matchmaking outcome; ea[61] + 1 |
+
+ea[61] may be incremented before or after the route's other effects (nothing reads it during the route).
+
+In both outcomes below, W = the mode word and Z = the session-abort byte, both read after the show-page call has
+returned (their values once that call is over), not earlier in the route.
+
+Lobby outcome. Required chain: backend Leave; then show page LOBBY, called while the stack is already depth 3: ROOT,
+MP, LOBBY; then, with W and Z as they are after that call, STATS is added at k = 4 (depth 4) when both
+`u3x_match_stats_shown(base, W, Z)` and `u3x_pm_ranked` are non-zero, else the stack stays at depth 3. Free stores,
+at any time during the route: net state 0x12 when `u3x_session_host(MS)` is 0, else net state 3; image 0x16e7172 = 1
+and image 0x16e7171 = 1.
+
+Matchmaking outcome. Required chain: show page FIND, called while the stack is already depth 3: ROOT, MP, FIND; then,
+with W and Z as they are after that call, STATS is added at k = 4 when `u3x_match_stats_shown(base, W, Z)` is
+non-zero. When `u3x_session_host(MS)` is non-zero: backend SetAttr4, then backend SetAttr. The net state is not
+changed. Free store, at any time during the route: the float at image 0x17d79e0 = t / F + KT, where t = the
+processor's time-stamp counter (64-bit `rdtsc`) read during this run, F = the u64 at image 0x16e7918 (ticks per
+second) and KT the constant of 5.6 (tolerance and special cases in 7).
+
+### 6.7 Required order of the handler's effects
+
+Each order below is required for the reason given with it: network effects are seen by peers and servers in the
+order they are made, and a game call of unknown internals may read game state that an earlier effect leaves.
+
+1. The profile-0 save, 0x74b290, 0x6a3130, menu reset of MENU, menu reset of MENU2, the level request, in this order:
+   each is a game call of unknown internals that may read game state the earlier ones leave.
+2. The leave or stay actions, after item 1 (they are network calls that may read the state the reset leaves).
+   Leaving = party message(s) 0x117 (PC and PS3, their mutual order free), then the room note, then Leave: peers and
+   servers see them in this order. Then, after Leave and in any order among themselves: net state 0x26 with its clock
+   word, SEARCH = 0, left-match byte = 1 (Leave and the calls before it may read the state these stores change).
+   Staying = RoomFlags, then message 0x105: peers see them in this order.
+3. User 0, then user 1, after item 2: their saves and submits reach the servers in this order. In the leaving case
+   SEARCH is already 0 here, so `u3x_pm_challenge` adds nothing for a non-co-op match (observable in the records).
+4. The route, after both users (it is chosen by ABORT and SEARCH as the users leave them). Network order inside it:
+   lobby = Leave before the show-page call; matchmaking = SetAttr4 before SetAttr.
+
+Stores not tied to a point above (the reset stores, the diagnostics, the two lobby bytes, the net-state words of the
+route, the matchmaking time) may be made at any time that satisfies the "before" notes in 6.6.
+
+## 7. Exactness and tolerance
+
+- Integers, ids, offsets, record additions, page ids and message bytes: exact.
+- Timer block (6.6): each float v = a + k with a = CLOCK / K0 must satisfy |v - (a + k)| <= 2^-22 · (|a| + |k|) for
+  finite inputs; the u8 state and the "only once" rule are exact.
+- Matchmaking time (6.6), 0 < F < 2^63 and t < 2^63: |v - (t / F + KT)| <= 2^-22 · (t / F + |KT|). F = 0 and t in 1 ..
+  2^63 - 1: v is exactly +infinity (0x7f800000). F = 0 with t = 0, and any t >= 2^63 (centuries of uptime) are not
+  judged, and so is F >= 2^63. Because t is live, tests inject t or allow the elapsed time as extra slack.
+- No other float arithmetic: 1.0 is the pattern 0x3f800000.
+
+## 8. Edge cases
+
+| Input | Result |
+|---|---|
+| `u3x_pm_user`, user without net player | Nothing at all, not even the submits or a record fetch. |
+| `u3x_pm_user`, net player not among the members (or member count 0) | Default member record and stat block are used. |
+| Two booster slots both return 5 | Field 0x1410 + 2. |
+| Kickback returns -1 | Field 0x14f8 + 1. |
+| N = 2, member team 3 | Place / score of team block 3 are used (no range limit); other = block 0. |
+| N = 3, team 3; or N = 4 | No result (no win/loss/tie fields, no win challenge). |
+| Competitive, type 0x12 (counted through the debug byte, say), session-abort byte set | No abort loss (coopflag = 1); S8/SC not added to 0x5a4/0x5a8. |
+| Competitive, A set and Result loss | 0x5b0 and 0x1f24 each + 2. |
+| Key = NR | No 0x729b10 call, no leaderboard totals, no result, no 0x7210a0 call; challenge 0x78b when A = 0 and the playlist test holds. |
+| Mode word 5 (not 2, 6, 9) | 0x729b10 still asked (key not NR); no 0x7210a0 call, no result. |
+| `u3x_pm_pg_push`, depth 0, word at k = 0 equals the id | No push. |
+| `u3x_pm_pg_push`, depth 0x9f | Pushes: depth 0xa0, id at MENU + 0xefc + 0x280. |
+| `u3x_pm_pg_push`, depth 0xa0 | Nothing. |
+| `u3x_pm_pg_push`, depth -1 | top = the depth word (0xffffffff): id 0xffffffff is not pushed; any other id: depth 0, id at k = 0. |
+| `u3x_pm_menu_reset`, state 7 or 1 | Reset to 5 through `u3x_menu_set_state`. |
+| Weapon stats, index 0x15 with 2 extra ids | Entry adds nothing. |
+| Weapon stats, more than 31 weapons in WS after the adds | Not judged (the output blocks would reach the count word). |
+| Handler, ABORT set by the game during user 0's processing | User 0 counts A = 0 (no abort loss); user 1 counts A = 1; route row 1 (nothing more). |
+| Handler, session-abort byte set, ABORT 0 at entry | ABORT = 1, leaving row; ea[93] shows the entry ABORT (0). |
+| Handler, H (NGM + 0x380) null when staying | RoomFlags only, no message 0x105. |
+| Handler, timer block state already 1 | Block unchanged. |
+| Handler, word at MENU + 0xefc (k = 0) already ROOT | Every stack built lacks ROOT: e.g. lobby route ends depth 3: MP, LOBBY, STATS; leaving from a Custom Game ends depth 3: MP, LOBBY, EXIT. |
+| `param` + 8 null, null profile, backend with a null table | Fault (not judged). |
+
+## 9. Examples (with stand-in game functions)
+
+Common setup unless stated: user 0, net player id 0x1001 found at member 0; booster calls answer 3 (slot 0) and -1
+(slot 1); kickback answers 2; so every processed user 0 also gets 0x13f8 + 1, 0x1408 + 1, 0x1504 + 1 (left out of the
+tables below). Stats S8 = 11, SA = 12, SC = 13, S48 = 14, PTS = 4, TOT = 400, M14 = 9 = TIME (no start time); key 0 (not NR); the net menu
+mode 1 (so a non-co-op match counts); MS leads (no room); no joined player slots (J0 = J1 = 0) and all team blocks 0
+unless a row says otherwise ("a v b" = J0 = a, J1 = b). "Flag" = image 0x1b68a18 + 4·u = 1.
+
+### 9.1 `u3x_pm_ranked`
+
+| Type | Menu mode 1 | Debug | Beta | Replay | LAN | LAN co-op | Result |
+|---|---|---|---|---|---|---|---|
+| 1 | no | no | no | 0 | 0 | 0 | 0 |
+| 18 | no | no | no | 0 | 0 | 0 | 0 |
+| 17 | no | no | no | 0 | 0 | 0 | 1 |
+| 1 | no | no | yes | 0 | 0 | 0 | 1 |
+| 1 | yes | no | no | 1 | 0 | 0 | 0 |
+| 4 | no | no | no | 0 | 1 | 0 | 0 |
+| 4 | no | yes | no | 0 | 1 | 1 | 1 |
+| no record | no | yes | no | 0 | 0 | 0 | 1 |
+
+### 9.2 `u3x_pm_user`, record changes
+
+| Case | Changes (besides boosters / kickback) | Calls (effects) | Save |
+|---|---|---|---|
+| Co-op type 0xb, mode word 4, step 2, TOT 500, M14 7, SA 3, SC 1, map index 5 | flag; 0x5bc + 500; 0x5c0 + 7; 0x65c + 3; 0x664 + 1; 0x15fc + 1; 0x1600 + 1; 0x1f28 + 7; 0x1f2c + 500 | 365da8(u 0, map 5, 1); kickback coopflag 1 | yes |
+| Same, session-abort byte set | flag; 0x5bc + 500; 0x5c0 + 7; 0x1f28 + 7; 0x1f2c + 500 | none | yes |
+| Co-op type 0xb, mode word 3, step 5 | flag; 0x5bc, 0x5c0, 0x1f28, 0x1f2c as above; 0x65c + 3; 0x15fc + 1 | none | yes |
+| Type 1, menu mode 2 (not counted) | none | none (`u3x_pm_lb_submits` is still called; it sends nothing for this kind) | yes |
+| Type 1, mode word 2, 2 teams 2 v 2, team 0 place 1, 30 : 20, NGM + 0x34d set | flag; 0x5a4 + 11; 0x5a8 + 13; 0x5ac + 1; 0x5b4 + 14; 0x5b8 + 9; 0x614 + 1; 0x65c + 12; 0x1604 + 1; 0x1f30 + 9; 0x1f34 + 1 | 365c5c(0, 30, 20) | no |
+| Same but team 1 (place 2), both marks set | flag; 0x5a4, 0x5a8, 0x5b4, 0x5b8, 0x65c, 0x1604, 0x1f30 as above; 0x5b0 + 1; 0x620 + 1; 0x1f24 + 1 | none | no |
+| 2 teams 2 v 2, 30 : 30 | common totals; 0x60c + 1 | none | no |
+| 2 teams 2 v 0, team 1 place 2 (team 1 has no joined slot) | common totals; 0x5ac + 1; 0x1f34 + 1 | 365c5c(0, 20, 30) | no |
+| 2 teams 2 v 2, team 1 place 2, ABORT set | common totals; 0x5b0 + 2; 0x1f24 + 2 | none | no |
+| 3 teams (type 3, mode 6), 1 v 1, team 2 place 1 score 10, team 0 score 10 | common totals; 0x60c + 1 | none | no |
+| 3 teams, team 2 place 1 score 10, team 0 score 8 | common totals; 0x5ac + 1; 0x1f34 + 1 | 365c5c(0, 10, 8) | no |
+| 2 teams 2 v 2, member team 3, block 3 place 1 score 44, block 0 score 30, block 1 score 20 | common totals; 0x5ac + 1; 0x1f34 + 1 | 365c5c(0, 44, 30) | no |
+| Type 0xf, mode 9, 1 v 1, PTS -3, 0x729b10 answers 1, team 0 place 1, 30 : 20 | flag; 0x5ac + 1; 0x5b4 + 14; 0x5b8 + 9; 0x658 + 0xfffffffd; 0x65c + 12; 0x1604 + 1; 0x1f30 + 9; 0x1f34 + 1 | challenge(0, 0x765, -3, 0); 365c5c(0, 30, 20) | no |
+| Type 2, mode 9, 1 v 1, PTS -3, team 0 place 1, 5 : 0 | flag; 0x5ac, 0x5b4, 0x5b8, 0x65c, 0x1604, 0x1f30, 0x1f34 as above; 0x654 + 0xfffffffd | 365c5c(0, 5, 0) | no |
+| Type 10, mode 2, 0x729b10 answers 0 (no joined slots: win) | common totals incl. 0x5a4 + 11, 0x5a8 + 13; 0x1c54 + 11; 0x1c58 + 13; win | 365c5c | no |
+| Type 1, mode 6, 2 v 2, team 0 place 1, 30 : 20, 0x729b10 answers 1 | common totals; 0x1c54 + 11; 0x1c58 + 13; win | 365c5c(0, 30, 20) | no |
+| Type 1, key NR, the playlist test true, A 0 | flag; 0x5a4 + 11; 0x5a8 + 13; 0x5b4 + 14; 0x5b8 + 9; 0x65c + 12; 0x1604 + 1; 0x1f30 + 9 | challenge(0, 0x78b, 1, 0); no 0x729b10, no 0x7210a0 | no |
+| Type 0x12, debug byte, session-abort byte set, team 0 "wins" 0 : 0 with no joined slots | flag; 0x5ac + 1; 0x5b4 + 14; 0x5b8 + 9; 0x65c + 12; 0x1604 + 1; 0x1f30 + 9; 0x1f34 + 1 | 365c5c(0, 0, 0); kickback coopflag 1 | no |
+| User 1 (not lead; no joined slots, so a win), not among members; default stat block TOT 77, SA 6, all else 0; boosters 0 and 7 | REC(1): flag (0x1b68a1c); 0x5ac + 1; 0x65c + 6; 0x1604 + 1; 0x1f34 + 1; 0x13fc + 1; 0x1418 + 1; 0x1504 + 1 | 365c5c(1, 0, 0); kickback argument image 0x17d79fc | no |
+
+"Common totals" = 0x5a4 + 11, 0x5a8 + 13, 0x5b4 + 14, 0x5b8 + 9, 0x65c + 12, 0x1604 + 1, 0x1f30 + 9 and the flag.
+
+### 9.3 `u3x_pm_pg_push`
+
+| Depth | Word k = 0 | Word k = 1 | id | After |
+|---|---|---|---|---|
+| 0 | 0 | 0 | 0x37656388 | depth 1, k = 1 = 0x37656388 |
+| 0 | 0x37656388 | 0 | 0x37656388 | unchanged |
+| 1 | 0 | 0x37656388 | 0x37656388 | unchanged |
+| 1 | 0 | 0x37656388 | 0x53cbb5f2 | depth 2, k = 2 = 0x53cbb5f2 |
+| 0x9f | | | 0x11 | depth 0xa0, word at MENU + 0x117c = 0x11 |
+| 0xa0 | | | 0x11 | unchanged |
+| -1 | | | 0x22 | depth 0, k = 0 = 0x22 |
+| -1 | | | 0xffffffff | unchanged |
+
+### 9.4 `u3x_pm_weapon_stats`
+
+SM + 0xe8 = 5; entries (u16 +2, u16 +4, index): (1, 1, 0), (0, 1, 1), (2, 3, 0x12), (1, 1, 0x14), (1, 1, 0x15);
+weapon ids at image 0x13a6170 = 0xa000 + index; script data count 2, ids 0xe0000001, 0xe0000002; WS count 9 before.
+The test stand-in of 0x748ef0 appends id: number = low byte of the id, value = (id & 0xffff) · 1000.
+
+Calls: add 0xa000, add 0xa012, add 0xe0000002 (entries 1 and 4 add nothing). Result: count 3; blocks 0, 1, 2 hold
+`_weapon-stats` + NUL; u32 +0x14 = 100, 118, 102; u64 +0x18 = 40960000, 40978000, 2000. Bytes of block 0 from +0:
+`5f 77 65 61 70 6f 6e 2d 73 74 61 74 73 00` then six untouched bytes, then `64 00 00 00`, then the u64.
+
+### 9.5 Handler runs
+
+Setup: competitive type 1, mode word 2, 1 v 1, user 0 (team 0, place 1) wins 30 : 20, user 1 absent unless stated; CLOCK = 90000;
+K0 = 300.0, K1 = 0.75, K2 = 2.5, KT = 1.0, F = 3·10^9, t = 1000.5 s worth of ticks; ROOMID 0x0102030405060708; H's
+connection id 0x55; MENU state 2, MENU2 state 5; stats page wanted; REC(0) + 0x558 was 1.
+
+Common to every run: ea[59] + 1; ea[94] = 0; REC(0) + 0x558 = 0 and saved first; 0x74b290, 0x6a3130 called; MENU
+reset to 5 (MENU2 not, state 5); level request block `88 77 66 55 44 33 22 11 | cd ab 00 00 | 00 00 0a 00 | 00 ..`
+(name hash 0x1122334455667788, name id 0xabcd from the test stand-ins); timer block 1, 300.75 (0x43966000), 302.5
+(0x43974000); match state, booster words, 0x17fa983 = 0; Q floats 1.0; `param` + 0x18 = 90000, + 0x1c = 0.
+
+| Run | Network effects in order | Users | Final stack (k = 1 ..) | Net state | Other |
+|---|---|---|---|---|---|
+| Stay, SEARCH 0 | RoomFlags; msg 0x105 `0110000000000000 0807060504030201` to 0x55; Leave | user 0 competitive | ROOT MP LOBBY STATS (show LOBBY with ROOT MP LOBBY) | 3, 90000 | 0x16e7171 = 0x16e7172 = 1; ea[61] + 1; ea[93] = 0 |
+| Stay, SEARCH 1, MS not lead | RoomFlags; msg 0x105 | user 0 | ROOT MP FIND STATS | unchanged | 0x17d79e0 = 0x447a6000 (1001.5); ea[93] = 0x100 |
+| Stay, SEARCH 1, MS leads | RoomFlags; msg 0x105; SetAttr4; SetAttr | user 0 | ROOT MP FIND STATS | unchanged | time as above |
+| Leave (ABORT 1), SEARCH 0, PS leads, MS in room 0x4242 | 0x117 to PC; 0x117 to PS3; room note 0x4242; Leave | user 0 with A = 1 | ROOT MP LOBBY EXIT | 0x26, 90000 | ea[93] = 1; ea[61] unchanged |
+| Leave, SEARCH 1, PS leads | room note 0; Leave | user 0 | ROOT MP EXIT | 0x26 | PS + 0x1334 = 1; SEARCH = 0; ea[93] = 0x101 |
+| Leave, PS does not lead, Q + 0x198 = 0 | room note 0; Leave | user 0 | ROOT MP LOBBY EXIT | 0x26 | PS + 0x1334 = 1 |
+| Leave with re-arm mark, PS does not lead, Q + 0x198 = 1 | room note 0; Leave | user 0 | ROOT MP EXIT | 0x26 | ea[91] + 1; ea[93] = 0x11 |
+| Session-abort byte set, ABORT 0, PS room 0x77 (leads by equal ids) | 0x117 PC; 0x117 PS3; room note 0; Leave | user 0 | ROOT MP LOBBY EXIT | 0x26 | ABORT = 1; PS + 0x1334 = 1 |
+| Stay, re-arm mark, switch on, SEARCH 1 | RoomFlags; msg 0x105; then `u3x_n13_rearm` | user 0 | as `u3x_n13_rearm` leaves it | 20 (set by it) | ea[92] + 1; ea[61] + 1; ea[93] = 0x110 |
+| Stay, re-arm mark, switch off | RoomFlags; msg 0x105; Leave | user 0 | ROOT MP LOBBY STATS | 3 | ea[93] = 0 (SEARCH 0, no re-arm) |
+| Stay, H null, timer block already 1, MENU state 6 | RoomFlags; Leave | user 0 | ROOT MP LOBBY STATS | 3 | no menu reset; timer block unchanged |
+| Stay, user 1 present (team 1, loses), MENU2 state 1, WS count 7 before, one weapon entry (index 4) | RoomFlags; msg 0x105; Leave | user 0 (weapon stats: count 1, add 0xa004), then user 1 | ROOT MP LOBBY STATS | 3 | both menus reset; ea[60] + 2 |
+| Stay, ABORT set by the game during user 0's booster call, user 1 present and losing | RoomFlags; msg 0x105 | user 0 with A = 0 (no abort loss); user 1 with A = 1 (0x5b0 + 2) | unchanged | unchanged | route row 1 |
+| Stay, SEARCH 3, key NR | RoomFlags; msg 0x105; SetAttr4; SetAttr | challenge 0x78b made while SEARCH = 3 | ROOT MP FIND STATS | unchanged | ea[93] = 0x300 |
+| Leave, SEARCH 0x01000002, ABORT 0x13, re-arm mark | room note 0; Leave | user 0 | ROOT MP EXIT | 0x26 | ea[93] = 0x213; ea[91] + 1 |
+| Stay, SEARCH 0, word k = 0 already ROOT | RoomFlags; msg 0x105; Leave | user 0 | MP LOBBY STATS (show LOBBY with MP LOBBY) | 3 | |
+| Leave, SEARCH 0, PS leads, word k = 0 already ROOT | 0x117 PC; 0x117 PS3; room note 0; Leave | user 0 | MP LOBBY EXIT | 0x26 | |
+
+### 9.6 Floats (any result inside the tolerance of section 7 is right)
+
+Timer block, K0 = 300, K1 = 0.75, K2 = 2.5:
+
+| CLOCK | +4 | +8 |
+|---|---|---|
+| 0 | 0x3f400000 (0.75) | 0x40200000 (2.5) |
+| 1 | 0x3f40da74 | 0x4020369d |
+| 299 | 0x3fdf92c6 (1.7466667) | 0x405fc963 (3.4966667) |
+| 90000 | 0x43966000 (300.75) | 0x43974000 (302.5) |
+| 123456789 | 0x48c8f06c (411523.375) | 0x48c8f0a4 (411525.125) |
+| -300 | 0xbe800000 (-0.25) | 0x3fc00000 (1.5) |
+| 0x7fffffff | 0x4ada7410 (7158280) | 0x4ada7413 (7158281.5) |
+
+Matchmaking time:
+
+| t | F | KT | Result |
+|---|---|---|---|
+| 3001500000000 (0x2bad7575f00) | 3·10^9 | 1.0 | 0x447a6000 (1001.5) |
+| 0 | 3·10^9 | 1.0 | 0x3f800000 (1.0) |
+| 123456789012345 | 2.4·10^9 | 0.0 | 0x4748f054 (51440.328) |
+| 16777217 | 1 | 0.0 | 0x4b800000 (16777216) |
+| 7 | 2 | -0.25 | 0x40500000 (3.25) |
+| 5 | 0 | 1.0 | 0x7f800000 (+infinity, exact) |
+
+## 10. Kept functions
+
+These functions of the group stayed as they were (`../reimpl2/G30/part_a.cpp`, `part_b.cpp`, `part_c.cpp`). Section 4
+says what the queries answer (net game record, type, co-op, playlist key, re-arm switch), and what
+`u3x_pm_party_vcall` and `u3x_pm_pg_clear` do. The two larger ones:
+
+**`u3x_pm_lb_submits(base, s, u)`**: the weekly scores of local user u go to the leaderboards. A block of 0x40 bytes goes
+with each score, zero except: +0x00 u32 the answer of game function 0x781ea0 for the user's profile, +0x04 s32 the sum of
+the record's weekly play times (0x1f30 + 0x1f28), +0x08, +0x0c, +0x10 u32 the record's fields 0x1c58, 0x1f24, 0x1eac.
+
+| Match | Boards (board number: record field with the score) |
+|---|---|
+| co-op, type 18 (0x12) too | 0x517: 0x1f2c; 0x515: 0x1f38 |
+| any other whose results count (`u3x_pm_ranked`) | 0x514: 0x1c54; 0x515: 0x1f38; 0x516: 0x1f34 |
+| any other | none |
+
+Nothing is sent while the leaderboards are switched off (`u3x_lb_off`). ea[60] counts every call. Sending is
+`u3x_lb_submit`'s work, which is not part of this group.
+
+**`u3x_n13_rearm(base, s)`**: after a match found by matchmaking the player goes back to the matchmaking page with a new
+search armed. The page stack becomes root, multiplayer, matchmaking (0x37656388, 0x53cbb5f2, 0xe35f0f1a) and that page is
+shown; the match statistics page (0x0c3a3716) goes on top when the match has statistics to show. The marks of the last
+search are cleared (image 0x17d7760, 0x17d7761, 0x17d79e4, `u3h_n09_reset`), and the search state becomes the one the
+"Starting in" popup leaves behind when the player confirms it: armed (`u3h_m03`, `u3h_n02_arm`), net state 20 with its
+clock now. The helper's search tick then starts the search as soon as the page is up.

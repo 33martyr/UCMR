@@ -4,7 +4,6 @@
 extern "C" uint32_t u3h_crc_sid(const char *text);
 extern "C" void u3h_s19_count(int what, uint32_t v);
 extern "C" const char *u3h_taunt_row_name(uint32_t row);
-extern "C" const uint8_t *u3h_content_packs(uint32_t *count);
 
 extern "C" const char *u3x_pkg_taunt_name(uint32_t sid, char out[64]);
 extern "C" int u3x_pkg_taunt_slot(uint8_t *m, uint32_t *slot, const char *name);
@@ -16,7 +15,6 @@ namespace g54_part2 {
 // image offsets
 constexpr uintptr_t LEVEL_FLAG = 0x1afcf0a;       // byte in front of the level manager
 constexpr uintptr_t LEVEL_MANAGER = 0x1afcf10;
-constexpr uintptr_t CONTENT_FLAGS = 0x17c3a40;    // one byte per content pack number
 constexpr uintptr_t SAVED_SEED = 0x17cb3b0;       // s32, -1 = no synced random sequence open
 constexpr uintptr_t PROFILES = 0x17dd610;         // pointer to the local users' profile objects
 constexpr uintptr_t PACKAGE_MANAGER = 0x17f9938;
@@ -174,7 +172,7 @@ U3X_FN int u3x_pkg_taunt_tick(uintptr_t base, void *s, uint8_t *m) {
     return changed;
 }
 
-// The package list tick: content flags, kit parts in and out of the list, the list request, diagnostics.
+// The package list tick: kit parts in and out of the list, the list request, diagnostics.
 U3X_FN void u3x_loadout_tick(uintptr_t base, void *s) {
     using namespace g54_part2;
     uint8_t *m = reinterpret_cast<uint8_t *>(base + PACKAGE_MANAGER);
@@ -188,11 +186,6 @@ U3X_FN void u3x_loadout_tick(uintptr_t base, void *s) {
     if (at<int32_t>(base + SAVED_SEED) == 0) {
         at<int32_t>(base + SAVED_SEED) = -1;
         ec()[30]++;
-    }
-    if (!(rd<uint32_t>(s, 0x20c0) & 0x80)) {
-        uint32_t count = 0;
-        const uint8_t *packs = u3h_content_packs(&count);
-        for (uint32_t i = 0; i < count; i++) at<uint8_t>(base + CONTENT_FLAGS + packs[i]) = 1;
     }
     d[0]++;
 

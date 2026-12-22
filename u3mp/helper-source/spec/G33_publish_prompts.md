@@ -178,8 +178,7 @@ position, alignment, placeholder, title, 16 reserved bytes.)
 
 ### 3.3 Profile objects
 
-The pointer at image 0x17dd610 is an array of profile objects of 0x7b00 bytes, one per local user (G22 3.4,
-G23 3.5). "Menu user" = 1 when the u8 at image 0x17bde75 is non-zero, else the u32 at image 0x17bf714. "The menu
+The pointer at image 0x17dd610 is an array of profile objects of 0x7b00 bytes, one per local user (G23 4.5). "Menu user" = 1 when the u8 at image 0x17bde75 is non-zero, else the u32 at image 0x17bf714. "The menu
 user's profile" = array + 0x7b00 · menu user; null when the array pointer is null or the menu user is 4 or more.
 
 | Offset | Type | Meaning |
@@ -259,7 +258,7 @@ Texts of the helper's own (read-only helper data): the two button tokens "|S| " 
 bar, letter, bar, space).
 
 There is **no literal table of game values** in this group. The six ids of the two PS3 prompts are single ids of
-the kind G23 3.8 lists; the twelve code bytes of 3.6 are a build guard.
+the kind G23 5.2 lists; the twelve code bytes of 3.6 are a build guard.
 
 ## 4. Behaviour
 

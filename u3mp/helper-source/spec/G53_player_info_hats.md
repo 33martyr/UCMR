@@ -4,7 +4,7 @@ Behaviour description for a reimplementation (reimpl2 pipeline, describer's docu
 do, not how the old ones were written. Offsets are hexadecimal when prefixed with 0x. "Image offset X" / "image X"
 means the address `base + X`, where `base` is the game image base. All multi-byte values are little-endian;
 "u8 / u16 / u32 / s32" are unsigned / signed integers of that width, "pointer" is 8 bytes. Names follow
-`G22_rank_xp.md`, `G23_boosters.md` (profile objects, script symbols, the string id rule of 3.9 there),
+`G22_rank_xp.md`, `G23_boosters.md` (profile objects, script symbols, the string id rule of 14.1 there),
 `G04_film_hud.md` (the call block, "make a panel" / "draw a panel") and `G41_out_of_bounds.md` (stub blocks).
 
 **Float work** of this group is small: one division and comparisons against 1.0 (4.9), and additions of small
@@ -93,7 +93,7 @@ Not to be described or reimplemented here.
 | `u3h_np119` | `uint8_t *u3h_np119(void)` | the address of the per-player info array of the C part (3.4); reads nothing |
 | `u3h_taunt_want` | `void u3h_taunt_want(uintptr_t base, uint32_t id)` | G54 (`taunt_want119`): asks for the taunt package of taunt `id` to be loaded |
 | `u3h_mp_code_is` | `int u3h_mp_code_is(uintptr_t base, uint32_t off, const char *hex12)` | 1 when the 12 bytes at image `off` equal the 24 lower-case hex digits of `hex12`, else 0 (G12 2.2). The new code may compare the bytes itself instead; a test must accept both |
-| `u3x_sym_table` | `uint8_t *u3x_sym_table(void *s, uint32_t id)` | data of a script symbol through the state's lookup function (pointer at `s` + 656); null when that pointer, the handle or the data is null (G23 2.2). One lookup call per call |
+| `u3x_sym_table` | `uint8_t *u3x_sym_table(void *s, uint32_t id)` | data of a script symbol through the state's lookup function (pointer at `s` + 656); null when that pointer, the handle or the data is null (G23 section 3). One lookup call per call |
 | `u3x_netgame_cur` | `uint8_t *u3x_netgame_cur(uintptr_t base, void *s)` | the record of the current net game (0xd0 bytes) or null (G40) |
 | `u3x_netgame_type` | `int32_t u3x_netgame_type(uintptr_t base, void *s)` | the game type of the current net game (s32 at record + 0xc), 0 when there is none |
 | `u3x_net_player_id` | `uint32_t u3x_net_player_id(const uint8_t *np)` | a net player's id from its record (G43 3.2); reads only |
@@ -150,7 +150,7 @@ The helper's patch lets the game allocate 0xc8 bytes for it instead of 0xc0. Fie
 | 0x6a | u8 | 1.19: hat stats off, 0 / 1 (unused padding in PS4's layout) |
 | 0xc0 | u32 | 1.19: the equipped taunt's id (the eight bytes the patch added) |
 
-**Profile objects** (G22 3.4): the pointer at image 0x17dd610 is an array of profile objects of 0x7b00 bytes, one
+**Profile objects** (G23 4.5): the pointer at image 0x17dd610 is an array of profile objects of 0x7b00 bytes, one
 per local user; null while they do not exist. Fields of a profile object used here: +0x784 u32 the equipped
 taunt's id; +0x215c u32 non-zero = hat stats switched off by the player; +0x2164 u32 the 1.19 profile flag.
 
@@ -199,7 +199,7 @@ non-zero = a match exists; net game record + 0x6c (u32): non-zero = the net game
 | 0x73fbc0 | (NGM address) → u8 | non-zero = boosters (and so hat stats) are on in the running game |
 | 0x784b20 | (net player, u32 0) → pointer or null | the player's look record: u8 at +0 and +1 identify the character, u8 at +2 .. +6 are the choices of the five part slots (look slot 2 is the hat) |
 | 0x9952a0 | (u64 0, u32 look byte 0, u32 look byte 1, u32 part slot 0..4, u32 the choice of that slot) → pointer or null | the item record of that part; its first u32 is the item id |
-| 0x1189430 | (address of image 0x1b31128, pointer to a NUL-terminated texture name) → pointer or null | the game's texture-by-name lookup (the "native 20" of G22 3.2, called directly here): the texture, or null while it is not loaded (a miss queues the load) |
+| 0x1189430 | (address of image 0x1b31128, pointer to a NUL-terminated texture name) → pointer or null | the game's texture-by-name lookup (the "native 20" of G22 4.2, called directly here): the texture, or null while it is not loaded (a miss queues the load) |
 | 0x640ac0 | "make a panel" (G04): see 4.12 | lays out one panel item |
 | 0x63d6f0 | "draw a panel" (G04): see 4.12 | draws it |
 
@@ -247,9 +247,9 @@ The twelve ids are literal values of the PS3 1.19 code. The running PS4 game doe
 classification: checked over the whole image file (`eboot.elf`), eleven of the twelve 32-bit patterns occur only
 as single instruction immediates of unrelated code (two of the INV ids side by side at image 0x68a295 / 0x68a29a
 and at 0xa6015b / 0xa60160, as the two alternatives of one stat query), one occurs nowhere. They are string ids
-(G23 3.9) of stat names that are not known, so the name rule cannot generate them either, and neither table of
-3.5 carries a class field. This document therefore does not give them. The implementer writes 4.9 against a
-private function "class of stat id → INV / UP / LOW / other" and reports the question; see section 7.
+(G23 14.1) of stat names that are not known, so the name rule cannot generate them either, and neither table of
+3.5 carries a class field. This document therefore does not give them: `u3h_stat_class` answers the class from the
+player's own PS3 files (section 7, question 1).
 
 ### 3.8 Constants
 
@@ -515,11 +515,10 @@ Part B:
 
 1. **The stat class table (3.7): 3 + 5 + 4 stat ids, not given here.** They are PS3-only literal values: not held
    as a table by the PS4 game, their names are unknown (so not generated by the string id rule), and no field of
-   the two script tables carries the class. To settle before the function can be finished, one of: (a) find the
-   twelve stat names, then generate the ids with the string id rule (`u3h_crc_sid`, G23 3.9) from names kept in
-   `U3X_RO`; (b) have the asset converter add the class to the stat icon table (it builds symbol 0x53ed596a from
-   the PS3 data; its entries have unused bytes) and read it at run time. Until then the implementer delivers 4.9
-   with the class lookup as one private function and says so.
+   the two script tables carries the class. **Settled:** the import reads the twelve ids from the player's own PS3
+   1.19 EBOOT.elf into `u3-ps3-values.bin` (record kind 6), and the C part answers `int u3h_stat_class(uint32_t stat)`
+   (1 = INV, 2 = UP, 3 = LOW, 0 = any other stat) from there; no id is in the source. Without the file or the record
+   every stat is "any other stat".
 2. The booster id 0xdff8181f and the two symbol ids are written as single ids, like the ids of the other specs.
 3. Part B's `u3x_stat_icon` and `u3x_call8` are shared with G55, which calls them by the names and signatures of
    2.1 (item type 1 / 2 panels of its own).
@@ -542,8 +541,8 @@ cases equal). Facts only.
    (1 = INV, 2 = UP, 3 = LOW, 0 = any other stat). With an export that answers exactly as the old code classifies,
    every result of 4.9 to 4.12 is equal to the old one (all twelve listed ids, unlisted ids, every multiplier pattern
    of scenario 9 including both zeros, infinities and NaNs). The old classification was probed from the old code at
-   run time: three, five and four ids in the three classes, and none of 20000 random ids belongs to a class. The
-   export does not exist yet in the C part; how it gets the twelve ids is still open (7.1 (a) or (b)).
+   run time: three, five and four ids in the three classes, and none of 20000 random ids belongs to a class. How
+   the export gets the twelve ids: section 7, question 1.
 2. **`u3h_np119` in 4.6.** The new 4.6 reaches the info array through `u3h_np119()` (one call, only when the table
    was found and the slot is not -1); the old C function read its own array directly. `u3h_np119` reads nothing, so
    this call is free; nothing else in 4.6 differs.

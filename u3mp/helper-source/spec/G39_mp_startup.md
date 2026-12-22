@@ -10,7 +10,7 @@ Names used for the same things in the related documents are kept: the LAN flag a
 the sessions and the backend objects are in `G08_lan_room_client.md` (3.1, 4.4, 4.8) and `G13_online_backend_in.md`
 (3.1, 4.3, 4.4); the registered online object in `G14_online_backend_out.md` (4.1); the net clock in
 `G11_game_sockets_time.md` (3.6) and `G12_packets_monitor.md` (3.5); the leaderboard set-up in `G29_leaderboards.md`
-(4.3); the friends set-up and shutdown in `G18_friends_list.md` (4.8, 4.16); the invites in `G20_invites.md`. They are referred
+(4.3); the friends set-up and shutdown in `G18_friends_list.md` (section 9); the invites in `G20_invites.md`. They are referred
 to, not repeated.
 
 The group is written as **three parts**. A part reaches another part only through the exported names of section 2,

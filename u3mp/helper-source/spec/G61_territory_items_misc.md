@@ -8,7 +8,7 @@ a single-precision float carried in a u32. Game functions use the System V AMD64
 
 Related documents: `G51_anim_lookups.md` (art group search 4.6, the net anim package names 3.5 and
 `u3x_net_art_group` 4.10: Part D here builds on them), `G22_rank_xp.md` (rank badge: `u3x_rank_tag`,
-`u3x_rank_back`, native 20), `G23_boosters.md` 3.9 (the string id rule), `G37_find_game.md` (`u3x_m04_map`), G55
+`u3x_rank_back`, native 20), `G23_boosters.md` 14.1 (the string id rule), `G37_find_game.md` (`u3x_m04_map`), G55
 (tab box quads: `u3x_box_item`, the gradient texture; no spec yet when this was written).
 
 **Float.** Nothing in this group ran on the x87 unit and nothing does float arithmetic. Float patterns are copied
@@ -261,13 +261,13 @@ Called from other places:
 | Name | Signature | Effect |
 |---|---|---|
 | `u3h_ext` | CONVENTIONS.h | state X |
-| native 20 | pointer to function at `s` + 928 (G22 3): `void *fn(uintptr_t dictionary, const char *name)` | the game's texture-by-name lookup; first argument = address of image offset 0x1b31128; returns a texture object or null; a miss queues the load. The pointer itself may be null |
+| native 20 | pointer to function at `s` + 928 (G22 4.2): `void *fn(uintptr_t dictionary, const char *name)` | the game's texture-by-name lookup; first argument = address of image offset 0x1b31128; returns a texture object or null; a miss queues the load. The pointer itself may be null |
 | `u3x_rank_icon_name` | `void u3x_rank_icon_name(char *out, uint32_t value, uint32_t prestige_limit)` | existing (G22): writes the rank art name of a rank word, NUL-terminated, at most 24 characters with the NUL |
-| `u3x_rank_back` | `void *u3x_rank_back(uintptr_t base, void *s, uint32_t level)` | G22 4.13: asks for the prestige back texture of a level (null for a level outside 1..5); has its own counters |
-| `u3x_rank_tag` | `void u3x_rank_tag(uintptr_t base, void *s, int32_t *ev, uint32_t v)` | G22 4.13: when the rank word `v` needs a decorated badge, writes a marker into word 6 and `v` into word 7 of `ev` (at least 8 words) and looks the decoration textures up; otherwise leaves `ev` untouched |
+| `u3x_rank_back` | `void *u3x_rank_back(uintptr_t base, void *s, uint32_t level)` | G22 10.1: asks for the prestige back texture of a level (null for a level outside 1..5); has its own counters |
+| `u3x_rank_tag` | `void u3x_rank_tag(uintptr_t base, void *s, int32_t *ev, uint32_t v)` | G22 10.1: when the rank word `v` needs a decorated badge, writes a marker into word 6 and `v` into word 7 of `ev` (at least 8 words) and looks the decoration textures up; otherwise leaves `ev` untouched |
 | `u3x_m04_map` | `uint8_t *u3x_m04_map(void *s, uint32_t id)` | G37 4.1: the map entry with that id, or null. Pointer at entry + 0x10 = the name of the map's picture texture (may be null) |
 | `u3h_icon_index` | `int32_t u3h_icon_index(uintptr_t base, uint32_t id)` | C part: index of UI icon `id` in the game's UI texture table, or −1; pure read |
-| `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *name)` | C part: string id of a name by the rule of G23 3.9; pure |
+| `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *name)` | C part: string id of a name by the rule of G23 14.1; pure |
 | `u3h_h13_mode` | `uint32_t u3h_h13_mode(void)` | C part: the tab box mode 0..3 (2 = default); **also stores the mode in `ec[172]`** each time it is called |
 | `u3h_active_page` | `uint32_t u3h_active_page(uintptr_t base)` | C part: id of the menu page on top, 0 when none |
 | `u3h_w10_diag` | `volatile uint32_t *u3h_w10_diag(void)` | C part: the slider's four diagnostic words W[0..3] |
@@ -305,7 +305,7 @@ fourth (rcx) is the laid-out item. No float register is used by the call made he
 
 | Value | Meaning | Source |
 |---|---|---|
-| icon "new" | string id of "general/net/menu-icons/icon-new" | PS3 1.19 value, not in the PS4 image: compute with `u3h_crc_sid` (rule of G23 3.9); cross-check: 0x0c1070e4 |
+| icon "new" | string id of "general/net/menu-icons/icon-new" | PS3 1.19 value, not in the PS4 image: compute with `u3h_crc_sid` (rule of G23 14.1); cross-check: 0x0c1070e4 |
 | icon "check" | string id of "general/net/menu-icons/icon-check" | same; cross-check: 0x08208d0a (G23's check value) |
 | prestige badge icons | three u32 icon ids at image 0x13a6670 (entry size 4, count 3; index = prestige level − 1) | read from the running game; never copied |
 | 0x6e9d9193 | icon id of the gradient bar texture (the tab box art) | an id the PS4 code itself uses (immediates at image 0x5dafd2 and 0x5db61d) |
@@ -740,7 +740,7 @@ Facts settled by the differential test (reimpl2\G61\test_g61.cpp, old v7.212 aga
 1. **B.4.2 read order of the Legacy switch.** The old `u3x_rank_item` reads bit 0 of `ea[1]` (prestige limit 4 or 6)
    twice: once for the level test of step 3, and again after `u3x_rank_back` has returned, for the limit passed to
    `u3x_rank_icon_name` in step 4. The new code reads it once before step 3. The two differ only when
-   `u3x_rank_back` changes bit 0 of `ea[1]`; the real `u3x_rank_back` (G22 4.13) only counts in `ea[212]` /
+   `u3x_rank_back` changes bit 0 of `ea[1]`; the real `u3x_rank_back` (G22 10.1) only counts in `ea[212]` /
    `ea[213]`, so the difference cannot happen in the helper. Accepted as is; to be exact, step 4 takes the limit
    from the switch as it is after step 3.
 2. **Icon ids (B.3).** `u3h_crc_sid("general/net/menu-icons/icon-new")` = 0x0c1070e4 and

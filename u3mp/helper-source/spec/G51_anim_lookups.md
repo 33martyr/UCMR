@@ -475,13 +475,11 @@ section 1 stay.
 **Open questions**
 1. **Three package names (C1, C2, C3 of 3.5).** Size: three texts (cells row 3 column 2, row 4 column 0, row 5
    column 0). Meaning: the animation packages of civilian men, women and children. The PS4 executable holds none
-   of them and no rule generates them; they are known only from the PS3 1.19 table (image 0x10f8100 there). Two
-   ways out, for the owner to choose: (a) treat them as file names of the game's data (as the package and stage
-   names G39 already writes out) and let the integrator supply the three texts; (b) leave the three cells empty,
-   which changes behaviour only if a generator of row 3, 4 or 5 ever exists in multiplayer (row 3 would lose one
-   of its four packages, rows 4 and 5 all): whether co-op levels spawn such characters has not been checked.
-   Until decided the implementer treats the three cells through one small private function "civilian name of
-   cell" that the integrator fills in.
+   of them and no rule generates them; they are known only from the PS3 1.19 program. **Settled:** the import reads
+   them from the player's own PS3 1.19 EBOOT.elf into `u3-ps3-values.bin` (record kind 3), and `u3h_civ_package`
+   answers them from there; no name is in the source. Without the file or the record the three cells are empty, which
+   changes behaviour only if a generator of row 3, 4 or 5 ever exists in multiplayer (row 3 would lose one of its
+   four packages, rows 4 and 5 all): whether co-op levels spawn such characters has not been checked.
 2. **Rows of 3.5 hold image offsets.** The arrangement table of 3.5 becomes, in the new code, a small table of
    image offsets (not of game values); if the owner prefers no table at all, rows 0 to 2 can be written as
    three short rules. Either form gives the same lookups.
@@ -509,7 +507,7 @@ section 1 stay.
   of the contract (stated in 4.2); no caller's game function reads it.
 - **Open question 1** (civilian names): the new code reads cells (3, 2), (4, 0), (5, 0) through `u3h_civ_package(0)`,
   `(1)`, `(2)`; with a stand-in serving the old table's texts the text reaching `u3h_find_art_group_name` is equal in
-  every cell. The real texts are the integrator's.
+  every cell. The real texts come from the player's own PS3 files (open question 1, settled).
 - **Open question 2**: rows 0 to 2 are written as rules in the new code; every cell (6 x 8, plus out-of-range rows and
   columns) gives the same text as the old table and the same `ec[89]` effect.
 - **Open question 3** (0x6844f0 writing -1 itself): cannot be settled on the host; both sides preset -1 and 1.0, so

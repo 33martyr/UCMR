@@ -1,8 +1,8 @@
 # G20. Invites: list fetch / filter / delete / send, invite rows, invite notices
 
 Behaviour description for a reimplementation (reimpl2 pipeline, describer's document). It says what the functions
-do, not how the old ones were written. Conventions as in `G18_friends_list.md` (read it first; its sections 3.1,
-3.3 to 3.5 and 3.7 are used here and not repeated): offsets are hexadecimal when prefixed with 0x; "image offset X"
+do, not how the old ones were written. Conventions as in `G18_friends_list.md` (read it first; its sections 4.1 to
+4.5 are used here and not repeated): offsets are hexadecimal when prefixed with 0x; "image offset X"
 is the address `base + X`; all multi-byte values are little-endian; u8 / u16 / u32 / u64 / s32 / s64 are integers
 of that width, "pointer" is 8 bytes; 32-bit additions and subtractions wrap. "Word n" of a list request is the s32
 at byte offset 4 x n. There is no float code in this group.
@@ -120,7 +120,7 @@ Not to be described or reimplemented here. `u3h_` are exports of the C part.
 | `u3h_fr_key` | `uint32_t u3h_fr_key(uintptr_t base)` | our own network version word (G18); it also keeps the game's copy of it current |
 | `u3h_gate_closed` | `int u3h_gate_closed(uintptr_t base, int32_t *ev)` | 1 when the helper's list sources may not answer now (it has then already given the request an empty text answer); else 0 |
 | `u3h_fr_tab` | `uint32_t u3h_fr_tab(uintptr_t base, void *s)` | the text id of the selected tab of the top menu page (0 when unknown); it reads game data, so each call shows in a recording |
-| `u3h_fr_ent` | `uint8_t *u3h_fr_ent(uintptr_t base, uint32_t i)` | address of friend entry i (G18 3.4); no checks |
+| `u3h_fr_ent` | `uint8_t *u3h_fr_ent(uintptr_t base, uint32_t i)` | address of friend entry i (G18 4.1); no checks |
 | `u3h_fr_strcmp` | `int u3h_fr_strcmp(uintptr_t base, const void *a, const void *b)` | the game's text compare (image offset 0x139c710) of two NUL-terminated texts; 0 = equal |
 | `u3h_fr_state_icon` | `int32_t u3h_fr_state_icon(uintptr_t base, uint8_t *e)` | state icon number of a friend entry: 2 in our party session, else 1 online, 0 offline |
 | `u3h_fr_icon22` | `void u3h_fr_icon22(int32_t *ev, int32_t v)` | writes the image answer "icon type 0x22, value v" into a list request |
@@ -131,16 +131,16 @@ Not to be described or reimplemented here. `u3h_` are exports of the C part.
 | `u3h_mq_send` | `int32_t u3h_mq_send(uintptr_t base, const uint8_t *id, uint32_t type, const void *data, uint32_t length)` | forwards to `u3x_queue_send` |
 | `u3h_join_reset` | `void u3h_join_reset(void)` | the previous join attempt is forgotten (C part's join state) |
 | `u3h_join_waiting` | `void u3h_join_waiting(uintptr_t base)` | the join watchdog starts waiting |
-| `u3h_wait_popup` | `void u3h_wait_popup(uintptr_t base, uint32_t text, uintptr_t callback)` | shows the "wait" popup with this text id and page handler (G18 4.15) |
+| `u3h_wait_popup` | `void u3h_wait_popup(uintptr_t base, uint32_t text, uintptr_t callback)` | shows the "wait" popup with this text id and page handler (G18 section 9) |
 | `u3x_queue_send` | `int32_t u3x_queue_send(uintptr_t base, const uint8_t *id, uint32_t type, const void *data, uint32_t length)` | existing C++ function: sends the message (`type`, `length` data bytes) to the player `id`; 0, or negative |
 | `u3x_queue_find` | `int32_t u3x_queue_find(uint8_t *entries, uint32_t *count, uint32_t type, uint32_t *index, int remove)` | existing C++ function on the received-message queue: finds the first entry of `type`; with `remove` non-zero it takes it out of the queue; 0 = found, -1 = none. `index` is only written when `remove` is 0 |
 | `u3x_network_usec` | `uint64_t u3x_network_usec()` | existing C++ function: the network time in microseconds since 0001-01-01 (0 when there is no clock) |
 | `u3x_ms_hud` | `int u3x_ms_hud(uintptr_t base, int user, const char *txt, uint32_t type, int32_t level, const uint32_t *ic)` | C++ function of the mission-HUD group: queues a HUD message for a user's menu with message type, level and three icon words; 1 = queued, 0 = text of 0x80 characters or more, or no free slot |
-| `u3x_quick_action_add`, `QuickActions` | see G18 2.2 | appends a (text id, action id) pair to a quick-action list (at most 8) |
+| `u3x_quick_action_add`, `QuickActions` | see G18 section 3 | appends a (text id, action id) pair to a quick-action list (at most 8) |
 
 ## 3. Game and helper facts
 
-### 3.1 Counters (the "ea" words, G18 3.1)
+### 3.1 Counters (the "ea" words, G18 4.5)
 
 u32 at `u3h_ext() + 0x3c50 + 4 x k`; plain increments (wrap) unless noted.
 
@@ -229,10 +229,10 @@ measuring).
 | 0x17d6088 | object | the game's invite list ("IO", = net state +0x430): +0 u32 number of invites listed; +4 u32 number of unseen invites; +8 ten rows of 0x28 bytes; +0x198 u8 busy (non-zero = a request is out, the list must not be used) |
 | IO row | 0x28 bytes | +0 u32 key; +8 u64 party id; +0x10 the inviter's name, 0x14 bytes; everything else zero |
 | 0x17d6010 | text | our own online name (0x14 bytes are used; NUL-terminated when shorter) |
-| 0x17d603c | u32 | the net menu mode (net state +0x3e4, G18 3.7); here only compared with 0 and with 1 (1 = a match is running) |
-| 0x17c3871 | 0x24 bytes | the selected player's id (G18 3.7) |
-| 0x17c3898 | u64 | written as 0 (G18 3.7) |
-| 0x17caeb0 | object | the friend object "NF" (G18 3.3): +0 u32 friend count, +8 pointer entries, +0xc8 u64 busy marker; entry +1 = the friend's id |
+| 0x17d603c | u32 | the net menu mode (net state +0x3e4); here only compared with 0 and with 1 (1 = a match is running) |
+| 0x17c3871 | 0x24 bytes | the selected player's id (G18 4.4) |
+| 0x17c3898 | u64 | written as 0 (G18 4.4) |
+| 0x17caeb0 | object | the friend object "NF" (G18 4.1): +0 u32 friend count, +8 pointer entries, +0xc8 u64 busy marker; entry +1 = the friend's id |
 | 0x17dc298 | object | the party session "SES": +0x18 u64 party id; +0xc8 u8 non-zero = we are in a party |
 | 0x17bd080 | object | the menu: +0x898 pointer to the popup that is up (null = none); that popup's u32 at +0x10 is its page id |
 | 0x1b6d3c0 | u32 | number of received messages in the queue |
@@ -684,7 +684,7 @@ Facts confirmed by the old-against-new test (`reimpl2\G20\REPORT.md`). None chan
    the game's copy of our key exactly what `u3h_fr_key` does (the u32 at image offset 0x17d5c68 is set to our key
    when it differs) and then tests the family of the key it was given. `u3x_queue_find`, `u3x_queue_send`,
    `u3x_network_usec`, `u3x_ms_hud` and `u3x_quick_action_add` are `extern "C"` functions of the C++ part with
-   exactly the signatures of 2.2; `QuickActions` is a type of the C++ part with the layout of G18 2.2.
+   exactly the signatures of 2.2; `QuickActions` is a type of the C++ part with the layout of G18 section 3.
 10. **Open question 3, counted.** Mark seen: the old code asks for the profile twice and for the record three
     times (the new code twice and twice). The friend search of the list source and of `u3x_fi_is_friend` asks
     `u3h_fr_ent` once per entry examined, entries without an id included. The old accept step takes the entry

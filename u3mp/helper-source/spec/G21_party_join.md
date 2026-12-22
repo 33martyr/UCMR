@@ -2,7 +2,7 @@
 
 Behaviour description for a reimplementation (reimpl2 pipeline, describer's document). It says what the functions
 do, not how the old ones were written. Conventions as in `G18_friends_list.md` and `G20_invites.md` (read both
-first; G18 sections 3.1, 3.5 to 3.7 and G20 sections 2.2, 3.7 and 4.4 are used here and not repeated): offsets are
+first; G18 sections 4.2 to 4.5 and G20 sections 2.2, 3.7 and 4.4 are used here and not repeated): offsets are
 hexadecimal when prefixed with 0x; "image offset X" is the address `base + X`; all multi-byte values are
 little-endian; u8 / u16 / u32 / u64 / s16 / s32 / s64 are integers of that width, "pointer" is 8 bytes. Game clock
 values are s32; their additions and subtractions wrap (two's complement) and a difference is taken as signed.
@@ -102,7 +102,7 @@ such a function is called is not part of the behaviour unless a step says so.
 |---|---|---|---|
 | `u3h_ext`, `ext_ea()` | CONVENTIONS.h | the helper's counters ea[] (3.1) | A, B |
 | `u3x_send_join` | `void u3x_send_join(uintptr_t base, const uint8_t *id, uint64_t party, uintptr_t callback)` | G20 4.4: forgets the previous join attempt, sends 0x10b to `id`, arms the watchdog and shows the "Joining Party..." popup with `callback` as its page handler | A |
-| `u3h_presence` | `int32_t u3h_presence(uintptr_t base, const uint8_t *id, uint8_t *presence)` | the presence details (0x190 bytes, G18 3.5) of the friend `id`; 0, or negative on failure | A |
+| `u3h_presence` | `int32_t u3h_presence(uintptr_t base, const uint8_t *id, uint8_t *presence)` | the presence details (0x190 bytes, G18 4.2) of the friend `id`; 0, or negative on failure | A |
 | `u3h_show_dialog` | `void u3h_show_dialog(uintptr_t base, void *s, uint32_t body, uint32_t title, uint32_t action, int32_t buttons, uint32_t extra, uint32_t close)` | shows the game's message dialog with these text and action ids | A, B |
 | `u3h_show` | `int u3h_show(uintptr_t base, void *s, uint32_t page, int silent)` | shows a menu page; result not used here | B |
 | `u3h_fj_note` | `void u3h_fj_note(const char *a, const uint8_t *id, const char *b, int32_t v)` | one log line made of `a`, the id (when not null; its characters up to a NUL, at most 16), `b` (when not null), `v` in decimal (when >= 0) | A, B |
@@ -135,7 +135,7 @@ the first clears "retried", "hint ok" and "direct since"; the second sets "waiti
 
 ## 3. Game and helper facts
 
-### 3.1 Counters (the "ea" words, G18 3.1)
+### 3.1 Counters (the "ea" words, G18 4.5)
 
 u32 at `u3h_ext() + 0x3c50 + 4 x k`; plain increments (wrap).
 
@@ -180,7 +180,7 @@ are never written.
 |---|---|---|
 | 0x17b4ba4 | s32 | the game clock, 300 ticks per second |
 | 0x17bd080 | object | the menu (only its address is passed) |
-| 0x17c3871 | 0x24 bytes | the selected player's id (G18 3.7) |
+| 0x17c3871 | 0x24 bytes | the selected player's id (G18 4.4) |
 | 0x17d5c60 | u8 | the net block's LAN flag (non-zero = the net was started for LAN) |
 | 0x17d5c61 | u8 | "multiplayer active" (set at net start, cleared at net shutdown) |
 | 0x17d5c80 | u8 | "network error" flag (only printed) |
@@ -290,7 +290,7 @@ T = the address of image 0x17c3871 (the selected player's id).
 
 1. A 0x190-byte presence buffer is cleared to zeros and `u3h_presence(base, T, buffer)` is asked.
 2. When the result is not 0 (no presence): `u3x_send_join(base, T, 0, callback)`; nothing else.
-3. When it is 0, the presence data is taken at buffer +0x100 (G18 3.6), without looking at its size or version
+3. When it is 0, the presence data is taken at buffer +0x100 (G18 4.3), without looking at its size or version
    word:
    - its byte +7 (party locked) non-zero: the locked dialog
      `u3h_show_dialog(base, s, 0x4d972420, 0xc6467f2d, 0x52a9f855, 0, 0, 0)`, then

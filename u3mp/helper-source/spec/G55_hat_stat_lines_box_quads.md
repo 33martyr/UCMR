@@ -243,7 +243,7 @@ The C wrappers stay as they are.
 | 0x1b6a7c0 | u32: number of rows of the hat list shown |
 | 0x1b6a7c8 | pointer to the hat table (may be null): +0 u32 entry count, +8 pointer to the entries (may be null); an entry is 0x38 bytes with the hat's u32 item id at +0 |
 | 0x2208000 | array of u32, one per list row: the row's index into the hat table |
-| 0x640ac0 | game function "lay an item out" (as G22 3.8): integers 1 = address of the laid-out item it fills (0x80 bytes, 16-byte aligned; +0x3c float word width, +0x40 float word height), 2 = address of an item description of 12 words (16-byte aligned), 3 = text or 0, 4 = address of two float words (box width, height; 16-byte aligned), 5 = address of four zero words (16-byte aligned), 6 = 0xffffffff; two stack words 0 and 0; float register 0 = a scale |
+| 0x640ac0 | game function "lay an item out" (as G22 10.1): integers 1 = address of the laid-out item it fills (0x80 bytes, 16-byte aligned; +0x3c float word width, +0x40 float word height), 2 = address of an item description of 12 words (16-byte aligned), 3 = text or 0, 4 = address of two float words (box width, height; 16-byte aligned), 5 = address of four zero words (16-byte aligned), 6 = 0xffffffff; two stack words 0 and 0; float register 0 = a scale |
 | 0x63d6f0 | game function "draw a laid-out item" (A.3): integers 1 = the UI object, 2 = draw context, 3 = address of a style block of 10 float words (16-byte aligned), 4 = address of the laid-out item, 5 = address of the rectangle (4 float words, 16-byte aligned), 6 = horizontal alignment; stack words: vertical alignment, then 0xffffffff; float register 0 = 0.0 |
 
 Both are called through the call block: i[0..5] = the integers (32-bit values zero-extended), x[0] = the float
@@ -397,10 +397,12 @@ Live game only: that the lines and icons sit where the PS3 game shows them (the 
 
 ### B.6 Open questions, bugs and dead code to keep
 
-1. **Open: the second "flag" stat id is not in the PS4 image.** One string id (the checksum of a stat name the old
-   notes do not give). Until its name is known (then `u3h_crc_sid(name)` generates it), the integrator has to
-   supply it; it must not be written into the part as a literal next to the others. The old code's other user of
-   the same id is the "shown on screen" stat query of another group.
+1. **The second "flag" stat id is not in the PS4 image.** One string id (the checksum of a stat name the old notes do
+   not give). **Settled:** the import reads it from the player's own PS3 1.19 EBOOT.elf into `u3-ps3-values.bin`
+   (record kind 7), and `u3h_stat_flag2_id()` answers it from there; it is not written into the part as a literal
+   next to the others. Without the file or the record the answer is 0, which is no stat: a line of that stat is then
+   written as a percentage. The old code's other user of the same id is the "shown on screen" stat query of another
+   group.
 2. Keep: step 7 of B.4.2 rewrites J even when no line is stored (J is not used by anyone then).
 3. Keep: the "had a description" flag is written and never read.
 4. Keep: N is not cleared by `u3x_hs_save` when a row has no lines; `u3x_hs_draw` clears it on every call, so a
@@ -417,7 +419,7 @@ Live game only: that the lines and icons sit where the PS3 game shows them (the 
    fake image): every opcode byte is as the table gives it, the seven ids are distinct, and each one falls in the
    old code's class the table names (three "inverse", three "count", one "flag"). With a different opcode byte the
    new code writes that stat as a plain percentage and leaves the other seven ids unaffected.
-2. B.6.1 stays open: the old code holds exactly one more "flag" id besides the image's one (the test finds it in the
+2. B.6.1: the old code holds exactly one more "flag" id besides the image's one (the test finds it in the
    old code at run time and hands it to the new side through `u3h_stat_flag2_id()`; with it, all eight classes
    agree). Its name is still unknown.
 3. Read timing (not fixed by A.4.3 / B.4.2 / B.4.4; both sides equal while the words do not change during the
