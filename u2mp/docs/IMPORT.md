@@ -139,7 +139,9 @@ record grows from 0x2a4 to 0x2ec bytes), so up to `u2dc1` the converter laid the
 (with the campaign table's NPC damage copied to player damage). Since `u2dc2` the converter (`dctools/dcconv.cpp`,
 `u2_weapon_settings_units`, Uncharted 2 only) writes the remaster's record layout: a fixed run table of PS3 -> PS4
 offsets, used only when the record fits it (a pointer only where the layout has one, the dropped words zero); a record
-that does not fit keeps the learned / generic layout and the report counts `u2-weapon-settings-unfit`. Checked on the
+that does not fit keeps the learned / generic layout and the report counts `u2-weapon-settings-unfit`. Since `u2dc5` an
+object nothing refers to that sits between a record and the next one (a list a server's edited file no longer uses) is
+left out; before, that one record did not fit and the runtime refused the whole map. Checked on the
 player's files: the PS3 campaign module converts to records word for word equal to the remaster's own (38 of 38,
 every other PS4 word zero), and every converted net-patch9 record equals its PS3 words under the table (32 of 32).
 The runtime (netpatch.cpp, spec progression.md 3.4.3) binds the file's map when its records have that layout.
