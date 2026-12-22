@@ -366,9 +366,14 @@ struct DonorMap {
         for (size_t i : nz_order) {
             auto v = votes.find(i);
             if (v == votes.end() || v->second.empty()) continue;
+            // equally frequent PS4 words (a word that is only ever 1.0 also equals every constant 1.0): the one that is
+            // zero when the PS3 word is
+            auto zeros = [&, i = i](size_t j) {
+                return std::count_if(samples.begin(), samples.end(), [&](const auto &s) { return i < s.first.size() && j < s.second.size() && s.first[i] == B{0, 0, 0, 0} && s.second[j] == B{0, 0, 0, 0}; });
+            };
             std::pair<size_t, int64_t> best = v->second[0];
             for (const auto &x : v->second)
-                if (x.second > best.second) best = x;
+                if (x.second > best.second || (x.second == best.second && zeros(x.first) > zeros(best.first))) best = x;
             if (double(best.second) >= minc * double(nz[i])) map.push_back({i, best.first});
         }
     }
@@ -394,7 +399,7 @@ struct DonorMap {
         return std::make_pair(out, best->first);
     }
 };
-const uint32_t S11_TYPES[] = {0x1d9d708e, 0xaee75cf5};
+const uint32_t S11_TYPES[] = {0x1d9d708e, 0xaee75cf5, 0x08986e34};
 
 // ---------------------------------------------------------------------------------------------- emitter conversion
 // the PS3 -> PS4 script opcode renumbering of the emitter bytecode (bcconv)
@@ -487,7 +492,7 @@ std::map<int64_t, B> root_words(const B &r3, int n4, int n5, int n6, int n8, int
     // haze drew in the plain class: white flames and white blobs.
     out[0x004] = B{r3.at(0xb0), 0, 0, 0};
     // +0x40: the PS3 flag word +0x28 with its bits moved to their PS4 places, learned from the same pairs (every set
-    // PS4 bit is explained; PS3 bits 4, 21, 22 have no PS4 bit). Bits no pair has set keep the old rule (below bit 15 in
+    // PS4 bit is explained; PS3 bits 4, 21, 22 have no PS4 bit; 21 and 22: convert_emitter). Bits no pair has set keep the old rule (below bit 15 in
     // place, from bit 15 on two up).
     static const int BIT28[32] = {0, 1, 3, 4, -1, 5, 6, 8, 10, -2, 12, 13, 14, 15, -2, 17, 18, 19, 20, 21, 22, -1, -1, 24, 25, 29, 30, -2, -2, -2, -2, -2};
     const uint64_t x = u32b(0x28);
@@ -529,6 +534,7 @@ struct Emitter {
     std::vector<B> objs;   // 0..9
     uint32_t t8;
     std::vector<std::pair<uint32_t, B>> nested;
+    uint32_t option = 0;   // the PS3 root's string id +0x58
 };
 const B S9_TAIL = {0xe1, 0x31, 0xea, 0x00, 0x00, 0x00, 0x00, 0x04, 0, 0, 0, 0, 0, 0, 0, 0};
 const B &opt(const std::optional<B> &x) {
@@ -541,7 +547,6 @@ Emitter convert_emitter(const In3 &in, uint32_t mat4, uint32_t sid, const std::m
     auto u16 = [&](size_t o) { return int(r3[o] << 8 | r3[o + 1]); };
     const int n_s0 = u16(0x120), n_s1 = u16(0x122), n_s2 = u16(0x124), n_s3 = u16(0x126);
     const int n6 = r3[0x12b], n7 = r3[0x12c], n8 = r3[0x12d], n9 = r3[0x12e], n5 = r3[0x12f];
-    if (r3[0x58] || r3[0x59] || r3[0x5a] || r3[0x5b]) throw Stop("ValueError: PS3 +0x58 set: PS4 extra-pointer variant not supported");
     Emitter em;
     em.objs.resize(10);
     if (n_s0) {   // the curve index table: n_s0 entries {u16 count, u16 start}, in 16-byte steps as retail keeps it
@@ -599,6 +604,12 @@ Emitter convert_emitter(const In3 &in, uint32_t mat4, uint32_t sid, const std::m
         if (present.count(p)) mask += 1u << b;
     std::map<int64_t, B> words = root_words(r3, n8 + n9, n5, int(tab.size()), n8, n9, mat4);
     words[0x05c] = le(uint64_t(mask) << 16, 4);
+    if (be32(r3, 0x58)) {   // an emitter with the string id (layout): its kind is the PS3 flag bit 22 (1) or 21 (2)
+        const bool one = be32(r3, 0x28) >> 22 & 1;
+        words[0x198] = le(one ? 1 : 2, 4);
+        words[0x1a0] = le(0x3f800000, 4);
+        words[0x1b8] = le(one ? 0x000a000b : 0x0004000c, 4);
+    }
     em.root.assign(0x1e0, 0);
     for (const auto &[j, v] : words) {   // root[j:j+4] = v
         B nr = sl(em.root, 0, j);
@@ -608,6 +619,7 @@ Emitter convert_emitter(const In3 &in, uint32_t mat4, uint32_t sid, const std::m
     }
     putle(em.root, 0x20, sid, 4);
     em.nested = in.nested;
+    em.option = be32(r3, 0x58);
     return em;
 }
 
@@ -655,6 +667,20 @@ std::pair<B, std::vector<int64_t>> layout(int64_t base, const Emitter &em, int64
         naddr.push_back(base + pos);
         app(out, data);
         pos += int64_t(data.size());
+    }
+    // the PS3 root's string id +0x58 is an object of its own on PS4 (root +0x1a8): a table with one entry, the key
+    // 0xf19e22dc and the id as its value (all 84 retail emitters that have the id on PS3, and no other)
+    int64_t table = 0;
+    if (em.option) {
+        pad_to([&] { return pos % 8 != 0; });
+        const int64_t at = pos + 8;   // {u32 header 0, type}, {u32 entries + 1, 0, ptr keys, ptr values}, key, value pointer, 0, {type, id}
+        for (uint32_t w : {0u, 0x05dcdf85u, 2u, 0u, 0u, 0u, 0u, 0u, 0xf19e22dcu, 0u, 0u, 0u, 0u, 0u, 0xfa33f5a3u, em.option}) app(out, le(w, 4));
+        pos += 64;
+        table = base + at;
+        put_ptr(at + 8, table + 24);
+        put_ptr(at + 16, table + 32);
+        put_ptr(at + 32, table + 52);
+        put_ptr(0x1a8, table);
     }
     // empty objects point at the next object that has data
     std::optional<int64_t> nxt;

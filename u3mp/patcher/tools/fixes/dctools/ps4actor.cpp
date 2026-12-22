@@ -4,6 +4,7 @@
 #include "anim.hpp"
 #include "fgcoll.hpp"
 #include "ps3bg.hpp"
+#include "ps3fp.hpp"
 #include "ps4writer.hpp"
 #include "stageplan.hpp"
 #include "skel.hpp"
@@ -1343,6 +1344,20 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
             if (rsplit1_head(x.shrt) == shrt && (!best || better_cook(&x, best, mn))) best = &x;
         return best;
     };
+    // the highlight's mask of a PS3 material that keeps it in its normal map's blue channel (fp::normal_blue_mask)
+    fp::Ps3Programs programs(src);
+    auto blue_mask = [&](const std::string &mn) -> TexP {
+        const std::string normal = texture_key(fp::normal_blue_mask(programs, mn));
+        const auto t = std::find_if(texs.begin(), texs.end(), [&](const PakTexture &x) { return !normal.empty() && texture_key(x.path) == normal; });
+        if (t == texs.end()) return nullptr;
+        const std::string path = "art/generated/u3mp/blue/" + rsplit1_tail(before(normal, ".tga")) + "-mask.tga", key = path + normal;
+        if (auto it = tcache.find(key); it != tcache.end()) return it->second;
+        const auto m = fp::derive_texels(src, *t, "z", false, false);
+        if (!m) return nullptr;
+        const auto &[texels, w, h, mips] = *m;
+        const std::string shrt = path + "/" + u3::fmt("%016llX", (unsigned long long)sidu(key)) + ".ndb";
+        return tcache[key] = add_texture(shrt, sidu(shrt), 0x47, w, h, mips, texels, std::nullopt, std::nullopt);
+    };
     struct MBind {
         std::string pname;
         TexP e;
@@ -1438,8 +1453,10 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
                 else if (own4) e.e = own4;
                 else {
                     // am: a material with known PS3 textures does not borrow another character's map for a kind it lacks
-                    e.e = opt.am && mn && has_mattex(*mn) ? flat_texture(flat_kind(want[0], mn)) : de;
-                    if (!e.e && keep_tmpl) e.e = tmpl_texture(b.full, nullptr, nullptr, false);
+                    const bool only_own = opt.am && has_mattex(*mn);
+                    if (!only_own) e.e = de;
+                    if (!e.e && want[0] == "-spec-mask") e.e = blue_mask(*mn);
+                    if (!e.e && keep_tmpl && !only_own) e.e = tmpl_texture(b.full, nullptr, nullptr, false);
                     if (!e.e) e.e = flat_texture(flat_kind(want[0], mn));
                 }
             } else if (keep_tmpl)   // environment maps / cornea etc.: the template's texture
@@ -1454,7 +1471,7 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
         std::string name;
         const TMat *tm;
         std::vector<MBind> binds;
-        std::string ps3;   // am: the PS3 material
+        std::string ps3;   // the PS3 material it draws (none: a template material no PS3 mesh uses)
     };
     std::vector<MatRec> mat_recs;
     if (opt.am)
@@ -1488,7 +1505,7 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
         });
         const std::optional<std::string> mn = users.empty() ? std::nullopt : std::optional<std::string>(users[0]);
         std::vector<MBind> binds = binds_for(mn, tm);
-        mat_recs.push_back({ps4name_of(mn, tm), &tm, std::move(binds), ""});
+        mat_recs.push_back({ps4name_of(mn, tm), &tm, std::move(binds), mn.value_or("")});
         for (size_t k = 1; k < users.size(); k++)
             if (!has(users[k], "shadowblocker")) extra.push_back({ti, users[k]});
     }
@@ -1799,14 +1816,27 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
     // materials
     auto featb = std::make_shared<Blob>("features"), parb = std::make_shared<Blob>("params"), valb = std::make_shared<Blob>("paramvalues"),
          bindb = std::make_shared<Blob>("bindings"), matb = std::make_shared<Blob>("materials");
+    // the template lends its shader, not its look: every constant the PS3 material names too gets PS3's value (French
+    // Drake's fair hair had the template's black shine, Chloe's hat none). A material PS4 has itself keeps PS4's values.
+    // A highlight whose mask is only the grey stand-in keeps the template's scale: PS3's belongs to its own mask (the
+    // grenade launcher's is 120, on the product of two dark colour channels)
+    const std::map<std::string, bg::Params> ps3_params = bg::all_material_params(src);
     for (const MatRec &m : mat_recs) {
         const TMat &tm = *m.tm;
+        const auto own = m.ps3.empty() || before(tm.name, ",") == ps4key(m.ps3) ? ps3_params.end() : ps3_params.find(m.ps3);
+        const bool grey = std::any_of(m.binds.begin(), m.binds.end(), [](const MBind &b) { return b.e && has(b.e->shrt, "u3mp/flat-spec-mask"); });
         const size_t foff = featb->size();
         for (const std::string &f : tm.feats) featb->ptr(strs, S(f));
         const size_t poff = parb->size();
         for (const auto &pp : tm.params) {
             const size_t voff = valb->size();
-            valb->raw(pp.vals);
+            Bytes vals = pp.vals;
+            if (const auto *v = own == ps3_params.end() || (grey && has(pp.name, "g_specular") && ends_with(pp.name, "Brightness")) ? nullptr : bg::param(own->second, pp.name))
+                for (size_t k = 0; k < v->size() && 4 * k + 4 <= vals.size(); k++) {
+                    const float f = float((*v)[k]);
+                    std::memcpy(vals.data() + 4 * k, &f, 4);
+                }
+            valb->raw(vals);
             parb->ptr(strs, S(pp.name)).ptr(valb, int64_t(voff)).u32(pp.cnt).u32(0);
         }
         const size_t boff = bindb->size();

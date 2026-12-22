@@ -72,6 +72,16 @@ std::set<std::string> program_tokens(Ps3Programs &P, const std::string &name);
 // U3: the main-pass fragment program outputs zero specular (reads tex14 only as .xyz, no tex15, no env/TXB/TXL, ends with
 // diffuse MUL H0.xyz): PS3's debug pass (@5) may still reference tex14/tex15 when authored with COLOR_4_BLACK+COLOR_5_BLACK
 bool no_specular(Ps3Programs &P, const std::string &name);
+// the normal map whose blue channel the main program multiplies something by ("" = none): PS3 actors without a
+// '-spec-mask' texture keep the mask of their highlight there
+std::string normal_blue_mask(Ps3Programs &P, const std::string &name);
+// U3: for each fragment program of a material, the constants it is given -> the components the program reads, one letter per
+// read ("xxy": x twice, y once; "" = handed over but not read)
+std::vector<std::map<std::string, std::string>> constant_reads(const Pak &p, const std::string &name);
+// U3: how a PS3 water program joins the reflection to the refracted colour by its Fresnel amount: true = added on top
+// (ND_FRENEL_ADDITIVE on PS4), false = a mix of the two. Unknown for a water with foam. On the retail waters without foam
+// whose template has a Fresnel feature it agrees 19 of 19
+std::optional<bool> water_fresnel_added(Ps3Programs &P, const std::string &name);
 // U3: the prime-shader lighting / layer features the PS3 program decides. Learned on the PS3 programs of the 6185 PS3
 // materials whose retail PS4 twins carry their feature set (427 retail U3 levels): one normalised instruction of a
 // pass implies the feature (need = true) or its absence implies no feature (need = false); checked on the 20184
@@ -101,6 +111,17 @@ double channel_mean(const Pak &p, const std::string &full, char c, bool gamma);
 // U3: colour layer (1 or 2, else 0) whose PS3 program blends an overlay colour map over it using f[COL0].y
 // (retail: COLOR_<d>_APPLY_OVERLAY_TEXTURE + COLOR_<d>_VERTEX_OVERLAY_CONTROL, e.g. horse-cliff-rock-two-layer-sand-slope-*)
 int vertex_overlay_layer(Ps3Programs &P, const std::string &name);
+// U3: an overlay whose colour map carries its own mask in the alpha channel, read with UV set 2 (f[TEX0].zw): colour =
+// lerp(below, overlay.rgb, overlay.a) (painted markings, logos, stencils), in the order the program lays them on. layer: the
+// colour layer it lies on (1 or 2), 3 when it covers the finished blend of the two or another overlay. vertex: the alpha is
+// scaled by the vertex colour. Retail: COLOR_<layer>_OVERLAY_MASK_OVERLAY_TEXTURE_A with COLOR_<layer>_OVERLAY_USE_UV2 (and
+// COLOR_<layer>_VERTEX_OVERLAY_CONTROL)
+struct AlphaOverlay {
+    int layer = 0;
+    bool vertex = false;
+    std::string full;
+};
+std::vector<AlphaOverlay> alpha_overlays(Ps3Programs &P, const std::string &name);
 // U3: colour layer (1, else 0) whose PS3 program multiplies its diffuse colour by f[COL0].rgb (retail: COLOR_1_APPLY_VERTEX_TINT)
 struct VertexTint {
     int layer = 0;
@@ -108,7 +129,15 @@ struct VertexTint {
 };
 VertexTint vertex_tint(Ps3Programs &P, const std::string &name);
 // U3: linear RGB tint (mR, mG, mB) baked into an sRGB BC1 copy (PS4 tiled, full mip chain) of a PS3 colour texture
-std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB);
+// alpha: keep the texture's alpha (a BC3 copy) when it has one; `bc3` says which it became. mask: multiply by the green of
+// this second texture, read with the same coordinates
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB, bool alpha, bool &bc3, const PakTexture *mask = nullptr);
+// U3: the colour layers (1 to `layers`) whose g_colorTint<d> x g_colorBrightness<d> is not 1
+struct LayerTint {
+    int layer = 0;
+    double rgb[3] = {1, 1, 1};
+};
+std::vector<LayerTint> own_tints(const bg::Params &p3, int layers);
 // U3: a '-detail' (grime / streak) map that the PS3 program multiplies straight into one colour map's layer: one channel
 // of the detail read is a factor of the colour read (only copies and scalings in between: the layer's tint and
 // brightness), so on PS3 the layer is colour * tint * brightness * detail. Fort's stone ground: brightness 5 on a dark

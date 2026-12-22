@@ -12,7 +12,6 @@ the latest converter).
 | `levels.cpp` | the driver: skip a file already at its sha256, build the rest, install only a matching build (no backup of the replaced file; an older import's `work/backup-pak23-levels/` is removed) |
 | `data/conv_anim_actors.json` | actor names the converter treats as animated |
 | `data/water_templates.json` | the retail water.fx templates the sky planner scores PS3 water materials against |
-| `data/overrides/overlay-r3/coop-syria-area1.json`, `-area2.json` | `gobo`: the projector-light gobo textures taken from the retail PS4 syria paks |
 
 Methods (C++ files in `dctools/`):
 
@@ -20,7 +19,8 @@ Methods (C++ files in `dctools/`):
 |---|---|---|
 | stage | 321 | `stageplan.cpp` (the survey of the retail PS4 paks, the material plan, the retail material / effect / texture extraction) and `ps4stage.cpp` (the PS3 background pak as one PS4 GEOMETRY_1 with its materials, effects, textures, light table, water, collision `collision.cpp`, VIS `visinfo.cpp`); `mb`: + paramfix + cubefix |
 | ingame | 355 | `ps4ingame.cpp` |
-| empty | 124 | the 248-byte empty level (`ps4writer.cpp`) |
+| empty | 123 | the 248-byte empty level (`ps4writer.cpp`) |
+| lights | 1 | co-op Syria's common pack, which holds three lights and no geometry (`stage::lights_convert`) |
 | vischeat | 23 | `vischeat.cpp` |
 | sky | 8 | `ps4stage.cpp` `sky_convert` (the sky converter's version: sky materials on retail sky-clouds.fx templates, its own BC3 encoder and collision fix, the PS3 fragment-program readers in `ps3fp.cpp`) + paramfix |
 | hud | 1 | the retail hud.pak with 2 full-size PS3 HUD textures (`texcodec.cpp`) |
@@ -258,3 +258,19 @@ specular mask even when PS3 only bound it to incandescence and transparency:
 | detect when a PS3 `-spec` texture is only bound to incandescence and/or transparency (`fp::spec_not_specular`): skip `mask_scale()` specular scaling, clear `R_SPEC` in `stageplan.cpp`, and set `R_TRANS` on blending / cut-out materials with `fp::trans_map()` | `ps3fp.cpp`, `stageplan.cpp` | keeps exact PS3 `g_specularBrightness` / `g_specularEnvironmentStrength` (`2.0 / 0.3` outdoor, `1.8 / 1.8` tunnel) and prevents `sham-multi-iceground` from losing `g_colorTint1 = 0.006` and its env map to a spec-slot template |
 
 Changed rows: 10 `port`, 29 `r2`, 29 `r3` (68 stage rows across 895 built rows, 0 failed/mismatched) rehashed in `plan.tsv` (recipe 1.36.5).
+
+## The rest of the materials: overlays, glow, tints, flow and tiling (2026-12-22)
+
+Found by comparing every imported map with the PS3 one. The retail PS3 / PS4 pairs are the control of each rule: a
+material on its exact retail template keeps it. All rules are Uncharted 3 only.
+
+| rule | where | effect |
+|---|---|---|
+| an overlay whose colour map carries its own mask in the alpha channel (painted markings, logos) is recognised in the PS3 program (`fp::alpha_overlays`), is no colour layer, asks for a template with such an overlay on its layer and is bound there; an overlay the PS3 material does not have is switched off | `ps3fp.cpp`, `stageplan.cpp`, `ps4stage.cpp` | the runway numbers of Airstrip, the hazard and red paint and the logos of co-op Airport |
+| a glow (strength x mask strength above 0), ripples and caustics are asked for by their PS3 constants, as the feature that draws them, and cost by their strength when lost; a fast scroll costs more than a slow one; a pulsing glow only for a material with `g_anim*` constants, a glow of layer 2 alone not for a one-layer material (`own_effects`) | `stageplan.cpp` | lit windows, signs and lanterns, rain running down Fort's walls, caustics under water, steady lamps in Facility |
+| a layer tint x brightness the template has no constant for is baked into a copy of the layer's colour map also when the template uses the map's alpha (a BC3 copy) or reads its specular mask from it (the specular strength takes the factor back), and on texture twins; losing the constant costs in the choice where the copy cannot be exact | `ps3fp.cpp`, `stageplan.cpp`, `ps4stage.cpp` | co-op Syria's bright walls, London's pub, Yemen's painted rooms |
+| PS3 vertex attribute 0x78 (the second vertex colour) goes to stream slot 6 as half4 with alpha 1, as on the retail pairs; a material whose colour or blend map flows in two phases asks for the flow features; lava without a colour map gets its hot layer from the '-detail' map times the '-trans' map | `ps4stage.cpp`, `ps3fp.cpp`, `stageplan.cpp` | the blowing sand around Desert Village, the crust on Ruins' lava |
+| the UV channel and scale of the two colour layers and the blend map are compared with those of the template, a tiling it cannot give costs by how far it is off; channels without a scale constant get the common PS3 scale through the mesh coordinates, and a derived copy of a map votes for the scale of its source | `stageplan.cpp`, `ps4stage.cpp` | Highrise's path mask, Shambhala's grass, Fort's and Village's stone walls |
+| a lost normal map, transparency map, reflection, light through leaves, specular tint or per-vertex tint costs in the choice; a template that differs from the PS3 material in one picture keeps retail's wiring; no shade map of another level's floor, no distance fade the PS3 material does not have | `stageplan.cpp`, `ps4stage.cpp` | the city of co-op Airport, Fort's canopy and cistern floor, Museum's roofs, Oasis' far dunes |
+
+`plan.tsv` hashes are regenerated once with the next recipe version.

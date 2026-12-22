@@ -1136,6 +1136,105 @@ std::set<std::string> program_tokens(Ps3Programs &P, const std::string &name) {
     return it == P.tokens->end() ? std::set<std::string>() : it->second;
 }
 
+std::optional<bool> water_fresnel_added(Ps3Programs &P, const std::string &name) {
+    if (!P.table) build_table(P);
+    const auto e = P.table->find(name);
+    if (e == P.table->end()) return std::nullopt;
+    // from the Fresnel power (the last EX2) to the display curve (its 0.0001 floor): a mix takes the difference of the
+    // two colours, 'MAD H.xyz, reflection, scale, -refraction', or takes a part of the one colour away, 'MAD H.xyz, f, -H, H'
+    static const std::regex DIFFERENCE(R"(^MAD\S* [HR]\d+\.xyz, .*, -[HR]\d+(,|$))");
+    bool power = false, mixed = false;
+    for (const std::string &l : e->second.first) {
+        if (l.find("{1,1,1,0}") != std::string::npos) return std::nullopt;   // the foam's white
+        if (l.find("0.0001,") != std::string::npos) break;
+        if (l.rfind("EX2", 0) == 0) power = true, mixed = false;
+        mixed = mixed || std::regex_search(l, DIFFERENCE);
+    }
+    if (!power) return std::nullopt;
+    return !mixed;
+}
+
+// the constant table of a program (big endian): u32 +0x14 count, then one u32 offset per constant to {u16 n, n x u16
+// index of the 16-byte code slot holding the constant}. Every such slot gets a value naming its constant, so the
+// disassembly shows where each is read
+std::vector<std::map<std::string, std::string>> constant_reads(const Pak &p, const std::string &name) {
+    std::vector<std::map<std::string, std::string>> out;
+    const auto mts = p.items_of("MATERIAL_TABLE_1");
+    if (mts.empty()) return out;
+    const uint32_t pg = mts[0].page;
+    const uint64_t b = mts[0].data_off();
+    const ORef ma = bg::res(p, pg, b + 0x20), sr = bg::res(p, pg, b + 0x1c);
+    for (uint32_t i = 0; ma && sr && i < p.pu32(pg, b + 0xc); i++) {
+        const Ref m = bg::need(p, ma->first, ma->second + 4ull * i), nn = bg::need(p, m.first, m.second);
+        if (p.pstr(nn.first, nn.second) != name) continue;
+        for (const bg::WalkNode &w : bg::walk_passes(p, m)) {
+            const Ref node = w.node;
+            const ORef names = bg::res(p, node.first, node.second + 0x14);
+            const ORef t = bg::res(p, sr->first, sr->second + 0x10ull * bg::be16(p, p.pbase(node.first) + node.second) + 12);
+            if (!names || !t) continue;
+            std::map<uint32_t, std::string> by_id;   // the material's own constants (kind 2), by their place in the program's table
+            for (uint32_t k = 0; k < 64; k++) {
+                const uint64_t e = p.pbase(names->first) + names->second + 0x10ull * k;
+                const ORef s = bg::res(p, names->first, names->second + 0x10ull * k + 0xc);
+                if (!s || e + 0x10 > p.d.size()) break;
+                const std::string c = p.pstr(s->first, s->second);
+                if (c.size() < 3 || !std::isprint((unsigned char)c[0])) break;
+                if (p.d[e + 7] == 2 && be32(p.d, e) >> 16 < 0x100) by_id[be32(p.d, e) >> 16] = c;
+            }
+            const uint64_t B = p.pbase(t->first) + t->second;
+            const uint32_t size = be32(p.d, B), off = be32(p.d, B + 0x10), count = be32(p.d, B + 0x14);
+            if (B + off + size > p.d.size() || 0x18ull + 4ull * count > off) continue;
+            Bytes code(p.d.begin() + std::ptrdiff_t(B + off), p.d.begin() + std::ptrdiff_t(B + off + size));
+            std::map<std::string, std::string> reads;
+            for (const auto &[k, c] : by_id) {
+                if (k >= count) continue;
+                reads[c];
+                const uint64_t l = B + be32(p.d, B + 0x18 + 4ull * k);
+                uint32_t bits;
+                const float mark = float(1000 * (k + 1));
+                std::memcpy(&bits, &mark, 4);
+                const uint8_t v[4] = {uint8_t(bits >> 8), uint8_t(bits), uint8_t(bits >> 24), uint8_t(bits >> 16)};   // half words swapped
+                for (uint32_t q = 0; q < bg::be16(p, l); q++)
+                    for (uint64_t at = 16ull * bg::be16(p, l + 2 + 2ull * q), z = at; z < at + 16 && z + 4 <= code.size(); z += 4) std::copy(v, v + 4, code.begin() + std::ptrdiff_t(z));
+            }
+            static const std::regex READ(R"(\{(\d+)000,\1[0]00,\1[0]00,\1[0]00\}(?:\.([xyzw]+))?)");
+            for (const std::string &l : dis(code, 4000))
+                for (std::sregex_iterator r(l.begin(), l.end(), READ), end; r != end; ++r) {
+                    const std::string sw = (*r)[2].matched ? (*r)[2].str() : "xyzw";
+                    auto c = by_id.find(uint32_t(std::stoul((*r)[1])) - 1);
+                    if (c != by_id.end()) reads[c->second] += sw.find_first_not_of(sw[0]) == std::string::npos ? sw.substr(0, 1) : sw;
+                }
+            out.push_back(std::move(reads));
+        }
+        return out;
+    }
+    return out;
+}
+
+std::string normal_blue_mask(Ps3Programs &P, const std::string &name) {
+    if (!P.table) build_table(P);
+    const auto e = P.table->find(name);
+    if (e == P.table->end() || !P.units) return "";
+    const auto units = P.units->find(name);
+    if (units == P.units->end()) return "";
+    std::vector<Op> O;
+    for (const std::string &l : e->second.first) O.push_back(parse_op(l));
+    for (size_t i = 0; i < O.size(); i++) {
+        if (!starts(O[i].op, "TEX") || O[i].d.find('.') == std::string::npos || dot1(O[i].d) != "z") continue;
+        const auto u = tex_unit(O[i].l);
+        const auto at = u ? units->second.find(*u) : units->second.end();
+        if (at == units->second.end() || at->second >= e->second.second.size()) continue;
+        const std::string &tex = e->second.second[at->second].full;
+        if (tex.find("-normal") == std::string::npos) continue;
+        const std::string blue = base(O[i].d) + ".zzzz";
+        for (size_t k = i + 1; k < O.size() && O[k].d != O[i].d; k++)
+            if (starts(O[k].op, "MUL") || starts(O[k].op, "MAD"))
+                for (size_t a = 0; a < std::min<size_t>(2, O[k].a.size()); a++)
+                    if (O[k].a[a] == blue) return tex;
+    }
+    return "";
+}
+
 bool no_specular(Ps3Programs &P, const std::string &name) {
     if (!P.table) build_table(P);
     auto e = P.table->find(name);
@@ -1805,6 +1904,84 @@ int vertex_overlay_layer(Ps3Programs &P, const std::string &name) {
     return 0;
 }
 
+std::vector<AlphaOverlay> alpha_overlays(Ps3Programs &P, const std::string &name) {
+    std::vector<AlphaOverlay> out;
+    if (g_u2) return out;
+    if (!P.table) build_table(P);
+    const auto e = P.table->find(name);
+    const auto ui = P.units->find(name);
+    if (e == P.table->end() || ui == P.units->end()) return out;
+    const auto &[L, nref] = e->second;
+    std::vector<Op> O;
+    for (const std::string &l : L) O.push_back(parse_op(l));
+    auto unit_of = [&](const Op &o) {   // the material texture unit a TEX reads, else -1
+        const auto u = starts(o.op, "TEX") ? tex_unit(o.l) : std::nullopt;
+        return u && *u < 12 ? *u : -1;
+    };
+    auto three = [](const Op &o) { return o.d.find('.') != std::string::npos && dot1(o.d).size() == 3; };
+    auto splat = [](const std::string &x) { return x.find('.') != std::string::npos ? dot1(x) : std::string(); };
+    std::set<int> cols;   // the colour maps of the layers (three-channel reads), in unit order
+    for (const Op &o : O)
+        if (unit_of(o) >= 0 && three(o)) cols.insert(unit_of(o));
+    std::set<int> laid;   // the units of the overlays found so far
+    // the colour maps and overlays a value is made of
+    std::function<void(const std::string &, int, int, std::set<int> &)> made_of = [&](const std::string &x, int before, int depth, std::set<int> &units) {
+        if (depth > 10 || base(x).empty() || !in_HR(base(x))) return;
+        const auto w = writer(O, base(x), "x", before);
+        if (!w || *w < 0) return;
+        const Op &o = O[size_t(*w)];
+        if (starts(o.op, "TEX")) {
+            if (cols.count(unit_of(o)) || laid.count(unit_of(o))) units.insert(unit_of(o));
+            return;
+        }
+        for (const std::string &a : o.a) made_of(a, *w, depth + 1, units);
+    };
+    // the alpha x (a '.wwww' operand at line `at`) of the read at line k: 1 the alpha itself, 2 times the vertex colour, 0 no
+    auto alpha_of = [&](const std::string &x, int at, int k) {
+        if (splat(x) != "wwww" || starts(x, "-")) return 0;
+        const auto w = writer(O, base(x), "w", at);
+        if (w && *w == k) return 1;
+        if (!w || *w < 0 || O[size_t(*w)].op != "MUL" || O[size_t(*w)].a.size() != 2) return 0;
+        const Op &m = O[size_t(*w)];
+        for (size_t f = 0; f < 2; f++) {
+            const auto a = in_HR(base(m.a[f])) && comp(m.a[f], "w") == "w" ? writer(O, base(m.a[f]), "w", *w) : std::nullopt;
+            if (!a || *a != k) continue;
+            const std::string v = base(m.a[1 - f]);
+            const auto c = in_HR(v) ? writer(O, v, scal(m.a[1 - f]), *w) : std::nullopt;
+            if (starts(m.a[1 - f], "f[COL0]") || (c && *c >= 0 && !O[size_t(*c)].a.empty() && starts(O[size_t(*c)].a[0], "f[COL0]"))) return 2;
+        }
+        return 0;
+    };
+    for (size_t j = 0; j < O.size(); j++) {   // overlay - below
+        const Op &s = O[j];
+        if (s.op != "ADD" || s.a.size() != 2 || !three(s)) continue;
+        for (size_t at = 0; at < 2; at++) {
+            if (!in_HR(base(s.a[at])) || starts(s.a[at], "-") || !starts(s.a[1 - at], "-")) continue;
+            const auto k = writer(O, base(s.a[at]), "x", int(j));
+            if (!k || *k < 0) continue;
+            const Op &t = O[size_t(*k)];   // the overlay: colour and alpha in one read with the second UV set
+            const auto ri = ui->second.find(unit_of(t));
+            if (unit_of(t) < 0 || t.d.find('.') != std::string::npos || !starts(t.a[0], "f[TEX0].zw") || ri == ui->second.end() || ri->second >= nref.size()) continue;
+            int how = 0;   // ... times the overlay's alpha
+            for (size_t i = j + 1; i < O.size() && !how; i++) {
+                const Op &m = O[i];
+                if ((m.op != "MAD" && m.op != "MUL") || m.a.size() < 2) continue;
+                for (size_t f = 0; f < 2 && !how; f++)
+                    if (const auto w = base(m.a[f]) == base(s.d) && !starts(m.a[f], "-") ? writer(O, base(s.d), dot1(s.d).substr(0, 1), int(i)) : std::nullopt; w && *w == int(j))
+                        how = alpha_of(m.a[1 - f], int(i), *k);
+            }
+            if (!how) continue;
+            std::set<int> under;
+            made_of(s.a[1 - at], int(j), 0, under);
+            if (under.empty()) continue;
+            const bool one = under.size() == 1 && cols.count(*under.begin());
+            out.push_back({one ? 1 + int(std::distance(cols.begin(), cols.find(*under.begin()))) : 3, how == 2, nref[ri->second].full});
+            laid.insert(unit_of(t));
+        }
+    }
+    return out;
+}
+
 VertexTint vertex_tint(Ps3Programs &P, const std::string &name) {
     VertexTint out;
     if (!P.table) build_table(P);
@@ -1898,25 +2075,59 @@ VertexTint vertex_tint(Ps3Programs &P, const std::string &name) {
     return out;
 }
 
-std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB) {
-    const auto f = tc::ps3_format(t);
-    if (!f || f->kind != "DXT1" || t.type == 2) return std::nullopt;   // DXT1 only: the copy is BC1 without alpha
-    const uint32_t w = t.width, h = t.height;
-    Bytes raw = p.vram_bytes(t.vramOffset, t.vramSize);
-    raw.resize(std::min<size_t>(raw.size(), tc::ps3_linear_size(w, h, 1, f->bpb)));
-    tc::Img img = tc::decode(raw, w, h, f->kind);
-    const uint32_t rm = t.gcmRemapCtl & 0xffff;
-    if (rm != 0xaae4)
-        for (size_t i = 0; i < size_t(w) * h; i++) {
+std::vector<LayerTint> own_tints(const bg::Params &p3, int layers) {
+    std::vector<LayerTint> out;
+    for (int d = 1; d <= layers; d++) {
+        LayerTint t;
+        t.layer = d;
+        const std::vector<double> *c = bg::param(p3, "g_colorTint" + std::to_string(d)), *b = bg::param(p3, "g_colorBrightness" + std::to_string(d));
+        bool white = true;
+        for (size_t i = 0; i < 3; i++) {
+            t.rgb[i] = (c && c->size() > i ? (*c)[i] : 1.0) * (b && !b->empty() ? (*b)[0] : 1.0);
+            white = white && std::fabs(t.rgb[i] - 1.0) <= 0.02;
+        }
+        if (!white) out.push_back(t);
+    }
+    return out;
+}
+
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB, bool alpha, bool &bc3, const PakTexture *mask) {
+    auto decoded = [&](const PakTexture &x) {   // the largest level as the PS3 sampler returns it; empty: not a DXT picture
+        const auto f = tc::ps3_format(x);
+        if (!f || (f->kind != "DXT1" && f->kind != "DXT5" && f->kind != "DXT3") || x.type == 2) return tc::Img();
+        Bytes raw = p.vram_bytes(x.vramOffset, x.vramSize);
+        raw.resize(std::min<size_t>(raw.size(), tc::ps3_linear_size(x.width, x.height, 1, f->bpb)));
+        tc::Img img = tc::decode(raw, x.width, x.height, f->kind);
+        const uint32_t rm = x.gcmRemapCtl & 0xffff;
+        for (size_t i = 0; rm != 0xaae4 && i < size_t(x.width) * x.height; i++) {
             uint8_t *px = &img.px[i * 4];
             const uint8_t argb[4] = {px[3], px[0], px[1], px[2]};
             tc::gcm_remap(argb, rm, px);
         }
-    std::vector<double> lv(size_t(w) * h * 3);
+        return img;
+    };
+    const tc::Img img = decoded(t);
+    if (img.px.empty()) return std::nullopt;
+    const uint32_t w = t.width, h = t.height;
+    // (four values per texel: the tinted linear colour and the alpha as it is)
+    std::vector<double> lv(size_t(w) * h * 4);
     const double mult[3] = {mR, mG, mB};
-    for (size_t i = 0; i < size_t(w) * h; i++)
+    bc3 = false;
+    for (size_t i = 0; i < size_t(w) * h; i++) {
         for (int c = 0; c < 3; c++)
-            lv[i * 3 + c] = std::min(std::max(srgb2lin(double(img.px[i * 4 + c]) / 255.0) * mult[c], 0.0), 1.0);
+            lv[i * 4 + c] = std::min(std::max(srgb2lin(double(img.px[i * 4 + c]) / 255.0) * mult[c], 0.0), 1.0);
+        lv[i * 4 + 3] = img.px[i * 4 + 3] / 255.0;
+        bc3 = bc3 || (alpha && img.px[i * 4 + 3] != 255);
+    }
+    if (mask) {   // (read linear)
+        const tc::Img mi = decoded(*mask);
+        if (mi.px.empty()) return std::nullopt;
+        for (uint32_t y = 0; y < h; y++)
+            for (uint32_t x = 0; x < w; x++) {
+                const double g = mi.px[(size_t(uint64_t(y) * mi.h / h) * mi.w + size_t(uint64_t(x) * mi.w / w)) * 4 + 1] / 255.0;
+                for (int c = 0; c < 3; c++) lv[(size_t(y) * w + x) * 4 + c] *= g;
+            }
+    }
     Bytes all;
     uint32_t lw = w, lh = h, n = 0;
     while (true) {
@@ -1925,44 +2136,26 @@ std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const
         cur.h = lh;
         cur.px.resize(size_t(lw) * lh * 4);
         for (size_t i = 0; i < size_t(lw) * lh; i++) {
-            for (int c = 0; c < 3; c++) cur.px[i * 4 + c] = uint8_t(std::min(std::max(std::nearbyint(lin2srgb(lv[i * 3 + c]) * 255.0), 0.0), 255.0));
-            cur.px[i * 4 + 3] = 255;
+            for (int c = 0; c < 3; c++) cur.px[i * 4 + c] = uint8_t(std::min(std::max(std::nearbyint(lin2srgb(lv[i * 4 + c]) * 255.0), 0.0), 255.0));
+            cur.px[i * 4 + 3] = bc3 ? uint8_t(std::nearbyint(lv[i * 4 + 3] * 255.0)) : 255;
         }
-        const Bytes b = tc::encode_bc1(cur);
+        const Bytes b = bc3 ? tc::encode_bc3(cur) : tc::encode_bc1(cur);
         all.insert(all.end(), b.begin(), b.end());
         n++;
         if (lh == 1 && lw == 1) break;
-        uint32_t nw = lw, nh = lh;
-        std::vector<double> d;
-        if (lh > 1 && lw > 1) {
-            nw = lw / 2;
-            nh = lh / 2;
-            d.resize(size_t(nw) * nh * 3);
-            for (uint32_t y = 0; y < nh; y++)
-                for (uint32_t x = 0; x < nw; x++)
-                    for (int c = 0; c < 3; c++)
-                        d[(size_t(y) * nw + x) * 3 + c] = (lv[(size_t(2 * y) * lw + 2 * x) * 3 + c] + lv[(size_t(2 * y) * lw + 2 * x + 1) * 3 + c] +
-                                                           lv[(size_t(2 * y + 1) * lw + 2 * x) * 3 + c] + lv[(size_t(2 * y + 1) * lw + 2 * x + 1) * 3 + c]) / 4.0;
-        } else if (lh > 1) {
-            nh = lh / 2;
-            d.resize(size_t(nw) * nh * 3);
-            for (uint32_t y = 0; y < nh; y++)
-                for (uint32_t x = 0; x < nw; x++)
-                    for (int c = 0; c < 3; c++)
-                        d[(size_t(y) * nw + x) * 3 + c] = (lv[(size_t(2 * y) * lw + x) * 3 + c] + lv[(size_t(2 * y + 1) * lw + x) * 3 + c]) / 2.0;
-        } else {
-            nw = lw / 2;
-            d.resize(size_t(nw) * nh * 3);
-            for (uint32_t y = 0; y < nh; y++)
-                for (uint32_t x = 0; x < nw; x++)
-                    for (int c = 0; c < 3; c++)
-                        d[(size_t(y) * nw + x) * 3 + c] = (lv[(size_t(y) * lw + 2 * x) * 3 + c] + lv[(size_t(y) * lw + 2 * x + 1) * 3 + c]) / 2.0;
-        }
+        const uint32_t nw = std::max(1u, lw / 2), nh = std::max(1u, lh / 2);
+        std::vector<double> d(size_t(nw) * nh * 4);
+        for (uint32_t y = 0; y < nh; y++)
+            for (uint32_t x = 0; x < nw; x++)
+                for (int c = 0; c < 4; c++) {
+                    auto px = [&](uint32_t dx, uint32_t dy) { return lv[(size_t(std::min(2 * y + dy, lh - 1)) * lw + std::min(2 * x + dx, lw - 1)) * 4 + c]; };
+                    d[(size_t(y) * nw + x) * 4 + c] = (px(0, 0) + px(1, 0) + px(0, 1) + px(1, 1)) / 4.0;
+                }
         lv.swap(d);
         lw = nw;
         lh = nh;
     }
-    return std::make_tuple(tc::ps3_to_ps4_texels(all, w, h, n, 8), w, h, n);
+    return std::make_tuple(tc::ps3_to_ps4_texels(all, w, h, n, bc3 ? 16 : 8), w, h, n);
 }
 
 namespace {

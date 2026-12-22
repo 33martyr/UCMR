@@ -59,6 +59,9 @@ Mat decode_attr(const Pak &p, uint32_t pg, uint64_t fmt, const Attr &a, uint32_t
 std::map<int, int> block_prec(const std::vector<Attr> &attrs);
 std::map<int, int> block_prec(const Pak &p, uint32_t pg, uint64_t fmt, const std::vector<Attr> &attrs);
 std::vector<std::array<uint32_t, 3>> decode_indices(const uint8_t *raw, size_t len, uint32_t ntris);
+// the bytes of an index stream: the stated size, which can be one byte short of the last flag bits (lab-multi-04, three
+// blocks). Streams start 16-aligned and the PS3 fetches whole 16-byte units, so those bits are read from the file there.
+size_t index_bytes(const Pak &p, uint64_t start, uint32_t stated);
 using Influence = std::vector<std::pair<uint32_t, uint32_t>>;   // (joint, weight), ascending weight
 std::vector<Influence> decode_skin(const Pak &p, uint32_t page, uint64_t info, uint32_t nverts);
 
