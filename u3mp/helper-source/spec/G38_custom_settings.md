@@ -173,7 +173,7 @@ is given for orientation only):
 
 ### 3.3 Data-source requests
 
-As G23 3.3. The fields used here:
+As G23 4.1. The fields used here:
 
 | Field | Meaning |
 |---|---|
@@ -201,7 +201,7 @@ value queries 0x17809498, 0xbedebbb3, 0x7754e7af, 0x7bc431fb are answered 0.
 
 ### 3.4 Script tables (read at run time; nothing is copied or kept)
 
-As G19 3.4 / G27 3.4, with the fields this group adds:
+As G19 4.3 / G27 4.3, with the fields this group adds:
 
 - **Net game table**, symbol 0x3b9a067d: +0 number of records (s32; tested as u32 where section 4 says so), +8
   pointer to the records; a record is 0xd0 bytes: +4 u32 map id, +8 u32 text id of its subtitle (0 = none), +0xc
@@ -224,7 +224,7 @@ As G19 3.4 / G27 3.4, with the fields this group adds:
 | 0x17d167c | s16 | "SEL": the index of the selected net game (= NGM + 0x661c, the same word `u3h_netgame` reads) |
 | 0x17d1aa8 | u8 | the co-op difficulty, 0 .. 4 (= NGM + 0x6a48; this group reads one byte) |
 | 0x17dc298 | object | the party object (argument of `u3x_party_guest`) |
-| 0x17dd610 | pointer | the profile objects (G23 3.5); the u32 at +0x778 of the first one is the EULA version the player accepted |
+| 0x17dd610 | pointer | the profile objects (G23 4.5); the u32 at +0x778 of the first one is the EULA version the player accepted |
 | 0x16e3188 | pointer | the screen menu object of screen 0 (may be null); its pointer at +0x898 is a pending dialog object (may be null); the EULA page step waits while that object's u32 at +0x10 is non-zero |
 | 0x1b31128 | object | texture dictionary (first argument of native 20) |
 | 0x721100 | u32 | the game's co-op game type mask (3.9 b); read only |
@@ -274,7 +274,7 @@ them from the running game image. This group only calls it, with its `base`; it 
 byte of game function 0x7210a0). The game tests "type T is a co-op type" inline in about sixty places, always the
 same way: D = T − 4 as u32; co-op when D ≤ 14 and bit D of a 32-bit mask is set. It holds the mask as the
 immediate of each such test; the copy the new code reads is the unaligned u32 at image offset 0x721100 (in game
-function 0x7210a0). The set of types is the one G30 3.11 names.
+function 0x7210a0). The set of types is the one G30 section 4 names.
 
 Not tables: the single ids of 3.3 and section 4 (tags, slots, text ids), the game types named in 4.8 for hidden
 rows, and the number of EULA pictures (seven local files the port ships).
@@ -285,7 +285,7 @@ rows, and the number of EULA pictures (seven local files the port ships).
 |---|---|---|
 | 0x753e40 | (s32 *request) | the game's own Time Limit source. Called without a code check. For operation 2, text index 0, in custom-game mode with a time limit it composes the label in a game buffer and makes it the text answer; in the PS4 texts the label carries no number |
 | 0x6a8010 | () → pointer or null | the EULA entry that applies to this player; its u32 at +0xc is the current EULA version. Called without a code check |
-| 0x658050 | (pointer menu, int, int) → int | the menu's button input of this frame, called with (menu, 1, 0); 3 = "previous", 4 = "next" here. Called only when the first 12 bytes of its code are 53 48 8D 0D 38 CA 15 01 8B 99 7C 08 (as G25 3.10) |
+| 0x658050 | (pointer menu, int, int) → int | the menu's button input of this frame, called with (menu, 1, 0); 3 = "previous", 4 = "next" here. Called only when the first 12 bytes of its code are 53 48 8D 0D 38 CA 15 01 8B 99 7C 08 (as G25 section 3) |
 
 ## 4. Behaviour, part A
 
@@ -612,7 +612,7 @@ To remove (integrator): the C variables `eu_cur`, `eu_tex`, `k04_buf`.
    game's own function 0x741600(difficulty) returns the same five texts, but not in every case the way the old
    code did: with a settings byte of the game set, u8 at +0x4c7c of the object at image 0x1b24b80, it takes
    another lookup path with a "missing text" fallback, and it can return null.)
-2. **Co-op mask.** G30 and G34 treat the co-op game types as a rule (G30 3.11) or ask `u3x_pm_coop`. Here the
+2. **Co-op mask.** G30 and G34 treat the co-op game types as a rule (G30 section 4) or ask `u3x_pm_coop`. Here the
    test is made on a game type that is not always the current net game's (4.2 step 4 falls back to game 0), so
    `u3x_pm_coop` would not give the same answer in every case; 3.9 (b) reads the game's own mask instead.
    `u3x_type_is_coop` could serve the other groups too (coordinator's decision). Not checked in the running game:

@@ -418,7 +418,7 @@ The C functions `ms_text`, `ms_len`, `ms_rep`, `ms_itoa`, `ms_icon_find`, `ms_ic
 | Image offset | Arguments | Result | What |
 |---|---|---|---|
 | 0xf32ae0 | (text system = address of image 0x17026b8, u32 text id) | pointer or null | the localized text |
-| 0xf32080 | (char *buffer, s32 size, s32 value) | none | writes the number as text (G22 3) |
+| 0xf32080 | (char *buffer, s32 size, s32 value) | none | writes the number as text (G22 4.2) |
 | 0xf32bd0 | (text system, char *buffer, s32 size, u32 text id, text argument 1, text argument 2, text argument 3; the seventh argument is on the stack) | none | writes the localized text with its placeholders replaced by the arguments (G20 3) |
 | 0x660fb0 | (null, s32 user, s32 amount) | none | gives the user cash (G31 3) |
 | 0x687d30 | (address of image 0x17c3b40, u32 booster id) | pointer or null | the booster definition: +8 u32 text id of its name, +0x28 u32 icon id |
@@ -431,13 +431,13 @@ The C functions `ms_text`, `ms_len`, `ms_rep`, `ms_itoa`, `ms_icon_find`, `ms_ic
 | 0x17bd080, 0x17bfa10 | the menu object of user 0 and of user 1. **HUD message queue** in a menu: four slots; text of slot i at menu + 0x26a8 + 0x80 * i (0x80 bytes, first byte 0 = free); parameters of slot i at menu + 0x28a8 + 0x30 * i; u32 at menu + 0x26a4 = start time of the first slot (float bits, seconds) |
 | 0x17b4a90 + 0x114 | s32 game clock in ticks of 1/300 s |
 | 0x1b24bc8 | pointer to the UI image directory (may be null): +0x20 pointer to the first image table, +0x28 pointer to the second. A table: u16 entry count at +2, pointer to the entries at +8; an entry is 0x28 bytes with its u32 id at +8 (G06, G33) |
-| 0x17dd610 | pointer to the profile object array (0x7b00 bytes per user; G26 3.5). Fields of a profile object used here, as G26 names them: 0xecc .. 0xf4b completed-mission bits (mission `id`: bit `id` AND 7 of the byte at 0xecc + `id` / 8), 0xf4c s32 progress of the active mission, 0x1864 u32 id of the active mission, 0x1868 u32 its start time |
+| 0x17dd610 | pointer to the profile object array (0x7b00 bytes per user; G23 4.5). Fields of a profile object used here, as G26 names them: 0xecc .. 0xf4b completed-mission bits (mission `id`: bit `id` AND 7 of the byte at 0xecc + `id` / 8), 0xf4c s32 progress of the active mission, 0x1864 u32 id of the active mission, 0x1868 u32 its start time |
 | 0x17c3b40 + 0x2c | u32, non-zero when the booster table is loaded |
 
 **Slot parameters** (0x30 bytes): +0 u32 message type; +8 u64; +0x10 s32 level; +0x14, +0x18, +0x1c the three
 icon words; +0x20 u32; +0x24 u32; +0x28 u32 float bits.
 
-**Tracker:** s32 at +0x1004 = the user (0 or 1). **Mission entry** (G26 3.4), as s32 / u32 words: +0 id, +4 text
+**Tracker:** s32 at +0x1004 = the user (0 or 1). **Mission entry** (G26 4.4), as s32 / u32 words: +0 id, +4 text
 id of the name, +0x1c a level number, +0x24 cash reward, +0x34 booster id.
 
 **Ids:** text 0xc423e4f5 = the "mission complete" line with two placeholders (name, cash); text 0x065ba916 = the
@@ -576,10 +576,10 @@ Needs the live game: that the line appears on the HUD with the icon and the righ
    no C caller remains and only the C prototype (u3_lan_profiles.c line 349) changes or goes. The owner /
    integrator confirms.
 2. The text ids 0xc423e4f5 and 0x065ba916 are PS3 1.19 text ids; neither pattern occurs in the PS4 image. They are
-   two single ids, kept by value. Whether they are string ids of text names under G23's rule (3.9) is not known
+   two single ids, kept by value. Whether they are string ids of text names under G23's rule (14.1) is not known
    (no name is recorded), and it was not checked that the PS4 text files hold both texts (without them
    `u3x_ms_text` gives the game's fallback text).
-3. The level number of the mission entry at +0x1c: the old notes call it "level"; G26 3.4 lists a required level
+3. The level number of the mission entry at +0x1c: the old notes call it "level"; G26 4.4 lists a required level
    at +0x20 and does not name +0x1c. The behaviour does not depend on the name.
 4. `call_float1` must be visible to Part A (G.3). If the integrator prefers, it becomes a shared tool in
    CONVENTIONS.h.

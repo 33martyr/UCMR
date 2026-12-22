@@ -1,7 +1,7 @@
 // G34 part B: row click of the party member list, the focus keeper and the report popup.
 // Written from spec G34_party_members.md (sections 2.2, 3, 5).
 
-// The quick-action list is an existing type at file scope of the C++ part (G18 2.2); it is only defined here for a
+// The quick-action list is an existing type at file scope of the C++ part (G18 section 3); it is only defined here for a
 // stand-alone compile of this part.
 #ifdef G34_STANDALONE
 struct QuickActions { uint32_t argument, page; int32_t count; uint32_t pairs[16]; };

@@ -87,10 +87,10 @@ now calls `u3x_layer_replicated(base, id)`). For the tester: `u3x_layer_replicat
 
 | Function | Signature | What it does |
 |---|---|---|
-| `u3x_bf_handle_valid` (G42 4.3) | `int u3x_bf_handle_valid(uintptr_t base, const uint8_t *bf)` | 1 when bound frame `bf`'s body handle still names its body |
+| `u3x_bf_handle_valid` (G42 section 10) | `int u3x_bf_handle_valid(uintptr_t base, const uint8_t *bf)` | 1 when bound frame `bf`'s body handle still names its body |
 | `u3x_np_by_id` (G34 4.1) | `uint8_t *u3x_np_by_id(uintptr_t base, uint32_t id)` | the net player record with that id, or null |
 | `u3x_sid` | `uint32_t u3x_sid(uintptr_t base, const char *s)` | the game's string id of a name: 0 for null or empty, else the result of the function whose address is stored at image 0x1702720, called with (0, s, 1) |
-| `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *name)` | C export: string id of a name by the rule of G23 3.9 (pure) |
+| `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *name)` | C export: string id of a name by the rule of G23 14.1 (pure) |
 | `u3h_repl_error` | `uint32_t *u3h_repl_error(void)` | C export: address of the overflow word (3.1) |
 | `u3h_repl_frame` | `uint8_t *u3h_repl_frame(int i)` | C export: scratch bound frame number `i` (0, 1 or 2), 0x60 bytes, 16-byte aligned, kept between calls |
 | `u3h_repl_loc` | `uint8_t *u3h_repl_loc(void)` | C export: a 0x40-byte scratch block, 16-byte aligned |
@@ -216,7 +216,7 @@ later. Fields are not aligned.
 | 64 | at most this many animation uses are remembered; 36 = at most this many layers have a command count |
 
 Ids: 0x660778e0 = event "is the actor carried / attached?" (name not found; the value is in the PS4 image as an
-immediate); 0xfbd8cf95 = event "which player carries it" = the string id of "get-carry-player" (G23 3.9 rule,
+immediate); 0xfbd8cf95 = event "which player carries it" = the string id of "get-carry-player" (G23 14.1 rule,
 checked by computing it); 0x3a83fc57 = the aim point query of virtual call 0x170 (name not found); 0x7339d08c =
 layer "base"; 0x1a1c52d3 = animation "bindpose"; 0x86dfee10 = animation "tense-idle" (the last three equal the
 string ids of those names; the new code may use the numbers or `u3h_crc_sid` of the names).
@@ -226,7 +226,7 @@ string ids of those names; the new code may use the numbers or `u3h_crc_sid` of 
 The old code holds a literal list of 12 layer ids and two literal id ranges. They are PS3 1.19 values; the PS4
 image holds no such list. They are obtained like this (nothing of it is pasted here):
 
-- **Eight ids by name** (string id rule of G23 3.9, each checked by computing it against the old value): "Hands",
+- **Eight ids by name** (string id rule of G23 14.1, each checked by computing it against the old value): "Hands",
   "Hair", "facial-base", "hands", "breathing-layer", "net-anim-layer", "ragdoll", "ragdoll-snapshot" (upper and
   lower case exactly as written).
 - **Four ids read from the running game**: the PS4 function at image 0x52eff0 looks up four layers of a

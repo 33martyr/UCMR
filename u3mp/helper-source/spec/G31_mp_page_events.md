@@ -106,7 +106,7 @@ do not reimplement them). "Part" says which part needs the function.
 |---|---|---|---|
 | `u3h_ext` | `uint8_t *u3h_ext(void)` | the helper's own state block (3.1). In CONVENTIONS.h, with `ext_ea()` / `ext_eb()` | A, B |
 | `u3h_lg_profile` | `uint8_t *u3h_lg_profile(uintptr_t base, uint32_t user)` | profile object of a local user (3.6), or null when the game has no profiles | A |
-| `u3h_lg_rec` | `uint8_t *u3h_lg_rec(uintptr_t base, void *s, uint8_t *profile)` | the statistics record of a profile object: always `profile` + 0x248. The first call for a just-loaded profile can reset the record and change the profile's load state from 3 to 2 (G22 4.1); a repeated call changes nothing more. It does not accept a null profile | A |
+| `u3h_lg_rec` | `uint8_t *u3h_lg_rec(uintptr_t base, void *s, uint8_t *profile)` | the statistics record of a profile object: always `profile` + 0x248. The first call for a just-loaded profile can reset the record and change the profile's load state from 3 to 2 (G22 section 10); a repeated call changes nothing more. It does not accept a null profile | A |
 | `u3h_mp_quit` | `void u3h_mp_quit(uintptr_t base, void *s)` | the quit check of G32: counts a match that was left unfinished in user 0's record, saves it and sends the player info. Often does nothing | A |
 | `u3h_show_dialog` | `void u3h_show_dialog(uintptr_t base, void *s, uint32_t body, uint32_t title, uint32_t action, int32_t buttons, uint32_t extra, uint32_t close)` | fills the game's message dialog record with these text and action ids and opens the dialog page; `buttons` 0 = no buttons; `close` 0 = the game's default close label | A |
 | `u3h_party_send` | `int u3h_party_send(uintptr_t base, uint32_t message, const void *data, uint32_t length)` | hands a party message to the online layer; result not used here | A |
@@ -223,7 +223,7 @@ Script symbols (data through `u3x_sym_table`; read at run time, never copied):
 
 ### 3.5 List requests
 
-The request layout of G23 3.3 applies (word 0 operation, word 1 row index in / answer out, the image answer in
+The request layout of G23 4.1 applies (word 0 operation, word 1 row index in / answer out, the image answer in
 words 2 and 4 to 12, the text answer = the pointer at byte 0x40, word 0xe the answer of a value query, word 0x13
 the id of the value asked, word 0x14 the image slot, word 0x15 the text slot, the source descriptor = the pointer
 at byte 0x98 with the source tag in its u32 at +0x1c). Used in addition:
@@ -248,7 +248,7 @@ Image slot 0xf5a294f3 = the row's icon; image slot 0 = the row's status picture.
 
 ### 3.6 Profile objects
 
-As G23 3.5: the pointer at image 0x17dd610 is an array of profile objects of 0x7b00 bytes, one per local user.
+As G23 4.5: the pointer at image 0x17dd610 is an array of profile objects of 0x7b00 bytes, one per local user.
 Fields used here:
 
 | Offset | Type | Meaning |
@@ -628,7 +628,7 @@ Open questions:
 1. The three content notices are separate steps of the PS3 page handler, each with its own pack number, script
    symbol, record bit and text id (4.3 step 5.1). The PS4 image holds none of the three symbol ids and none of the
    three text ids (no occurrence of those 32-bit patterns), so they cannot be read from the running game, and their
-   names (for the string id rule of G23 3.9) are not known. They are given as ids. If the owner wants them
+   names (for the string id rule of G23 14.1) are not known. They are given as ids. If the owner wants them
    generated, the symbol and text names must be found first.
 2. What the value 1 of the s32 at image 0x17f2fc0 means (it suppresses the disconnect handling) is not named in
    the old source; the spec gives the test only.

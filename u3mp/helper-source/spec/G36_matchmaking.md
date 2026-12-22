@@ -105,7 +105,7 @@ integrator adds; its name is a proposal.
 | `u3h_onm` (NEW) | `uint32_t *u3h_onm(void)` | address of the online driver's state (3.4; the C static `onm`) | A |
 | `u3h_onb_mode` | `int u3h_onb_mode(void)` | pure read: how multiplayer was entered: the play mode word of the C part: 1 = Play Online with the online backend, 2 = offline mode (the LAN backend with the stand-in), 0 = LAN | A, B |
 | `u3h_text` | `const char *u3h_text(uintptr_t base, void *s, uint32_t id)` | the game's text for a text id; never null | A |
-| `u3h_player_profile` | `uint8_t *u3h_player_profile(uintptr_t base)` | pure read: the profile object of the menu user (G23 3.5), or null | A |
+| `u3h_player_profile` | `uint8_t *u3h_player_profile(uintptr_t base)` | pure read: the profile object of the menu user (G23 4.5), or null | A |
 | `u3h_ox_rank_of` | `int32_t u3h_ox_rank_of(const char *name)` | pure read: the rank word of another player as far as the helper has downloaded that player's profile; -1 = not known | A |
 | `u3h_rank_icon` | `void u3h_rank_icon(uintptr_t base, void *s, int32_t *ev)` | turns a rank badge answer (word 2 = 0x29, the rank word in word 6) into the picture answer of the rank art when that art is loaded; otherwise leaves the request as it is | A |
 | `u3h_team_colour` | `uint32_t u3h_team_colour(uintptr_t base, int32_t team)` | the colour word of a team (G34) | A |
@@ -189,7 +189,7 @@ Natives used here:
 
 ### 3.3 The list request `ev`
 
-As G19 3.3 and G23 3.3: an array of 32-bit words, "word n" at byte offset 4·n. Used here:
+As G19 4.2 and G23 4.1: an array of 32-bit words, "word n" at byte offset 4·n. Used here:
 
 | Word | Meaning |
 |---|---|
@@ -251,7 +251,7 @@ handlers are suppressed (a helper stub on those call sites reads it). Only 5.9 w
 | 0x17d7760 | block | the map vote ("V"): u8 at +0 open, u8 at +1 closed, s32 at +8 and +0xc the two candidate net game indexes, s32 at +0x10 and +0x14 their vote counts |
 | 0x17d7784 | block | the difficulty vote ("W"): u8 at +0 open, u8 at +1 closed, s32 at +4 this player's vote (-1 none, 0 .. 3), s32 at +8, +0xc, +0x10, +0x14 the counts for Easy, Normal, Hard, Crushing |
 | 0x17d79e4 | u8 | the "leave Find Game" mark |
-| 0x17dd610 | pointer | the profile objects (G23 3.5); in the first profile object (the address this pointer holds): u32 at +0x774 = the id of the playlist the player picked; s32 at +0x250 + 4·n = unlock counter n |
+| 0x17dd610 | pointer | the profile objects (G23 4.5); in the first profile object (the address this pointer holds): u32 at +0x774 = the id of the playlist the player picked; s32 at +0x250 + 4·n = unlock counter n |
 | 0x17dd768 | pointer | the registered session manager (an object whose first 8 bytes point to its function table) |
 | 0x1afcf10 | object | the level manager |
 | 0x1b68810 | u32 | the game's net state ("NS"): 0xb and 0xf = joining a room, 0x11 and 0x28 = creating one, 0x12 = idle in a room, 0x14 (20) = matchmaking page, 0x2c .. 0x30 = the match start, 0x30 = waiting to load |

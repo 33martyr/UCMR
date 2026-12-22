@@ -339,7 +339,7 @@ Other stat ids: 0x5c494554 (kills of the match), 0xb477093d (bonus kills), 0x525
 0x0c65fecd, 0x9c498eb3, 0x35cfda1f, 0x38771768 (co-op AI victims, 4.12).
 
 Single weapon ids: 0x3d2f108b (one of the group-4 weapons, 3.9), 0xb934b2b2 and 0xc58ae515 ("net-kill-stealth" by
-the string id rule of G23 3.9) (two of the group-6 ids).
+the string id rule of G23 14.1) (two of the group-6 ids).
 
 Script symbol 0x9e354807: the list of extra statistics weapons (u32 count at +0, pointer at +8 to the ids), the
 `extra` argument of `u3x_weapon_stat_number`.
