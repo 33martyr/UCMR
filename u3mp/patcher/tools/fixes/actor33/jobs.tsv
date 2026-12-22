@@ -154,7 +154,7 @@ overlay-r3	mp-kit-clown-mask-a.pak	d51b2cfd179b133a1ebc6948a4833ca3b9d368ff78237
 overlay-r3	mp-kit-clown-mask-b.pak	6862deb146fd58529d972e9f4742edce62e4631bb8d35aad0d03e84b2ce7a178	identical	ps4actor	f525859	disc	mp-kit-hunter-head-hat-d	mp	128	{}	
 overlay-r3	mp-kit-clown-mask-c.pak	6bf1a4ae89eaf363ac37336b4aea42717014a6805cb894418a1fe31b346abf49	identical	ps4actor	f525859	disc	mp-kit-hunter-head-hat-d	mp	128	{}	
 overlay-r3	mp-kit-clown-mask-d.pak	c4025c4b7a166a05a3fc20a5276cf76d96d512150cee3a059b50e1afccf1f9dc	identical	ps4actor	f525859	disc	mp-kit-hunter-head-hat-d	mp	128	{}	
-overlay-r3	mp-kit-clown-mask-ndi.pak	41e490fde31d02cf4fb148dd59dca4c5f2a38f22cfb188924059a1fc0cbcedf3	identical	ps4actor	f525859	disc	mp-kit-hunter-head-hat-d	mp	128	{}	
+overlay-r3	mp-kit-clown-mask-ndi.pak	0b890d9efd78c7385c515b7bdec8e501aa7bb4a3512c0741e8a86a97b5016554	identical	ps4actor	f525859	disc	mp-kit-hunter-head-hat-d	mp	128	{}	
 overlay-r3	mp-kit-hunter-arms-gloves-a.pak	e40f306378d5f3262881e1c4f08b7e6a71564d4bbfc9441495bbab64645e0903	identical	am	f525859	newest	mp-hero-bed-leader-legs	retail-mats	256	{}	-
 overlay-r3	mp-kit-hunter-feet-boots-b.pak	64853f7ec87201bba94455c5fe6c7292fc63a6d2cb01e7faf4844213ea9abb3f	identical	ps4actor	f525859	disc	mp-kit-hunter-feet-boots-a	mp	128	{}	
 overlay-r3	mp-kit-hunter-feet-boots-c.pak	99d1baf6652d5882969976aa483eacb89f207ed5168d861add096e19bde2032d	identical	ps4actor	f525859	disc	mp-kit-hunter-feet-boots-a	mp	128	{}	
@@ -394,14 +394,14 @@ overlay-port	mp-chloe-elena-giraffe-mask.pak	78b55e9118e5f38232f7f49907686627bda
 overlay-port	mp-chloe-elena-headband-00.pak	7accd0ce395254420ad60d697c45146083e57c67b4c346bdafc19da653d34d7d	identical	ps4actor	f525859	disc	mp-chloe-elena-hair	mp	256	{"PS4ACTOR_DONORS": "mp-chloe-elena-u1-torso"}	
 overlay-port	mp-chloe-elena-jak-goggles.pak	15504a0cb6fb8133a6b9c1ac7c6b924e49cd2c569fcfdfb8107007b2983322d1	identical	ps4actor	f525859	dlc-patch13	mp-chloe-u2-legs	kit-spread	128	{"PS4ACTOR_SPREAD_MATS": "1"}	
 overlay-port	mp-chloe-elena-mountie-hat.pak	429d18ca284082d66584092437d83feef94597383be7bc27f625f6e87e7fd3ab	identical	ps4actor	f525859	dlc-patch18	mp-chloe-u2-legs	kit-spread	128	{"PS4ACTOR_SPREAD_MATS": "1"}	
-overlay-port	mp-chloe-elena-panda-mask.pak	50713867b98113d2ba01d823692f0cf5cd0899cb4baacce0c125c8dacecb9160	identical	ps4actor	f525859	dlc-patch18	mp-chloe-elena-hair	mp	256	{}	
+overlay-port	mp-chloe-elena-panda-mask.pak	75033f75a4c5c3314fc9f971682a5c8240af8d79533af8c7a7d3d5ebed5b1df6	identical	ps4actor	f525859	dlc-patch18	mp-chloe-elena-hair	mp	256	{}	
 overlay-port	mp-chloe-elena-tiara.pak	dac17cd9911c57bd191745d772a79ba75b16a95fcee2443917743c8e43078fed	identical	ps4actor	f525859	dlc-patch13	mp-chloe-elena-hair	mp	256	{}	
 overlay-port	mp-chloe-elena-veil.pak	d69974a1ee01486656b9ae2809ef32b6be6f518f3fa865cb35cd56956db3354b	identical	ps4actor	f525859	dlc-patch13	mp-chloe-elena-hair	mp	256	{}	
 overlay-port	mp-chloe-glasses-a.pak	8f41482fb369fc06a63743462cef9ce356e64815599e2d817af41a2692480c1b	identical	ps4actor	f525859	dlc-patch13	mp-chloe-elena-hair	mp	256	{"PS4ACTOR_DONORS": "mp-chloe-elena-u1-torso"}	
 overlay-port	mp-chloe-hat-a.pak	be9d35210cbff0043e7f22a8096ac971b5ade5a9c0971c1f2aa63c895635842a	identical	ps4actor	f525859	disc	mp-chloe-elena-hair	mp	128	{"PS4ACTOR_DONORS": "mp-chloe-elena-u1-torso"}	
 overlay-port	mp-chloe-headdress.pak	f678a55ca35921ee697708ddac2732cb8c8bb914597205c31b43c222645c3be1	identical	ps4actor	f525859	dlc-patch13	mp-chloe-elena-hair	mp	256	{}	
 overlay-port	mp-chloe-jak-goggles.pak	2deff44126f64390cf1a177b3007c9ea745ca7a2ea8d3f1fc519391d8cc27429	identical	ps4actor	f525859	dlc-patch13	mp-chloe-u2-legs	kit-spread	128	{"PS4ACTOR_SPREAD_MATS": "1"}	
-overlay-port	mp-chloe-marlowe-crown.pak	b7da0685d6371e6c06a28c782f89c71225ce4b161d27269936d107e494a8c4ac	identical	ps4actor	f525859	dlc-patch13	mp-chloe-elena-hair	mp	256	{}	
+overlay-port	mp-chloe-marlowe-crown.pak	ec956737e0e74d0e0c00a11a236d19b1e931b08e6cedda7281b08b0e52469fc3	identical	ps4actor	f525859	dlc-patch13	mp-chloe-elena-hair	mp	256	{}	
 overlay-port	mp-chloe-marlowe-desert-wrap-a.pak	b738ec99959cfffa4ca89a284c5d6451b98a0e3984c391fbd42bf5bd6d617c06	identical	ps4actor	f525859	disc	mp-chloe-elena-hair	mp	256	{"PS4ACTOR_DONORS": "mp-chloe-elena-u1-torso"}	
 overlay-port	mp-chloe-marlowe-gas-mask.pak	580f98756694c87eaa2227968329924fa8aca9a27fdce5ea108496ee66c8c7fd	identical	ps4actor	f525859	dlc-patch13	mp-chloe-elena-hair	mp	256	{}	
 overlay-port	mp-chloe-marlowe-goggles-a.pak	fba21cd6491784e1b4d704ad89a2fb235057968e04201727009f76776afe75c7	identical	ps4actor	f525859	disc	mp-chloe-elena-hair	mp	128	{"PS4ACTOR_DONORS": "mp-chloe-elena-u1-torso"}	
@@ -486,7 +486,7 @@ overlay-port	mp-hero-djinn-wrap.pak	e8ca0982b9b9070559eae11477bc0d52e2afd04a73cf
 overlay-port	mp-hero-eddie-chain-necklace.pak	83e5a64024b2c3ff43a09110ae5687afbf5cb8641a4d42d1902b28c9c38a00c3	identical	am	f525859	newest	mp-hero-bed-leader-legs	retail-mats	256	{}	-
 overlay-port	mp-hero-eddie-glasses.pak	6b1a649bba43a9fb32f66dc1e3176f44974f9e924c4e60cd27d9b22c6203c8cd	identical	ps4actor	f525859	dlc-patch13	mp-hero-ramses-bandana	mp	128	{}	
 overlay-port	mp-hero-eddie-jak-goggles.pak	51f3a72d7176b70f769c265cfd6bb0386185b5451a304e1df0b36dfc77b965f3	identical	ps4actor	f525859	dlc-patch13	mp-hero-ramses-bandana	mp	256	{}	
-overlay-port	mp-hero-eddie-jester-hat.pak	5b649ef9a22ba5004694d92c57f3a366cbf4abd057ec455432d412a3c062a5c0	identical	ps4actor	f525859	dlc-patch13	mp-hero-ramses-bandana	mp	256	{}	
+overlay-port	mp-hero-eddie-jester-hat.pak	fb2ff2ce685c3e0d204c5aafc5c40b38b31e2a5bcef35599265122f5b9658283	identical	ps4actor	f525859	dlc-patch13	mp-hero-ramses-bandana	mp	256	{}	
 overlay-port	mp-hero-elf-ears.pak	142b0771c3b469375e0c6bd08d6c7edca87d516d76acc955eb924e5005b04781	identical	ps4actor	f525859	dlc-patch13	mp-hero-ramses-bandana	mp	256	{}	
 overlay-port	mp-hero-fat-bed-leader-jak-goggles.pak	71ce22966f3695a5fa190fe63074a41b972efe82b15350fa3fda4497cdc0d550	identical	ps4actor	f525859	dlc-patch13	mp-hero-ramses-bandana	mp	256	{}	
 overlay-port	mp-hero-fat-bed-leader-mask.pak	21a86a5d4cfc57e4cc12a42c067ad79297e2da9ed01f40c92e19f24032d60a38	identical	ps4actor	f525859	dlc-patch13	mp-hero-ramses-bandana	mp	256	{}	
@@ -544,7 +544,7 @@ overlay-port	mp-hero-part-bag-mask.pak	5f2a5800b8f7a5b203c557c81a51b676a55771f70
 overlay-port	mp-hero-part-bronze-mask.pak	69e20df863fcf8375b687e913fab364d95cd28500f7c7b6ef2e1be2bd04213e2	identical	ps4actor	f525859	dlc-patch18	mp-hero-rescuer-hair	kit-spread	128	{"PS4ACTOR_DONORS": "mp-hero-french-hair", "PS4ACTOR_SPREAD_MATS": "1"}	
 overlay-port	mp-hero-part-horse-mask.pak	9979ca712e80df4958845ffac396b6cefa9971058c68889711885ac8195cbd5f	identical	ps4actor	f525859	dlc-patch18	mp-hero-ramses-bandana	mp	256	{}	
 overlay-port	mp-hero-part-lion-mask.pak	22289520330ed9da5c9d278bb1a8b5baf791e963f3b2d8d6d4cc9fb4cc39833f	identical	ps4actor	f525859	dlc-patch18	mp-hero-ramses-bandana	mp	256	{}	
-overlay-port	mp-hero-part-present-mask.pak	b33b5d5d8d3a6c9066bd728ae19c79808b9e9c68d5a283d4d0099b43ca835f38	identical	ps4actor	f525859	dlc-patch18	mp-hero-ramses-bandana	mp	256	{}	
+overlay-port	mp-hero-part-present-mask.pak	463fbb0c8976c2f55dd4202d21be3229c738e1f53d965fc47c02cc844ee52c23	identical	ps4actor	f525859	dlc-patch18	mp-hero-ramses-bandana	mp	256	{}	
 overlay-port	mp-hero-part-pumpkin-mask.pak	f2a62000c96728116bc9ee07491a8b67ab15ae7fad38d8b7a4fb0842dd8fca8d	identical	am	f525859	newest	mp-hero-flynn-torso	retail-mats	256	{}	-
 overlay-port	mp-hero-part-raptor-mask.pak	0cb0ff000dadc1e94173ad67f5da9f08d503a69df9f94cd1289a7cd55a66b405	identical	ps4actor	f525859	dlc-patch18	mp-hero-ramses-bandana	mp	256	{}	
 overlay-port	mp-hero-part-spartan-mask.pak	7d4620a8f24e7bf4a0e5a1f26dcbcf1c2ceda993e26b391abbf488bd978432e4	identical	am	f525859	newest	mp-hero-flynn-torso	retail-mats	256	{}	-
@@ -649,7 +649,7 @@ overlay-port	mp-kit-clown-mask-a.pak	d51b2cfd179b133a1ebc6948a4833ca3b9d368ff782
 overlay-port	mp-kit-clown-mask-b.pak	6862deb146fd58529d972e9f4742edce62e4631bb8d35aad0d03e84b2ce7a178	identical	ps4actor	f525859	disc	mp-kit-hunter-head-hat-d	mp	128	{}	
 overlay-port	mp-kit-clown-mask-c.pak	6bf1a4ae89eaf363ac37336b4aea42717014a6805cb894418a1fe31b346abf49	identical	ps4actor	f525859	disc	mp-kit-hunter-head-hat-d	mp	128	{}	
 overlay-port	mp-kit-clown-mask-d.pak	c4025c4b7a166a05a3fc20a5276cf76d96d512150cee3a059b50e1afccf1f9dc	identical	ps4actor	f525859	disc	mp-kit-hunter-head-hat-d	mp	128	{}	
-overlay-port	mp-kit-clown-mask-ndi.pak	41e490fde31d02cf4fb148dd59dca4c5f2a38f22cfb188924059a1fc0cbcedf3	identical	ps4actor	f525859	disc	mp-kit-hunter-head-hat-d	mp	128	{}	
+overlay-port	mp-kit-clown-mask-ndi.pak	0b890d9efd78c7385c515b7bdec8e501aa7bb4a3512c0741e8a86a97b5016554	identical	ps4actor	f525859	disc	mp-kit-hunter-head-hat-d	mp	128	{}	
 overlay-port	mp-kit-hunter-arms-cowboy-a.pak	330a896c5d6cf0432aba29f7dbb149850681e28e1d044d190e4cb5a409b92689	identical	ps4actor	f525859	dlc-patch13	mp-kit-base-arms-hands-skin-a-00	mp	256	{"PS4ACTOR_DONORS": "mp-hero-agent-med-a-torso"}	
 overlay-port	mp-kit-hunter-arms-cowboy-b.pak	fccb24328c141785834408050624627be4f78cc44e84a9b369e0134993e4fcbe	identical	am	f525859	newest	mp-hero-bed-leader-legs	retail-mats	256	{}	-
 overlay-port	mp-kit-hunter-arms-gloves-a.pak	b2fd0072992f2408b944de149bdcb32f9b22772a2af351f42514cf5f70190d9c	identical	ps4actor	f525859	disc	mp-kit-base-arms-hands-skin-a-00	mp	256	{"PS4ACTOR_DONORS": "mp-hero-agent-med-a-torso"}	
@@ -1001,11 +1001,11 @@ overlay-r3	mp-chloe-elena-female-mask.pak	3fdad717b480aa169541d69116a478934ca678
 overlay-r3	mp-chloe-elena-foo-dog-mask.pak	69d209aa7df1455b1246792affc691035cc5b249ef44440f79fcba0f6f1b5c29	identical	am	f525859	newest	mp-chloe-u2-legs	tint	256	{}	-
 overlay-r3	mp-chloe-elena-giraffe-mask.pak	89339fccf23a698dcd749ffa792ce8569638d604e633e6551ba747ee59884525	identical	am	f525859	newest	mp-chloe-u2-legs	tint	256	{}	-
 overlay-r3	mp-chloe-elena-headband-00.pak	dcfdeef6cdeaff7fc792b8ec0a2d47920a2675ac873b68e751562017856ad842	identical	am	f525859	newest	mp-chloe-u2-legs	tint	256	{}	-
-overlay-r3	mp-chloe-elena-panda-mask.pak	ccfab44a34fe3f548d83e1b2014238b6b6bf3220c3b5707818a75ef5d247fd79	identical	am	f525859	newest	mp-chloe-u2-legs	tint	256	{}	-
+overlay-r3	mp-chloe-elena-panda-mask.pak	0a653edbefa7b265dcf75dae1a153946906131dbd2ac2d5ab86f699d0a476d05	identical	am	f525859	newest	mp-chloe-u2-legs	tint	256	{}	-
 overlay-r3	mp-chloe-elena-tiara.pak	51664ea6bb4cee75a80fb76b25945a05d471a2da1b5cc93aad87861b1ff79c05	identical	am	f525859	newest	mp-chloe-u2-legs	tint	256	{}	-
 overlay-r3	mp-chloe-elena-veil.pak	403857e77acbcf66f3389d45e225176b815a1eecd8fef6c01c03078c85f044e5	identical	am	f525859	newest	mp-chloe-u2-legs	tint	256	{}	-
 overlay-r3	mp-chloe-headdress.pak	89d3fd2cca06dd4000fca358484f55938c46e28e87e5c6437fe7a1d741057ed0	identical	am	f525859	newest	mp-chloe-u2-legs	tint	256	{}	-
-overlay-r3	mp-chloe-marlowe-crown.pak	0020e80e7861091427fea548a94e7d347894b19292a1a3f113b03bb378dfa2c3	identical	am	f525859	newest	mp-chloe-u2-legs	tint	256	{}	-
+overlay-r3	mp-chloe-marlowe-crown.pak	c4e17e25761cb21aba639748d5ecf13730ceb3d8a1616f883cccdd77bbf17635	identical	am	f525859	newest	mp-chloe-u2-legs	tint	256	{}	-
 overlay-r3	mp-chloe-marlowe-gas-mask.pak	7b7e8394ef21b328ffb7bddcbd48681fe6ab73057f257f76dff219339368084f	identical	am	f525859	newest	mp-chloe-u2-legs	tint	256	{}	-
 overlay-r3	mp-chloe-marlowe-jak-goggles.pak	671ab383bc885dcaafe78e4e5984f5d8439a0d2b13381b2c1ff1c34e590c9c25	identical	am	f525859	newest	mp-chloe-elena-u1-torso	tint	256	{}	-
 overlay-r3	mp-chloe-marlowe-mask-a.pak	cdce154ccdd35c98c07f8c0e729f50a170c9d7b19cd5e9b2827838549eaf4b73	identical	am	f525859	newest	mp-chloe-u2-legs	tint	256	{}	-
@@ -1048,7 +1048,7 @@ overlay-r3	mp-hero-des-oss-b-jak-goggles.pak	44c687f6a571a16dff9e4e8569eb35eaf24
 overlay-r3	mp-hero-des-oss-c-goggles.pak	147567d9e46bf03f28187082c5af42e139d3b139f39ee923efce7cc961ff3ad4	identical	am	f525859	newest	mp-kit-hunter-legs-pants-j	tint	256	{}	-
 overlay-r3	mp-hero-des-oss-c-jak-goggles.pak	45b0076045dd729ad9c0ef7bee84ca463bb2e1dd2acd400cc5b15f9422450cb7	identical	am	f525859	newest	mp-kit-hunter-legs-pants-j	tint	256	{}	-
 overlay-r3	mp-hero-eddie-jak-goggles.pak	7fb01752ba199d10ee32bcbba69c9a6fa56679a3ffb9d2a4afce264ecec10f1b	identical	am	f525859	newest	mp-kit-hunter-legs-pants-j	tint	256	{}	-
-overlay-r3	mp-hero-eddie-jester-hat.pak	3775957805dbe81c5d00ef2eb1f4cd8a93507d5ef9ee98df36c611339e6e124c	identical	am	f525859	newest	mp-kit-hunter-legs-pants-j	tint	256	{}	-
+overlay-r3	mp-hero-eddie-jester-hat.pak	824d71a4537fc7a4138a3ab0c18e3eecd0674cd9f60ddf5c09b58ade828a74d0	identical	am	f525859	newest	mp-kit-hunter-legs-pants-j	tint	256	{}	-
 overlay-r3	mp-hero-elf-ears.pak	9436d9c5c4ff75e9bd827409ff5b8c1dfbf3c5b1e4047719389082148b397e37	identical	am	f525859	newest	mp-kit-hunter-legs-pants-j	tint	256	{}	-
 overlay-r3	mp-hero-fat-bed-leader-jak-goggles.pak	604cc559d535698d687ad5f6f3b31eca296210bbe26caf680079ef051ebe185f	identical	am	f525859	newest	mp-kit-hunter-legs-pants-j	tint	256	{}	-
 overlay-r3	mp-hero-fat-bed-leader-mask.pak	074021d3a946c1454976dada4a51707bbdeee69351fadd1998ab41a7da9a0862	identical	am	f525859	newest	mp-kit-hunter-legs-pants-j	tint	256	{}	-

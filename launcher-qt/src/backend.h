@@ -83,6 +83,7 @@ private:
     bool nativePage(const QString &tab, QVariantList *page);
     bool nativeAct(const QString &id, const QString &kind, const QVariant &value);
     void setUi(const QVariantMap &ui);   // a native page's ui state (CONTROLS: the slot waiting for an input)
+    bool preparing() const;
     void showCapture();                  // chrome's capturing flags from it
     bool nativeCapturing() const;
 
@@ -102,6 +103,7 @@ private:
     bool m_closed = false;
     QTimer m_poll;
     QVariantMap m_chrome;
+    bool m_messageShown = false;   // a message came since the last model without a preparing game: play() is not held back
     QVariantList m_page;
     QVariantMap m_native;   // what native pages are built from, as the Python side sends it with each model:
                             // {config (launcher.json), ini (the game's settings file), gpu, game_dir}
