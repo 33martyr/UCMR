@@ -192,6 +192,7 @@ void Backend::handle(const QVariantMap &message)
         return;
     }
     if (ev == "dialog") {
+        m_messageShown = true;
         const int dialog = message.value("dialog").toInt();
         const QString kind = message.value("kind").toString();
         if (kind == "directory" || kind == "open" || kind == "save")
@@ -203,10 +204,14 @@ void Backend::handle(const QVariantMap &message)
     }
     if (message.value("re").toString() == "model") {
         m_waiting = false;
-        if (message.value("same").toBool())
-            return;
+        const bool same = message.value("same").toBool();
         const QVariantMap data = message.value("data").toMap();
-        m_chrome = data.value("chrome").toMap();
+        if (!same)
+            m_chrome = data.value("chrome").toMap();
+        if (!preparing())
+            m_messageShown = false;
+        if (same)
+            return;
         m_native = data.value("native").toMap();
         showCapture();
         emit chromeChanged();
@@ -501,8 +506,18 @@ void Backend::showTab(const QString &name)
     requestModel(true);
 }
 
+// PLAY was pressed and the game's files are being made in the background; the game starts after that
+bool Backend::preparing() const
+{
+    return m_chrome.value("status").toMap().value("text").toString().startsWith(QLatin1String("Preparing "));
+}
+
 void Backend::play()
 {
+    // Pressed again meanwhile: the first press starts the game. The core of the Windows release (tools/clean_core.sh) would
+    // prepare and start it once more for every press. After a message (the start failed) PLAY works again.
+    if (preparing() && !m_messageShown)
+        return;
     send({{"op", "play"}});
     requestModel(true);
 }

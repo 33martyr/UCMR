@@ -171,7 +171,9 @@ u2_import() {   # Uncharted 2's importer and its list of what it makes (it reads
         objs+=("$o")
     done
     compiled_all
-    winres "$dir/winres.o" u2import.exe "UCMR Uncharted 2 multiplayer import"
+    # a version of its own that stays the same: the import knows this program by its bytes (u2import --shipped-id), and the
+    # launcher's version in it made every release convert all of Uncharted 2's files and server sets again
+    WINRES_VERSION=1.0.0 winres "$dir/winres.o" u2import.exe "UCMR Uncharted 2 multiplayer import"
     "${CXX[@]}" -municode -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp "${objs[@]}" "$dir/winres.o" \
         -lbcrypt -lshell32 -lole32 -luuid -ladvapi32 -o "$out/u2mp/bin/u2import.exe"
 }
