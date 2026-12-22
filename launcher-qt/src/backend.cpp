@@ -193,6 +193,7 @@ void Backend::handle(const QVariantMap &message)
     }
     if (ev == "dialog") {
         m_messageShown = true;
+        m_starting.invalidate();
         const int dialog = message.value("dialog").toInt();
         const QString kind = message.value("kind").toString();
         if (kind == "directory" || kind == "open" || kind == "save")
@@ -210,6 +211,8 @@ void Backend::handle(const QVariantMap &message)
             m_chrome = data.value("chrome").toMap();
         if (!preparing())
             m_messageShown = false;
+        if (m_chrome.value("play").toString() == QLatin1String("STOP"))   // the game runs
+            m_starting.invalidate();
         if (same)
             return;
         m_native = data.value("native").toMap();
@@ -515,9 +518,14 @@ bool Backend::preparing() const
 void Backend::play()
 {
     // Pressed again meanwhile: the first press starts the game. The core of the Windows release (tools/clean_core.sh) would
-    // prepare and start it once more for every press. After a message (the start failed) PLAY works again.
-    if (preparing() && !m_messageShown)
+    // prepare and start it once more for every press. After a message (a question, or the start failed) PLAY works again.
+    // The status line alone does not tell: while a server's files are made it says that the multiplayer files are updated,
+    // then that the game is ready. So a press also counts until the game runs, at most two minutes.
+    const bool stop = m_chrome.value("play").toString() == QLatin1String("STOP");
+    if (!stop && ((preparing() && !m_messageShown) || (m_starting.isValid() && !m_starting.hasExpired(120000))))
         return;
+    if (!stop)
+        m_starting.start();
     send({{"op", "play"}});
     requestModel(true);
 }

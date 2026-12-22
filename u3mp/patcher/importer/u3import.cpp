@@ -1134,7 +1134,8 @@ int place_main(const Args &a) {
     if (recipe_id != shipped_id() || present(data / "recipe-next")) return 3;
     const std::string id = servers::id_of(a.dns), to = servers::fallback_id(data, id, recipe_id);
     if (const fs::path own = servers::folder(data, id) / "data2";
-        to != id && !strip(a.dns).empty() && present(own / DATA2_ID / "USRDIR" / "net18.bin") && data2_problems({S(own)}).empty()) {
+        to != id && !strip(a.dns).empty() && present(own / DATA2_ID / "USRDIR" / "net18.bin") && data2_problems({S(own)}).empty() &&
+        servers::first_try(data, id, recipe_id)) {
         log("server sets: server " + id + " has no set for this import: made now from its own game data on this PC");
         return 4;
     }
@@ -1623,7 +1624,17 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
         }
         note_ps3_elf(a.ps3_elf.empty() ? find_ps3_elf(a.ps3_u3, a.ps3_elf) : a.ps3_elf);   // before any folder scan
         if (a.server_only) return server_main(a);
-        return import_main(a);
+        const std::string server = a.image_only ? std::string() : servers::last_used(a.data);
+        const int done = import_main(a);
+        // then the files of the server the player had last, from its game data on this PC (no server asked): PLAY finds
+        // them ready (place_main) and does not make them while the player waits for the game
+        if (done == 0 && !server.empty()) {
+            a.dns = server;
+            a.server_only = a.no_check = true;
+            alone.emplace(a.data);
+            if (place_main(a) == 4) server_main(a);
+        }
+        return done;
     } catch (const std::exception &e) {
         log(std::string("u3import: error: ") + e.what());
         return 2;
