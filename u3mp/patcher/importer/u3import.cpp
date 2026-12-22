@@ -46,6 +46,7 @@
 #include <csignal>
 #include <sys/stat.h>
 #endif
+#include "folder_lock.h"   // launcher-qt/native/folder_lock.h: one server phase at a time
 #include "port.h"   // launcher-qt/native/port.h: replace, program and library names
 
 #include <chrono>
@@ -53,6 +54,7 @@
 #include <functional>
 #include <regex>
 #include <map>
+#include <optional>
 #include <thread>
 
 using namespace u3imp;
@@ -1610,6 +1612,9 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
             else throw u3::Stop("unrecognized argument: " + k);
         }
         if (a.ps4.empty() || a.data.empty() || a.port.empty()) throw u3::Stop("the following arguments are required: --ps4, --data, --port");
+        // a server phase waits for one that runs already (its own launcher closed, PLAY pressed again)
+        std::optional<port::FolderLock> alone;
+        if (a.server_only) alone.emplace(a.data);
         if (a.server_only && a.no_fetch) {   // no folder scan: it reads only the data folder
             const int placed = place_main(a);
             if (placed != 4) return placed;

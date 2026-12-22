@@ -593,6 +593,7 @@ struct Core {
     long long ini_seen = -2;
     // the game
     bool playing = false, stopping = false, game_started = false;
+    bool preparing = false;   // PLAY was pressed: the game's files are made in the background, then it starts (play)
     double started_at = 0;
     long long last_output = 0;
     int poll_count = 0;
@@ -3014,6 +3015,7 @@ void start_game(std::function<void(bool)> done, const std::string &overlay) {
 // updates, then launch the starter with the built environment
 void play(std::function<void(bool)> done = nullptr) {
     auto fail = [done]() { if (done) done(false); };
+    if (g.preparing) return;   // PLAY pressed again: the first press starts the game
     if (!is_file(join(join(join(g.root, "launcher"), "native"), port::program_name("game_starter.exe")))) {
         tell("error", "The game starter is missing:\n" + join(join(join(g.root, "launcher"), "native"), port::program_name("game_starter.exe")));
         fail();
@@ -3057,16 +3059,21 @@ void play(std::function<void(bool)> done = nullptr) {
             write_config();
             // each game's server files first (server_place_commands), then Uncharted 2's menu overlay (its multiplayer
             // needs update 1.02); both can take a moment: made in the background, then the game starts
+            if (g.preparing) return;   // two presses, both past the questions
             const bool u2mp = u2_usable() && update_ok() && g.newer.empty();
             const auto place = server_place_commands();
             if (!u2mp && place.empty()) { start_game(done, ""); return; }
             set_status("Preparing " + game_name() + "...", u2mp ? "Building the Uncharted 2 multiplayer menu." : "Putting the server's game files in place.");
             auto overlay = std::make_shared<std::string>();
             const std::string game = game_dir(), update = chosen_update();
+            g.preparing = true;
             background([overlay, game, update, place, u2mp]() {
                 place_server_sets(place);
                 if (u2mp) *overlay = build_u2_overlay(game, update);
-            }, [overlay, done]() { start_game(done, *overlay); });
+            }, [overlay, done]() {
+                g.preparing = false;
+                start_game(done, *overlay);
+            });
         };
         (*next)(0);
     };
