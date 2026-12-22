@@ -51,7 +51,7 @@ bool is_elf64_ppc(const Bytes &b) {
 
 // instruction words
 const uint32_t LI_R12_0 = 0x39800000, ORIS_R12 = 0x658c0000, LIS_R12 = 0x3d800000, LWZ_R12_R12 = 0x818c0000,
-               MTCTR_R0 = 0x7c0903a6, BCTR = 0x4e800420, ORI_R12 = 0x618c0000, MTCTR_R12 = 0x7d8903a6;
+               MTCTR_R0 = 0x7c0903a6, BCTR = 0x4e800420, ORI_R12 = 0x618c0000, MTCTR_R12 = 0x7d8903a6, LI_R4 = 0x38800000;
 }  // namespace
 
 // ------------------------------------------------------------------------------------------ ELF
@@ -366,6 +366,106 @@ uint32_t find_help_bar(const Elf &e) {
     } catch (const std::exception &) {
     }
     return 0;
+}
+
+FriendList find_friend_list(const Elf &e) {
+    const uint32_t COUNT_NID = 0xafef640d;   // sceNpBasicGetFriendListEntryCount
+    const uint32_t LI_R4_100 = 0x38800064, LI_R5_50 = 0x38a00032;
+    FriendList none;
+    try {
+        std::vector<uint32_t> count_stubs;
+        const auto stubs = find_stubs(e);
+        for (const Import &im : read_imports(e)) {
+            if (im.nid != COUNT_NID) continue;
+            const auto it = stubs.find(im.slot);
+            if (it != stubs.end()) count_stubs.insert(count_stubs.end(), it->second.begin(), it->second.end());
+        }
+        if (count_stubs.empty()) return none;
+        const auto code = [&](uint32_t va) { return in_segment(e, va, 1); };
+        const auto call = [&](uint32_t at) -> uint32_t {   // the target of a bl at `at`, else 0
+            if (!code(at)) return 0;
+            const uint32_t w = e.u32(at);
+            if ((w & 0xfc000003) != 0x48000001) return 0;
+            int32_t d = (int32_t)(w & 0x03fffffc);
+            if (d & 0x02000000) d -= 0x04000000;
+            return at + (uint32_t)d;
+        };
+        uint32_t found = 0, made = 0;
+        int count = 0;
+        for (const Phdr &p : e.ph) {
+            if (p.type != PT_LOAD || !(p.flags & 1) || p.filesz < 8) continue;
+            for (uint64_t i = 0; i + 4 <= p.filesz; i += 4) {
+                if (be32(e.data, p.offset + i) != LI_R4_100) continue;
+                const uint32_t a = (uint32_t)(p.vaddr + i);
+                // the players met list's size is set for the same call
+                bool fifty = false;
+                for (int32_t k : {-8, -4, 4}) fifty = fifty || (code(a + (uint32_t)k) && e.u32(a + (uint32_t)k) == LI_R5_50);
+                if (!fifty) continue;
+                uint32_t make = call(a + 4);
+                if (!make) make = call(a + 8);
+                if (!make || !code(make) || !code(make + 4 * 15)) continue;
+                // the function called keeps its second argument as the list's size: object + 4
+                uint32_t holds = 1u << 4;   // registers that hold the argument
+                bool keeps = false;
+                for (uint32_t k = 0; k < 16 && !keeps; ++k) {
+                    const uint32_t w = e.u32(make + 4 * k);
+                    if ((w & 0xffe0ffff) == 0x7c802378) holds |= 1u << ((w >> 16) & 31);                    // mr rX,r4
+                    keeps = (w & 0xfc1fffff) == 0x90030004 && (holds >> ((w >> 21) & 31) & 1);              // stw rX,4(r3)
+                }
+                if (!keeps) continue;
+                // and the function that reads the friend list from the console lies beside it
+                bool reads = false;
+                for (uint32_t at = make - 0x400; at < make + 0x400 && !reads; at += 4) {
+                    const uint32_t t = call(at);
+                    reads = t && std::find(count_stubs.begin(), count_stubs.end(), t) != count_stubs.end();
+                }
+                if (reads && a != found) {
+                    found = a;
+                    made = make;
+                    ++count;
+                }
+            }
+        }
+        if (count != 1) return none;
+        // the size of one friend: what the function multiplies the list's size by
+        uint32_t entry = 0;
+        for (uint32_t k = 0; k < 48 && !entry && code(made + 4 * k); ++k)
+            if ((e.u32(made + 4 * k) >> 26) == 7) entry = e.u32(made + 4 * k) & 0xffff;   // mulli
+        if (!entry) return none;
+        // the picker: the one unsigned compare with 100, followed by a branch on "greater", near a multiply by that size
+        uint32_t picker = 0;
+        int pickers = 0;
+        for (const Phdr &p : e.ph) {
+            if (p.type != PT_LOAD || !(p.flags & 1) || p.filesz < 8) continue;
+            const uint64_t words = p.filesz / 4;
+            for (uint64_t i = 0; i < words; ++i) {
+                const uint32_t w = be32(e.data, p.offset + i * 4);
+                if ((w & 0xfc20ffff) != 0x28000064) continue;   // cmplwi crN,rX,100
+                const uint32_t greater = ((w >> 23) & 7) * 4 + 1;
+                bool branch = false, size = false;
+                for (uint64_t j = i + 1; j <= i + 2 && j < words; ++j) {
+                    const uint32_t b = be32(e.data, p.offset + j * 4);
+                    branch = branch || ((b >> 26) == 16 && ((b >> 21) & 31) == 12 && ((b >> 16) & 31) == greater);
+                }
+                for (uint64_t j = i > 32 ? i - 32 : 0; j <= i + 32 && j < words; ++j) {
+                    const uint32_t m = be32(e.data, p.offset + j * 4);
+                    size = size || ((m >> 26) == 7 && (m & 0xffff) == entry);
+                }
+                if (branch && size) {
+                    picker = (uint32_t)(p.vaddr + i * 4);
+                    ++pickers;
+                }
+            }
+        }
+        if (pickers != 1) return none;
+        FriendList f;
+        f.capacity = found;
+        f.picker = picker;
+        f.entry_size = entry;
+        return f;
+    } catch (const std::exception &) {
+    }
+    return none;
 }
 
 MenuPage find_menu_page(const Elf &e, int game) {
@@ -1011,6 +1111,13 @@ InjectResult inject(const Elf &game, Layer layer, const LayerConfig &cfg) {
     if (cfg.game == 3 && r.plans.plans.empty()) {
         throw std::runtime_error(r.plans.present ? "the game's memory plan was found, but not the code that sets its four budgets"
                                                   : "the game's memory plan was not found (is this Uncharted 3?)");
+    }
+
+    // the game's friend list: PSN's 100 becomes the layer's 250 (the game keeps 100 when the place is not found)
+    r.friends = find_friend_list(game);
+    if (r.friends.capacity) {
+        set_word(r.friends.capacity, LI_R4 | FRIEND_CAPACITY);
+        set_word(r.friends.picker, (game.u32(r.friends.picker) & 0xffff0000) | 99);
     }
 
     // our segments at the end of the file, and two program headers for them

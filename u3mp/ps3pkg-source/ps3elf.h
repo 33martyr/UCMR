@@ -150,6 +150,28 @@ struct MemoryPlans {
     std::vector<BudgetTable> tables;
 };
 MemoryPlans find_memory_plans(const Elf &e);
+// The game's own friend list. Both games make one object for it at start, with room for 100 friends (PSN's limit) and
+// 50 players met, and cut a longer list from the console down to that room. RPCN has no such limit, and the layer
+// keeps FRIEND_CAPACITY friends (ppu/np_basic.cpp, MAX_FRIENDS), so the maker raises the game's number to the same.
+// The list's memory is taken once, at start, by the game's own allocator: 150 more entries are about 110 KiB in
+// Uncharted 3 (752 bytes each) and 90 KiB in Uncharted 2 (612 bytes each).
+// One more place in each game counts on 100: the routine that picks one friend at random among those that pass its
+// test. It
+// collects their numbers into room for 100 but stops only after the 101st, which a list of 100 cannot reach. The
+// maker makes it stop after the 100th (its compare with 100 becomes a compare with 99), so it stays inside its room.
+// Found in the player's executable:
+//   - capacity: the one `li r4,100` that has `li r5,50` beside it and is followed by a call to a function that keeps
+//     its second argument at object + 4, with a call of sceNpBasicGetFriendListEntryCount's import within 1 KiB of
+//     that function (the function that reads the list);
+//   - entry_size: what that function multiplies the list's size by (its first mulli);
+//   - picker: the one `cmplwi rX,100` that is followed by a branch on "greater" and has a multiply by entry_size
+//     within 32 instructions.
+// All zero when a place is missing or there is more than one (the game then keeps its 100 and nothing is changed).
+enum : uint32_t { FRIEND_CAPACITY = 250 };
+struct FriendList {
+    uint32_t capacity = 0, picker = 0, entry_size = 0;
+};
+FriendList find_friend_list(const Elf &e);
 struct HookResult {
     uint32_t nid = 0, entry = 0, slot = 0;
     std::vector<uint32_t> stubs;   // patched stub addresses
@@ -168,6 +190,7 @@ struct InjectResult {
     uint32_t help_bar = 0;                     // find_help_bar's answer, written into rt::Config (0 = none)
     MemoryPlans plans;                         // find_memory_plans' answer
     uint32_t budget_moved = 0;                 // bytes moved, in each plan or table, to "code and data"
+    FriendList friends;                        // find_friend_list's answer: the two instructions changed (zero = none)
 };
 
 // The front end's prompt bar ("Options" / "Credits" under the main menu): the method table of the class that answers,

@@ -205,6 +205,9 @@ int make(const json::Value &req) {
         emit("note", "memory plan: " + std::to_string(r.budget_moved >> 20) + " MiB moved from " +
                          (r.plans.tables.empty() ? "the hidden loading heap" : "the I/O loading heap") + " to code and data, for the layer");
 
+    emit("note", r.friends.capacity ? "friend list: the game's own list holds " + std::to_string(FRIEND_CAPACITY) + " friends instead of 100"
+                                  : "friend list: the places that set the game's list size were not found; it stays at 100 friends");
+
     emit("step", "Writing the package");
     const std::string build_txt = "game=" + game + "\ntitle_id=" + title + "\napp_ver=" + app_ver + "\nbuild=" + time +
                                   "\nlayer_version=" + layer_version + "\nlayer_bytes=" + std::to_string(layer.image.size()) +

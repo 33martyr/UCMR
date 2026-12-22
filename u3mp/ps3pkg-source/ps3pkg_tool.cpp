@@ -86,6 +86,8 @@ int cmd_inject(int argc, char **argv) {
                     t.code_total_size >> 10, t.io_total_size >> 10, r.budget_moved >> 10);
     if (r.plans.plans.empty() && r.plans.tables.empty())
         std::printf("memory plan: %s\n", r.plans.present || r.plans.table_names ? "names found, budgets not" : "none");
+    std::printf("friend list: %s (li at %08x, picker at %08x, %u bytes a friend)\n", r.friends.capacity ? "100 -> 250" : "not found, stays at 100",
+                r.friends.capacity, r.friends.picker, r.friends.entry_size);
     if (r.page.found)
         std::printf("menu page: entry %08x toc %08x menu %08x show %08x alloc %08x page %08x %08x widget %08x add %08x context %08x %08x (%u) title %08x\n",
                     r.page.entry, r.page.toc, r.page.menu, r.page.show_page, r.page.alloc, r.page.page_init, r.page.page_record,
@@ -201,6 +203,25 @@ int cmd_verify(const std::string &orig_path, const std::string &patched_path, co
         }
         std::printf("memory plan: %lld KiB moved from the hidden loading heap to code and data (the layer takes %llu KiB)\n",
                     (long long)(moved[0] >> 10), (unsigned long long)(ours >> 10));
+    }
+    // the friend list (ps3elf.h, find_friend_list): the immediates of the li (100 -> 250) and of the picker's compare
+    // (100 -> 99), both changed or neither
+    const FriendList fl = find_friend_list(a);
+    if (fl.capacity) {
+        for (uint32_t at : {fl.capacity, fl.picker})
+            for (uint64_t j = 2; j < 4; ++j) allowed.insert((uint64_t)a.off(at, 4) + j);
+        const uint32_t size = b.u32(fl.capacity) & 0xffff, stop = b.u32(fl.picker) & 0xffff;
+        const bool raised = size == FRIEND_CAPACITY && stop == 99, kept = size == 100 && stop == 100;
+        if ((b.u32(fl.capacity) >> 16) != (a.u32(fl.capacity) >> 16) || (b.u32(fl.picker) >> 16) != (a.u32(fl.picker) >> 16) ||
+            (!raised && !kept)) {
+            std::printf("FAIL: friend list: the instructions at %08x and %08x are %08x and %08x\n", fl.capacity, fl.picker,
+                        b.u32(fl.capacity), b.u32(fl.picker));
+            return 1;
+        }
+        std::printf("friend list: the game's list holds %u friends (li at %08x), its picker stops after %u (compare at %08x)\n", size,
+                    fl.capacity, stop + 1, fl.picker);
+    } else {
+        std::printf("friend list: the places that set the game's list size were not found (100 friends)\n");
     }
     if (b.data.size() < a.data.size()) {
         std::printf("FAIL: the patched file is shorter\n");
