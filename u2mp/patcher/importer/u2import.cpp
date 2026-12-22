@@ -2898,7 +2898,8 @@ void Importer::settle(bool force) {
 // server. Exit 0: in place; 1: no set fits (the import is not changed); 4: make this server's set from its own copy now.
 int Importer::place() {
     const std::string id = servers::id_of(a.dns), to = servers::fallback_id(out, id, shipped_id_text());
-    if (to != id && !strip(a.dns).empty() && data2_usable(servers::folder(out, id) / "data2" / DATA2_ID / "USRDIR")) {
+    if (to != id && !strip(a.dns).empty() && data2_usable(servers::folder(out, id) / "data2" / DATA2_ID / "USRDIR") &&
+        servers::first_try(out, id, shipped_id_text())) {
         lg("server sets: server " + id + " has no set for this import: made now from its own game data on this PC");
         return 4;
     }
@@ -3123,7 +3124,18 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
             std::fprintf(stderr, "usage: u2import --ps4 <folder> --ps3 <folder> --out <folder> [options] | --shipped-id\n");
             return 2;
         }
-        return Importer(a).run();
+        const std::string server = a.server_only || !a.only.empty() ? std::string() : servers::last_used(P(a.out));
+        const int done = Importer(a).run();
+        // then the files of the server the player had last, from its game data on this PC (no server asked): PLAY finds
+        // them ready (Importer::place) and does not make them while the player waits for the game
+        if (done == 0 && !server.empty()) {
+            Args s = a;
+            s.dns = server;
+            s.server_only = s.no_fetch = true;
+            s.update = s.keep_ps3 = false;
+            Importer(s).run();
+        }
+        return done;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "u2import: %s\n", e.what());
         return 1;

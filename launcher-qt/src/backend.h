@@ -103,6 +103,7 @@ private:
     bool m_closed = false;
     QTimer m_poll;
     QVariantMap m_chrome;
+    QElapsedTimer m_starting;      // since a PLAY press whose game does not run yet (play)
     bool m_messageShown = false;   // a message came since the last model without a preparing game: play() is not held back
     QVariantList m_page;
     QVariantMap m_native;   // what native pages are built from, as the Python side sends it with each model:

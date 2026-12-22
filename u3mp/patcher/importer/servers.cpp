@@ -78,9 +78,34 @@ std::vector<std::string> set_ids(const fs::path &data) {
 
 }  // namespace
 
+namespace {
+bool is_server_id(const std::string &s) {
+    return s.size() == 11 && s[0] == 's' && s.find_first_not_of("0123456789abcdef", 1) == std::string::npos;
+}
+}  // namespace
+
 std::string id_of(const std::string &dns) {
     const std::string d = strip(dns);
+    if (is_server_id(d)) return d;
     return d.empty() ? "local" : "s" + sha256_hex(d).substr(0, 10);
+}
+
+std::string last_used(const fs::path &data) {
+    if (const std::string id = active(data).id; is_server_id(id)) return id;
+    std::string last;
+    fs::file_time_type made;
+    std::error_code ec;
+    for (fs::directory_iterator it(data / "servers", ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string id = S(it->path().filename());
+        if (!is_server_id(id)) continue;
+        std::error_code none;
+        const fs::file_time_type t = fs::last_write_time(it->path() / "out" / "set.json", none);
+        if (!none && (last.empty() || t > made)) {
+            last = id;
+            made = t;
+        }
+    }
+    return last;
 }
 
 fs::path folder(const fs::path &data, const std::string &id) { return data / "servers" / P(id); }
@@ -225,6 +250,14 @@ Active active(const fs::path &data) {
 std::string import_id(const fs::path &data) {
     const std::string id = active(data).id;
     return id.empty() ? id_of("") : id;
+}
+
+bool first_try(const fs::path &data, const std::string &id, const std::string &recipe) {
+    const fs::path note = folder(data, id) / "tried.txt";
+    std::error_code ec;
+    if (fs::exists(note, ec) && strip(read_text(note)) == recipe) return false;
+    write_text(note, recipe + "\n");
+    return true;
 }
 
 std::string fallback_id(const fs::path &data, const std::string &id, const std::string &recipe) {
