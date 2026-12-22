@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -236,6 +237,7 @@ const char *server_tables_unfit(uint64_t maps_v, uint64_t games_v, const uint8_t
 // ---------------------------------------------------------------------------------------------
 // Module state.
 
+std::map<uint32_t, uint64_t> g_values;       // every symbol of the net-patch9 last loaded, also the ones the PS4 game keeps
 std::atomic<bool> g_online_weapons{false};   // the last load bound net-patch9's own online weapon settings map
 bool g_ready = false;
 int g_bound = 0;                  // symbols the last load bound
@@ -278,6 +280,10 @@ uint64_t netpatch_hash(const uint8_t *data, size_t size) {
     return h ? h : 1;
 }
 
+const uint8_t *netpatch_value(uint32_t sid) {
+    const auto it = g_values.find(sid);
+    return it == g_values.end() ? nullptr : reinterpret_cast<const uint8_t *>(uintptr_t(it->second));
+}
 uint64_t netpatch_file_hash() { return g_hash.load(std::memory_order_acquire); }
 bool netpatch_online_weapons() { return g_online_weapons.load(std::memory_order_acquire); }
 bool netpatch_server_map(uint32_t map) {
@@ -370,6 +376,10 @@ int netpatch_load() {
         server_maps = table_at(reinterpret_cast<const uint8_t *>(uintptr_t(maps_v))).count - table_at(g_ps4_maps).count;
         server_games = table_at(reinterpret_cast<const uint8_t *>(uintptr_t(games_v))).count - table_at(g_ps4_games).count;
     }
+
+    g_values.clear();
+    for (uint32_t i = 0; i < count; ++i)
+        g_values[get<uint32_t>(block + 0x28 + 16 * uint64_t(i))] = get<uint64_t>(block + 0x30 + 16 * uint64_t(i));
 
     int bound = 0, rebound = 0, kept = 0, not_bound = 0;
     std::set<uint32_t> in_file;

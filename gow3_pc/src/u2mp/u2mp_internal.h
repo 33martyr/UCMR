@@ -121,6 +121,8 @@ void install_tier2(int &installed);     // tier2.cpp: event/data fallbacks that 
 bool tier2_patch_weapon_damage();        // tier2.cpp: retry until the weapon table is loaded
 int netpatch_load();                    // netpatch.cpp: bind net-patch9's symbols when MP is entered (again when the file changed)
 uint64_t netpatch_hash(const uint8_t *data, size_t size);  // netpatch.cpp: a file's hash (FNV-1a 64, never 0)
+const uint8_t *netpatch_value(uint32_t sid);   // netpatch.cpp: that symbol's value in the server's file last loaded, also when
+                                               // the PS4 game keeps its own (dc_lookup finds that one); NULL without
 uint64_t netpatch_file_hash();          // netpatch.cpp: netpatch_hash of the net-patch9 last bound, 0 for none
 bool netpatch_online_weapons();         // netpatch.cpp: net-patch9's own online weapon settings map is bound (PS3 values)
 bool netpatch_server_map(uint32_t map); // netpatch.cpp: a map of the server's bound map table that the PS4 game lacks
