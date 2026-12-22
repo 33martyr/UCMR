@@ -1529,31 +1529,72 @@ constexpr WeaponRun kU2NetGameRuns[] = {
     {0x68, 0x6c, 0x70, 'P'}, {0x6c, 0x74, 0x78, 'W'}, {0x74, 0x78, 0x80, 'P'}, {0x78, 0x80, 0x88, 'W'},
 };
 
-// the units of the net games array at [s3, e3) (its type word first) when the module's *net-games* points at it;
-// nullopt when it does not, or when a record does not fit the layout (it then keeps the learned / generic layout)
-std::optional<std::vector<SUnit>> u2_net_games_units(const Mod &m, int64_t s3, int64_t e3) {
+// a net game's task list (record +0x48; the tasks a mode can start at, co-op and its variants): {default task *; s32
+// count; task *}. The default is null in the co-op games, and a task's own pointer in the survival ones: a null pointer
+// has no relocation, so the learned and generic layouts took it for a 4-byte word and moved everything after it (the
+// game then read the task pointer from the wrong place). Both layouts are net.bin's (checked as the net games are).
+constexpr int64_t kU2TaskListBody = 0xc, kU2TaskListBody4 = 0x18, kU2TaskBody = 0x20, kU2TaskBody4 = 0x28;
+constexpr WeaponRun kU2TaskListRuns[] = {{0x0, 0x4, 0x0, 'P'}, {0x4, 0x8, 0x8, 'W'}, {0x8, 0xc, 0x10, 'P'}};
+constexpr WeaponRun kU2TaskRuns[] = {{0x0, 0x8, 0x0, 'W'}, {0x8, 0xc, 0x8, 'P'}, {0xc, 0x20, 0x10, 'W'}};
+
+// the units of `count` records (PS3 `size3` bytes each, PS4 `size4`) in the object at [s3, e3) (its type word first);
+// nullopt when a record does not fit the layout (it then keeps the learned / generic layout)
+template <size_t N>
+std::optional<std::vector<SUnit>> u2_records_units(const Mod &m, int64_t s3, int64_t e3, int64_t count, int64_t size3, int64_t size4,
+                                                   const WeaponRun (&runs)[N]) {
     const int64_t body = s3 + 4;
-    int64_t count = -1;
-    for (const auto &s : m.syms)
-        if (s.s == kU2NetGames && s.v + 8 <= m.d.size() && m.is_slot(s.v + 4) && int64_t(m.ptr(s.v + 4)) == body)
-            count = int64_t(m.u32(s.v));
-    if (count <= 0 || e3 - body < count * kU2NetGameBody) return std::nullopt;
+    if (count <= 0 || count > (e3 - body) / size3) return std::nullopt;
     std::vector<SUnit> out{{0, 0, 'T', false}};
     for (int64_t k = 0; k < count; k++)
-        for (const WeaponRun &r : kU2NetGameRuns)
+        for (const WeaponRun &r : runs)
             for (int64_t o = r.from; o < r.to; o += 4) {
-                const int64_t at = body + k * kU2NetGameBody + o;
+                const int64_t at = body + k * size3 + o;
                 if (r.kd == 'W' && m.is_slot(uint64_t(at))) return std::nullopt;
                 if (r.kd == 'P' && !m.is_slot(uint64_t(at)) && m.u32(uint64_t(at)) != 0) return std::nullopt;
-                out.push_back({at - s3, 4 + k * kU2NetGameBody4 + r.to4 + (o - r.from), r.kd, false});
+                out.push_back({at - s3, 4 + k * size4 + r.to4 + (o - r.from), r.kd, false});
             }
     // after the records up to the next object: padding and strings no pointer reaches (a server module leaves
     // net25-*.pak.diff names there), which nothing can read; dropped. A pointer there keeps the other layout.
-    for (int64_t at = body + count * kU2NetGameBody; at + 4 <= e3; at += 4) {
+    for (int64_t at = body + count * size3; at + 4 <= e3; at += 4) {
         if (m.is_slot(uint64_t(at))) return std::nullopt;
         out.push_back({at - s3, -1, 'D', false});
     }
     return out;
+}
+
+// where the module's net games are, and their task lists and task arrays: body offset -> number of records
+struct U2NetGames {
+    std::map<int64_t, int64_t> games, lists, tasks;
+    bool has(int64_t body) const { return games.count(body) || lists.count(body) || tasks.count(body); }
+};
+U2NetGames u2_net_games(const Mod &m) {
+    U2NetGames g;
+    for (const auto &s : m.syms) {
+        if (s.s != kU2NetGames || s.v + 8 > m.d.size() || !m.is_slot(s.v + 4)) continue;
+        const int64_t recs = int64_t(m.ptr(s.v + 4)), count = int64_t(m.u32(s.v));
+        g.games[recs] = count;
+        for (int64_t k = 0; k < count && recs + (k + 1) * kU2NetGameBody <= int64_t(m.d.size()); k++) {
+            const uint64_t slot = uint64_t(recs + k * kU2NetGameBody + 0x48);
+            if (!m.is_slot(slot)) continue;
+            const uint64_t list = m.ptr(slot);
+            if (list + uint64_t(kU2TaskListBody) > m.d.size()) continue;
+            g.lists[int64_t(list)] = 1;
+            if (m.is_slot(list + 8)) g.tasks[int64_t(m.ptr(list + 8))] = int64_t(m.u32(list + 4));
+        }
+    }
+    return g;
+}
+
+// the units of the object at [s3, e3) when it is the net games array, one of their task lists or task arrays
+std::optional<std::vector<SUnit>> u2_net_games_units(const U2NetGames &g, const Mod &m, int64_t s3, int64_t e3) {
+    const int64_t body = s3 + 4;
+    if (const auto it = g.games.find(body); it != g.games.end())
+        return u2_records_units(m, s3, e3, it->second, kU2NetGameBody, kU2NetGameBody4, kU2NetGameRuns);
+    if (const auto it = g.lists.find(body); it != g.lists.end())
+        return u2_records_units(m, s3, e3, it->second, kU2TaskListBody, kU2TaskListBody4, kU2TaskListRuns);
+    if (const auto it = g.tasks.find(body); it != g.tasks.end())
+        return u2_records_units(m, s3, e3, it->second, kU2TaskBody, kU2TaskBody4, kU2TaskRuns);
+    return std::nullopt;
 }
 
 // extend a learned unit list to cover n3 PS3 bytes by repeating its tail period
@@ -1722,7 +1763,10 @@ Bytes Converter::convert(const Bytes &d3, Counts *rep_) const {
     if (!m.be) throw Stop("ValueError: input is not a PS3 module");
     const Impl &I = *p;
     // ---- plan
-    auto decide = [&](size_t, const std::string &fk, uint32_t h) {
+    const U2NetGames net_games = g_u2 ? u2_net_games(m) : U2NetGames{};
+    const std::vector<int64_t> tg = g_u2 ? targets(m) : std::vector<int64_t>{};
+    auto decide = [&](size_t i, const std::string &fk, uint32_t h) {
+        if (g_u2 && net_games.has(tg[i])) return true;   // these always have a type word
         for (const auto &k_ : {std::optional<std::string>(fk), tailkey(fk, 1)}) {
             if (!k_) continue;
             auto it = I.hdrtab.find(*k_);
@@ -1806,8 +1850,8 @@ Bytes Converter::convert(const Bytes &d3, Counts *rep_) const {
                 continue;
             }
         }
-        if (g_u2 && ob.hdr && *ob.hdr == 0x1ed2e0a2)   // the remaster's net games record layout
-            if (auto us = u2_net_games_units(m, s3, e3)) {
+        if (g_u2 && ob.hdr)   // the remaster's layout of the net games and their task lists
+            if (auto us = u2_net_games_units(net_games, m, s3, e3)) {
                 rep["u2-net-games"]++;
                 pl.kind = "units", pl.align = 16, pl.endround = 8, pl.units = std::move(*us);
                 plans.push_back(std::move(pl));

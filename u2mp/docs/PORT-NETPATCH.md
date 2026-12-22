@@ -90,7 +90,8 @@ Test import written to `scratch/u2mp/import-test/u2data/build/main/dc1/ps4/net-p
   fixed rows, 0x654c80). A server's own maps (Night Village and the others) are then offered when the level registry
   names their package (dlc.cpp). A file without fitting tables, a missing or rejected file binds the PS4 ones again.
   The import writes the remaster's `*net-games*` record layout (0x80 -> 0x90 bytes) and the maps' package and
-  level names as strings since NETPATCH_VERSION u2dc3 (dctools/dcconv.cpp). Keeps 48 hash
+  level names as strings since NETPATCH_VERSION u2dc3 (dctools/dcconv.cpp), and the task lists of the co-op
+  games (null default task: 0xc -> 0x18 bytes, tasks 0x20 -> 0x28) since u2dc4. Keeps 48 hash
   nodes free for later modules. Logs bound / kept counts and whether `0x8cf8e1cc` is now defined. Missing or
   bad file: logs and returns.
 
