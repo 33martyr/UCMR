@@ -23,7 +23,9 @@ enum : int32_t {
 enum : int32_t { PS_OFFLINE = 0, PS_OUT_OF_CONTEXT = 1, PS_IN_CONTEXT = 2 };
 // SceNpBasicPresenceDetails (v1): title[128], status[64], comment[64], data[128], u32 size, s32 state = 392 bytes
 enum : uint32_t { PD_TITLE = 0, PD_STATUS = 128, PD_COMMENT = 192, PD_DATA = 256, PD_SIZE = 384, PD_STATE = 388 };
-enum : uint32_t { MAX_FRIENDS = 100, MAX_EVENTS = 32, HISTORY = 32 };
+// MAX_FRIENDS: what RPCN friends the layer keeps; the maker raises the game's own list (100 on PSN) to the same number
+// (ps3elf.cpp, find_friend_capacity). HISTORY: the game's Players Met list holds 50.
+enum : uint32_t { MAX_FRIENDS = 250, MAX_EVENTS = 32, HISTORY = 50, HISTORY_WAIT = 120 };
 
 struct Friend {
     char name[17];
@@ -47,8 +49,10 @@ struct State {
     uint32_t nfr;
     Event ev[MAX_EVENTS];
     uint32_t eh, et;   // ring
-    char history[HISTORY][17];
+    char history[HISTORY][17];   // players met, newest last; kept in USRDIR/ucmr/players.txt (one name a line)
     uint32_t nhist;
+    uint32_t hist_due;           // frames until the list is written (0: nothing to write)
+    char hist_text[HISTORY * 18 + 1];
     // our presence (SetPresenceDetails), re-sent after every login
     char title[128], status[64], comment[64];
     uint8_t data[128];
@@ -144,10 +148,54 @@ void send_presence_locked() {
     if (rpcn::set_presence(com, g_s->title, g_s->status, g_s->comment, g_s->data, g_s->dlen)) g_presence_due = false;
 }
 
+// The players met list as a file: one name a line, oldest first.
+void history_path(char *out, uint32_t cap) { rt::snprintf(out, cap, "%s/ucmr/players.txt", rt::usrdir()); }
+
+void history_load() {   // at start, before the game asks
+    State &s = *g_s;
+    char path[192];
+    history_path(path, sizeof path);
+    const int32_t n = rt::file_read(path, s.hist_text, sizeof s.hist_text - 1);
+    for (int32_t i = 0; i < n && s.nhist < HISTORY;) {
+        char name[17];
+        uint32_t k = 0;
+        bool whole = true;
+        for (; i < n && s.hist_text[i] != '\n' && s.hist_text[i] != '\r'; i++) {
+            if (k < 16) name[k++] = s.hist_text[i];
+            else whole = false;
+        }
+        while (i < n && (s.hist_text[i] == '\n' || s.hist_text[i] == '\r')) i++;
+        name[k] = 0;
+        if (whole && np::npid_name_ok(name)) rt::str_copy(s.history[s.nhist++], 17, name);
+    }
+    if (s.nhist) rt::log("np: %u players met read", s.nhist);
+}
+
+// Written on the main thread a moment after the last change, so a match that adds ten players writes once.
+void history_save_due() {
+    char path[192];
+    uint32_t n = 0;
+    {
+        rt::Guard l(g_lock);
+        if (!g_s || !g_s->hist_due || --g_s->hist_due) return;
+        State &s = *g_s;
+        for (uint32_t i = 0; i < s.nhist; i++) {
+            const uint32_t k = (uint32_t)rt::str_len(s.history[i]);
+            rt::mem_copy(s.hist_text + n, s.history[i], k);
+            n += k;
+            s.hist_text[n++] = '\n';
+        }
+    }
+    // hist_text is written under the lock only here, on this thread
+    history_path(path, sizeof path);
+    if (!rt::file_write(path, g_s->hist_text, n)) rt::log("np: could not write players.txt");
+}
+
 void frame() {
     struct Tell { int32_t event, ret; };
     Tell t[MAX_EVENTS];
     uint32_t n = 0, opd, arg;
+    history_save_due();
     {
         rt::Guard l(g_lock);
         if (!g_s) return;
@@ -184,6 +232,7 @@ namespace np {
 void basic_init() {
     g_s = (State *)rt::alloc_zero(sizeof(State));
     if (!g_s) rt::log("np: no memory for the friend list (%u bytes)", (uint32_t)sizeof(State));
+    else history_load();
     rt::on_frame(frame);
 }
 
@@ -546,7 +595,8 @@ extern "C" int32_t np_basic_get_custom_invitation_entry_count(uint32_t count) {
 }
 UCMR_HOOK(0xa8afa7d4, np_basic_get_custom_invitation_entry_count)
 
-// Players history: a local list (newest last) for this boot.
+// Players history: a local list (newest last), kept in a file across starts (history_load / history_save_due). The
+// game's Players Met tab reads it, and sends a friend request for a player chosen there with sceNpBasicAddFriend.
 // sceNpBasicAddPlayersHistory(const SceNpId *npid, const char *description)
 extern "C" int32_t np_basic_add_players_history(uint32_t npid, uint32_t description) {
     if (!active()) return rt::orig(0x168a3117, npid, description);
@@ -566,6 +616,7 @@ extern "C" int32_t np_basic_add_players_history(uint32_t npid, uint32_t descript
         s.nhist--;
     }
     rt::str_copy(s.history[s.nhist++], 17, name);
+    s.hist_due = HISTORY_WAIT;
     return 0;
 }
 UCMR_HOOK(0x168a3117, np_basic_add_players_history)

@@ -134,6 +134,35 @@ it cannot show that the "code and data" check passes on a console. For that the 
 the layer's version and `free memory <free> KiB of <total> KiB`. The second number repeats whenever free memory
 reaches a new low.
 
+## The friend list: 250 friends, and Players Met kept (`find_friend_list`, `ppu/np_basic.cpp`)
+
+PSN allowed 100 friends, and both games are built for that: at start they make one friend list object with room for
+100 friends and 50 players met, and cut a longer list from the console down to that room. RPCN has no such limit (the
+PC games already take 250), so the package raises both sides to 250:
+
+- **The layer** keeps up to 250 friends from RPCN's sign-in reply (`MAX_FRIENDS`). The list is part of the state the
+  layer takes once at start from its own 512 KiB heap: 150 more friends of 420 bytes are 62 KiB more, about 122 KiB in
+  use in all after start. The layer's two segments
+  stay at 960 KiB, so the memory plan still moves 1 MiB. With 250 friends that each carry the longest presence, the
+  state and the sign-in reply together take under half of the heap (host test `250 friends`).
+- **The maker** changes two instructions in the game, both found by pattern in the player's file and reported by
+  `ps3pkg_tool inject`; `verify` allows exactly these two immediates and wants both changed or neither:
+  - the size the list object is made with: `li r4,100` becomes `li r4,250`. The game takes the room once, at start,
+    from its own allocator: 150 more entries are about 110 KiB in Uncharted 3 (752 bytes a friend) and 90 KiB in
+    Uncharted 2 (612 bytes a friend);
+  - the routine that picks one friend at random among those that pass its test collects their numbers into room for
+    100, but stops only after the 101st. A list of 100 cannot reach that; a list of 250 can. Its compare with 100
+    becomes a compare with 99, so it stops after the 100th.
+  When a place is not found (another version of the game), nothing is changed, the game keeps its 100 and the maker
+  says so in a note.
+
+**Players Met.** Both games have a Players Met list beside the friend list and send a friend request for a player
+chosen there (`sceNpBasicAddFriend`); the layer passes that to RPCN as a friend request from the signed-in account.
+The console kept the list of players met; the layer keeps it in `USRDIR/ucmr/players.txt` (one name a line, the
+newest 50, written a moment after the last change), so the list is there again after a restart. RPCN makes two
+players friends when each has sent the other a request, so a request that came in is accepted by sending one back
+from Players Met. A request from somebody who is not in Players Met has no screen in the game.
+
 ## Hooks: the contract for layer code
 
 ```cpp
@@ -318,6 +347,27 @@ After that: a custom game (Deathmatch, The Sanctuary) is made on RPCN, the map l
 room. The host tests (`sh ppu/test/build_host.sh`) pass, 273 of 273; two of them were out of date (title user
 storage, ping info size). Not run yet: a room with a second player, and a real console.
 
+## Verification of the friend list (2026-12-21)
+
+- Host tests (`sh ppu/test/build_host.sh`), 347 of 347: 300 friends in a sign-in reply give 250 through the hooks
+  with the last one's presence intact; Players Met is read from the file, holds 50, is written once after a burst
+  of changes, and a friend request for an entry reaches the RPCN client.
+- `ps3pkg_tool inject` and `verify` on Uncharted 3 1.19 and Uncharted 2 1.10: both places found, exactly those words
+  changed, the memory plan unchanged (1 MiB moved, the layer takes 960 KiB).
+- RPCS3, each game started twice without input, once with the layer and maker as they were and once with a scratch
+  layer (not committed) that fills the list to 250 made-up friends, most of them online in the game. The `free
+  memory` lows in `ps3net.log` are the same at the same points: Uncharted 2 7584 and 6828 KiB in both runs,
+  Uncharted 3 9152 and 8180 KiB in both. So up to the main menu neither the layer's longer list nor the games' larger one takes from
+  the console's free memory; no out-of-memory message in either game's log.
+  - Uncharted 2, a third run with input: RPCN sign-in, the Party Up screen lists the made-up friends (seen
+    scrolled to about the 70th online one) and the three names put into `players.txt` under Players Met, and a
+    custom game room is made.
+  - Uncharted 3: RPCN refused the sign-in in its runs (error 6), so its friend screen was not opened.
+- The maker itself (`ucmr_ps3pkg --request`) makes both packages and says `friend list: the game's own list holds
+  250 friends instead of 100`.
+- **Not seen yet in either game: an entry past the 100th on screen.** Also not run: a friend request sent from
+  Players Met to a real account, a full match with 250 friends, Uncharted 2 1.09, and a real console.
+
 ## Open (needs the lead's boot test)
 
 - RPCS3 boot of the fixed layout (the "Unexpected segments state" message should be gone); a real PS3. Whether sys_net, cellFs
@@ -327,3 +377,6 @@ storage, ping info size). Not run yet: a room with a second player, and a real c
 - Uncharted 2 has not run on a real console. The plan change follows the same reasoning as Uncharted 3's, but a console
   counts more memory in use than RPCS3, and how much room Uncharted 2 leaves for the layer's own allocations there is
   not known. The log's `free memory` lines give the numbers.
+- The friend list at 250: how much room the games' own allocators have left for the larger list during a full match is
+  not measured (RPCS3 runs to a custom game room show no out-of-memory message). A console's `free memory` lines and
+  the game's messages in its log would show it.

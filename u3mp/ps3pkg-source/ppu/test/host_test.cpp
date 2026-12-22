@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -289,7 +290,77 @@ static void test_login_and_friends() {
     CHECK(hook(0xec0a1fbf, {npid, buf, 4}) == (int32_t)np::BASIC_ERROR_NOT_CONNECTED);
     CHECK(hook(0xec0a1fbf, {npid, buf, 513}) == (int32_t)np::BASIC_ERROR_EXCEEDS_MAX);
     // players history
-    CHECK(hook(0x168a3117, {npid, 0}) == 0 && hook(0xa15f35fe, {0, cnt}) == 0 && rt::get_be32(G(cnt)) == 1);
+    CHECK(hook(0x168a3117, {npid, 0}) == 0 && hook(0xa15f35fe, {0, cnt}) == 0 && rt::get_be32(G(cnt)) == 3);   // two from the file
+}
+
+
+// The friend list at RPCN's size: 300 friends in the Login reply, each with the longest presence. The layer keeps
+// MAX_FRIENDS (250, np_basic.cpp) and the reply and the list fit the layer's 512 KiB heap with room to spare.
+static void test_many_friends() {
+    const size_t before = rt_host::heap_in_use();
+    std::vector<uint8_t> b;
+    auto str = [&](const std::string &s) { b.insert(b.end(), s.c_str(), s.c_str() + s.size() + 1); };
+    auto u32 = [&](uint32_t v) { uint8_t x[4]; rt::put_le32(x, v); b.insert(b.end(), x, x + 4); };
+    u32(300);
+    for (int i = 0; i < 300; i++) {
+        char name[17];
+        snprintf(name, sizeof name, "friend_%03d", i);
+        str(name);
+        b.push_back(i % 2);
+        b.insert(b.end(), (const uint8_t *)"NPWR01216_00", (const uint8_t *)"NPWR01216_00" + 12);
+        str(std::string(127, 't')); str(std::string(63, 's')); str(std::string(63, 'c'));
+        u32(128);
+        b.insert(b.end(), 128, (uint8_t)i);
+    }
+    u32(0); u32(0);
+    np::basic_on_login(b.data(), (uint32_t)b.size());
+    uint32_t cnt = rt_host::galloc(4), npid = rt_host::galloc(36), user = rt_host::galloc(212), pres = rt_host::galloc(392);
+    CHECK(hook(0xafef640d, {cnt}) == 0 && rt::get_be32(G(cnt)) == 250);
+    CHECK(hook(0x04372385, {249, npid}) == 0 && !memcmp(G(npid), "friend_249", 11));
+    CHECK(hook(0x04372385, {250, npid}) == (int32_t)np::BASIC_ERROR_INVALID_ARGUMENT);
+    CHECK(hook(0x32c78a6a, {249, user, pres, 0}) == 0 && !memcmp(G(user), "friend_249", 11) &&
+          rt::get_be32(G(pres) + 384) == 128 && G(pres)[256] == 249 && strlen((char *)G(pres)) == 127);
+    CHECK(rt_host::heap_in_use() == before);   // the list is part of the state taken at start, nothing more is taken
+    // what the console would hold at the worst moment: the state, plus the reply's packet while it is read
+    const size_t worst = rt_host::heap_in_use() + b.size();
+    printf("  250 friends: %zu bytes in use, %zu with the Login reply in memory (heap: %u)\n", rt_host::heap_in_use(), worst, 512u * 1024);
+    CHECK(worst < 512u * 1024 / 2);
+}
+
+// Players met: the list read at start (main wrote two good names and two bad lines), 50 kept, written a moment after
+// the last change, and a friend request for one of them.
+static void test_players_met(const std::string &file) {
+    uint32_t cnt = rt_host::galloc(4), npid = rt_host::galloc(36);
+    auto count = [&] { return hook(0xa15f35fe, {0, cnt}) == 0 ? rt::get_be32(G(cnt)) : 99999u; };
+    auto name_at = [&](uint32_t i) { return hook(0xbab91fc9, {0, i, npid}) == 0 ? std::string((char *)G(npid)) : std::string("?"); };
+    auto read = [&] {
+        std::string t(2048, 0);
+        const int32_t n = rt::file_read(file.c_str(), &t[0], 2048);
+        t.resize(n > 0 ? (size_t)n : 0);
+        return t;
+    };
+    CHECK(count() == 3 && name_at(0) == "met_one" && name_at(1) == "met_two" && name_at(2) == "alice");
+    for (int i = 0; i < 200; i++) rt_host::run_frame();
+    CHECK(read() == "met_one\nmet_two\nalice\n");
+    for (int i = 0; i < 60; i++) {
+        char name[17];
+        snprintf(name, sizeof name, "rival_%02d", i);
+        rt::mem_set(G(npid), 0, 36);
+        memcpy(G(npid), name, strlen(name));
+        CHECK(hook(0x168a3117, {npid, 0}) == 0);
+    }
+    CHECK(count() == 50 && name_at(0) == "rival_10" && name_at(49) == "rival_59");
+    CHECK(hook(0xbab91fc9, {0, 50, npid}) == (int32_t)np::BASIC_ERROR_INVALID_ARGUMENT);
+    rt_host::run_frame();
+    CHECK(read() == "met_one\nmet_two\nalice\n");   // not written on every change
+    for (int i = 0; i < 200; i++) rt_host::run_frame();
+    const std::string t = read();
+    CHECK(t.size() == 50 * 9 && t.compare(0, 9, "rival_10\n") == 0 && t.compare(t.size() - 9, 9, "rival_59\n") == 0);
+    // a friend request for a player met: offline here, so the game is told it is not connected (online it goes to RPCN)
+    CHECK(hook(0xbab91fc9, {0, 7, npid}) == 0);
+    const int32_t r = hook(0x27c69eba, {npid, 0, 0});
+    printf("  friend request for %s while offline: %08x\n", (char *)G(npid), (uint32_t)r);
+    CHECK(r != 0);
 }
 
 static std::vector<uint8_t> make_ticket() {
@@ -1410,7 +1481,15 @@ static void test_live(const char *host, uint16_t port) {
 
 int main(int argc, char **argv) {
     bool live = argc > 1 && !strcmp(argv[1], "--live");
-    rt_host::init(3, "BLUS30758", ".");
+    // the game folder of the test: a folder of its own, with a players met list from "an earlier start" in it
+    std::error_code fe;
+    const std::filesystem::path usr = std::filesystem::temp_directory_path(fe) / "ucmr-ps3net-host-test";
+    std::filesystem::remove_all(usr, fe);
+    std::filesystem::create_directories(usr / "ucmr", fe);
+    const std::string usrdir = usr.generic_string(), met = usrdir + "/ucmr/players.txt";
+    const char met_text[] = "met_one\r\nmet_two\n\nthis_name_is_far_too_long\nx\n";
+    rt::file_write(met.c_str(), met_text, sizeof met_text - 1);
+    rt_host::init(3, "BLUS30758", usrdir.c_str());
     rt_host::quiet(true);
     g_errno_loc = rt_host::galloc(4);
     rt_host::set_import(0x6005cde1, f_errno_loc);
@@ -1424,6 +1503,7 @@ int main(int argc, char **argv) {
     printf("framing / proto3\n");   test_framing_pb();
     printf("packets\n");            test_packets();
     printf("login + friends + basic\n"); test_login_and_friends();
+    printf("players met\n");        test_players_met(met);
     printf("manager\n");            test_manager();
     printf("lookup / bandwidth\n"); test_util();
     printf("matching2 bodies\n");   test_m2_bodies();
@@ -1434,7 +1514,9 @@ int main(int argc, char **argv) {
     printf("password\n");           test_password();
     printf("signaling + P2P loopback\n"); test_loopback();
     if (live) { printf("live RPCN greeting\n"); test_live("np.rpcs3.net", 31313); }
+    printf("250 friends\n");        test_many_friends();
     printf("heap: %zu bytes in use, peak %zu\n", rt_host::heap_in_use(), rt_host::heap_peak());
+    std::filesystem::remove_all(usr, fe);
     printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
