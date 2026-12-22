@@ -1,5 +1,6 @@
 // ps4link.cpp - see ps4link.h.
 #include "ps4link.h"
+#include "held_runs.h"
 
 #include <cstring>
 #include <stdexcept>
@@ -37,26 +38,18 @@ Bytes make_link(const Bytes& retail, const Bytes& target) {
     where.reserve(retail.size() / 4 + 1);
     for (size_t o = 0; o + WINDOW <= retail.size(); o += 4) where.emplace(window_hash(&retail[o]), uint32_t(o));
 
-    Bytes ops, pending;
-    auto flush = [&]() {
-        if (pending.empty()) return;
-        ops.push_back('I');
-        put64(ops, pending.size());
-        ops.insert(ops.end(), pending.begin(), pending.end());
-        pending.clear();
+    struct Op {
+        bool copy;
+        uint64_t at, len, off;   // the stretch [at, at + len) of the target; off: where the retail ELF has it
     };
-    auto copy = [&](uint64_t off, uint64_t n) {
-        flush();
-        ops.push_back('C');
-        put64(ops, off);
-        put64(ops, n);
-    };
+    std::vector<Op> plan;
+    auto copy = [&](uint64_t at, uint64_t off, uint64_t n) { plan.push_back({true, at, n, off}); };
     for (size_t p = 0; p < target.size();) {
         // the same place in the retail ELF (most of the file)
         size_t same = 0;
         while (p + same < target.size() && p + same < retail.size() && retail[p + same] == target[p + same]) same++;
         if (same >= 8) {
-            copy(p, same);
+            copy(p, p, same);
             p += same;
             continue;
         }
@@ -66,14 +59,48 @@ Bytes make_link(const Bytes& retail, const Bytes& target) {
             if (it != where.end() && std::memcmp(&retail[it->second], &target[p], WINDOW) == 0) {
                 size_t n = WINDOW;
                 while (p + n < target.size() && it->second + n < retail.size() && retail[it->second + n] == target[p + n]) n++;
-                copy(it->second, n);
+                copy(p, it->second, n);
                 p += n;
                 continue;
             }
         }
-        pending.push_back(target[p++]);
+        if (plan.empty() || plan.back().copy) plan.push_back({false, p, 0, 0});
+        plan.back().len++, p++;
     }
-    flush();
+    // a change within the game's own code (the game's bytes stand unmoved on both sides of it) can hold short stretches
+    // of the game too, the instructions it moves: copies as well
+    std::vector<std::pair<size_t, size_t>> rest;
+    auto unmoved = [&](size_t i) { return i < plan.size() && plan[i].copy && plan[i].off == plan[i].at; };
+    for (size_t i = 1; i < plan.size(); i++)
+        if (!plan[i].copy && unmoved(i - 1) && unmoved(i + 1)) rest.push_back({plan[i].at, plan[i].at + plan[i].len});
+    const std::vector<HeldRun> held = held_runs(retail, target, rest);
+
+    Bytes ops;
+    auto put_insert = [&](uint64_t from, uint64_t to) {
+        if (from == to) return;
+        ops.push_back('I');
+        put64(ops, to - from);
+        ops.insert(ops.end(), target.begin() + std::ptrdiff_t(from), target.begin() + std::ptrdiff_t(to));
+    };
+    auto put_copy = [&](uint64_t off, uint64_t n) {
+        ops.push_back('C');
+        put64(ops, off);
+        put64(ops, n);
+    };
+    size_t h = 0;
+    for (const Op& o : plan) {
+        if (o.copy) {
+            put_copy(o.off, o.len);
+            continue;
+        }
+        uint64_t p = o.at;
+        for (; h < held.size() && held[h].at < o.at + o.len; h++) {
+            put_insert(p, held[h].at);
+            put_copy(held[h].src, held[h].len);
+            p = held[h].at + held[h].len;
+        }
+        put_insert(p, o.at + o.len);
+    }
     Bytes out(MAGIC, MAGIC + 8);
     const Bytes a = digest(retail), b = digest(target);
     out.insert(out.end(), a.begin(), a.end());
