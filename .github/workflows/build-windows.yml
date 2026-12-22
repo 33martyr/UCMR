@@ -221,7 +221,7 @@ jobs:
           exit $status
 
       # the update's signature check (updater.cpp, update_keys.h) with known signatures of both official keys
-      - name: Launcher core checks (update signature)
+      - name: Launcher core checks (update signature, game folder)
         run: |
           clang++ -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Ilauncher-qt/native launcher-qt/native/core_smoke.cpp \
             -o core_smoke.exe
@@ -229,6 +229,8 @@ jobs:
           ./core_smoke.exe --signature "$(cygpath -w "$PWD/launcher-qt/native/uncharted_native.dll")" > signature.log || status=$?
           # and the core a release ships
           ./core_smoke.exe --signature "$(cygpath -w "$CLEAN_CORE")" >> signature.log || status=$?
+          # the check of the player's game folder (gamefiles.cpp)
+          ./core_smoke.exe --dump "$(cygpath -w "$PWD/launcher-qt/native/uncharted_native.dll")" >> signature.log || status=$?
           cat signature.log
           while IFS= read -r l; do if [[ $l == FAIL* ]]; then echo "::error::core_smoke: $l"; fi; done < signature.log
           exit $status

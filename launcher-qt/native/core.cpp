@@ -21,7 +21,7 @@
 #include "log_history.h"
 #include "port.h"
 #include "ps3titles.h"   // the PS3 releases' installs in dev_hdd0/game (Uncharted 2 and 3 DLC)
-#include "known_builds.h"   // the game builds by their executables' byte counts (other regions)
+#include "known_builds.h"   // the PS3 programs the multiplayer import reads, by their byte counts
 #include "ps3.h"   // EBOOT.BIN decrypted and PS3 packages installed by the launcher itself (keys: RPCS3's key files)
 #include "ps3updates.h"   // the PS3 title updates on Sony's update server
 #include "sha1.h"   // the update packages' SHA-1
@@ -927,14 +927,13 @@ std::string update_text() {
            "campaigns play without it).";
 }
 // ------------------------------------------------------------------------------------------------ setup checks
-// Two steps are checked, not only found: SETUP's game dump (its title, then every file of the retail listing by name
-// and size, gamefiles.cpp) and the Multiplayer tabs' first step, update 1.02 (in the game folder already, or a chosen /
+// Two steps are checked, not only found: SETUP's game dump (any region: every file of the retail listing is there and
+// whole, gamefiles.cpp) and the Multiplayer tabs' first step, update 1.02 (in the game folder already, or a chosen /
 // found update folder: its version and title, then its files and archives, gameupdate.cpp; the campaigns play without
 // it, the multiplayer import and multiplayer starts need it). A step is "ok" (a green check),
 // "bad" (a red X with the reason and what to do) or "none" (nothing chosen yet). The result is kept until a folder
-// changes or the player asks to check again: the file comparison reads the size of every game file.
+// changes or the player asks to check again: the file check looks at every game file.
 
-const char *const COLLECTION_IDS[] = {"CUSA02320", "CUSA02343", "CUSA02344", "CUSA02826"};
 
 struct StepCheck { std::string state = "none", reason, detail; };
 struct SetupCheck {
@@ -944,7 +943,7 @@ struct SetupCheck {
     std::string title, version;
 };
 SetupCheck g_check;
-// the dump's full comparison (every file's size: seconds on a slow drive) runs in a thread, never in the window's
+// the dump's full check (every file: seconds on a slow drive) runs in a thread, never in the window's
 // own; its step shows "checking" until the result is there
 struct DumpCompare {
     std::string dir, title;
@@ -979,32 +978,26 @@ StepCheck check_game(const std::string &dir, std::string &title, bool full) {
     c.state = "bad";
     if (!is_file(join(dir, "eboot.bin")) && !is_dir(join(dir, "uroot"))) {
         c.reason = "There is no eboot.bin in this folder. Choose the dump's folder that holds eboot.bin and sce_sys "
-                   "(CUSA02320, CUSA02343, CUSA02344 or CUSA02826, or the uroot folder inside it).";
+                   "(any region, or the uroot folder inside it).";
         return c;
     }
     const std::string root = is_file(join(dir, "eboot.bin")) ? dir : join(dir, "uroot");
+    if (!is_file(join(root, "big2-ps4_Shipping.elf")) || !is_file(join(root, "big3-ps4_Shipping.elf"))) {
+        c.reason = "This is not Uncharted: The Nathan Drake Collection: the programs of Uncharted 2 and Uncharted 3 "
+                   "(big2-ps4_Shipping.elf, big3-ps4_Shipping.elf) are not beside eboot.bin. Choose the folder of your own "
+                   "dump of the Collection.";
+        return c;
+    }
     title = sfo_text(root, "TITLE_ID");
     if (title.empty()) {
         c.reason = "sce_sys/param.sfo is missing or unreadable, so this dump is incomplete. Dump the game again.";
-        return c;
-    }
-    bool known = false;
-    for (const char *id : COLLECTION_IDS) known = known || title == id;
-    // another region: taken when its eboot.bin, big2 and big3 have the exact sizes of a version the port is made for
-    // (known_builds.h: byte counts only)
-    const char *same_as = known ? nullptr : known_builds::ps4_version(port::path_utf8(root));
-    if (!known && !same_as) {
-        c.reason = "This dump is " + title + " (eboot.bin " + std::to_string(known_builds::bytes_of(port::path_utf8(join(root, "eboot.bin")))) +
-                   " bytes): neither a listed release of Uncharted: The Nathan Drake Collection (CUSA02320, CUSA02343, "
-                   "CUSA02344 or CUSA02826) nor a dump whose eboot.bin, big2-ps4_Shipping.elf and big3-ps4_Shipping.elf "
-                   "have the sizes of version 1.00 or 1.02. Report this title and size if it is the Collection.";
         return c;
     }
     if (!is_game_dir(dir)) {
         c.reason = "The starter does not accept this folder as a game (" + title + "): eboot.bin or sce_sys is damaged.";
         return c;
     }
-    // the full comparison (every file's size, a few seconds on a slow drive) only for a folder not compared before, or
+    // the full check (every file, a few seconds on a slow drive) only for a folder not checked before, or
     // when the player asks (Check again); launcher.json remembers the folder and title that passed (setup_verified)
     const Value *seen = g.config.get("setup_verified");
     if (!full && seen && text(*seen, "game_dir") == dir && text(*seen, "title") == title) {
@@ -1041,11 +1034,16 @@ StepCheck check_game(const std::string &dir, std::string &title, bool full) {
     }
     const auto &t = g_compare.result;
     const std::string first = t.second.substr(0, t.second.find('\n'));
+    if (t.first == 3) {
+        c.reason = "This is not Uncharted: The Nathan Drake Collection (" + title + "), or most of the game is missing. "
+                   "Choose the folder of your own dump of the Collection.";
+        return c;
+    }
     if (t.first == 1) {
-        // "<folder>: N files compared, M not found, K with a different size", then a line per file
+        // "<folder>: N files checked, M not found, K empty, P unreadable", then a line per file
         const size_t colon = first.rfind(": ");
         c.reason = "Bad dump: " + (colon == std::string::npos ? first : first.substr(colon + 2)) +
-                   ". The game would stop where a missing file is needed. Dump the game again from your console.";
+                   ". The game would stop where one of these files is needed. Dump the game again from your console.";
         size_t at = t.second.find('\n');
         int lines = 0;
         while (at != std::string::npos && lines < 6) {

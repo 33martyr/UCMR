@@ -27,7 +27,7 @@ namespace {
 std::filesystem::path checked_mark(const std::filesystem::path &root) { return root / "analysis" / "game-files-checked.txt"; }
 
 // prints the check's report and verdict, and on success leaves the mark; the exit code (un_check_game_files: 0 complete,
-// 1 files missing or the wrong size, 2 the file list itself unusable)
+// 1 files missing, empty or unreadable, 2 the file list itself unusable, 3 not the Collection)
 int game_files_verdict(int status, const char *report, const std::filesystem::path &root)
 {
     if (status == 0) {
@@ -39,7 +39,7 @@ int game_files_verdict(int status, const char *report, const std::filesystem::pa
     if (status == 0)
         std::puts("progress 1 The game files are complete");
     else if (status == 1)
-        std::puts("Game files are missing or have the wrong size (listed above): this copy of the game is incomplete. "
+        std::puts("Game files are missing, empty or unreadable (listed above): this copy of the game is incomplete. "
                   "Dump the game again, or copy the missing files into its folder.");
     else
         std::printf("The game files could not be checked: %s\n", report);

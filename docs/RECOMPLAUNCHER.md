@@ -16,7 +16,7 @@ What the file tells RecompLauncher:
   newly found region has to be added here.
 - **Setup Step (`prepare`):** `launcher/native/game_starter --check-game-files <folder>` compares the folder with the
   Collection's file list (`tools/game_files_102.json.gz`, the launcher's "Check game files"; `gamefiles.cpp`). It
-  prints RecompLauncher's `progress` lines and the verdict last, exits 1 when files are missing or the wrong size (the
+  prints RecompLauncher's `progress` lines and the verdict last, exits 1 when files are missing, empty or unreadable (the
   incomplete dumps of #247 / #296), and leaves `analysis/game-files-checked.txt` (`prepare.done`) when the copy is
   complete.
 - **Settings in the launcher (`config`, `settings`):** RecompLauncher's settings screen shows texture filtering, depth of
