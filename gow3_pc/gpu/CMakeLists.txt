@@ -632,10 +632,10 @@ add_executable(perf-overlay-test EXCLUDE_FROM_ALL ../tests/test_perf_overlay.cpp
 target_include_directories(perf-overlay-test PRIVATE shim)
 target_compile_options(perf-overlay-test PRIVATE -UNDEBUG)
 # the performance log without the renderer (shim/gow3_perf_log.h): no user folder or account in it, its costs
-add_executable(perf-log-test EXCLUDE_FROM_ALL ../tests/test_perf_log.cpp shim/gow3_perf_log.cpp)
+add_executable(perf-log-test EXCLUDE_FROM_ALL ../tests/test_perf_log.cpp shim/gow3_perf_log.cpp shim/gow3_card_state.cpp)
 target_include_directories(perf-log-test PRIVATE shim)
 target_compile_options(perf-log-test PRIVATE -UNDEBUG)
-target_link_libraries(perf-log-test PRIVATE -pthread)
+target_link_libraries(perf-log-test PRIVATE -pthread ${CMAKE_DL_LIBS})
 # the notification queue behind uncharted_toast (shim/gow3_toast.h)
 add_executable(toast-test EXCLUDE_FROM_ALL ../tests/test_toast.cpp shim/gow3_toast.cpp)
 target_include_directories(toast-test PRIVATE shim)

@@ -9,6 +9,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "gow3_card_state.h"
 #include "gow3_perf_log.h"
 
 namespace L = Gow3PerfLog;
@@ -182,6 +183,20 @@ int main() {
                 "thread (%.4f%% of one core)\n",
                 std::size_t(64 + 2), sample_us, sample_us / 5e6 * 100);
     assert(flip_ns < 2000.0); // generous: a few counter loads and a clock read
+    { // the graphics card line
+        namespace C = Gow3CardState;
+        assert(C::Text({}).empty());
+        C::Readings r;
+        r.clock_mhz = 210, r.clock_max_mhz = 2370, r.memory_mhz = 405, r.memory_max_mhz = 8001;
+        r.load_percent = 99, r.power_w = 9, r.power_limit_w = 35, r.temperature_c = 48, r.reasons = 0x4 | 0x20;
+        assert(C::Text(r) == "clock 210 of 2370 MHz, memory 405 of 8001 MHz, load 99 %, 9 of 35 W, 48 C; "
+                             "held back by: power limit, heat");
+        r.power_limit_w = -1, r.temperature_c = -1, r.reasons = 0x1; // idle is not held back
+        assert(C::Text(r) == "clock 210 of 2370 MHz, memory 405 of 8001 MHz, load 99 %, 9 W");
+        assert(C::ReasonsText(-1).empty() && C::ReasonsText(0x40) == "heat (hardware)");
+        assert(C::Read("no such card").clock_mhz == -1);
+    }
+
     std::printf("perf-log-test: ok\n");
     return 0;
 }
