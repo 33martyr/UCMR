@@ -563,14 +563,24 @@ Bytes ps4_elf(const Bytes &raw) {
 
 // ------------------------------------------------------------------------------------------------ 3b. game-code fixes
 // Small fixes of the retail game's own code (below the helper, so they hold for every helper build), applied on top of
-// the linked image. Each entry checks the bytes it replaces first; any other bytes stop the build. Offsets are guest
-// image offsets (file offset = G3 image start + offset). The helper-code fixes made here for v7.217 (default-spawner
-// tag value at +8, the cash popup's position / local offset / binding, the ring-handle range check) are part of the
-// helper source since v7.218.
+// the linked image. No byte of the game stands here: an entry names the place it changes (guest image offset; file
+// offset = G3 image start + offset), its length and the SHA-256 of the bytes the game has there (any other bytes stop
+// the build), and the pieces that change. A piece is our own bytes, or bytes of the place that are needed at another
+// spot of it, copied from the player's own game. What no piece covers stays the player's too. The helper-code fixes made
+// here for v7.217 (default-spawner tag value at +8, the cash popup's position / local offset / binding, the ring-handle
+// range check) are part of the helper source since v7.218.
 namespace {
+struct GameCodePiece {
+    size_t at;                // from the start of the place
+    const char *own;          // our own bytes (hex); nullptr: the n bytes the game has at `from` of the place
+    size_t from = 0, n = 0;
+};
 struct GameCodeFix {
     uint64_t at;
-    const char *old_hex, *new_hex, *what;
+    size_t length;
+    const char *old_sha256;
+    std::vector<GameCodePiece> pieces;
+    const char *what;
 };
 // The "+points" popup colours (net HUD draw, image 0xc32ba0; its slots are filled only by the multiplayer kill record,
 // so single player never shows one). PS3 1.19 draws the number green (red for 0 points) and the label below it in
@@ -580,34 +590,34 @@ struct GameCodeFix {
 // channel up, so an assist came out cyan-blue and a kill blue. Both draws now fill the lanes from the picked word;
 // the picks and everything else stay. The earlier one-byte fix (label colour 0x0055ff) is replaced by this one.
 const GameCodeFix GAME_CODE_FIXES[] = {
-    // number: lanes = (word & 0xff, (word >> 8) & 0xff, word >> 16, alpha); the 0x1449530 load stays at its address
-    {0xc36302,
-     "89c1c1e110c5fa102d21328100c5f259cdc57a2cf94409f94409f84489fec1ee18bf10080000c4e240f7c9bf08080000c4e240f7c0",
-     "89c1c1e908"                // mov ecx, eax; shr ecx, 8
-     "c5fa102d21328100"          // vmovss xmm5, [0x1449530] (255.0), unchanged
-     "c5f259cdc57a2cf9"          // alpha * 255 -> r15d, unchanged
-     "0fb6f00fb6c9c1e810"        // movzx esi, al; movzx ecx, cl; shr eax, 16
-     "0f1f8400000000000f1f8400000000000f1f8000000000",   // 23 bytes of nop
+    // number: red, green and blue each from their own byte of the picked word; the fade (alpha), worked out between the
+    // two pieces, has to stay where it is (it reads a value relative to its own address)
+    {0xc36302, 53, "3ff6f359f926e0e97a0a2ea072abb565801ebba6886fac84daaf6906cd4c15b9",
+     {{2, "c1e908"},           // the word moved down one byte, for green
+      {21, "0fb6f0"            // red: the word's first byte
+           "0fb6c9"            // green: its second
+           "c1e810"            // blue: its third
+           "0f1f8400000000000f1f8400000000000f1f8000000000"}},   // 23 bytes of nop, to the end of the place
      "points popup: number colour as PS3"},
-    // label: the same pick into r13d (green / red, then yellow for an assist, else blue for the mark), the lanes from
-    // r13d, lane 0 from it too instead of from the number's saved lanes
-    {0xc36550,
-     "4183bc1ef026000000740641bd55ff55004489ad08fcffff458a841ef82600004584c0741bc78508fcffffffff550041bdff000000b900ff"
-     "0000c5d057edeb2f4180bc1ef926000000c5d057ed7417c78508fcffff5555ff0041bd55000000b900550000eb094489e981e100ff550041"
-     "c1e5104509fd4409f9ba10080000c4c268f7d5be08080000c4e248f7c9c5f96f85f0edffff",
-     "4183bc1ef026000000740641bd55ff5500"   // r13d = 0x55ff55 when the points are not 0 (else the number's 0x5555ff)
-     "458a841ef82600004584c07408"           // r8b = assist byte (the label text reads it later); none: next test
-     "41bdffff5500eb11"                     // assist: r13d = 0x55ffff (yellow)
-     "4180bc1ef9260000007406"               // mark byte not set: keep r13d
-     "41bd5555ff00"                         // mark: r13d = 0xff5555 (blue)
-     "c5d057ed"                             // vxorps xmm5, xmm5, xmm5, as before
-     "4489e80fb6c0"                         // eax = r13d & 0xff
-     "4489ea0fb6d6"                         // edx = (r13d >> 8) & 0xff
-     "4489e9c1e910"                         // ecx = r13d >> 16
-     "c5f96ec0"                             // vmovd xmm0, eax
-     "eb42"                                 // on to the lane inserts at 0xc365e5
-     "909090909090909090909090909090909090909090909090909090909090909090"
-     "909090909090909090909090909090909090909090909090909090909090909090",   // 66 bytes of nop
+    // label: first its colour word: green or, for 0 points, the number's red (the start of the place, kept), yellow for
+    // an assist, else blue for the mark; then red, green and blue each from their own byte of it (red came from the
+    // number's saved lanes)
+    {0xc36550, 149, "09a80c81e5bdbd5d1db872ab1894d0d33e83d1cad118a60f5f45b00992b8637b",
+     {{17, nullptr, 24, 11},   // the game's own test for an assist (the label text uses it later)
+      {28, "7408"              // no assist: on to the mark
+           "41bdffff5500"      // assist: yellow
+           "eb11"},            // and past the mark
+      {38, nullptr, 64, 9},    // the game's own test for the mark
+      {47, "7406"              // no mark: the colour stays
+           "41bd5555ff00"},    // mark: blue
+      {55, nullptr, 58, 4},    // the game's own zero, used after the place
+      {59, "4489e80fb6c0"      // red: the word's first byte
+           "4489ea0fb6d6"      // green: its second
+           "4489e9c1e910"      // blue: its third
+           "c5f96ec0"          // red into the first lane
+           "eb42"              // on to the other lanes, right after the place
+           "909090909090909090909090909090909090909090909090909090909090909090"
+           "909090909090909090909090909090909090909090909090909090909090909090"}},   // 66 bytes of nop
      "points popup: label colour as PS3 (assist yellow)"},
 };
 
@@ -615,14 +625,19 @@ const GameCodeFix GAME_CODE_FIXES[] = {
 int apply_game_code_fixes(Bytes &image, const LogFn &lg) {
     const G3Layout p = parse_g3(image);
     for (const GameCodeFix &f : GAME_CODE_FIXES) {
-        const Bytes old = unhex(f.old_hex), nw = unhex(f.new_hex);
         const size_t at = p.imagepos + size_t(f.at);
-        if (old.size() != nw.size() || at + old.size() > image.size() || !std::equal(old.begin(), old.end(), image.begin() + std::ptrdiff_t(at)))
+        if (at + f.length > image.size() || sha256_hex(&image[at], f.length) != f.old_sha256)
             throw ImageError(fmt("game-code fix '%s': unexpected bytes at image offset %#llx", f.what, (unsigned long long)f.at));
     }
     for (const GameCodeFix &f : GAME_CODE_FIXES) {
-        const Bytes nw = unhex(f.new_hex);
-        std::copy(nw.begin(), nw.end(), image.begin() + std::ptrdiff_t(p.imagepos + size_t(f.at)));
+        const auto place = image.begin() + std::ptrdiff_t(p.imagepos + size_t(f.at));
+        const Bytes old(place, place + std::ptrdiff_t(f.length));
+        Bytes nw = old;
+        for (const GameCodePiece &q : f.pieces) {
+            const Bytes b = q.own ? unhex(q.own) : Bytes(&old.at(q.from), &old.at(q.from + q.n - 1) + 1);
+            for (size_t i = 0; i < b.size(); i++) nw.at(q.at + i) = b[i];
+        }
+        std::copy(nw.begin(), nw.end(), place);
     }
     lg(fmt("  game-code fixes: %d applied", int(std::size(GAME_CODE_FIXES))));
     return int(std::size(GAME_CODE_FIXES));
