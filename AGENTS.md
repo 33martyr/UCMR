@@ -158,9 +158,10 @@ When you work for a contributor:
   (also when the source is unchanged).
 - **A release never ships helper-source changes without their helper.** `tools/check_helper_built.sh` stops
   `tools/release.sh` and the release build until the latest helper version holds them.
-- **A release's version bump is merged at once.** A pull request that changes only `tools/VERSION` starts no builds and
-  there is nothing to wait for. Its tag builds and tests everything, and publishes only when all of it passed. The change
-  it releases was merged with green checks before; any other file in the pull request brings the builds back.
+- **A release's version bump and docs-only changes are merged at once.** A pull request that changes only
+  `tools/VERSION`, the `.md` files in the root folder or files in the root `docs/` folder starts no builds, and there is
+  nothing to wait for. A release's tag builds and tests everything, and publishes only when all of it passed. Any other
+  file in the pull request brings the builds back, `.md` files in other folders included (some are packaged).
 - **A change that needs a new image hook or stub** (a new flag in `u3_helper_build`'s `version_options`) cannot be
   relinked on GitHub; the maintainer builds that one with the game (README, "Built on GitHub").
 - Contributors still never make a helper version (section above).
