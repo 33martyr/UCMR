@@ -5,14 +5,15 @@
 name: Build Windows
 
 on:
-  # A release's version bump changes only tools/VERSION and needs no build of its own: its tag starts these builds, with
+  # No builds for a change that touches only tools/VERSION (a release's version bump), the .md files in the root folder or
+  # docs/: nothing builds from those ('*.md' leaves out .md files in other folders). A release's tag starts these builds, with
   # every test, and nothing is published unless they pass (path filters do not apply to tags).
   push:
     branches: [main]
     tags: ['v*']
-    paths-ignore: [tools/VERSION]
+    paths-ignore: [tools/VERSION, '*.md', 'docs/**']
   pull_request:
-    paths-ignore: [tools/VERSION]
+    paths-ignore: [tools/VERSION, '*.md', 'docs/**']
   workflow_dispatch:
 
 permissions:
