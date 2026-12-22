@@ -7,6 +7,8 @@
 # .github/workflows/build-windows.yml makes the release as a draft with the tag message as its notes, every package
 # job adds its files, and the job that adds the last one publishes it (tools/ci_release_files.sh); launchers of earlier
 # versions then offer the update. A release whose build failed stays a draft: re-run the failed job.
+# The last line of a published release's description is a hidden comment with the files' signatures: keep it when the
+# notes are edited later, or launchers are no longer offered the release (tools/update_signing/README.md).
 # While a remote named `legacy` exists (the old fidalgojoao/UCMR, which launchers before 0.10.156 ask for updates),
 # main and the tag go there too, so its build publishes the same release.
 set -euo pipefail

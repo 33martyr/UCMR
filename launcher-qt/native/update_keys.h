@@ -1,6 +1,6 @@
 // update_keys.h - the public keys a launcher update must be signed with (updater.cpp signature_ok).
-// Every release file carries <file>.sig: an ECDSA P-256 signature over the file's SHA-256, DER-encoded, as
-// `openssl dgst -sha256 -sign` writes it (tools/ci_release_files.sh makes them in the release build). An update is
+// Every release file has an ECDSA P-256 signature over its SHA-256, DER-encoded, as `openssl dgst -sha256 -sign` writes
+// it (tools/ci_release_files.sh makes them in the release build and puts them in the release's description). An update is
 // installed only when its signature checks out against one of OFFICIAL, so a file that did not come out of UCMR's own
 // release build is refused even when it sits on a release page.
 // OFFICIAL holds two keys: the one the release build signs with (its private half is the release environment's secret

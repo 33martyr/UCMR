@@ -493,8 +493,30 @@ Value fetch_json(const std::wstring &url, int timeout) {
     return v;
 }
 
+// A release's signatures stand in its description, in a comment that GitHub does not show (tools/ci_release_files.sh):
+//   <!-- [](ucmr-signatures <file>=<Base64> <file>=<Base64> ...) -->
+// Returns the Base64 text of `file`'s signature, "" when the description has none.
+std::string hidden_signature(const std::string &body, const std::string &file) {
+    size_t at = body.find("(ucmr-signatures ");
+    if (at == std::string::npos) return "";
+    const std::string list = body.substr(at, body.find(')', at) - at);
+    at = list.find(" " + file + "=");
+    if (at == std::string::npos) return "";
+    at += file.size() + 2;
+    return list.substr(at, list.find(' ', at) - at);
+}
+
+// The description without its comments, as GitHub shows it.
+std::string without_comments(std::string body) {
+    for (size_t at; (at = body.find("<!--")) != std::string::npos;) {
+        const size_t end = body.find("-->", at);
+        body.erase(at, end == std::string::npos ? end : end + 3 - at);
+    }
+    return body;
+}
+
 // Returns the highest release above `current` that has a usable package, as an object with version, tag, page, notes,
-// url, size and sha256; null if there is none. Pre-releases are included, since all releases to date are betas.
+// url, size, sha256 and its signature (signature_text: Base64, or signature: the address of its .sig file); null if there is none. Pre-releases are included, since all releases to date are betas.
 Value latest_release(const std::vector<long long> &current, int timeout) {
     Value best;
     std::vector<long long> best_version;
@@ -532,14 +554,17 @@ Value latest_release(const std::vector<long long> &current, int timeout) {
         const Value *digest = asset ? asset->get("digest") : nullptr;
         const std::string digest_text = digest && digest->kind == Value::String ? digest->s : "";
         if (!asset || digest_text.compare(0, 7, "sha256:") != 0) continue;
-        // its signature (update_keys.h): a release without one is never offered
+        // its signature (update_keys.h), in the description or else as a file: a release without one is never offered
+        const Value *notes = release.get("body");
+        const std::string body = notes && notes->kind == Value::String ? notes->s : "";
+        const std::string text = hidden_signature(body, asset->get("name")->s);
         const Value *signature = nullptr;
         const std::string sig_name = asset->get("name")->s + ".sig";
         for (const Value &a : release.get("assets")->items) {
             const Value *name = a.get("name");
             if (name && name->kind == Value::String && name->s == sig_name) signature = a.get("browser_download_url");
         }
-        if (!signature || signature->kind != Value::String) continue;
+        if (text.empty() && (!signature || signature->kind != Value::String)) continue;
         best = Value::object();
         Value v;
         v.kind = Value::Array;
@@ -548,8 +573,7 @@ Value latest_release(const std::vector<long long> &current, int timeout) {
         best.set("tag", *tag);
         const Value *page = release.get("html_url");
         best.set("page", page ? *page : Value::text(std::string("https://github.com/") + REPOSITORY + "/releases"));
-        const Value *notes = release.get("body");
-        best.set("notes", notes && notes->truthy() ? *notes : Value::text(""));
+        best.set("notes", Value::text(without_comments(body)));
         const Value *url = asset->get("browser_download_url");
         best.set("url", url ? *url : Value::null());
         const Value *size = asset->get("size");
@@ -557,7 +581,8 @@ Value latest_release(const std::vector<long long> &current, int timeout) {
         std::string sha = digest_text.substr(7);
         std::transform(sha.begin(), sha.end(), sha.begin(), [](unsigned char c) { return (char)tolower(c); });
         best.set("sha256", Value::text(sha));
-        best.set("signature", *signature);
+        if (!text.empty()) best.set("signature_text", Value::text(text));
+        else best.set("signature", *signature);
         best_version = version;
     }
     return best;
@@ -598,7 +623,7 @@ Value release_notes(size_t count, int timeout) {
         Value r = Value::object();
         r.set("tag", Value::text(string("tag_name")));
         r.set("date", Value::text(string("published_at").substr(0, 10)));
-        r.set("notes", Value::text(string("body")));
+        r.set("notes", Value::text(without_comments(string("body"))));
         out.items.push_back(std::move(r));
     }
     return out;
@@ -670,15 +695,36 @@ bool hash_bytes(const std::string &hex, unsigned char (&out)[32]) {
     return true;
 }
 
-// Downloads the release's signature and checks it against the downloaded file's SHA-256 (hex); throws when there is
-// none or it does not check out.
+// Base64 text -> bytes, up to the first character that is no Base64 digit (the padding)
+std::string from_base64(const std::string &text) {
+    static const std::string digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    unsigned bits = 0;
+    int have = 0;
+    for (const char c : text) {
+        const size_t d = digits.find(c);
+        if (d == std::string::npos) break;
+        bits = (bits << 6 | unsigned(d)) & 0xffff;
+        have += 6;
+        if (have >= 8) out += char(bits >> (have -= 8) & 0xff);
+    }
+    return out;
+}
+
+// Takes the release's signature (from its description, or downloads its .sig file) and checks it against the
+// downloaded file's SHA-256 (hex); throws when there is none or it does not check out.
 void check_signature(const Value &release, const std::string &sha_hex) {
-    const Value *url_v = release.get("signature");
-    const std::string url = url_v && url_v->kind == Value::String ? url_v->s : "";
-    if (url.empty()) throw UpdateError{"The update has no signature, so it was not installed."};
-    if (!allowed_url(widen(url))) throw UpdateError{"Not an HTTPS download, so it was refused: " + url};
-    std::string sig, error;
-    if (!web::get(url, sig, error, 4096)) throw UpdateError{"The update's signature could not be downloaded: " + error};
+    auto string = [&](const char *key) {
+        const Value *v = release.get(key);
+        return v && v->kind == Value::String ? v->s : std::string();
+    };
+    const std::string url = string("signature");
+    std::string sig = from_base64(string("signature_text")), error;
+    if (sig.empty()) {
+        if (url.empty()) throw UpdateError{"The update has no signature, so it was not installed."};
+        if (!allowed_url(widen(url))) throw UpdateError{"Not an HTTPS download, so it was refused: " + url};
+        if (!web::get(url, sig, error, 4096)) throw UpdateError{"The update's signature could not be downloaded: " + error};
+    }
     unsigned char hash[32];
     if (!hash_bytes(sha_hex, hash) || !signature_ok(hash, sig))
         throw UpdateError{"The update's signature does not check out (it is no UCMR release), so it was not installed."};
