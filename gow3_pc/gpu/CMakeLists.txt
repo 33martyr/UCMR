@@ -221,8 +221,8 @@ file(GLOB GOW3_U2MP CONFIGURE_DEPENDS ../src/u2mp/*.cpp)
 file(GLOB GOW3_U3FIX CONFIGURE_DEPENDS ../src/u3fix/*.cpp)
 # its stub pages come from the near-image reserve (src/near_reserve.h), so every program with u3fix has it
 list(APPEND GOW3_U3FIX ../src/near_reserve.cpp)
-# the PS3 colour table bake runs in round toward zero with its own fused multiply-adds: no contraction, no folding in
-# the default rounding mode (clang and GCC)
+# the PS3 colour table has to come out byte for byte the same with every compiler and whatever rounding mode the caller
+# has: no contraction, no arithmetic moved over the change of the rounding mode (clang and GCC)
 set_source_files_properties(../src/u3fix/lut_grading.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-frounding-math")
 # u3voice: Uncharted 3 voice chat, C++ (src/u3voice/u3voice.h; the codec of src/u2mp/voice.cpp)
 file(GLOB GOW3_U3VOICE CONFIGURE_DEPENDS ../src/u3voice/*.cpp)

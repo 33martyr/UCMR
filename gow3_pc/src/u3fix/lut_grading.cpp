@@ -8,12 +8,10 @@
 // (+0x750 count, +0x754 / +0x758 names, +0x75c blend); no level names one, so every map shows the identity table and the
 // PS3 grading (15 multiplayer and co-op records, e.g. Facility, Museum, Ruins, Chateau, Warzone) is lost.
 //
-// The bake below follows our behaviour description of the PS3 job (u3-postlut-spec): the parameters quantised to
-// 16-bit fixed point as PS3 hands them over, a per-channel shoulder and toe curve, an RGB -> HSV round trip with
-// luminance zones (black below 0.2, white above 0.8) and six hue zones, the zone shifts added up, and the result back
-// to RGB. It must run in single precision with round toward zero and fused multiply-adds where PS3 has them: plain
-// float rounding is off by up to 199 steps on Chateau, whose hue shifts put many colours on sector edges. A colour
-// whose hue is exactly 0 (r > g = b) and whose hue shifts add up to exactly 0 comes out magenta: PS3 does that too.
+// The bake below follows our behaviour description of the PS3 table: a shoulder and toe curve per channel, then hue,
+// saturation and luminance shifts for the whole picture, for dark, grey and bright colours and for six hue zones. It
+// works in double precision and gives the PS3 bytes for the settings of every multiplayer and co-op map. A colour whose
+// hue is exactly 0 (r > g = b) and whose hue shifts add up to exactly 0 comes out magenta: PS3 does that too.
 // The table layout is the one of the PS4 identity table (index r + 32 g + 1024 b, lattice values 8k + k/4), so it drops
 // into the PS4 post pass unchanged.
 //
@@ -36,10 +34,13 @@
 #include "u3fix.h"
 #include "u3fix_hook.h"
 
+#include <algorithm>
+#include <array>
 #include <cfenv>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -52,168 +53,166 @@ namespace u3fix {
 
 namespace {
 
-// ---- the bake (single precision, round toward zero, denormals as zero, no infinities) ----
+// ---- the table ----
 
-float flush(float x) {
-    uint32_t u;
-    std::memcpy(&u, &x, 4);
-    if ((u & 0x7f800000u) == 0) u &= 0x80000000u;
-    std::memcpy(&x, &u, 4);
-    return x;
-}
-float from_bits(uint32_t u) {
-    float f;
-    std::memcpy(&f, &u, 4);
-    return f;
-}
-constexpr float kLargest = 3.4028235e38f;
-// each operation through a volatile, so the compiler neither folds nor reorders it (the file is also built with
-// -ffp-contract=off -frounding-math)
-float add(float a, float b) { volatile float r = flush(a) + flush(b); return flush(r); }
-float sub(float a, float b) { volatile float r = flush(a) - flush(b); return flush(r); }
-float mul(float a, float b) { volatile float r = flush(a) * flush(b); return flush(r); }
-float fma_add(float a, float b, float c) { return flush(std::fmaf(flush(a), flush(b), flush(c))); }     // a b + c
-float fma_sub(float a, float b, float c) { return flush(std::fmaf(flush(a), flush(b), -flush(c))); }    // a b - c
-float fma_rsub(float a, float b, float c) { return flush(-std::fmaf(flush(a), flush(b), -flush(c))); }  // c - a b
-float no_inf(float x) { return std::isinf(x) ? std::copysign(kLargest, x) : x; }
-// the reciprocal estimate (1/0 = the largest float), then one refinement step
-float estimate(float d) {
-    if (d == 0.0f) return kLargest;
-    volatile float r = 1.0f / d;
-    return flush(r);
-}
-float reciprocal(float d) {
-    const float r = estimate(d);
-    return no_inf(fma_add(fma_rsub(r, d, 1.0f), r, r));
-}
-float divide(float n, float d) {
-    const float r = estimate(d), q = mul(n, r);
-    return fma_add(fma_rsub(q, d, n), r, q);
-}
-float clamp01(float x) { return x > 0.0f ? (x < 1.0f ? x : 1.0f) : 0.0f; }
-// as PS3 hands the values to the bake: the product with 32767 rounded to nearest, truncated to a 16-bit integer
-float to_q15(float v) {
-    volatile float p = v * 32767.0f;
-    return static_cast<float>(static_cast<int16_t>(static_cast<int32_t>(p)));
+namespace grading {
+
+constexpr int kSteps = 32;              // steps of a colour channel in the table
+constexpr double kTiny = 0x1p-24;       // the table's values lie this fraction (or a few of them) below the ideal ones
+constexpr double kSameTone = 1e-7;      // tones closer than this count as equal
+constexpr double kNoHueShift = 1e-12;   // hue shifts that cancel out may leave a rounding error of this size at most
+
+// Hues are counted in sixths of the colour circle: red 0, yellow 1, green 2, cyan 3, blue 4, magenta 5.
+constexpr double kCircle = 6.0;
+constexpr double kRed = 0.0, kGreen = 2.0, kBlue = 4.0;
+
+double unit(double v) { return v > 0.0 ? std::min(v, 1.0) : 0.0; }
+
+// A setting as a number the formulas can work with: not a number counts as 0, the rest is kept between two limits that
+// no map comes near.
+double limited(float value, double low, double high) {
+    return std::isnan(value) ? 0.0 : std::clamp(static_cast<double>(value), low, high);
 }
 
-struct Zones {
-    float hue, sat, lum;
+// Settings count in whole steps of 1/32767, cut toward zero.
+double in_whole_steps(double value) { return std::trunc(value * 32767.0) / 32767.0 * (1.0 - kTiny); }
+
+struct Shift {
+    double hue, saturation, value;
+};
+Shift operator+(const Shift &a, const Shift &b) {
+    return {a.hue + b.hue, a.saturation + b.saturation, a.value + b.value};
+}
+Shift operator*(double weight, const Shift &s) { return {weight * s.hue, weight * s.saturation, weight * s.value}; }
+
+struct Settings {
+    std::array<double, 3> shoulder;   // red, green, blue
+    double toe_end;                   // the toe reaches up to this tone
+    double toe_angle;                 // slope of the toe at black
+    std::array<Shift, 6> hues;        // zones around red, yellow, green, cyan, blue, magenta
+    Shift picture, white, black;
+    double white_from, black_to;      // the values where the white zone starts and the black zone ends
 };
 
-void bake_table(const float *lut, unsigned char *rgba) {
-    // quantise (round to nearest)
-    std::fesetround(FE_TONEAREST);
-    // the zones in the order the sums take them: global, red, green, blue, cyan, magenta, yellow, black, white (grey is
-    // not used); lut[] index of each zone's hue shift
-    constexpr int kZone[9] = {6, 9, 12, 15, 18, 24, 21, 30, 27};
-    float qz[9][3];
-    for (int z = 0; z < 9; z++)
-        for (int k = 0; k < 3; k++) qz[z][k] = to_q15(lut[kZone[z] + k]);
-    const float q_toe_strength = to_q15(lut[4]), q_toe_angle = to_q15(lut[5]);
-    const float q_black = to_q15(0.2f), q_white = to_q15(0.8f);   // the luminance zone levels PS3 uses
+Settings read_settings(const float *lut) {
+    const auto zone = [lut](int first) {
+        const auto shift = [lut](int i) { return in_whole_steps(limited(lut[i], -100.0, 100.0)); };
+        return Shift{shift(first), shift(first + 1), shift(first + 2)};
+    };
+    Settings s;
+    for (std::size_t channel = 0; channel < 3; ++channel) s.shoulder[channel] = limited(lut[1 + channel], -0.9, 0.9);
+    s.toe_end = std::max(in_whole_steps(limited(lut[4], 0.0, 100.0)), 0.0001);
+    s.toe_angle = in_whole_steps(limited(lut[5], 0.0, 1.0));
+    s.picture = zone(6);
+    s.hues = {zone(9), zone(21), zone(12), zone(18), zone(15), zone(24)};
+    s.white = zone(27);
+    s.black = zone(30);   // the zone at 33 (grey) has no effect
+    s.white_from = in_whole_steps(0.8);
+    s.black_to = in_whole_steps(0.2);
+    return s;
+}
 
-    std::fesetround(FE_TOWARDZERO);
-    const float c15 = from_bits(0x38000100u);    // 1/32767 as PS3 has it
-    const float k255 = from_bits(0x3f808081u);   // 256/255
-    const float k360 = from_bits(0x3b360b61u);   // 1/360
-    // shoulder per channel: a line A x below the split point p, above it the parabola through (1, 1) that meets the line
-    // at p with the same slope
-    float split[3], slope[3], qa[3], qd[3], qe[3];
-    for (int c = 0; c < 3; c++) {
-        const float s = lut[1 + c];
-        split[c] = fma_add(s, -0.5f, 0.5f);
-        slope[c] = divide(fma_add(s, 0.5f, 0.5f), split[c]);
-        const float den = fma_sub(split[c], sub(2.0f, split[c]), 1.0f);   // -(1 - p)^2
-        qa[c] = divide(sub(slope[c], 1.0f), den);
-        qd[c] = fma_add(qa[c], mul(split[c], -2.0f), slope[c]);
-        qe[c] = add(sub(-qa[c], qd[c]), 1.0f);
+using Tones = std::array<double, kSteps>;
+
+// The brightness curve of one channel. The shoulder is a straight line that bends down (or up) to end at 1, the toe
+// darkens what is left below its end.
+Tones make_tones(double shoulder, double toe_end, double toe_angle) {
+    const double slope = (1.0 + shoulder) / (1.0 - shoulder);
+    const double bend = (1.0 - shoulder) / 2.0;
+    Tones tones;
+    for (int step = 0; step < kSteps; ++step) {
+        const double x = (8 * step + step / 4) / 255.0;
+        const double bent = std::max(x - bend, 0.0) / (1.0 - bend);
+        const double y = slope * x - (slope - 1.0) * bent * bent;
+        tones[static_cast<std::size_t>(step)] = y * (toe_angle + (1.0 - toe_angle) * std::min(y / toe_end, 1.0));
     }
-    // toe: below the toe strength y becomes y (angle + (1 - angle) y / strength)
-    float toe = mul(q_toe_strength, c15);
-    if (toe < 1e-4f) toe = from_bits(0x38d1b717u);
-    const float toe_inv = reciprocal(toe), toe_angle = mul(q_toe_angle, c15);
-    Zones zone[9];
-    for (int z = 0; z < 9; z++) zone[z] = {mul(qz[z][0], c15), mul(qz[z][1], c15), mul(qz[z][2], c15)};
-    const float black = mul(q_black, c15), white = mul(q_white, c15);
+    return tones;
+}
 
-    for (int bi = 0; bi < 32; bi++)
-        for (int gi = 0; gi < 32; gi++)
-            for (int ri = 0; ri < 32; ri++) {
-                const int index[3] = {ri, gi, bi};
-                float ch[3];
-                for (int c = 0; c < 3; c++) {
-                    const int byte = 8 * index[c] + (index[c] >> 2);   // the PS4 identity table's value
-                    const float x = mul(static_cast<float>(byte) * (1.0f / 256.0f), k255);
-                    const float y = (split[c] > x) ? mul(slope[c], x) : fma_add(fma_add(qa[c], x, qd[c]), x, qe[c]);
-                    float t = mul(toe_inv, y);
-                    if (t > 1.0f) t = 1.0f;
-                    const float ay = mul(toe_angle, y);
-                    ch[c] = fma_add(t, sub(y, ay), ay);
-                }
-                const float r = ch[0], g = ch[1], b = ch[2];
-                // RGB -> HSV, hue in turns; green wins ties, so greys get hue 1/3
-                float lo = (g > r) ? r : g, hi = (g > r) ? g : r;
-                lo = (b > lo) ? lo : b;
-                hi = (b > hi) ? b : hi;
-                const float delta = sub(hi, lo), inv_delta = reciprocal(delta), inv_hi = reciprocal(hi);
-                const float sat = (hi == 0.0f) ? 0.0f : mul(inv_hi, delta);
-                float sector = (hi == r) ? mul(sub(g, b), inv_delta) : fma_add(sub(r, g), inv_delta, 4.0f);
-                if (hi == g) sector = fma_add(inv_delta, sub(b, r), 2.0f);
-                float degrees = mul(60.0f, sector);
-                if (degrees < 0.0f) degrees = add(360.0f, degrees);
-                const float hue = mul(degrees, k360), value = hi;
-                // zone weights: black and white by value, the six hues (full within 20 degrees, none beyond 40) inside
-                const float w_black = clamp01(mul(100.0f, sub(black, value)));
-                const float w_white = clamp01(mul(100.0f, sub(value, white)));
-                const float mid = sub(1.0f, add(w_white, w_black));
-                const float x6 = mul(hue, 6.0f);
-                float w[7];
-                for (int k = 0; k < 7; k++) w[k] = sub(1.0f, clamp01(fma_add(std::fabs(sub(x6, static_cast<float>(k))), 3.0f, -1.0f)));
-                const float w_red = (w[0] > w[6]) ? w[0] : w[6];
-                const float weight[8] = {mul(w_red, mid), mul(w[2], mid), mul(w[4], mid), mul(w[3], mid),
-                                         mul(w[5], mid),  mul(w[1], mid), w_black,         w_white};
-                float hs = zone[0].hue, ss = zone[0].sat, ls = zone[0].lum;
-                for (int z = 0; z < 8; z++) {
-                    hs = fma_add(zone[z + 1].hue, weight[z], hs);
-                    ss = fma_add(zone[z + 1].sat, weight[z], ss);
-                    ls = fma_add(zone[z + 1].lum, weight[z], ls);
-                }
-                // a hue shift of +1 turns the hue back half a turn; saturation and luminance shifts are added
-                const float h2 = fma_add(-0.5f, hs, hue);
-                const float s2 = clamp01(add(ss, sat)), v2 = clamp01(add(value, ls));
-                // back into 0..1, where 0 itself becomes 1 (the magenta case below)
-                const float hw = (h2 < 1.0f) ? ((h2 > 0.0f) ? h2 : add(h2, 1.0f)) : sub(h2, 1.0f);
-                const float x2 = mul(hw, 6.0f);
-                float whole = std::trunc(x2);
-                if (!(whole > 0.0f)) whole = 0.0f;
-                const float f = sub(x2, whole);
-                const float p = mul(sub(1.0f, s2), v2), q = mul(fma_rsub(f, s2, 1.0f), v2);
-                const float t = mul(fma_rsub(sub(1.0f, f), s2, 1.0f), v2);
-                float o[3] = {v2, v2, v2};
-                const auto set = [&o](float a, float b2, float c) { o[0] = a; o[1] = b2; o[2] = c; };
-                if (s2 == 0.0f) {
-                } else if (x2 < 1.0f) {
-                    set(v2, t, p);
-                } else if (x2 < 2.0f) {
-                    set(q, v2, p);
-                } else if (x2 < 3.0f) {
-                    set(p, v2, t);
-                } else if (x2 < 4.0f) {
-                    set(p, q, v2);
-                } else if (x2 < 5.0f) {
-                    set(t, p, v2);
-                } else {
-                    set(v2, p, q);   // also x2 = 6
-                }
-                unsigned char *px = rgba + 4 * (ri + 32 * gi + 1024 * bi);
-                for (int c = 0; c < 3; c++) {
-                    const float u = (o[c] > 0.0f) ? o[c] : 0.0f;
-                    const float scaled = mul(mul(k255, u), 256.0f);
-                    px[c] = scaled >= 256.0f ? 255 : static_cast<unsigned char>(static_cast<uint32_t>(scaled));
-                }
-                px[3] = 255;
+struct Colour {
+    double hue, saturation, value;
+    bool pure_red;
+};
+
+// The tones are never negative, so a colour that is not grey has a value above 0.
+Colour describe(double red, double green, double blue) {
+    const double value = std::max(std::max(red, green), blue);
+    const double range = value - std::min(std::min(red, green), blue);
+    if (range < kSameTone) return {kGreen * (1.0 - 3.0 * kTiny), 0.0, value, false};   // a grey counts as green
+
+    double hue;
+    bool pure_red = false;
+    if (value == red) {
+        pure_red = std::fabs(green - blue) < kSameTone;
+        hue = pure_red ? kRed : kRed + (green - blue) / range;
+        if (hue < 0.0) hue += kCircle;
+    } else if (value == green) {
+        hue = kGreen + (blue - red) / range;
+    } else {
+        hue = kBlue + (red - green) / range;
+    }
+    return {hue * (1.0 - 3.0 * kTiny), range / value * (1.0 - 2.0 * kTiny), value, pure_red};
+}
+
+// The sum of all zones for one colour. The zones of two neighbouring hues overlap in the middle third between them and
+// always add up to 1 there, so together they are one blend from the hue below to the hue above.
+Shift shift_of(const Settings &s, const Colour &c) {
+    const double white = unit(100.0 * (c.value - s.white_from));
+    const double black = unit(100.0 * (s.black_to - c.value));
+    const auto below = static_cast<std::size_t>(c.hue);   // 0..5
+    const double above_share = unit(3.0 * (c.hue - static_cast<double>(below)) - 1.0);
+    const Shift hue_zones = (1.0 - above_share) * s.hues[below] + above_share * s.hues[(below + 1) % s.hues.size()];
+    return s.picture + (1.0 - white - black) * hue_zones + white * s.white + black * s.black;
+}
+
+// How much of a channel a hue holds: all of it up to one sixth of the circle away from the channel's own hue, none from
+// two sixths on.
+double share(double hue, double own_hue) {
+    const double way = std::fabs(hue - own_hue);
+    return unit(2.0 - std::min(way, kCircle - way));
+}
+
+unsigned char stored(double channel) {
+    return static_cast<unsigned char>(std::min(static_cast<int>(channel * 65536.0 / 255.0), 255));
+}
+
+void store_graded(const Settings &s, const Colour &c, unsigned char *rgba) {
+    const Shift shift = shift_of(s, c);
+    const double value = unit(c.value + shift.value);
+    const double saturation = unit(c.saturation + shift.saturation);
+    const auto channel = [value, saturation](double part) { return stored(value * (1.0 - saturation * (1.0 - part))); };
+    if (c.pure_red && std::fabs(shift.hue) < kNoHueShift) {   // pure red without a hue shift comes out as magenta
+        rgba[0] = channel(1.0);
+        rgba[1] = channel(0.0);
+        rgba[2] = channel(1.0);
+    } else {
+        const double turned = c.hue - kCircle / 2.0 * shift.hue;   // a shift of 1 is half a turn
+        const double hue = turned - kCircle * std::floor(turned / kCircle);
+        rgba[0] = channel(share(hue, kRed));
+        rgba[1] = channel(share(hue, kGreen));
+        rgba[2] = channel(share(hue, kBlue));
+    }
+    rgba[3] = 255;
+}
+
+}  // namespace grading
+
+// Fills the 32 x 32 x 32 colour table (red fastest, then green, then blue) from the 36 grading values of a map.
+void bake_table(const float *lut, unsigned char *rgba) {
+    std::fesetround(FE_TONEAREST);   // the caller puts its own mode back
+    const grading::Settings settings = grading::read_settings(lut);
+    std::array<grading::Tones, 3> tones;
+    for (std::size_t channel = 0; channel < 3; ++channel)
+        tones[channel] = grading::make_tones(settings.shoulder[channel], settings.toe_end, settings.toe_angle);
+
+    for (const double blue : tones[2]) {
+        for (const double green : tones[1]) {
+            for (const double red : tones[0]) {
+                grading::store_graded(settings, grading::describe(red, green, blue), rgba);
+                rgba += 4;
             }
+        }
+    }
 }
 
 // ---- the hook ----
