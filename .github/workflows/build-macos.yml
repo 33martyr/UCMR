@@ -5,10 +5,14 @@
 name: Build macOS
 
 on:
+  # A release's version bump changes only tools/VERSION and needs no build of its own: its tag starts these builds, with
+  # every test, and nothing is published unless they pass (path filters do not apply to tags).
   push:
     branches: [main]
     tags: ['v*']   # a release: the macOS package is added to the release the Windows build makes (macos-package)
+    paths-ignore: [tools/VERSION]
   pull_request:
+    paths-ignore: [tools/VERSION]
   workflow_dispatch:
 
 permissions:
