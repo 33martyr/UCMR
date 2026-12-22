@@ -7,8 +7,9 @@
 # uploads last finds all the files there and publishes; while a job is still building, or failed, the release stays a
 # draft, and re-running that job finishes it. So no launcher is offered a version whose package for its own system is
 # not there yet. Needs GH_TOKEN (the run's token with `contents: write`), TAG and UCMR_UPDATE_KEY.
-# Every file gets <file>.sig beside it: an ECDSA P-256 signature over its SHA-256, which a launcher checks before it
-# installs an update (launcher-qt/native/update_keys.h). UCMR_UPDATE_KEY is the signing key, the secret of the
+# Every file gets a signature, ECDSA P-256 over its SHA-256, which a launcher checks before it installs an update
+# (launcher-qt/native/update_keys.h). While the release is a draft they are files, <file>.sig; the job that publishes
+# puts them all into the release's description, in a comment GitHub does not show, and removes the files (publish). UCMR_UPDATE_KEY is the signing key, the secret of the
 # repository's release environment (the private key's PEM as one base64 line). Without it, or when a signature does
 # not check out with the launcher's key (tools/update_signing/public_primary.pem), nothing is uploaded and the release
 # stays a draft: a release is never published unsigned.
@@ -30,6 +31,47 @@ missing() {
     for name in $expected; do
         grep -qxF -- "$name" <<< "$have" || echo "$name"
         grep -qxF -- "$name.sig" <<< "$have" || echo "$name.sig"
+    done
+}
+
+# Moves the signatures from the draft's .sig files into its description and publishes it. The comment's text is an empty
+# Markdown link, because launchers up to 0.86.087 show comments in their RELEASE NOTES tab, but not a link's address.
+publish() {
+    local dir name hex sig line="" old releases="repos/{owner}/{repo}/releases?per_page=100"
+    dir=$(mktemp -d)
+    # the SHA-256 GitHub states for each uploaded file: the one a launcher compares its download with
+    gh api "$releases" --jq ".[] | select(.tag_name == \"$TAG\") | .assets[] | .name + \" \" + .digest" | tr -d '\r' > "$dir/digests"
+    # a job that finished at the same moment may have published, and removed the files, already
+    gh release download "$TAG" --pattern '*.sig' --dir "$dir" || true
+    for name in $expected; do
+        if [[ ! -s $dir/$name.sig ]]; then
+            [[ $(gh release view "$TAG" --json isDraft --jq .isDraft) == false ]] && { echo "$TAG is published already"; return; }
+            echo "::error::$name.sig could not be downloaded"
+            return 1
+        fi
+        hex=$(sed -n "s/^$name sha256://p" "$dir/digests")
+        printf "$(sed 's/../\\x&/g' <<< "$hex")" > "$dir/hash"
+        openssl pkeyutl -verify -pubin -inkey "$root/tools/update_signing/public_primary.pem" -sigfile "$dir/$name.sig" \
+            -in "$dir/hash" > /dev/null || { echo "::error::$name.sig does not fit the uploaded $name"; return 1; }
+        sig=$(openssl base64 -A -in "$dir/$name.sig")
+        line+=" $name=$sig"
+    done
+    gh release view "$TAG" --json body --jq .body | tr -d '\r' | sed '/(ucmr-signatures /d' > "$dir/notes"
+    printf '\n<!-- [](ucmr-signatures%s) -->\n' "$line" >> "$dir/notes"
+    gh release edit "$TAG" --notes-file "$dir/notes"
+    gh release view "$TAG" --json body --jq .body | grep -qF -- "[](ucmr-signatures$line)" ||
+        { echo "::error::the signatures are not in the description of $TAG"; return 1; }
+    # The launcher of 0.86.087 knows only .sig files and skips releases without them, so it updates to a bridge first: a
+    # release with both. The first release made this way is the bridge (keep its .sig files); another one is made when
+    # no bridge is left in the 100 releases a launcher looks through.
+    old=$(gh api "$releases" --jq "[.[] | select((.draft | not) and .tag_name != \"$TAG\")
+        | select((.body // \"\") | contains(\"(ucmr-signatures \")) | select(any(.assets[]; .name == \"UCMR_windows_x64.zip.sig\"))] | length" | tr -d '\r')
+    gh release edit "$TAG" --draft=false --latest
+    echo "$TAG is published with all its files"
+    for name in $expected; do
+        # the files a launcher installs
+        [[ $old == 0 && $name =~ \.(zip|tar\.gz|AppImage)$ ]] && continue
+        gh release delete-asset "$TAG" "$name.sig" --yes || echo "::warning::$name.sig stays on the release"
     done
 }
 
@@ -65,5 +107,4 @@ if [[ -n $left ]]; then
     echo "$TAG stays a draft until these are there too:" $left
     exit 0
 fi
-gh release edit "$TAG" --draft=false --latest
-echo "$TAG is published with all its files"
+publish

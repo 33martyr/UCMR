@@ -1,10 +1,22 @@
 # Update signing
 
 A launcher installs an update only when the release file's signature checks out (`launcher-qt/native/updater.cpp`,
-`check_signature`). Every release file carries `<file>.sig`: an ECDSA P-256 signature over the file's SHA-256,
-DER-encoded, as `openssl dgst -sha256 -sign` writes it. `tools/ci_release_files.sh` makes them in each package job of a
-tag's release and checks each one against `public_primary.pem` before uploading; without the key, or with a wrong one,
-nothing is uploaded and the release stays a draft. A release without signatures is never offered to a launcher.
+`check_signature`). Every release file has one: an ECDSA P-256 signature over the file's SHA-256, DER-encoded, as
+`openssl dgst -sha256 -sign` writes it. `tools/ci_release_files.sh` makes them in each package job of a tag's release and
+checks each one against `public_primary.pem` before uploading; without the key, or with a wrong one, nothing is uploaded
+and the release stays a draft. A release without signatures is never offered to a launcher.
+
+**Where they are:** in the release's description, as its last line, a comment the release page does not show:
+`<!-- [](ucmr-signatures <file>=<Base64> ...) -->`. While the release is a draft they are files, `<file>.sig`; the job
+that publishes it moves them.
+
+**Editing the notes of a published release: keep that line.** Without it launchers are no longer offered the release.
+(`gh release edit --notes` replaces the whole description; read it first and add the line again.)
+
+**The bridge:** the launcher of 0.86.087 looks for `.sig` files only and skips releases without them. So the first release
+with hidden signatures also keeps the `.sig` files of the packages a launcher installs: 0.86.087 updates to it, and from
+there to the newest one. Keep those files. The script makes another bridge by itself when none is left among the 100
+releases a launcher looks through. `test_publish.sh` tests all this in the Linux build.
 
 | File | What it is |
 |---|---|

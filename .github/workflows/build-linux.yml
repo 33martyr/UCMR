@@ -447,22 +447,27 @@ jobs:
           rm -rf "$t" && mkdir -p "$t/www" "$t/data"
           cp -a dist/UCMR_linux "$t/UCMR_linux" && echo 99.0.0 > "$t/UCMR_linux/VERSION"
           PKG=$t/UCMR_linux IMAGE=$t/www/UCMR_linux.AppImage bash tools/package_appimage.sh
-          cp dist/UCMR_linux.tar.gz "$t/www/"
-          mv "$t/www/UCMR_linux.AppImage" "$t/www/UCMR_linux_x64.AppImage"
+          mkdir "$t/new" && cp dist/UCMR_linux.tar.gz "$t/new/UCMR_linux_x64.tar.gz"
+          mv "$t/www/UCMR_linux.AppImage" "$t/new/UCMR_linux_x64.AppImage"
+          # published by the release build's own script (tools/ci_release_files.sh), signed with the test key (it counts
+          # while UNCHARTED_UPDATE_API is set): releases.json has v99.0.0 with its signatures in the description only
+          w=http://127.0.0.1:8765
+          bash tools/update_signing/test_publish.sh "$t/www" $w "$t/new/UCMR_linux_x64.tar.gz" "$t/new/UCMR_linux_x64.AppImage" \
+            > publish.log 2>&1 || { cat publish.log; echo "::error title=Release files::$(grep FAIL publish.log || tail -1 publish.log)"; exit 1; }
+          cat publish.log
+          asset() { echo "{\"name\": \"$2\", \"size\": $(stat -c %s "$t/www/$1"), \"digest\": \"sha256:$(sha256sum "$t/www/$1" | cut -d' ' -f1)\", \"browser_download_url\": \"$w/$1\"}"; }
           echo 'not the AppImage' > "$t/www/UCMR_linux.AppImage"   # taken over the x64 name, the update would fail
-          # each signed as the release build does, with the test key (it counts while UNCHARTED_UPDATE_API is set)
-          for f in UCMR_linux.tar.gz UCMR_linux.AppImage UCMR_linux_x64.AppImage; do
-            openssl dgst -sha256 -sign tools/update_signing/test_key.pem -out "$t/www/$f.sig" "$t/www/$f"
-          done
-          asset() { echo "{\"name\": \"$1\", \"size\": $(stat -c %s "$t/www/$1"), \"digest\": \"sha256:$(sha256sum "$t/www/$1" | cut -d' ' -f1)\", \"browser_download_url\": \"http://127.0.0.1:8765/$1\"}"; }
-          echo "[{\"tag_name\": \"v99.0.0\", \"draft\": false, \"body\": \"\", \"assets\": [$(asset UCMR_linux.tar.gz), $(asset UCMR_linux.AppImage), $(asset UCMR_linux_x64.AppImage), $(asset UCMR_linux.tar.gz.sig), $(asset UCMR_linux.AppImage.sig), $(asset UCMR_linux_x64.AppImage.sig)]}]" > "$t/www/releases.json"
+          jq ".[0].assets += [$(asset UCMR_linux.AppImage UCMR_linux.AppImage)]" "$t/www/releases.json" > "$t/list" && mv "$t/list" "$t/www/releases.json"
+          # the same release as 0.86.087 was published: its signature as a file, none in the description
+          openssl dgst -sha256 -sign tools/update_signing/test_key.pem -out "$t/www/x64.sig" "$t/new/UCMR_linux_x64.AppImage"
+          jq ".[0].body = \"\" | .[0].assets += [$(asset x64.sig UCMR_linux_x64.AppImage.sig)] | .[:1]" "$t/www/releases.json" > "$t/www/files.json"
           busybox httpd -f -p 127.0.0.1:8765 -h "$t/www" & server=$!
           trap 'kill $server 2>/dev/null; pkill -f UCMRLauncher || true' EXIT
           cp dist/UCMR_linux.AppImage "$t/UCMR_linux.AppImage"   # the AppImage that "runs"
           "clang++-$LLVM_VERSION" -std=c++17 -O2 -Wall -Ilauncher-qt/native launcher-qt/native/update_smoke.cpp -o "$t/update_smoke" -ldl
           # an AppImage in a folder the player can't write to: the update stops and keeps the download in the data folder
           mkdir -p "$t/read-only" "$t/data-ro" && cp dist/UCMR_linux.AppImage "$t/read-only/" && chmod 555 "$t/read-only"
-          APPIMAGE=$t/read-only/UCMR_linux.AppImage UNCHARTED_DATA_ROOT=$t/data-ro UNCHARTED_UPDATE_API=http://127.0.0.1:8765/releases.json \
+          APPIMAGE=$t/read-only/UCMR_linux.AppImage UNCHARTED_DATA_ROOT=$t/data-ro UNCHARTED_UPDATE_API=http://127.0.0.1:8765/files.json \
             "$t/update_smoke" dist/UCMR_linux/launcher/native/libuncharted_native.so "$(tr -d '[:space:]' < tools/VERSION)" 99.0.0 \
             read-only | tee update-ro.log
           chmod 755 "$t/read-only"
@@ -472,7 +477,7 @@ jobs:
             "$(tr -d '[:space:]' < tools/VERSION)" 99.0.0 | tee update.log
           grep FAIL update.log | while IFS= read -r l; do echo "::error title=AppImage update::$l"; done
           ! grep -q FAIL update.log
-          cmp "$t/UCMR_linux.AppImage" "$t/www/UCMR_linux_x64.AppImage" ||
+          cmp "$t/UCMR_linux.AppImage" "$t/new/UCMR_linux_x64.AppImage" ||
             { echo "::error title=AppImage update::the running AppImage was not replaced"; exit 1; }
           [[ -x $t/UCMR_linux.AppImage ]] || { echo "::error title=AppImage update::the new AppImage is not executable"; exit 1; }
           for i in $(seq 1 60); do pgrep -f UCMRLauncher > /dev/null && break; sleep 0.5; done
