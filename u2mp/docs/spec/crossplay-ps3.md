@@ -329,7 +329,8 @@ Code:
 | 0x106 PlayerInfo request | our PlayerInfo (`0x6144b0`) at once, if a match session exists |
 | 0x110 mode | member, from the leader, mode 0..3 only (else ignored, logged): posted little-endian for PAGE_LOBBY |
 | 0x114 starting | member, from the leader: the "Starting in" popup (`frontend6::member_starting`) |
-| 0x101, 0x107, 0x108, 0x113, 0x118..0x11a, others | logged and dropped (not carried) |
+| 0x101, 0x107, 0x108, 0x109, 0x10a, 0x112, 0x113, 0x115 | matchmaking: section 14 |
+| 0x118..0x11a, others | logged and dropped (not carried) |
 
 - **Sent by a PC.**
   - Host:
@@ -357,7 +358,7 @@ Code:
   and unable to talk to all (+0x27c = 0).
 - A player the room does not list gets no tracker. A PS3 that is not in our custom game room gets none either.
 - When to rewrite:
-  - When the room or its PS3 set changes and no match runs (NET_SM up to 18), trackers and the match session are
+  - When the room or its PS3 set changes and no match runs (NET_SM up to 21), trackers and the match session are
     rewritten. A member's tracker is found by what never moves: the local pointer for us, else the tracker with the
     member's key; only then by the id last written for it, never on the local tracker for another member, never on a
     tracker whose key another member has, and never by the id about to be written (another member may still hold
@@ -411,7 +412,7 @@ Code:
   - Shape b: if the PS3 host disappears from the room during the match: `ps3 session: HOST <ps3> LEFT`,
     `player_left`, netInfo +0x1c = 1 (the game's error path). The host's NpId is remembered (and "not left") only
     while the room lists it, so its leaving fires once even when the session already names another host; it is
-    forgotten in the lobby (NET_SM up to 18) when this PC hosts or the host is no PS3, so a later PC-hosted match
+    forgotten in the lobby (NET_SM up to 21) when this PC hosts or the host is no PS3, so a later PC-hosted match
     never ends because of it.
 
 ### 10.5 Log lines (boot.log), in order
@@ -476,8 +477,7 @@ Refusals and give-ups:
 ### 10.7 Not done, assumptions
 
 - Not carried:
-  - Matchmaking with a PS3 (0x113, 0x107, 0x108, the 0x100 a PC would send to a PS3 host).
-  - Party merge (0x118..0x11a).
+  - The party merge after a match (0x118..0x11a). Matchmaking with a PS3 is in section 14.
   - Joining a PS3-hosted game from the list, an invite or a friend: refused, with its own log line.
 - 0x105 (10.8): PS3 tracker +0x235 is PS4 tracker +0x26d. A PS3 client's 0x105 sets it as the game's results page
   would. Owner decision: our host keeps its 10 s safety timer (`session.cpp results_hold`, then every other player is
@@ -587,7 +587,7 @@ PS3 flags (11.2):
 Boxes: this PC lacks it -> 0x0e39fdf3 when the value is 1 (map pack 1), else 0x2341ea7b (so the co-op arena's 2 and
 map pack 2 maps), a member lacks it -> 0x58d7fbb3, each with 0x13cabc15. A PS3 whose member data has no +19 yet counts
 as 0 (no pack; a GOTY copy has none). A game index the PS3 would not share is refused with 0x58d7fbb3 (cannot happen
-with today's data). Matchmaking with a PS3 is not carried (section 10.7).
+with today's data). Matchmaking with a PS3: section 14.
 
 ### 11.4 A PS3 host's game this PC lacks (shape b)
 
@@ -735,3 +735,60 @@ ignored: ...`, `ps3 session: 0x104 values out of range ...`, `ps3 events: type T
 stream`, `ps3 events: type T from a PS3 refused: ...`, `ps3 anim: ... not as expected ...: bind pose`,
 `ps3 link: net clock: an answer from peer N ...: not a sample`, `ps3 session: 64 PS3 messages wait unhandled ...`,
 and `ps3 match: ... fails the fixed-record check`.
+
+## 14. Matchmaking with PS3 players
+
+Written from a behaviour description of the PS3 game. The rules without game access are in `ps3_matchmaking.h` (test
+`test_u2mp_ps3_matchmaking`), the message codes in `ps3_session.h` (test `test_u2mp_ps3_session`). Not yet tried in a
+live match with RPCS3.
+
+### 14.1 Finding each other
+
+- Room key, content bits, skill value and search filters come from the playlist and criteria tables of the server's own
+  data, combined as on PS3, so a PC and a PS3 with the same content put the same values on a room and ask for them.
+- A PC room also writes attribute 0x52, which a PS3 never does. That tells the two apart.
+- The minimum number of players stays 2 on the PC in every competitive playlist (owner rule); a PS3 host waits for more.
+
+### 14.2 A PS3 joins a PC's room
+
+1. While the PC gathers (NET_SM 16) it answers the link of a player that is in none of its rooms yet.
+2. The PS3 sends 0x100 with its whole party. The slot manager reserves all or none and answers 0x101.
+3. The PS3 joins the room and is listed as a player. A PS3 party member of ours counts once it is in the match room.
+4. The room is closed and hidden during the vote and the match.
+
+### 14.3 A PC joins a PS3's room
+
+1. The link to the owner comes first, then the ping check of the search pass, then 0x100 for the whole party. No 0x101
+   within 6 s, a refusal or a failed link: next room.
+2. On 0x101 the PC joins the room. There is no PC transport to a PS3: the room lists the players and the PS3's messages run
+   the rest (`ps3_match_enter`, `ps3_match_tick`).
+3. 0x109 sets up the match session. When its countdown ends the PC shows the wait page and waits for the LoadLevel.
+4. After the match the PC stays in the room (PS3: 30 s until the next gathering ends).
+5. When the host leaves or its link is gone, a player alone or a party leader searches again; a party member goes back to
+   its leader.
+
+### 14.4 The vote
+
+| Code | From, to | Content |
+|---|---|---|
+| 0x112 | host to all | the two net games (PS3 indexes), the deadline on the host's net clock |
+| 0x10a | voter to all | the choice, 0 or 1 |
+| 0x109 | host to all | the net game (PS3 index), the start as seconds since 1970 |
+
+- A PC host offers only games every member can play while a PS3 is in the room: known to the PS3, with content all have.
+- A PC in a PC's room ignores 0x10a from a PS3: its host counts it and passes it on.
+- In a PS3's room other PCs' votes are not in a PC's shown counts. The PS3 host counts them.
+- The start time in 0x109 uses each machine's own clock. The wait is never longer than the 15 s countdown.
+
+### 14.5 Mixed parties
+
+| Code | Meaning | When a PC sends it to its PS3 members | When its PS3 leader sends it |
+|---|---|---|---|
+| 0x114 | "Starting in" | Start Match | popup |
+| 0x115 | cancelled | the leader goes back | popup closes |
+| 0x107 | into matchmaking | the countdown ran out | matchmaking page |
+| 0x113 | this room | after creating or joining a room | link, then join (the leader holds the slot) |
+| 0x103 | that room is over | the room was left | out of the room |
+| 0x108 | matchmaking is over | the leader left | back to the lobby |
+
+A member that cannot reach the room sends 0x103 to its leader; a gathering leader then leaves the room and searches again.

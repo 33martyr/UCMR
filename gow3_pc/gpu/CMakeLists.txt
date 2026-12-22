@@ -353,6 +353,9 @@ target_compile_options(u2mp-ps3-events-test PRIVATE -Wall -Wextra -Werror)
 # u2mp PS3 match start (net game map, content flags, Start Match content check; no game needed): ninja -C out/gpu u2mp-ps3-match-test
 add_executable(u2mp-ps3-match-test EXCLUDE_FROM_ALL ../tests/test_u2mp_ps3_match.cpp)
 target_compile_options(u2mp-ps3-match-test PRIVATE -Wall -Wextra -Werror)
+# u2mp PS3 matchmaking rules (tables, key, filters, host or search, gather, vote; no game needed): ninja -C out/gpu u2mp-ps3-matchmaking-test
+add_executable(u2mp-ps3-matchmaking-test EXCLUDE_FROM_ALL ../tests/test_u2mp_ps3_matchmaking.cpp)
+target_compile_options(u2mp-ps3-matchmaking-test PRIVATE -Wall -Wextra -Werror)
 # u2mp peer rules test (unreachable list, bar colours; no game needed): ninja -C out/gpu u2mp-peer-rules-test
 add_executable(u2mp-peer-rules-test EXCLUDE_FROM_ALL ../tests/test_u2mp_peer_rules.cpp)
 target_compile_options(u2mp-peer-rules-test PRIVATE -Wall -Wextra -Werror)

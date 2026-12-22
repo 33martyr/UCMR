@@ -421,12 +421,17 @@ static void test_tables() {
     check(ps::incoming(0x100) == ps::Incoming::Reserve, "R10 0x100");
     check(ps::incoming(0x101) == ps::Incoming::ReserveReply, "R10 0x101");
     check(ps::incoming(0x102) == ps::Incoming::Follow, "R10 0x102");
-    check(ps::incoming(0x113) == ps::Incoming::NotOnPc, "R10 0x113 (matchmaking follow: not carried yet)");
+    check(ps::incoming(0x113) == ps::Incoming::FollowRoom, "R10 0x113 (matchmaking follow)");
     check(ps::incoming(0x103) == ps::Incoming::LeaveRoom, "R10 0x103");
     check(ps::incoming(0x104) == ps::Incoming::Lobby, "R10 0x104");
     check(ps::incoming(0x105) == ps::Incoming::ResultsDone, "R10 0x105");
     check(ps::incoming(0x106) == ps::Incoming::PlayerInfo, "R10 0x106");
-    check(ps::incoming(0x107) == ps::Incoming::NotOnPc, "R10 0x107");
+    check(ps::incoming(0x107) == ps::Incoming::ToMatchmaking, "R10 0x107");
+    check(ps::incoming(0x108) == ps::Incoming::LeaderLeft, "R10 0x108");
+    check(ps::incoming(0x115) == ps::Incoming::LeaderBack, "R10 0x115");
+    check(ps::incoming(0x112) == ps::Incoming::VoteOpen && ps::incoming(0x10a) == ps::Incoming::VoteCast &&
+              ps::incoming(0x109) == ps::Incoming::VoteResult,
+          "R10 the vote codes");
     check(ps::incoming(0x10d) == ps::Incoming::LinkResult, "R10 0x10d");
     check(ps::incoming(0x10e) == ps::Incoming::PartyIn, "R10 0x10e");
     check(ps::incoming(0x110) == ps::Incoming::Mode, "R10 0x110");

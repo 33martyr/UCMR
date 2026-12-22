@@ -76,7 +76,8 @@ mailboxes are gone.
 
 The party is the match: there are no strangers to search for, so the Matching2 part (states 3..14) has
 no PC counterpart. The rest is the PS3 flow over session messages (`session::send_message`; type numbers
-from `session::kFrontendMessages` = 0x10, forwarded by session.cpp):
+from `session::kFrontendMessages` = 0x10, forwarded by session.cpp). PS3 players get the PS3's own messages instead:
+`spec/crossplay-ps3.md` section 14.
 
 | PC message | PS3 mailbox | direction | content |
 |---|---|---|---|
@@ -87,6 +88,7 @@ from `session::kFrontendMessages` = 0x10, forwarded by session.cpp):
 | kMmResult 0x14 | 0x109 | host -> members | s16 game, u32 ticks left |
 | kMmLeave 0x15 | 0x103 / leave room | any | matchmaking ends for the party |
 | kLeaderBack 0x16 | 0x115 | leader -> members | the leader cancelled |
+| kMsgNoMatchmaking 0x1a | 0x108 | leader -> a member that comes back | the leader is not in matchmaking any more |
 
 Host (party leader): Start Match (mode 1) -> `matchmaking::leader_start` (session.cpp `start_match`
 calls it when the port is installed) -> kMmStart + `5eba40` -> NET_SM 19 -> 16 (gather: phase 1,

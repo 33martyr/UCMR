@@ -34,9 +34,12 @@ enum : uint32_t {
     kLinkResult = 0x10d,       // {u8}: member -> leader, 0 = could not reach the game host
     kPartyIn = 0x10e,          // {u8}: leader -> party, the party is in (1) or goes back (0)
     kMode = 0x110,             // {u32 mode}
+    kVoteResult = 0x109,       // the matchmaking vote (ps3_matchmaking.h): the game and the start time
+    kVoteCast = 0x10a,         // one player's vote
+    kVoteOpen = 0x112,         // the two games and the deadline
     kFollowMatchmaking = 0x113,// as 0x102, from matchmaking
     kLeaderStarts = 0x114,     // no payload: the leader pressed Start Match
-    kPartyState = 0x115,       // no payload
+    kLeaderBack = 0x115,       // no payload: the leader cancelled its Start Match
     kLeaderLeaves = 0x117,     // {u64 room}
     kGoBack = 0x118,           // {u64 group}
     kJoinTarget = 0x119,       // 0x30 bytes
@@ -539,7 +542,7 @@ private:
 // ---- R10: what our code does with a code a PS3 sent ---------------------------------------------------------------
 enum class Incoming {
     Reserve,         // 0x100: we own the room: answer 0x101 (also in a custom room, O2)
-    ReserveReply,    // 0x101: we asked (never yet: a PC does not list-join a PS3's game)
+    ReserveReply,    // 0x101: the answer of the owner of a matchmaking room we want to join
     Follow,          // 0x102: party member in mode 2: link, 0x10d, then the room join on 0x10e
     LeaveRoom,       // 0x103: room == ours -> leave (the client wait page's own reader)
     Lobby,           // 0x104: from the party owner only: mode, net game, options
@@ -550,7 +553,14 @@ enum class Incoming {
     Mode,            // 0x110: set the mode (PAGE_LOBBY's own reader)
     LeaderStarts,    // 0x114: the leader-starts popup
     LeaderLeaves,    // 0x117: room == ours -> leave with the leader
-    NotOnPc,         // matchmaking / party-merge codes this layer does not carry yet (0x107, 0x108, 0x113, 0x118..0x11a)
+    ToMatchmaking,   // 0x107: the leader goes into matchmaking: with it
+    LeaderLeft,      // 0x108: the leader left matchmaking: back to the lobby
+    FollowRoom,      // 0x113: the leader's matchmaking room: into it
+    LeaderBack,      // 0x115: the leader cancelled its Start Match
+    VoteOpen,        // 0x112: from the host of our matchmaking room
+    VoteCast,        // 0x10a: a player voted
+    VoteResult,      // 0x109: from the host
+    NotOnPc,         // party-merge codes this layer does not carry (0x118..0x11a)
     Other,           // anything else (outside the session flow): taken and dropped
 };
 inline Incoming incoming(uint32_t code) {
@@ -567,8 +577,14 @@ inline Incoming incoming(uint32_t code) {
     case kMode: return Incoming::Mode;
     case kLeaderStarts: return Incoming::LeaderStarts;
     case kLeaderLeaves: return Incoming::LeaderLeaves;
-    case kToMatchmaking: case kLeaveFlag: case kFollowMatchmaking: case kGoBack: case kJoinTarget: case kPartyUp:
-        return Incoming::NotOnPc;
+    case kToMatchmaking: return Incoming::ToMatchmaking;
+    case kLeaveFlag: return Incoming::LeaderLeft;
+    case kFollowMatchmaking: return Incoming::FollowRoom;
+    case kLeaderBack: return Incoming::LeaderBack;
+    case kVoteOpen: return Incoming::VoteOpen;
+    case kVoteCast: return Incoming::VoteCast;
+    case kVoteResult: return Incoming::VoteResult;
+    case kGoBack: case kJoinTarget: case kPartyUp: return Incoming::NotOnPc;
     default: return Incoming::Other;
     }
 }
