@@ -43,6 +43,34 @@ public:
             });
     }
 
+    /// gow3 22 Dec 2026: true when ForEachUploadRange for a written binding of the range would find
+    /// nothing to upload and mark nothing new: every page counts as GPU-modified already and none
+    /// as CPU-modified. Uncharted 3's crowd skinning writes the same buffers every frame (~5,000
+    /// written bindings a frame), each of which took the region lock for nothing.
+    /// Lock-free, for the thread that makes those calls (the draw recording thread, or the GPU
+    /// command thread while that one is idle; the texture binding helper takes only images that need
+    /// no upload). Only it sets GPU bits and clears CPU bits (both in ForEachUploadRange); every
+    /// other thread only sets CPU bits and clears GPU bits. So a page seen here with its GPU bit and
+    /// without its CPU bit had both that way since this thread's last change, and the locked calls
+    /// made at the start of this test would have changed nothing.
+    [[nodiscard]] bool IsRegionGpuOnly(VAddr cpu_addr, u64 size) const noexcept {
+        if (size == 0 || EmulatorSettings.GetReadbacksMode() == GpuReadbacksMode::Precise ||
+            Gow3Toggle::Disabled(Gow3Toggle::PageTrackingEarlyExit)) {
+            return false; // the locked calls may change protections
+        }
+        const VAddr end = cpu_addr + size;
+        for (VAddr at = cpu_addr; at < end;) {
+            const VAddr region_end = (at | TRACKER_HIGHER_PAGE_MASK) + 1;
+            const auto* manager = top_tier[at >> TRACKER_HIGHER_PAGE_BITS];
+            if (!manager || !manager->IsRegionGpuOnly(at & TRACKER_HIGHER_PAGE_MASK,
+                                                      std::min(end, region_end) - at)) {
+                return false;
+            }
+            at = region_end;
+        }
+        return true;
+    }
+
     /// Mark region as CPU modified, notifying the device_tracker about this change
     void MarkRegionAsCpuModified(VAddr dirty_cpu_addr, u64 query_size) {
         IteratePages<false>(dirty_cpu_addr, query_size,

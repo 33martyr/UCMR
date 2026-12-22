@@ -166,6 +166,8 @@ jobs:
           gow3_pc/build.sh
           ! llvm-objdump -p gow3_pc/out/gow3-probe.exe | grep -i 'DLL Name: libZy' ||
             { echo "::error::gow3-probe.exe still loads a Zydis DLL"; exit 1; }
+          # the list of threads that sleep on the game's condition variables is for Windows only: no other job can test it
+          bash gow3_pc/tests/run_unit_tests.sh out/gpu guest-locks-test u3-caller-walk-test
 
       # AMD's FSR 4 DLLs (FSR SDK 2.4) and DLAA (the DLSS SDK's files, the bridge built with the runner's MSVC):
       # optional, the package then offers TAA and FSR 3.1 only.

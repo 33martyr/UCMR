@@ -65,6 +65,19 @@ void Fixed() {
     // moved sets keep their ranges
     VideoCore::RangeSet moved = std::move(two);
     CHECK(moved.Count() == 2);
+    // Add returns the interval the range is in now
+    VideoCore::RangeSet grown;
+    const auto interval = [](VAddr lo, VAddr hi) { return std::make_pair(lo, hi); };
+    CHECK(grown.Add(500, 0) == interval(0, 0));
+    CHECK(grown.Add(100, 50) == interval(100, 150));  // alone
+    CHECK(grown.Add(150, 50) == interval(100, 200));  // after an interval
+    CHECK(grown.Add(120, 10) == interval(100, 200));  // inside it
+    CHECK(grown.Add(300, 100) == interval(300, 400)); // alone
+    CHECK(grown.Add(250, 50) == interval(250, 400));  // before an interval
+    CHECK(grown.Add(190, 70) == interval(100, 400));  // between two
+    CHECK(grown.Add(600, 10) == interval(600, 610) && grown.Add(700, 10) == interval(700, 710));
+    CHECK(grown.Add(500, 400) == interval(500, 900)); // around two
+    CHECK(grown.Count() == 2);
 }
 
 void Random(u64 seed) {
@@ -76,7 +89,9 @@ void Random(u64 seed) {
         const VAddr e = std::min<VAddr>(a + 1 + rng() % 0x800, base + space);
         const bool add = rng() % 3 != 0;
         if (add) {
-            set.Add(a, e - a);
+            const auto added = set.Add(a, e - a);
+            CHECK(added == set.Containing(a)); // which is checked against the bytes below
+            CHECK(added.first <= a && e <= added.second);
         } else {
             set.Subtract(a, e - a);
         }

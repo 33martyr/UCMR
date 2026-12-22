@@ -21,6 +21,7 @@
 // was settled, the game paused about 2 s and went on to the end. Found by their bytes.
 #include "u3fix.h"
 #include "u3fix_hook.h"
+#include "../../gpu/shim/gow3_toggles.h"
 
 #include <atomic>
 #include <chrono>
@@ -41,7 +42,7 @@ struct SettleRequest {
 };
 std::mutex g_settle_lock;
 SettleRequest g_settle[32];
-unsigned g_settle_count = 0;
+std::atomic<unsigned> g_settle_count{0};   // changed under g_settle_lock only
 std::atomic<unsigned> g_settled{0};
 
 struct LeftAsIs {
@@ -175,6 +176,9 @@ bool consider_stuck_wait(const unsigned char *counter, int64_t target, int mode,
 
 void settle_stuck_counters() {
     if (!counter_update_function()) return;
+    // gow3 22 Dec 2026: nearly always nothing was asked for, and the main thread looks before every 1 ms sleep of its
+    // waits. A request made right now is found at the next look, as one made just after the lock was let go.
+    if (Gow3Ab::job_wait_direct.load(std::memory_order_relaxed) && !g_settle_count.load(std::memory_order_acquire)) return;
     SettleRequest todo[32];
     unsigned n = 0;
     {
