@@ -1510,8 +1510,14 @@ std::optional<std::vector<SUnit>> u2_weapon_settings_units(const Mod &m, int64_t
             if (r.kd == 'P' && !m.is_slot(uint64_t(at)) && m.u32(uint64_t(at)) != 0) return std::nullopt;
             out.push_back({at - s3, 4 + r.to4 + (o - r.from), r.kd, false});
         }
-    for (int64_t at = body + kU2WeaponSettingsBody; at + 4 <= e3; at += 4) {   // PS3 padding up to the next object
-        if (!zero(at)) return std::nullopt;
+    // up to the next object something refers to: PS3 padding, or an object nothing refers to (a server's edited file
+    // can still hold a list its game no longer uses), which starts with its own type word and is left out
+    bool unused = false;
+    for (int64_t at = body + kU2WeaponSettingsBody; at + 4 <= e3; at += 4) {
+        if (!unused && !zero(at)) {
+            if (m.is_slot(uint64_t(at)) || m.u32(uint64_t(at)) <= 0xffff) return std::nullopt;
+            unused = true;
+        }
         out.push_back({at - s3, -1, 'D', false});
     }
     return out;
