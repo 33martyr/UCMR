@@ -2821,6 +2821,8 @@ void missing_level_package() {
                 std::fclose(f);
             }
         }
+        // a server's own map can have its package under another name: the level registry says which
+        if (!file_present) file_present = level_registered(name);
     }
     if (file_present) {
         if (level_loader_busy) {

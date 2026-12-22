@@ -276,6 +276,10 @@ uint32_t dlc_packs() {
     return bits;
 }
 
+bool level_registered(const char *level) {
+    return registry_names(read_guest_file(std::string(kRoot) + "pak22_ps4.txt"), level, true);
+}
+
 int32_t dlc_net_game_pack(int32_t index, bool &local_ok) {
     local_ok = true;
     auto *games = static_cast<DcTable *>(dc_lookup(kNetGames));

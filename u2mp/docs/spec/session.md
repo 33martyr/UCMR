@@ -660,7 +660,9 @@ record with that level id (no early stop). Stop if none, if shorter than 4 chars
 `-pak`, or if find package(sid(name)) finds it. File wait (state kept across calls): when sid(name)
 differs from the remembered id, remember it, remember now (steady_clock), and test whether the guest
 file `/app0/u2data/build/main/pak22/ps4/<name>-ingame10.pak` exists (`runtime_file_translate` into a
-1024-byte buffer returns 0 and `fopen(..., "rb")` succeeds). If the file exists and the cached
+1024-byte buffer returns 0 and `fopen(..., "rb")` succeeds); when it does not, the file counts as existing
+if the level registry has an entry for `<name>` (`level_registered(name)`, dlc.cpp: a server's own map can
+have its package under another name). If the file exists and the cached
 `load_levels_diagnostics` busy flag is set: once per id, log
 `load levels: requesting %s while the loader is busy`, request the package with
 `request_package(name)`, and stop (the loader is still working; do not set its wait entry skipped). If
@@ -1095,7 +1097,7 @@ Match states
 39. EstablishConnection with match-over bytes set: log and cleared; with ngm+8 = 0 and active: refill
     log and trackers; original called before the frame work, return value passed through.
 40. LoadLevels diagnostics: once on entry and every 10 s; list logs only when packages not loaded.
-41. Missing `<map>-pak`: no file -> skip bit set + log; file present -> no change for 20 s, then the
+41. Missing `<map>-pak`: no file and no registry entry -> skip bit set + log; else -> no change for 20 s, then the
     20 s log once and the skip bit with the "defined nowhere" log; name not ending in -pak: nothing.
 42. Leave state: leave reason logs.
 43. Abort wrapper called from guest code: log with `guest ` and offset, original called with self.

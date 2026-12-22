@@ -49,6 +49,27 @@ bool patch_coop_points() {
     static_assert(zero_points - (site + 5) == 0x87, "co-op points branch");
     return patch_bytes(site, from, to, sizeof from, "co-op points fallback");
 }
+// A background level's geometry finds the package its materials load into by a name: the game passes the level's
+// (level +0x34) and looks for a package of that id. Every PS4 level has a package named after it; a server's own level
+// can have others (Night Village's "village-night-multi-wide" is in "village-night-wide"), then none is found and the
+// load stops at the assert pPackage. The package being loaded is passed too (the last argument): its own name (+0x40)
+// finds it whatever the level is called, and is the same name for the PS4 game's levels.
+constexpr uint64_t kCreateGeometryCall = 0x48efc2, fCreateGeometry = 0xb8f4b0;
+using CreateGeometryFn = void(U2MP_GUEST *)(void *, void *, void *, const char *, unsigned char *);
+U2MP_GUEST void create_background_geometry(void *background, void *geometry, void *arg, const char *level_name,
+                                           unsigned char *package) {
+    const char *name = package ? reinterpret_cast<const char *>(package + 0x40) : level_name;
+    reinterpret_cast<CreateGeometryFn>(image.base + fCreateGeometry)(background, geometry, arg, name, package);
+}
+bool install_background_package() {
+    static const unsigned char arguments[] = {0x4d, 0x8d, 0x67, 0x34, 0x48, 0x89, 0xde, 0x4c, 0x89, 0xe1, 0x4d, 0x89, 0xf0};
+    if (!image.matches(kCreateGeometryCall - sizeof arguments, arguments, sizeof arguments)) {
+        log("background package (0x%llx): bytes differ, left alone", (unsigned long long)kCreateGeometryCall);
+        return false;
+    }
+    return retarget_call(kCreateGeometryCall, fCreateGeometry, reinterpret_cast<void *>(&create_background_geometry),
+                         "background geometry package (48efc2)");
+}
 constexpr uint32_t kNetWeapons = 0x837a26b6;
 constexpr uint32_t kSpWeapons = 0x974cf651;
 constexpr size_t kMaxWeapons = 64, kWeaponRecord = 0x300;
@@ -278,6 +299,7 @@ bool install_bullet_settings() {
 }
 }  // namespace
 void install_tier2(int &installed) {
+    installed += install_background_package();
     installed += patch_unknown_event();
     installed += patch_coop_points();
     installed += install_twin_lookup();

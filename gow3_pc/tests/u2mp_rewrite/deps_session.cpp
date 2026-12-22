@@ -390,6 +390,7 @@ void game_message_box(uint32_t body, uint32_t second) { hx::rec("game_message_bo
 // since #63 (map packs) and the co-op presets: no base copy of a pack map, no co-op preset character (the scenarios
 // predate both, so nothing more is asked of them)
 bool dlc_net_game_has_base(int32_t) { return false; }
+bool level_registered(const char *) { return false; }
 const char *unlocks_coop_character(int) { return nullptr; }
 uint32_t dlc_packs() {
     hx::rec("dlc_packs");

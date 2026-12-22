@@ -128,6 +128,8 @@ bool netpatch_online_weapons();         // netpatch.cpp: net-patch9's own online
 bool netpatch_server_map(uint32_t map); // netpatch.cpp: a map of the server's bound map table that the PS4 game lacks
 // False when the *net-games* record `index` plays on a DLC map whose map pack was not imported.
 bool dlc_net_game_available(int32_t index);
+// True when the level registry (pak22_ps4.txt, read on each call) has an entry for `level` (dlc.cpp).
+bool level_registered(const char *level);
 // netinit.cpp: state the removed PS3 multiplayer init set up (u2mp/docs/NETINIT.md). Both idempotent.
 void install_crashlog();   // crashlog.cpp: last-chance exception log (diagnostics)
 void netheap_install();                     // netheap.cpp: memory context 0x14 gets a heap of its own
