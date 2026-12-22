@@ -483,6 +483,9 @@ Value check_game_files(const Request &q) {
     };
     if (status == 2) return finally("error", "The file check could not be done:\n\n" + joined(lines, 0, lines.size()));
     if (status == 0) return finally("info", "All game files are present.\n\n" + (lines.empty() ? std::string() : lines[0]));
+    if (status == 3)
+        return finally("error", "This is not a copy of Uncharted: The Nathan Drake Collection, or most of it is missing.\n\n" +
+                                (lines.empty() ? std::string() : lines[0]));
     const size_t problems = lines.size() > 1 ? lines.size() - 1 : 0;
     std::string shown = joined(lines, 1, 15);
     if (problems > 15) shown += "\n... and " + std::to_string(problems - 15) + " more";

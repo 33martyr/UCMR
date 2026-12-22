@@ -3,14 +3,17 @@
 //   core_smoke <libuncharted_native.so | uncharted_native.dll> <the launcher's folder>
 //   core_smoke --online <u3_online.so | .dylib | .dll>: the online library (u3mp/online-source) loads and answers "hello"
 //   core_smoke --signature <library>: only the update signature checks (signature_checks; the first form runs them too)
+//   core_smoke --dump <library>: only the game folder checks (dump_checks; the first form runs them too)
 // Prints one line per check; the exit code is the number of checks that failed.
 #include "native.h"
+#include "inflate.h"
 #include "json.h"
 #include "port.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 namespace {
@@ -32,6 +35,63 @@ template <typename Call> std::string text(Call call, int &status) {
     }
     out.resize(std::char_traits<char>::length(out.c_str()));
     return out;
+}
+
+// The check of the player's game folder (gamefiles.cpp) on small folders made here, with a file list of their own: a
+// size never matters; a missing, empty, cut-off or unreadable file does, and so does another game's folder.
+void dump_checks(void *lib) {
+    auto files = (int (*)(const un_path_char *, const un_path_char *, char *, int))port::symbol(lib, "un_check_game_files");
+    check(files != nullptr, "un_check_game_files export");
+    if (!files) return;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "ucmr-core-smoke-dump", game = root / "game";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const auto put = [](const fs::path &p, const std::string &data) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << data;
+    };
+    const auto number = [](uint64_t v, int n, bool big) {
+        std::string s;
+        for (int i = 0; i < n; ++i) s += (char)(v >> 8 * (big ? n - 1 - i : i));
+        return s;
+    };
+    const auto list = [&](const std::string &json) {   // gzip with one stored block
+        const std::string size = number(json.size(), 2, false), not_size = number(~json.size(), 2, false);
+        const uint32_t crc = inflate::crc32(0, (const unsigned char *)json.data(), json.size());
+        put(root / "tools" / "game_files_102.json.gz", std::string("\x1f\x8b\x08\0\0\0\0\0\0\xff\x01", 11) + size + not_size + json +
+                                                           number(crc, 4, false) + number(json.size(), 4, false));
+    };
+    const auto is = [&](int want, const char *line, const char *what) {
+        int status = 0;
+        const port::arg_string r = port::arg(port::utf8(root)), g = port::arg(port::utf8(game));
+        const std::string out = text([&](char *o, int c) { return files(r.c_str(), g.c_str(), o, c); }, status);
+        check(status == want && (!*line || out.find(line) != std::string::npos), what, "status " + std::to_string(status));
+    };
+    // an archive with one file of 10 bytes, stored as it is: header, its entry, one block length, the bytes
+    const std::string archive = "PSAR" + number(0x10004, 4, true) + "zlib" + number(64, 4, true) + number(30, 4, true) + number(1, 4, true) +
+                                number(65536, 4, true) + number(0, 4, true) + std::string(16, '\0') + number(0, 4, true) +
+                                number(10, 5, true) + number(64, 5, true) + number(10, 2, true) + "0123456789";
+    list("{\"a/one.pak\": 5, \"b/two.psarc\": -1, \"c.txt\": -1}");
+    put(game / "a" / "one.pak", "not five bytes");
+    put(game / "b" / "two.psarc", archive);
+    put(game / "c.txt", "c");
+    is(0, "3 files checked", "game folder: complete, whatever the sizes");
+    put(game / "b" / "two.psarc", archive + "more");
+    is(0, "", "game folder: a longer archive");
+    put(game / "b" / "two.psarc", archive.substr(0, archive.size() - 1));
+    is(1, "unread  b/two.psarc", "game folder: an archive cut off");
+    put(game / "b" / "two.psarc", archive);
+    put(game / "c.txt", "");
+    is(1, "empty   c.txt", "game folder: an empty file");
+    fs::remove(game / "c.txt", ec);
+    is(1, "missing c.txt", "game folder: a missing file");
+    fs::remove(game / "a" / "one.pak", ec);
+    is(3, "2 not found", "game folder: another game");
+    list("{\"eboot.bin\": -1}");
+    put(game / "eboot.bin", "not a program");
+    is(1, "unread  eboot.bin", "game folder: a program that cannot be read");
+    fs::remove_all(root, ec);
 }
 
 // The update signature check (updater.cpp, update_keys.h) with known answers: the SHA-256 of the text "UCMR update
@@ -80,6 +140,12 @@ int main(int argc, char **argv) {
         if (lib) signature_checks(lib);
         return failed;
     }
+    if (argc == 3 && std::string(argv[1]) == "--dump") {
+        void *lib = port::load_library(port::path_utf8(argv[2]));
+        check(lib != nullptr, "library loads", argv[2]);
+        if (lib) dump_checks(lib);
+        return failed;
+    }
     if (argc == 3 && std::string(argv[1]) == "--online") {
         void *online = port::load_library(port::path_utf8(argv[2]));
         auto call = online ? (char *(*)(const char *))port::symbol(online, "u3_online_call") : nullptr;
@@ -110,6 +176,7 @@ int main(int argc, char **argv) {
     check(version && tables && settings && system && steam && core_open, "exports");
     if (failed) return failed;
     signature_checks(lib);
+    dump_checks(lib);
 
     check(version() == UN_VERSION, "un_version", std::to_string(version()));
     int status = 0;
