@@ -174,6 +174,16 @@ std::string find_ps3_elf(const std::vector<std::string> &folders, const std::str
 }
 
 // ------------------------------------------------------------------------------------------------ game data
+// what the player's PS3 copy lacks, as the launcher shows it; "" when it is whole
+std::string ps3_copy_problem(const std::vector<std::string> &folders) {
+    Inputs inp;
+    std::vector<fs::path> f;
+    for (const auto &x : folders) f.push_back(P(x));
+    inp.add_ps3_u3(f);
+    const std::vector<std::string> p = inp.archive_problems();
+    return p.empty() ? "" : "Your PS3 copy of Uncharted 3 is incomplete: " + join(p, ", ") + ". Copy the game from the disc or its download again, then press RE-IMPORT / UPDATE";
+}
+
 std::vector<std::string> data2_problems(const std::vector<std::string> &folders) {
     Inputs inp;
     std::vector<fs::path> f;
@@ -1019,6 +1029,9 @@ int server_main(Args a) {
         return status == "ok" ? 0 : status == "later" ? 3 : 1;
     };
     if (st("status") != "imported" && st("status") != "partial") return done("later", "no finished import yet");
+    // the update ran and failed: the launcher does not run it again by itself, so waiting for it would never end
+    if (recipe_id != shipped_id() && st("update_failed_for") == shipped_id())
+        return done("failed", "The multiplayer update failed. In the launcher, open Multiplayer and press RE-IMPORT / UPDATE.");
     if (recipe_id != shipped_id() || present(data / "recipe-next"))
         return done("later", "an update of the import is due first: the import runs it");
     ev(obj({{"phase", str("server")}, {"status", str("running")}, {"id", str(id)}, {"stage", str("check")},
@@ -1288,6 +1301,13 @@ int import_main(Args a) {
 
     // 2. overlays
     if (a.ps3_u3.empty()) return finish("failed", {{"error", str("No PS3 Uncharted 3 folder given")}, {"failed_at", str("inputs")}});
+    // a first import stops here with the file's name, before the long part; an existing import goes on with the files it
+    // has (what only the missing archive gives keeps its earlier version) and names it at the end
+    const std::string copy_problem = ps3_copy_problem(a.ps3_u3);
+    if (!copy_problem.empty()) {
+        log("PS3 files: " + copy_problem);
+        if (!old_ok && a.only.empty()) return finish("failed", {{"error", str(copy_problem)}, {"failed_at", str("inputs")}});
+    }
     const std::string ps3_elf = find_ps3_elf(a.ps3_u3, a.ps3_elf);
     if (!ps3_elf.empty())
         log("PS3 1.19 EBOOT.elf: " + ps3_elf + (sha256_file(P(ps3_elf)) == PS3_ELF_SHA256 ? "" : " (differs from the tested 1.19 EBOOT.elf)"));
@@ -1385,7 +1405,8 @@ int import_main(Args a) {
     // A server's set in place (the game synced it at Play Online): its files are server output, which the import does not
     // keep. They are taken away from the folder the recipe runs on, so the steps make them again from the player's
     // copies, and what only the server gives (Lab maps, Lab actors, Lab pictures, EULA pages) stays out. Its set keeps
-    // them for the game's next sync.
+    // them for the game's next sync. The converted character and level paks are put back as the import had made them: a
+    // step that can't read an archive of the player's copy any more then still has its earlier file.
     if (a.only.empty()) {
         const std::string in_place = servers::active(data).id;
         if (!in_place.empty() && in_place != BASE_ID) {
@@ -1395,6 +1416,12 @@ int import_main(Args a) {
                 std::error_code e2;
                 if (fs::remove(root / P(f), e2)) n++;
             }
+            if (const auto base = servers::load(data, BASE_ID))
+                for (const servers::Entry &f : base->files) {
+                    if (!f.present || (f.rel.find("/actor33/ps4/") == std::string::npos && f.rel.find("/pak23/ps4/") == std::string::npos)) continue;
+                    std::error_code e2;   // a copy that fails only leaves the file to its step, as if it was never there
+                    if (!present(root / P(f.rel))) fs::copy_file(servers::folder(data, BASE_ID) / "out" / "files" / P(f.rel), root / P(f.rel), e2);
+                }
             log(fmt("server data: %zu file(s) of server set %s taken out of the import (the game puts them back when you play online)",
                     n, in_place.c_str()));
         }
@@ -1427,6 +1454,9 @@ int import_main(Args a) {
             }
         return best;
     };
+    auto failed_note = [&]() {
+        return copy_problem.empty() ? fmt("%zu step(s) failed, first: ", failed.size()) + first_failed() : copy_problem;
+    };
     const Value *of = old.get("failed");
     const size_t old_failed = of ? of->items.size() : 0;
     auto import_status = [&]() { return failed.empty() ? "imported" : "partial"; };
@@ -1434,7 +1464,12 @@ int import_main(Args a) {
         state.remove("staging");
         bool crit = false;
         for (const auto &c : CRITICAL_STEPS) crit = crit || std::find(failed.begin(), failed.end(), c) != failed.end();
-        if (r.exit == 2 || r.overlays.empty() || failed.size() > old_failed || crit) {
+        // a step that kept the earlier file of everything it could not make leaves the import whole: not a reason to
+        // throw the update away (online play needs it). It stays in "failed", so the next update runs it again
+        const size_t broken = size_t(std::count_if(failed.begin(), failed.end(), [&](const std::string &f) {
+            return r.get(f)->note.value_or("").find(FILES_KEPT) == std::string::npos;
+        }));
+        if (r.exit == 2 || r.overlays.empty() || broken > old_failed || crit) {
             state.set("update_failed_for", str(recipe_id));   // the launcher does not retry it at every start
             if (r.exit == 2 || r.steps.empty()) {
                 std::string why = join(r.problems, " / ");
@@ -1443,9 +1478,9 @@ int import_main(Args a) {
                 discard_next(data);
                 return finish(old_status, {{"error", str("Update not applied: " + why)}, {"failed_at", str("inputs")}});
             }
-            log(fmt("update: the new build has more failed steps (%zu) than the current import (%zu); the current files are kept", failed.size(), old_failed));
+            log(fmt("update: the new build has more failed steps (%zu) than the current import (%zu); the current files are kept", broken, old_failed));
             discard_next(data);
-            return finish(old_status, {{"error", str(fmt("Update not applied: %zu step(s) failed", failed.size()))},
+            return finish(old_status, {{"error", str("Update not applied: " + failed_note())},
                                             {"failed_at", str(failed.empty() ? "recipe" : first_failed())}});
         }
         std::vector<std::string> ov;
@@ -1467,6 +1502,7 @@ int import_main(Args a) {
         }
         for (const auto &[k, v] : done.fields) state.set(k, v);
         keep_set = true;
+        if (!failed.empty()) return finish(done.get("status")->s, {{"error", str(failed_note())}, {"failed_at", str(first_failed())}});
         return finish(done.get("status")->s);
     }
     state.set("recipe_version", str(r.recipe_version));
@@ -1506,7 +1542,7 @@ int import_main(Args a) {
                                  {"failed_at", str(critical[0])}});
     keep_set = true;
     if (!failed.empty())
-        return finish("partial", {{"error", str(fmt("%zu step(s) failed, first: ", failed.size()) + first_failed())}, {"failed_at", str(first_failed())}});
+        return finish("partial", {{"error", str(failed_note())}, {"failed_at", str(first_failed())}});
     return finish("imported");
 }
 

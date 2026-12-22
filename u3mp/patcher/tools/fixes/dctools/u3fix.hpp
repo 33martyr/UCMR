@@ -9,6 +9,10 @@ namespace u3 {
 
 fs::path upath(const std::string &utf8_path);
 
+// a step's exit code: some of its files could not be made, and each of those has its earlier file still in place
+// (actors, levels: one separate file per row). An update of an import goes on with it (recipe.cpp, u3import.cpp)
+constexpr int EXIT_FILES_KEPT = 4;
+
 // the PS4 game as the recipe reads it: the game folder with its update folder laid over it (the U3PS4V3 list of the
 // update, u3import.cpp ps4_manifest; recipe.cpp and the steps); fixlib.cpp says how a path resolves
 void ps4_view_set(const fs::path &root, const fs::path &manifest);

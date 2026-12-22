@@ -43,6 +43,9 @@ struct Inputs {
 
     void set_ps4(const fs::path &folder, const fs::path &update = {});
     void add_ps3_u3(const std::vector<fs::path> &folders, bool scan = true);
+    // what the disc and the update found lack of the archives every import reads: "<path> is missing / can't be read /
+    // is cut off", one per archive; empty when both are whole
+    std::vector<std::string> archive_problems() const;
     void set_ps3_u2(const std::vector<fs::path> &folders, bool scan = true);
     std::vector<std::string> speech_langs() const;       // the PS3 disc's <lang>-mp.psarc languages
     std::vector<std::string> ps4_speech_langs() const;   // the PS4 copy's <lang>_ps4.psarc languages (what the game offers)
@@ -80,6 +83,8 @@ void note_read(const fs::path &p);
 }  // namespace u3imp
 
 namespace u3imp {
+// in the failure of a step that kept the earlier file of everything it could not make (u3::EXIT_FILES_KEPT)
+inline constexpr const char *FILES_KEPT = "earlier files kept";
 // (step id, fingerprint without the player's inputs) of every step in ORDER.txt (maintainer checks)
 std::vector<std::pair<std::string, std::string>> step_fingerprints();
 }  // namespace u3imp

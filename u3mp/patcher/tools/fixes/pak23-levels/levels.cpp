@@ -893,7 +893,7 @@ int levels(const std::vector<std::string> &argv) {
         src_bytes = std::move(sb);
     }
     std::vector<std::string> error(todo.size());
-    int bad = 0;
+    int bad = 0, no_file = 0;   // no_file: rows not made that have no earlier file either
     json::Value report;
     report.kind = json::Value::Array;
     const fs::path pak4 = ps4main() / "pak23" / "ps4";
@@ -1034,6 +1034,7 @@ int levels(const std::vector<std::string> &argv) {
             if (!error[i].empty() || data.empty()) {
                 std::printf("FAIL %s/%s: %s\n", r.at("overlay").c_str(), r.at("name").c_str(), error[i].substr(0, 600).c_str());
                 bad++;
+                if (!fs::exists(upath(r.at("dst")))) no_file++;
                 e.set("result", json::Value::text("fail"));
                 e.set("error", json::Value::text(error[i].substr(0, 2000)));
                 report.items.push_back(e);
@@ -1049,6 +1050,7 @@ int levels(const std::vector<std::string> &argv) {
             if (!same && r.at("status") == "identical" && !server && !plan_open(r)) {
                 std::printf("MISMATCH %s/%s: built %s, plan %s (not installed)\n", r.at("overlay").c_str(), r.at("name").c_str(), h.substr(0, 12).c_str(), r.at("sha256").substr(0, 12).c_str());
                 bad++;
+                if (!fs::exists(upath(r.at("dst")))) no_file++;
                 e.set("result", json::Value::text("mismatch"));
                 e.set("sha256", json::Value::text(h));
                 report.items.push_back(e);
@@ -1153,7 +1155,7 @@ int levels(const std::vector<std::string> &argv) {
     if (apply)
         if (const uint64_t freed = drop_backup_folder(work / "backup-pak23-levels"))
             std::printf("removed the old level pak backups (%.0f MB)\n", double(freed) / (1 << 20));
-    return bad ? 1 : 0;
+    return bad ? (no_file ? 1 : EXIT_FILES_KEPT) : 0;
 }
 
 }  // namespace u3

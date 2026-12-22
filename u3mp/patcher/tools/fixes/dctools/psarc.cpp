@@ -71,6 +71,24 @@ Psarc::Psarc(const fs::path &p) : f(resolve_read_path(p), std::ios::binary), pat
     }
 }
 
+bool Psarc::whole() {
+    f.clear();
+    f.seekg(0, std::ios::end);
+    const uint64_t size = uint64_t(f.tellg());
+    for (const Entry &e : toc) {
+        uint64_t end = e.offset;
+        size_t bi = e.first_block;
+        for (uint64_t left = e.length; left; bi++) {
+            if (bi >= blocks.size()) return false;
+            const uint64_t part = std::min<uint64_t>(left, block_size);
+            end += blocks[bi] ? blocks[bi] : part;
+            left -= part;
+        }
+        if (end > size) return false;
+    }
+    return true;
+}
+
 Bytes Psarc::read(size_t i) {
     if (i >= toc.size()) throw Stop("IndexError: no entry " + std::to_string(i) + " in " + utf8(path));
     const Entry &e = toc[i];

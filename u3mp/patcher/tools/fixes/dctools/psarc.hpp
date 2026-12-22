@@ -19,6 +19,7 @@ public:
     size_t entries() const { return toc.size(); }
     uint64_t length(size_t i) const { return i < toc.size() ? toc[i].length : 0; }   // entry i's size
     Bytes read(size_t i);             // entry i (0 = the name list)
+    bool whole();                     // whether every entry ends inside the file (false: the file is cut off)
 
 private:
     struct Entry {
