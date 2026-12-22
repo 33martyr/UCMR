@@ -53041,10 +53041,11 @@ U3X_FN void u3x_sync_tick(uintptr_t base, Log log) {
 extern "C" {
 U3H_IMPORT int64_t u3h_ps3_values_read(void *s, const uint8_t **data);
 U3H_IMPORT void u3h_so_note(const char *a, const char *name, int32_t v, const char *b);
+U3H_IMPORT uint32_t u3h_key_family(int which);   // u3x_private.cpp: 0 = retail
 uint8_t *u3x_player_profile(uintptr_t base);
 }
 namespace cg {
-constexpr uint32_t K_PACKS = 10, K_NET18 = 11, K_PLAYLISTS = 12, K_INSTALLED = 13, NG = 512, SHAS = 8, PLS = 32;
+constexpr uint32_t K_PACKS = 10, K_NET18 = 11, K_PLAYLISTS = 12, K_INSTALLED = 13, K_MATCH = 15, NG = 512, SHAS = 8, PLS = 32;
 constexpr uint32_t NONE = 0x100;              // "required": the PS3 cannot have this net game at all
 constexpr uint32_t NO_CONTENT = 0x58d7fbb3u;  // dialog: someone in your party lacks the content
 constexpr uintptr_t PARTY = 0x17dc298, MATCH = 0x17d6420, LOBBY_SEL = 0x17d167c, PROFILE_DLC = 0xac8;
@@ -53054,7 +53055,11 @@ constexpr uintptr_t NG_CURRENT = 0x17cb060 + 0x661c;   // s16: the net game the 
 // helpers, full imports).
 constexpr uintptr_t MD_PACK_MARK = 0x1a, MD_PACKS = 0x1b;
 constexpr uint8_t PACK_MARK = 0xc6;
-constexpr uint32_t PACKS_1_TO_5 = 0x1f;   // the packs the DLC row and the content flag look at (A14 1, 3)
+constexpr uint32_t PACKS_1_TO_5 = 0x1f;   // the packs the DLC row looks at (A14 1); the content flag's without kind 15
+// the net version word of a net18.bin when the values file has none (kind 15), the one of a plain install's file (a PS3
+// never plays online with it: going online downloads the server's), and the one playlist whose content flag
+// asks for its own pack bit instead of the server's preferred packs
+constexpr uint32_t NET_VERSION = 0x74, PLAIN_VERSION = 0x64, PL_OWN_PACK = 0x80703251u, PL_OWN_PACK_BIT = 0x02;
 struct State {
     uint32_t n_req, n_sha, n_pl;
     uint8_t req[NG];             // kind 10
@@ -53063,6 +53068,8 @@ struct State {
     uint32_t installed;          // kind 13: the map packs the import has (0x100 | mask), 0 = not given (all)
     uint32_t own;                // R1: the usable pack mask (what PS3 players see)
     uint32_t pc_own;             // v7.268: the packs this PC has for other PCs (kind 13; 0xff without it)
+    uint32_t version;            // kind 15: the net version word of the server's net18.bin (part of the net key)
+    uint32_t preferred;          // kind 15: its preferred packs, which the content flag asks for
     uint32_t net18;              // R7: 0 not checked, 1 the server's current one, 2 changed (crossplay off)
     uint32_t logged;             // R2: the last party mask line: 0x10000 | members << 8 | mask (0 = none)
 };
@@ -53094,10 +53101,12 @@ U3X_RO const char t_path[] = "/data/u3-net18-server.txt";
 }
 CG_FN void note(Line &l) { u3h_so_note(l.z(), nullptr, -1, nullptr); }
 
-// kinds 10..12 of a values file (n bytes at b); bit k - 10 per kind taken (the first record of each kind counts)
+// kinds 10..13 and 15 of a values file (n bytes at b); bit k - 10 per kind 10..13 taken, bit 4 for kind 15 (the first record of each kind counts)
 CG_FN uint32_t parse(const uint8_t *b, uint32_t n) {
     st.n_req = st.n_sha = st.n_pl = 0;
     st.installed = 0;
+    st.version = NET_VERSION;
+    st.preferred = PACKS_1_TO_5;
     uint32_t got = 0;
     if (!b || n < 8 || le32(b) != 0x56503355u || le32(b + 4) != 1) return 0;   // "U3PV", version 1
     for (uint32_t o = 8; n - o >= 12;) {
@@ -53122,6 +53131,10 @@ CG_FN uint32_t parse(const uint8_t *b, uint32_t n) {
         } else if (kind == K_INSTALLED && !(got & 8) && count == 1 && len == 4) {
             st.installed = 0x100u | (le32(d) & 0xff);
             got |= 8;
+        } else if (kind == K_MATCH && !(got & 16) && count == 2 && len == 8 && le32(d) != PLAIN_VERSION) {
+            st.version = le32(d);
+            st.preferred = le32(d + 4);
+            got |= 16;
         }
         o += 12 + len;
     }
@@ -53376,17 +53389,21 @@ CG_FN void u3x_cg_md_mark(uint8_t *md) {
 }
 
 // v7.268 (SPEC-dlc-profile A14 3): the leader's content flag for the matchmaking room search (309) and create (303):
-// the party's combined packs (PS3 members' byte +8, every PC's mask) share one of the map packs 1..5 (A14 6.2: the
-// PS3 tunable 0xd47ba504 is not read, packs 1..5 stand for it), and the profile's DLC word is "On" (0)
-CG_FN uint32_t u3x_cg_content_flag(uintptr_t base) {
+// the party's combined packs (PS3 members' byte +8, every PC's mask) share one of the server's preferred packs (kind 15,
+// from the player's net18.bin; one playlist asks for its own pack instead), and the profile's DLC word is "On" (0). The
+// flag is part of the game type word the server compares, so it must be the one a PS3 with the same packs sends.
+CG_FN uint32_t u3x_cg_content_flag(uintptr_t base, uint32_t playlist) {
     using namespace cg;
     const uint8_t *party = reinterpret_cast<const uint8_t *>(base + PARTY);
     uint32_t n = 0;
     const uint32_t mask = mask_of(party, &n) & pc_mask_of(party);
     const uint8_t *p = u3x_player_profile(base);
     const bool off = p && rd<uint32_t>(p, PROFILE_DLC) != 0;
-    return !off && (mask & PACKS_1_TO_5) ? 1 : 0;
+    return !off && (mask & (playlist == PL_OWN_PACK ? PL_OWN_PACK_BIT : st.preferred)) ? 1 : 0;
 }
+// this game's own net key for matchmaking, as a PS3 on this server has it: the retail family and the version of the
+// server's net18.bin. (The net block's word may hold a friend's key, which the friends list takes over.)
+CG_FN uint32_t u3x_cg_match_key(void) { return u3h_key_family(0) | cg::st.version; }
 CG_FN uint32_t u3x_cg_mask(uintptr_t base, int match, uint32_t *n) {
     return cg::mask_of(reinterpret_cast<const uint8_t *>(base + (match ? cg::MATCH : cg::PARTY)), n);
 }
@@ -54901,12 +54918,13 @@ JP_FN void u3x_jip2_room_lost(uintptr_t base, const uint8_t *ss, uint64_t room, 
 #endif
 #pragma clang section text=".text.d" rodata=".rodata.d"
 extern "C" int u3x_fam_content_complete(void);   // v7.254 fam block (SPEC-families MM-R1): Search a8 / Create a6
-extern "C" uint32_t u3x_cg_content_flag(uintptr_t base);   // v7.268 cg block (SPEC-dlc-profile A14 3): Search a8 / Create a6
+extern "C" uint32_t u3x_cg_content_flag(uintptr_t base, uint32_t playlist);   // cg block: Search a8 / Create a6
+extern "C" uint32_t u3x_cg_match_key(void);   // cg block: this game's own net key
 // ===== v7.254 mm pure begin =====
 namespace mm254 {
 constexpr uint32_t TPS = 300;   // game clock ticks per second
 constexpr uint32_t HOST_WAIT = 8 * TPS, COUNTDOWN = 15, MAP_VOTE = 10, LATE_WAIT = 25, FAIL_KEEP = 30 * TPS;
-constexpr uint32_t FAILS = 8, ROOMS = 20, RESV = 12, ID = 0x24, ROWS = 16;
+constexpr uint32_t FAILS = 8, ROOMS = 20, RESV = 12, ID = 0x24, ROWS = 64;
 // 5.1: the owner's wait (seconds) by index 10 - (maximum - count); index 1 when alone
 MM_RO const uint8_t wait_table[11] = {0, 4, 8, 15, 20, 25, 30, 35, 40, 50, 0};
 
@@ -55160,7 +55178,7 @@ constexpr uintptr_t R_NAME = 8, R_COUNT = 44, R_FLAGS = 52, R_SIZE = 56;
 constexpr uintptr_t M_USED = 0x25, M_ID = 0x2c, M_NAT = 0x30, M_DLEN = 0x3c, M_DATA = 0x40;
 constexpr uint32_t PAGE_MM = 0xe35f0f1a, SYM_PLAYLISTS = 0xc1b0be0d, SYM_NET_GAMES = 0x3b9a067d, SYM_ROWS = 0xb25ab071,
                    SYM_VOTE_FLOOR = 0x75c48c5a, SYM_VOTE_PENALTY = 0xbddc3008, NG_SIZE = 0xd0;
-constexpr uint32_t CAP2 = 0x2b, OFF_BIT = 0x400, CONNECT_T = 10 * TPS, RESERVE_T = 10 * TPS, RESV_LIFE = 10 * TPS,
+constexpr uint32_t CAP2 = 0x2b, OFF_BIT = 0x400, CONNECT_T = 10 * TPS, RESERVE_T = 6 * TPS, RESV_LIFE = 10 * TPS,
                    JOIN_T = 30 * TPS, SEARCH_T = 30 * TPS, LINES = 400;
 constexpr uint8_t CAP2_MARK = 0xa0, CAP2_MM = 0x01;
 // member data +0x24 (not set in the game's own block): the room owner's playlist, a 16-bit fold of the playlist id
@@ -55566,7 +55584,7 @@ MM_FN bool search(uintptr_t base) {
     const int32_t below = mm.lv.coop ? static_cast<int32_t>(mm.row) : static_cast<int32_t>(r[4]);
     const int32_t above = mm.lv.coop ? 0 : static_cast<int32_t>(r[4]);
     const int64_t ok = game_call<int64_t>(entry(m, E_SEARCH), m, ms, r[0], r[1] ? 1u : 0u, level, below, above,
-                                          u3x_cg_content_flag(base));   // A14 3 (v7.268; was fam MM-R1)
+                                          u3x_cg_content_flag(base, mm.playlist));   // A14 3 (v7.268; was fam MM-R1)
     Line l;
     put(l.s(t_req).d(mm.row).s(t_req2).d(r[0]).s(t_req3).d(r[1] ? 1 : 0).s(t_req4).d(static_cast<uint32_t>(level)).s(t_req5).d(static_cast<uint32_t>(below)).s(t_req6).d(r[2]).s(t_region).x(r[1] ? u3x_svc_region(base) : 0u, 8));
     if (ok < 0) return false;
@@ -55584,7 +55602,7 @@ MM_FN bool host(uintptr_t base) {
     mm.wait_start = now(base) + HOST_WAIT;
     set_game_type(base, sess(base, MS));
     const int64_t r = game_call<int64_t>(entry(m, E_CREATE), m, sess(base, MS), mm.max, 0u, mm.lv.create,
-                                         u3x_cg_content_flag(base));   // A14 3 (v7.268; was fam MM-R1)
+                                         u3x_cg_content_flag(base, mm.playlist));   // A14 3 (v7.268; was fam MM-R1)
     Line l;
     put(l.s(t_create).d(mm.max));
     at<uint8_t>(base + NET + 0x18) = 1;
@@ -55631,8 +55649,9 @@ MM_FN void results(uintptr_t base) {
         const char *owner = reinterpret_cast<const char *>(r + R_NAME);
         o.recent = fail_has(mm.fail, o.id, t) || o.id == room_of(base) ? 1 : 0;
         o.bad = link_of(owner, &rtt) < 0 ? 1 : 0;
-        // content: a PC owner has every PC net game (the same import); a PS3 owner's mask is not in the result
-        o.same = o.covers = xp::is_ps3(owner) ? 0 : 1;
+        // content: the result carries no pack mask, so a PS3 makes no difference between owners and a lone player takes a
+        // room in progress; the late join checks the running game's packs before it loads (u3x_cg_jip_ok)
+        o.same = o.covers = 1;
         o.tried = 0;
     }
     Line l;
@@ -55917,7 +55936,7 @@ MM_FN void begin(uintptr_t base, void *s, bool member) {
         for (uint32_t r = 0; r < 3 && mm.dc_rows && r < mm.rows; r++)
             for (uint32_t f = 0; f < 5; f++) mm.row_v[r][f] = rd<uint32_t>(rows, r * 0x14 + f * 4);
     }
-    mm.gtype = game_type(rd<uint32_t>(reinterpret_cast<const uint8_t *>(base + NET), 0x10), playlist_place(base, s));
+    mm.gtype = game_type(u3x_cg_match_key(), playlist_place(base, s));
     uint32_t *o = u3h_onm();
     o[0] = 1;
     o[1] = 1;
@@ -56683,11 +56702,13 @@ SVC_RO const char t_country[] = {'b', 'r', 0, 0};   // the v7.252 heartbeat's co
 
 [[gnu::always_inline]] inline int32_t now(uintptr_t base) { return at<int32_t>(base + CLOCK); }
 // SPEC-open O8 R1: the region word of the 303 / 309 requests: the account's country code (2 letters + 2 pad, the net
-// block's copy at 0x17d6080) read as a big-endian word; 0 without a code. (The second NP word PS3 ORs in, NID
-// 0x32200389, is not known: left out.)
+// block's copy at 0x17d6080) read as a big-endian word, OR the account's first language number. The PC has neither, so
+// both are what RPCS3 gives a player who changed nothing (country "us", language 1): the first search rows ask for the
+// same region, and there a PC and an RPCS3 player only see each other's rooms with the same word.
+constexpr uint32_t REGION_COUNTRY = 0x75730000u, REGION_LANGUAGE = 1;
 SVC_FN uint32_t region_word(const uint8_t *cc) {
-    if (!cc[0]) return 0;
-    return static_cast<uint32_t>(cc[0]) << 24 | static_cast<uint32_t>(cc[1]) << 16 | static_cast<uint32_t>(cc[2]) << 8 | cc[3];
+    if (!cc[0]) return REGION_COUNTRY | REGION_LANGUAGE;
+    return REGION_LANGUAGE | static_cast<uint32_t>(cc[0]) << 24 | static_cast<uint32_t>(cc[1]) << 16 | static_cast<uint32_t>(cc[2]) << 8 | cc[3];
 }
 
 // ---- services 2 R2 (SPEC-services2 1.1): the master server's UDP 3232 pushes. Every whole 8-byte block is decrypted
