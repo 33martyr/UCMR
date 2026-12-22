@@ -9,8 +9,9 @@
 # not there yet. Needs GH_TOKEN (the run's token with `contents: write`), TAG and UCMR_UPDATE_KEY.
 # Every file gets a signature, ECDSA P-256 over its SHA-256, which a launcher checks before it installs an update
 # (launcher-qt/native/update_keys.h). While the release is a draft they are files, <file>.sig; the job that publishes
-# puts them all into the release's description, in a comment GitHub does not show, and removes the files (publish). UCMR_UPDATE_KEY is the signing key, the secret of the
-# repository's release environment (the private key's PEM as one base64 line). Without it, or when a signature does
+# puts them all into the release's description, in a comment GitHub does not show, and removes the files (publish), except
+# the x64 Windows package's: the launcher core that package ships (tools/clean_core.sh) finds updates by it.
+# UCMR_UPDATE_KEY is the signing key, the secret of the repository's release environment (the private key's PEM as one base64 line). Without it, or when a signature does
 # not check out with the launcher's key (tools/update_signing/public_primary.pem), nothing is uploaded and the release
 # stays a draft: a release is never published unsigned.
 set -euo pipefail
@@ -61,14 +62,15 @@ publish() {
     gh release edit "$TAG" --notes-file "$dir/notes"
     gh release view "$TAG" --json body --jq .body | grep -qF -- "[](ucmr-signatures$line)" ||
         { echo "::error::the signatures are not in the description of $TAG"; return 1; }
-    # The launcher of 0.86.087 knows only .sig files and skips releases without them, so it updates to a bridge first: a
-    # release with both. The first release made this way is the bridge (keep its .sig files); another one is made when
-    # no bridge is left in the 100 releases a launcher looks through.
+    # The launcher of 0.86.087 knows only .sig files and skips releases without them. On x64 Windows every release has its
+    # .sig file (below); on the other systems it updates to a bridge first: a release with both. The first release
+    # made this way is the bridge (keep its .sig files); another one is made when no bridge is left in the 100 releases a launcher looks through.
     old=$(gh api "$releases" --jq "[.[] | select((.draft | not) and .tag_name != \"$TAG\")
-        | select((.body // \"\") | contains(\"(ucmr-signatures \")) | select(any(.assets[]; .name == \"UCMR_windows_x64.zip.sig\"))] | length" | tr -d '\r')
+        | select((.body // \"\") | contains(\"(ucmr-signatures \")) | select(any(.assets[]; .name == \"UCMR_linux_x64.tar.gz.sig\"))] | length" | tr -d '\r')
     gh release edit "$TAG" --draft=false --latest
     echo "$TAG is published with all its files"
     for name in $expected; do
+        [[ $name == UCMR_windows_x64.zip ]] && continue   # tools/clean_core.sh's launcher core finds updates by it
         # the files a launcher installs
         [[ $old == 0 && $name =~ \.(zip|tar\.gz|AppImage)$ ]] && continue
         gh release delete-asset "$TAG" "$name.sig" --yes || echo "::warning::$name.sig stays on the release"
