@@ -20,13 +20,18 @@
 // Only multiplayer and co-op (net games) are graded: the PS4 campaign never had the grading (some campaign records do
 // turn lut-enable on), so the campaign keeps the PS4 look. The net-game flag is the one retarget_mode.cpp watches.
 //
-// The hook wraps the PS4 LUT update (called with the LUT state and the current render settings each frame). After the
-// game's own update, in a net game, when lut-enable is above one half and the record names no PS4 table (as PS3: even
-// when all 35 values are zero), it asks for a table of those values (a bake thread makes it, only when the values
-// changed), puts each finished table into a 3D texture made the way the game makes its default table, and points the
-// state's sampled table (+0x18) at it. Otherwise the game's choice stays; when that is still our table (say after a map change), the state gets its
-// default table (+0x30) back. Two textures take turns, so a new table never overwrites the one the frame in flight
-// samples. A new table shows a frame or two after the values change (PS3 bakes in the same frame).
+// The LUT state holds two tables for the post pass: +0x18, read only when lut-enable is above one half AND the record
+// names a PS4 table, and +0x30, the neutral table made at start, read in every other case. Our records name no PS4
+// table, so the post pass always reads +0x30: that is where the graded table has to stand. (Until 22 Dec 2026 it was
+// written to +0x18, which nothing read: the tables were baked, but no map showed them.)
+//
+// The hook wraps the PS4 LUT update (called with the LUT state and the current render settings each frame). In a net
+// game, when lut-enable is above one half and the record names no PS4 table (as PS3: even when all 35 values are zero),
+// it asks for a table of those values (a bake thread makes it, only when the values changed), puts each finished table
+// into a 3D texture made the way the game makes its neutral table, and puts that texture in the neutral table's place.
+// In every other case the game's own neutral table goes back first, before the game's update, which may read it too. Two
+// textures take turns, so a new table never overwrites the one the frame in flight samples. A new table shows a frame or
+// two after the values change (PS3 bakes in the same frame).
 // U3_PS3_GRADING=0 (or the word grading-ps4 in u3-switches.txt) keeps the PS4 behaviour: no hook.
 #include "u3fix.h"
 #include "u3fix_hook.h"
@@ -281,6 +286,7 @@ struct Shared {
     unsigned char *texture[2] = {};
     unsigned char *view[2] = {};
     int current = -1;              // the view with the newest table, -1 before the first
+    unsigned char *neutral = nullptr;   // the game's own neutral table while one of ours stands in its place
     bool broken = false;
     unsigned reports = 0;
 };
@@ -364,19 +370,27 @@ bool use_done_table(Shared &s) {
     return true;
 }
 
-void apply(unsigned char *state, const unsigned char *settings) {
+// the table the post pass reads for our records (+0x30); one 8-byte access each way, as the post pass may read it any time
+unsigned char *shown_table(unsigned char *state) {
+    return __atomic_load_n(reinterpret_cast<unsigned char **>(state + 0x30), __ATOMIC_ACQUIRE);
+}
+void show_table(unsigned char *state, unsigned char *view) {
+    __atomic_store_n(reinterpret_cast<unsigned char **>(state + 0x30), view, __ATOMIC_RELEASE);
+}
+
+bool is_ours(const Shared &s, const unsigned char *view) { return view && (view == s.view[0] || view == s.view[1]); }
+
+// the game's own neutral table goes back into its place, when one of ours stands there (with the lock held)
+void put_neutral_back(Shared &s, unsigned char *state) {
+    if (is_ours(s, shown_table(state))) show_table(state, s.neutral);
+}
+
+void show_graded(unsigned char *state, const unsigned char *settings, const float lut[36]) {
     Shared &s = shared();
     std::lock_guard<std::mutex> hold(s.lock);
-    unsigned char *sampled;
-    std::memcpy(&sampled, state + 0x18, 8);
-    const bool ours = sampled && (sampled == s.view[0] || sampled == s.view[1]);
-    float lut[36];
-    if (s.broken || !settings || *g_net_game == 0 || !ps3_grading_inputs(settings, lut)) {
-        if (ours) std::memcpy(state + 0x18, state + 0x30, 8);   // the game's default table again
-        return;
-    }
-    if (!s.asked_valid || std::memcmp(lut, s.asked, sizeof lut) != 0) {
-        std::memcpy(s.asked, lut, sizeof lut);
+    if (s.broken) return;
+    if (!s.asked_valid || std::memcmp(lut, s.asked, sizeof s.asked) != 0) {
+        std::memcpy(s.asked, lut, sizeof s.asked);
         s.asked_valid = s.asked_new = true;
         if (!s.thread_started) {
             try {
@@ -397,7 +411,7 @@ void apply(unsigned char *state, const unsigned char *settings) {
             s.broken = true;
             std::printf("Uncharted 3: PS3 colour grading: could not make or fill its texture; PS4 default table kept\n");
             std::fflush(stdout);
-            if (ours) std::memcpy(state + 0x18, state + 0x30, 8);
+            put_neutral_back(s, state);
             return;
         }
         if (s.reports < 40) {
@@ -409,14 +423,23 @@ void apply(unsigned char *state, const unsigned char *settings) {
             std::fflush(stdout);
         }
     }
-    // until the first table is done the game's default (identity) table stays
-    if (s.current >= 0) std::memcpy(state + 0x18, &s.view[s.current], 8);
+    if (s.current < 0) return;   // until the first table is done the game's neutral table stays
+    unsigned char *const shown = shown_table(state);
+    if (!is_ours(s, shown)) s.neutral = shown;
+    show_table(state, s.view[s.current]);
 }
 
-// the game's update, then ours
+// the game's update; before it the neutral table goes back when these settings are not graded, after it ours
 __attribute__((sysv_abi)) void update_lut(unsigned char *state, const unsigned char *settings) {
+    float lut[36];
+    const bool graded = state && settings && *g_net_game != 0 && ps3_grading_inputs(settings, lut);
+    if (state && !graded) {
+        Shared &s = shared();
+        std::lock_guard<std::mutex> hold(s.lock);
+        put_neutral_back(s, state);
+    }
     g_update(state, settings);
-    if (state) apply(state, settings);
+    if (graded) show_graded(state, settings, lut);
 }
 
 }  // namespace
