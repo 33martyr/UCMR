@@ -2,7 +2,8 @@
 # test_publish.sh <web folder> <base address> <file>... - runs tools/ci_release_files.sh for two releases, v98.0.0 and
 # v99.0.0, against a stand-in for GitHub: <web folder>/releases.json is the releases list, <web folder>/<tag>/ holds a
 # release's files, signed with the test key. <file>... are v99.0.0's real files; the others hold a line of text.
-# Checks: the first release keeps the .sig files a launcher of 0.86.087 needs (the bridge), the second has none, both
+# Checks: the first release keeps the .sig files a launcher of 0.86.087 needs (the bridge), the second only
+# the x64 Windows package's (tools/clean_core.sh), both
 # have every signature in the description. The update test of build-linux.yml then lets a launcher update from the list.
 set -euo pipefail
 web=$1 base=$2
@@ -80,7 +81,7 @@ for tag in v98.0.0 v99.0.0; do
     [[ $(query .body | grep -o ' UCMR_[^ =]*=M[^ )]*' | wc -l) == 12 ]] || fail "not every file's signature is in the description"
     query .body | grep -qF '* A fix.' || fail "the notes are gone"
     left=$(query '.assets[].name' | grep '\.sig$' | sort | tr '\n' ' ' || true)
-    want=""
+    want="UCMR_windows_x64.zip.sig "
     [[ $tag == v98.0.0 ]] && want="UCMR_linux_arm64.AppImage.sig UCMR_linux_arm64.tar.gz.sig UCMR_linux_x64.AppImage.sig UCMR_linux_x64.tar.gz.sig UCMR_macos_arm64.zip.sig UCMR_macos_x64.zip.sig UCMR_windows_arm64.zip.sig UCMR_windows_x64.zip.sig "
     [[ $left == "$want" ]] || fail "its .sig files: $left"
     echo "ok   $tag: published, 12 signatures in the description, .sig files: ${left:-none}"
