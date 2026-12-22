@@ -603,8 +603,10 @@ jobs:
               pacman -Sy --noconfirm --needed mesa libglvnd libx11 libxcb libxkbcommon fontconfig freetype2 glib2 dbus vulkan-icd-loader
           - image: opensuse/tumbleweed
             setup: >-
+              for try in 1 2 3 4; do
+              [ $try = 1 ] || { sleep 20; sed -i s,http://download.opensuse.org,https://cdn.opensuse.org,g /etc/zypp/repos.d/*.repo; };
               zypper -n -q in --no-recommends Mesa-libGL1 Mesa-libEGL1 Mesa-dri libX11-6 libX11-xcb1 libxcb1
-              libxkbcommon0 fontconfig libfreetype6 libglib-2_0-0 libdbus-1-3 libvulkan1
+              libxkbcommon0 fontconfig libfreetype6 libglib-2_0-0 libdbus-1-3 libvulkan1 && break; done
     steps:
       - name: The package
         uses: actions/download-artifact@v4
@@ -914,8 +916,10 @@ jobs:
               libX11-xcb libxcb libxkbcommon fontconfig freetype glib2 dbus-libs vulkan-loader
           - image: opensuse/tumbleweed
             setup: >-
+              for try in 1 2 3 4; do
+              [ $try = 1 ] || { sleep 20; sed -i s,http://download.opensuse.org,https://cdn.opensuse.org,g /etc/zypp/repos.d/*.repo; };
               zypper -n -q in --no-recommends Mesa-libGL1 Mesa-libEGL1 Mesa-dri libX11-6 libX11-xcb1 libxcb1
-              libxkbcommon0 fontconfig libfreetype6 libglib-2_0-0 libdbus-1-3 libvulkan1
+              libxkbcommon0 fontconfig libfreetype6 libglib-2_0-0 libdbus-1-3 libvulkan1 && break; done
     steps:
       - name: The package
         uses: actions/download-artifact@v4
