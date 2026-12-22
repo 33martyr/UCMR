@@ -97,6 +97,8 @@ Fields:
   code a u3fix step uses, wherever it lives, reruns it at the next update; nothing else does (RECIPE.md).
   `ok_codes` (default `[0]`; a code other than 0 in the list = an input is missing, the step runs again next time),
   `expect` (a string that must appear in the output), `log_lines`.
+  A step that makes one separate file per row and leaves the earlier file where it can't make a new one exits
+  `EXIT_FILES_KEPT` (4, `u3fix.hpp`): it counts as failed, but an update of an import still goes on with it.
 * `writes`: globs (relative to the output root) of the files the step may change; the driver hashes
   them before and after to record what changed. `must_write: false` lets a step succeed when it
   changes nothing (already applied).

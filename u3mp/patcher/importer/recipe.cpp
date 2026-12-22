@@ -304,6 +304,30 @@ const std::vector<Kind> KINDS = {
     {"data2", "U3 PS3 game-data install written by the game/server (...DATA2/USRDIR: net18.bin, build/main/*-7.psarc)", {"net18.bin", "build/main/actor-parts-7.psarc"}},
     {"dlcmaps", "U3 PS3 DLC map packs install (USRDIR with dlc-map1..4.psarc)", {"dlc-map1.psarc", "dlc-map2.psarc", "dlc-map3.psarc", "dlc-map4.psarc"}},
 };
+// the archives of a disc / update folder that every import reads: one of the markers names a folder, all of these make
+// it whole (a copy without actor33.psarc was taken, and every character that only the disc has was left out)
+std::vector<std::string> folder_problems(const std::string &kind, const fs::path &d) {
+    static const std::map<std::string, std::vector<const char *>> ARCHIVES = {
+        {"disc", {"build/main/actor33.psarc", "build/main/animstream4.psarc", "build/main/bin.psarc", "build/main/pak23.psarc"}},
+        {"update", {"dlc-patch13.psarc", "dlc-patch18.psarc"}},
+    };
+    std::vector<std::string> out;
+    const auto it = ARCHIVES.find(kind);
+    if (it == ARCHIVES.end()) return out;
+    for (const char *r : it->second) {
+        const fs::path f = d / P(r);
+        if (!present(f)) {
+            out.push_back(S(f) + " is missing");
+            continue;
+        }
+        try {
+            if (!u3::Psarc(f).whole()) out.push_back(S(f) + " is cut off");
+        } catch (const std::exception &) {
+            out.push_back(S(f) + " can't be read");
+        }
+    }
+    return out;
+}
 bool has_any(const fs::path &d, const std::vector<const char *> &rels) {
     for (const char *r : rels)
         if (present(d / P(r))) return true;
@@ -394,7 +418,9 @@ void Inputs::add_ps3_u3(const std::vector<fs::path> &folders, bool scan) {
         for (const Kind &k : KINDS) {
             if (!has_any(d, k.markers)) continue;
             const bool dlc = std::string(k.name) == "dlcmaps";
-            if (ps3.count(k.name) && !dlc) continue;
+            // the first folder of a kind, unless it is an incomplete copy and this one is whole
+            if (const auto had = ps3.find(k.name); had != ps3.end() && !dlc && (folder_problems(k.name, had->second).empty() || !folder_problems(k.name, d).empty()))
+                continue;
             const std::optional<fs::path> sfo = find_sfo(d);
             std::map<std::string, Value> info;
             if (sfo) {
@@ -423,6 +449,7 @@ void Inputs::add_ps3_u3(const std::vector<fs::path> &folders, bool scan) {
                 sfo_of[S(d)] = {{"TITLE_ID", sget(info, "TITLE_ID")}, {"TITLE", sget(info, "TITLE")}, {"APP_VER", sget(info, "APP_VER")}, {"sfo", sfo ? S(*sfo) : ""}};
                 continue;
             }
+            if (ps3.count(k.name)) notes.push_back(S(ps3[k.name]) + ": an incomplete copy, not used");
             ps3[k.name] = d;
             ps3_sfo[k.name] = {{"TITLE_ID", sget(info, "TITLE_ID")}, {"TITLE", sget(info, "TITLE")}, {"APP_VER", sget(info, "APP_VER")}, {"sfo", sfo ? S(*sfo) : ""}};
         }
@@ -433,6 +460,14 @@ void Inputs::add_ps3_u3(const std::vector<fs::path> &folders, bool scan) {
             for (const Kind &x : KINDS)
                 if (std::string(x.name) == k) problems.push_back(std::string("no PS3 Uncharted 3 ") + k + " found (" + x.desc + ")");
     if (!ps3.count("data2")) notes.push_back("no PS3 Uncharted 3 data2 found; the steps that need it will be skipped");
+}
+
+std::vector<std::string> Inputs::archive_problems() const {
+    std::vector<std::string> out;
+    for (const char *k : {"disc", "update"})
+        if (const auto it = ps3.find(k); it != ps3.end())
+            for (const std::string &p : folder_problems(k, it->second)) out.push_back(p);
+    return out;
 }
 
 // The DLC map packs (dlc-map1..4.psarc with their language archives beside them, or a Game of the Year disc's
@@ -1687,13 +1722,21 @@ Value step_script(const Value &s, const Inputs &inp, const fs::path &out, const 
         std::vector<std::string> tail = py_splitlines(pystrip(r.out + r.err));
         const Value *ll = s.get("log_lines");
         const size_t keep = ll ? size_t(ll->i) : 8;
-        for (size_t i = tail.size() > keep ? tail.size() - keep : 0; i < tail.size(); i++) lg("          | " + cut_chars(tail[i], 220));
+        const size_t shown = tail.size() > keep ? tail.size() - keep : 0;
+        if (r.code) {   // why it failed: its first FAIL lines, which the last lines rarely hold
+            size_t n = 0;
+            for (size_t i = 0; i < shown; i++)
+                if (starts(tail[i], "FAIL") && ++n <= 12) lg("          | " + cut_chars(tail[i], 400));
+            if (n > 12) lg(fmt("          | ... and %zu more FAIL lines", n - 12));
+        }
+        for (size_t i = shown; i < tail.size(); i++) lg("          | " + cut_chars(tail[i], 220));
         std::vector<long long> ok_codes = {0};
         if (const Value *oc = s.get("ok_codes")) {
             ok_codes.clear();
             for (const Value &x : oc->items) ok_codes.push_back(x.i);
         }
         const std::string who = basename_of(argv.size() > 1 ? argv[1] : argv[0]);
+        if (r.code == u3::EXIT_FILES_KEPT) throw u3::Stop(fmt("%s exited %d, %s", who.c_str(), r.code, FILES_KEPT));
         if (std::find(ok_codes.begin(), ok_codes.end(), (long long)r.code) == ok_codes.end()) throw u3::Stop(fmt("%s exited %d", who.c_str(), r.code));
         if (r.code) throw InputMissing(fmt("%s exited %d", who.c_str(), r.code));
         const std::string expect = val_s(s, "expect");

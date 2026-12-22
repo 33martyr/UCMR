@@ -292,7 +292,8 @@ Bytes build(const Job &r) {
             try {
                 p3 = extract(src, r.at("name"));
                 break;
-            } catch (const Stop &) {
+            } catch (const Stop &e) {   // not in this archive: the next one; an archive that can't be read is the reason
+                if (std::string(e.what()).rfind("KeyError", 0) != 0) throw;
             }
         }
         if (p3.empty()) throw Stop("no PS3 source for " + stem);
@@ -535,6 +536,7 @@ int actors(const std::vector<std::string> &argv) {
     std::fflush(stdout);
     const auto t0 = std::chrono::steady_clock::now();
     int same = 0, installed = 0, built_diff = 0, fail = 0, skipped = 0;
+    int no_file = 0;   // rows not made that have no earlier file either
     std::map<std::string, std::string> rehash;   // overlay TAB name -> the sha256 built (maintainer option --rehash)
     struct Todo {
         Job r;
@@ -639,6 +641,7 @@ int actors(const std::vector<std::string> &argv) {
             }
             if (!err[i].empty() || b.empty()) {
                 fail++;
+                if (!fs::exists(todo[i].dst)) no_file++;
                 std::printf("FAIL %s %s %s\n", r.at("overlay").c_str(), r.at("name").c_str(), err[i].c_str());
                 continue;
             }
@@ -649,6 +652,7 @@ int actors(const std::vector<std::string> &argv) {
                 std::printf("rehash %s %s %s\n", r.at("overlay").c_str(), r.at("name").c_str(), h.c_str());
             } else if (h != r.at("sha256") && r.at("sha256") != "-" && (r.at("status") == "identical" || r.at("status") == "base")) {   // '-': not recorded (its Lab pack was not at hand)
                 built_diff++;
+                if (!fs::exists(todo[i].dst)) no_file++;
                 std::printf("DIFF %s %s %s != %s\n", r.at("overlay").c_str(), r.at("name").c_str(), h.substr(0, 16).c_str(), r.at("sha256").substr(0, 16).c_str());
                 continue;
             }
@@ -713,7 +717,7 @@ int actors(const std::vector<std::string> &argv) {
         write_text(jt, out);
         std::printf("rehash: %d row(s) of %s updated\n", changed, utf8(jt).c_str());
     }
-    return fail || built_diff ? 1 : 0;
+    return fail || built_diff ? (no_file ? 1 : EXIT_FILES_KEPT) : 0;
 }
 
 }  // namespace u3
