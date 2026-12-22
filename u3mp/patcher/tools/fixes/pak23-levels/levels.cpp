@@ -73,7 +73,9 @@ std::map<std::pair<std::string, std::string>, std::vector<std::pair<std::string,
 
 // The plan's sha256 (a Game of the Year disc without the DLC map packs gives the DLC levels from goty-dlc.psarc; every
 // row's source is the same there)
+// '-': no hash recorded since the converter changed (its Lab map pack was not at hand); the build is installed as made
 bool plan_sha(const Row &r, const std::string &h) { return h == r.at("sha256"); }
+bool plan_open(const Row &r) { return r.at("sha256") == "-"; }
 
 std::vector<Row> plan_rows() {
     std::vector<Row> rows;
@@ -462,6 +464,33 @@ Bytes hud_convert(const fs::path &retail, const fs::path &ps3) {
     return out;
 }
 
+// The short paths of projector-light textures a level names by hash (stage::gobo_hash) without carrying them: on the PS3
+// another level of its area has the texture. Looked for in the PS3 level paks whose names begin like the row's, the
+// longest common beginning first ("coop-" aside: a co-op level's area is the campaign's), until all are known.
+std::map<uint32_t, std::string> gobo_names(const Row &row, std::set<uint32_t> want, const std::map<std::pair<std::string, std::string>, std::vector<std::string>> &idx) {
+    auto area = [](const std::string &n) { return n.rfind("coop-", 0) == 0 ? n.substr(5) : n; };
+    const std::string own = row.at("src"), me = area(own);
+    std::set<std::pair<int64_t, std::pair<std::string, std::string>>> order;   // (-common length, index key)
+    for (const auto &[k, v] : idx) {
+        const std::string n = area(k.first);
+        size_t c = 0;
+        while (c < n.size() && c < me.size() && n[c] == me[c]) c++;
+        if (k.first != own && c >= me.find('-') && n.find("-ingame") == std::string::npos) order.insert({-int64_t(c), k});
+    }
+    std::map<uint32_t, std::string> out;
+    for (const auto &[c, k] : order) {
+        if (want.empty()) break;
+        const std::vector<std::string> &e = idx.at(k);
+        const Pak q(Psarc(upath(e[5])).read(size_t(std::stoull(e[3]))), k.first + ".pak");
+        for (const PakTexture &t : q.textures())
+            if (want.erase(stage::gobo_hash(t.path))) {
+                const std::string s = t.path.substr(t.path.find("art/"));
+                out[stage::gobo_hash(t.path)] = s.substr(0, s.rfind('/'));   // without the '/<hash>.ndb'
+            }
+    }
+    return out;
+}
+
 Bytes build(const Row &row, const std::map<std::pair<std::string, std::string>, std::vector<std::string>> &idx) {
     const std::string m = row.at("method"), opts_s = row.at("opts"), ver = version_of(row);
     Env opts;
@@ -512,6 +541,7 @@ Bytes build(const Row &row, const std::map<std::pair<std::string, std::string>, 
         o.default_lightmaps = default_lightmap_texels();
         return stage::sky_convert(sp, lv, o, upath(g_here + "/data/water_templates.json"));
     }
+    if (m == "lights") return stage::lights_convert(ps3_source(row, idx), row.at("name"));   // C++ (dctools/ps4stage.cpp)
     if (m == "vischeat") return vischeat_convert(ps3_source(row, idx));   // C++ (dctools/vischeat.cpp)
     if (m == "copy") {   // another plan row of this overlay built under this name (Lab map 34's stage is map 14's)
         for (const Row &s : g_plan)
@@ -565,11 +595,11 @@ Bytes build(const Row &row, const std::map<std::pair<std::string, std::string>, 
     o.fixes = true;   // the fixes the old cloud / lost batches made (cloud-batches-r3 / lost-batches-r3) are converter rules now
     o.water_templates = upath(g_here + "/data/water_templates.json");
     o.default_lightmaps = default_lightmap_texels();
-    // data/overrides/<overlay>/<name>.json: 'gobo' = gobo textures taken from another retail pak (co-op Syria)
+    o.gobo_names = [&](const std::set<uint32_t> &want) { return gobo_names(row, want, idx); };
+    // data/overrides/<overlay>/<name>.json
     const fs::path ovf = upath(g_here + "/data/overrides/" + row.at("overlay") + "/" + row.at("name") + ".json");
     json::Value ov;
     if (fs::exists(ovf)) ov = read_json(ovf);
-    if (const json::Value *g = ov.get("gobo"); g && g->truthy()) o.gobo = g;
     // 'templates': {PS3 material: retail template key} the owner approved for a material (kept by the planner)
     if (const json::Value *t = ov.get("templates"))
         for (const auto &[k, v] : t->fields)   // (ASCII names)
@@ -819,7 +849,7 @@ int levels(const std::vector<std::string> &argv) {
     }
     for (const Row &row : todo) {   // PS3 sources first (one reader at a time); with the RAM cache the prefetch pass extracts them
         const std::string &m = row.at("method");
-        if ((m == "stage" || m == "ingame" || m == "vischeat" || m == "hud" || m == "sky") && (!cache_mb || m == "sky"))
+        if ((m == "stage" || m == "lights" || m == "ingame" || m == "vischeat" || m == "hud" || m == "sky") && (!cache_mb || m == "sky"))
             ps3_source(row, idx);
         // the Lab slices and the copies: their sources here, so no two workers write one scratch file
         if (m == "slice" || m == "havok") ps3_source(row, idx);
@@ -889,7 +919,7 @@ int levels(const std::vector<std::string> &argv) {
         for (size_t i = s; i < e; i++) {
             const Row &r = todo[i];
             const std::string &m = r.at("method");
-            if (m == "stage" || m == "ingame" || m == "vischeat" || m == "hud") {   // straight from the psarc, no scratch file
+            if (m == "stage" || m == "lights" || m == "ingame" || m == "vischeat" || m == "hud") {   // straight from the psarc, no scratch file
                 const fs::path p = ps3_path(r);
                 // pinned in this batch's generation: the cache never drops it while the batch converts (there is no
                 // scratch copy to fall back to); provided again even when an earlier batch has it, since that one's
@@ -1016,7 +1046,7 @@ int levels(const std::vector<std::string> &argv) {
                 new_sha[r.at("overlay") + "\t" + r.at("name")] = h;
             }
             const bool same = plan_sha(r, h) || (rehash && r.at("status") == "identical"), server = from_server(r);
-            if (!same && r.at("status") == "identical" && !server) {
+            if (!same && r.at("status") == "identical" && !server && !plan_open(r)) {
                 std::printf("MISMATCH %s/%s: built %s, plan %s (not installed)\n", r.at("overlay").c_str(), r.at("name").c_str(), h.substr(0, 12).c_str(), r.at("sha256").substr(0, 12).c_str());
                 bad++;
                 e.set("result", json::Value::text("mismatch"));

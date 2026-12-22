@@ -228,6 +228,11 @@ std::map<int, int> block_prec(const Pak &p, uint32_t pg, uint64_t fmt, const std
     return out;
 }
 
+size_t index_bytes(const Pak &p, uint64_t start, uint32_t stated) {
+    const uint64_t n = g_u2 ? stated : (uint64_t(stated) + 15) / 16 * 16, all = p.d.size();
+    return start < all ? size_t(std::min<uint64_t>(n, all - start)) : 0;
+}
+
 std::vector<std::array<uint32_t, 3>> decode_indices(const uint8_t *raw, size_t len, uint32_t ntris) {
     if (len < 8) throw Stop("struct.error: index header");
     const uint32_t bits = uint32_t(raw[0] << 8 | raw[1]), nexp = uint32_t(raw[2] << 8 | raw[3]), nslots = uint32_t(raw[4] << 8 | raw[5]),
@@ -892,8 +897,8 @@ FgBlock decode_fg_block(const Pak &p, uint32_t page, uint64_t blk, bool skin, bo
     const uint32_t ntris = be16(p, b + ii), isz = be16(p, b + ii + 4);
     be16(p, b + ii + 6);
     const uint64_t idat = need(p, page, ii + 8).second;
-    const uint64_t s0 = std::min<uint64_t>(b + idat, p.d.size()), e0 = std::min<uint64_t>(b + idat + isz, p.d.size());
-    res.tris = decode_indices(p.d.data() + s0, e0 > s0 ? e0 - s0 : 0, ntris);
+    const uint64_t s0 = std::min<uint64_t>(b + idat, p.d.size());
+    res.tris = decode_indices(p.d.data() + s0, index_bytes(p, s0, isz), ntris);
     if (skin && p.is_ptr(page, uint32_t(blk + 0xc))) {
         res.skin = decode_skin(p, page, need(p, page, blk + 0xc).second, nv);
         res.has_skin = true;
@@ -947,7 +952,7 @@ std::vector<bool> emblem_triangles(const Pak &p, const Ref &blk) {
     const Ref idat = need(p, ii.first, ii.second + 8);
     const uint64_t bi = p.pbase(idat.first) + idat.second;
     if (bi + isz > p.d.size()) throw Stop("struct.error: index data past the end");
-    const auto tris = decode_indices(p.d.data() + bi, isz, ntris);
+    const auto tris = decode_indices(p.d.data() + bi, index_bytes(p, bi, isz), ntris);
     std::vector<bool> out(tris.size(), false);
     if (!uv) return out;
     for (size_t t = 0; t < tris.size(); t++) {

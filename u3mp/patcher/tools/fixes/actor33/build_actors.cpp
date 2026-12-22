@@ -647,7 +647,7 @@ int actors(const std::vector<std::string> &argv) {
                 std::printf("from the server's data %s %s %s\n", r.at("overlay").c_str(), r.at("name").c_str(), h.substr(0, 16).c_str());
             } else if (a.has("--rehash") && h != r.at("sha256")) {
                 std::printf("rehash %s %s %s\n", r.at("overlay").c_str(), r.at("name").c_str(), h.c_str());
-            } else if (h != r.at("sha256") && (r.at("status") == "identical" || r.at("status") == "base")) {
+            } else if (h != r.at("sha256") && r.at("sha256") != "-" && (r.at("status") == "identical" || r.at("status") == "base")) {   // '-': not recorded (its Lab pack was not at hand)
                 built_diff++;
                 std::printf("DIFF %s %s %s != %s\n", r.at("overlay").c_str(), r.at("name").c_str(), h.substr(0, 16).c_str(), r.at("sha256").substr(0, 16).c_str());
                 continue;

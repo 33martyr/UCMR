@@ -32,7 +32,8 @@ struct Options {
     bool fixes = false;   // the level fixes of the sky converter for a stage row: PS3 LEVEL_INFO, placeholder lightmap uvs,
                           // degenerate collision triangles, detail / height / glow / tint slots, blend polarity and source, spec maps
     fs::path water_templates;   // with fixes: the retail water.fx templates scored against the PS3 water materials
-    const json::Value *gobo = nullptr;                         // {retail pak: {PS3 texture hash hex: PS4 short path}}
+    // U3: the short path of each projector texture named by hash that the level itself does not carry (gobo_hash)
+    std::function<std::map<uint32_t, std::string>(const std::set<uint32_t> &)> gobo_names;
     std::map<std::string, std::string> pins;                   // PS3 material -> pinned retail template key (data/overrides)
     std::map<std::string, std::string> ptwins;                 // U3: PS3 material -> its program twin's retail key (data/program_twins.tsv)
     std::shared_ptr<std::vector<BundleTex>> default_lightmaps;   // the two retail default lightmaps
@@ -49,6 +50,10 @@ struct Options {
     std::vector<std::string> exclude;   // retail paks the plan takes nothing from (U3: besides the stage's own name)
 };
 Bytes stage_convert(const fs::path &ps3, const Options &o);
+// a PS3 level pak that only holds lights (co-op Syria's common pack), as the three retail PS4 paks of
+// that kind: the light table, the small level items and a collision if it has one, no geometry
+Bytes lights_convert(const fs::path &ps3, const std::string &level);
+uint32_t gobo_hash(const std::string &ps3_path);   // the hash PS3 projector lights name a texture by
 // the sky rows (lib/build_skies.py with paktools-sky): the plan's sky materials re-pointed to retail sky-clouds.fx
 // templates with one PS3 texture per binding, one shared bundle of those templates, the level's other materials from
 // their retail paks; the sky converter, then paramfix. o.res, o.pak_dir, o.texdict, o.plan_dir as for the stage rows;

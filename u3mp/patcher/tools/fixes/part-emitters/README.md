@@ -48,8 +48,11 @@ result, else retail): every PS3 group whose emitter list the PS4 module lacks or
 and every emitter of it the PS4 module lacks is converted (the same emitter converter) and appended; a group PS4 lacks
 gets a copy of the module's first group root with its own name, id (root +0x08: the game's module unload finds the group by it), count and list. Emitters without a name in
 emitter-names.tsv are named `u3mp-ps3/<sid>` (the game finds them by the symbol table's string id). An emitter the
-converter cannot place (the PS3 +0x58 pointer variant, a PS3 material missing from mattab.tsv) is left out of its groups.
-Result: 8 modules (adv-fort, adv-fort-cistern, cave, gompa, multiplayer, obj-shade, ruins, shambhala); 125 of the 130
-missing PS3 emitters and 35 of the 38 missing groups added. Users: ss-coop-adv-fort (groups 7e341f2e, c04b8e3b), net.bin
+converter cannot place (a PS3 material missing from mattab.tsv) is left out of its groups.
+PS3 root +0x58 is the id of the group an emitter starts where its particles land (a drip and its splash). PS4 keeps it in
+a small table at root +0x1a8, with the kind in root +0x198 / +0x1b8 (PS3 flag bit 22 or 21): the same in all 84 retail
+pairs that have it.
+Result: 8 modules (adv-fort, adv-fort-cistern, cave, gompa, multiplayer, obj-shade, ruins, shambhala); all 130 missing PS3
+emitters and all 38 missing groups added. Users: ss-coop-adv-fort (groups 7e341f2e, c04b8e3b), net.bin
 (part-multiplayer 386790d4), props.bin (part-obj-shade 7c0ea70e), and the PS3 level paks' spawners. The md5 of every
 written module is in `append119.tsv`; nothing is written unless all match.
