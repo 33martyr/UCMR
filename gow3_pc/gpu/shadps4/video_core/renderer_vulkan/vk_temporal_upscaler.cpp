@@ -17,7 +17,6 @@
 
 #include <vk_mem_alloc.h>
 
-#include "gow3_netgame.h"
 #include "gow3_settings.h"
 #include "gow3_toggles.h"
 #include "ffx_vk_portable.h"
@@ -2245,7 +2244,7 @@ bool TemporalUpscaler::SmoothSceneBeforeHud(u64 pixel_shader, VideoCore::ImageId
         const char* env = std::getenv("GOW3_UI_FXAA");
         return !(env && env[0] == '1');
     }();
-    if (!enabled_here || !target_id || !Gow3NetGame::Active()) return false;
+    if (!enabled_here || !target_id) return false;
     if (std::exchange(scene_pending, false) && game_smooths) {
         SmoothScene(finished_scene);
     }
