@@ -387,7 +387,7 @@ bool hud_redrawn(const tc::Img &ps3, const tc::Img &ps4) {
 Bytes hud_convert(const fs::path &retail, const fs::path &ps3) {
     const Pak r(retail), p(ps3);
     Bytes d = r.d;
-    Bytes vram(r.d.begin() + r.vram_base, r.d.end());
+    std::map<uint64_t, Bytes> texels;   // the new texels of the replaced textures, by their place in the retail VRAM
     const std::vector<PakTexture> t4s = r.textures(), t3s = p.textures();
     auto find = [](const std::vector<PakTexture> &ts, const std::string &s) -> const PakTexture & {
         for (const PakTexture &t : ts)
@@ -399,31 +399,27 @@ Bytes hud_convert(const fs::path &retail, const fs::path &ps3) {
         const PakTexture &t4 = find(t4s, s), &t3 = find(t3s, s);
         const auto f = tc::ps3_format(t3);
         if (!f || f->kind != "DXT1") throw Stop("AssertionError: " + (f ? f->kind : std::string("None")));
-        const Bytes til = tc::ps3_to_ps4_texels(p.vram_bytes(t3.vramOffset, t3.vramSize), t3.width, t3.height, t3.mips, f->bpb);
+        texels[t4.vramOffset] = tc::ps3_to_ps4_texels(p.vram_bytes(t3.vramOffset, t3.vramSize), t3.width, t3.height, t3.mips, f->bpb);
         const uint64_t b = r.pbase(t4.page) + t4.off + 0x20;
-        put32(b + 8, uint32_t(vram.size()));
-        put32(b + 12, uint32_t(uint64_t(vram.size()) >> 32));
-        put32(b + 0x10, uint32_t(til.size()));
         put32(b + 0x1c, 0x47);
         put32(b + 0x24, t3.mips);
         put32(b + 0x28, t3.width);
         put32(b + 0x2c, t3.height);
         put32(b + 0x34, 3);
-        vram.insert(vram.end(), til.begin(), til.end());
     }
-    // Multiplayer shows the PS3 game's HUD pictures where the remaster drew new ones (bullets, crosshairs, weapon
-    // pictures, ...); the campaign keeps the remaster's. Such a texture's record gets new texels at the end of the
-    // VRAM: {the PS4 picture as it is, the PS3 picture in the same layout, a 512-byte tail}, and the record's size
+    // Multiplayer shows the PS3 game's HUD pictures where the remaster drew new ones (bullets, weapon pictures,
+    // ...); the campaign keeps the remaster's. Such a texture gets new texels: {the PS4 picture as it is, the PS3 picture in the same layout, a 512-byte tail}, and the record's size
     // covers all three. The game loads the whole block and shows its first picture; in a net game the helper
     // exchanges the two pictures (the tail tells it that a block is one of these, and which picture is in front).
     // The PS3 picture in the PS4 layout: the PS3 levels are the PS4 levels below the top one, and the top level is the
-    // PS3 top level with every texel doubled. Controller button pictures stay the PS4's.
+    // PS3 top level with every texel doubled. Controller button pictures stay the PS4's, and so do the
+    // reticles: the remaster's are the same drawings with twice the detail.
     std::map<std::string, const PakTexture *> ps3_by_name;
     for (const PakTexture &t : t3s) ps3_by_name[hud_name(t.path)] = &t;
     for (const PakTexture &t4 : t4s) {
         const std::string name = hud_name(t4.path);
         if (name.rfind("general/hud/", 0) != 0 && name.rfind("general/net/", 0) != 0) continue;
-        if (name.rfind("general/hud/buttons/", 0) == 0) continue;
+        if (name.rfind("general/hud/buttons/", 0) == 0 || name.rfind("general/hud/reticles/", 0) == 0) continue;
         const auto it = ps3_by_name.find(name);
         if (it == ps3_by_name.end()) continue;
         const PakTexture &t3 = *it->second;
@@ -445,19 +441,35 @@ Bytes hud_convert(const fs::path &retail, const fs::path &ps3) {
         lin.insert(lin.end(), src.begin(), src.begin() + std::ptrdiff_t(ps3_size));
         const Bytes other = tc::ps3_to_ps4_texels(lin, t4.width, t4.height, t4.mips, 8);
         if (other.size() != size) throw Stop("AssertionError: HUD picture " + name + " has " + std::to_string(other.size()) + " bytes");
-        const Bytes own = r.vram_bytes(t4.vramOffset, t4.vramSize);
+        Bytes both = r.vram_bytes(t4.vramOffset, t4.vramSize);
         Bytes tail(512, 0);
         const char mark[] = "U3HUDPS3";
         std::copy(mark, mark + 8, tail.begin());
         for (int i = 0; i < 4; i++) tail[8 + i] = uint8_t(size >> (8 * i)), tail[12 + i] = uint8_t(t4.hash >> (8 * i));
-        const uint64_t b = r.pbase(t4.page) + t4.off + 0x20;
+        both.insert(both.end(), other.begin(), other.end());
+        both.insert(both.end(), tail.begin(), tail.end());
+        texels[t4.vramOffset] = std::move(both);
+    }
+    // The VRAM: every texture's texels in the retail order, one directly after the other. No bytes may be left between
+    // two textures: the game reads the file in 512 KB pieces, and when a piece begins in such a gap it writes the gap's
+    // bytes over the next texture (the treasure icon was noise).
+    std::vector<const PakTexture *> order;
+    for (const PakTexture &t : t4s) order.push_back(&t);
+    std::sort(order.begin(), order.end(), [](const PakTexture *a, const PakTexture *b) { return a->vramOffset < b->vramOffset; });
+    Bytes vram;
+    uint64_t retail_end = 0;
+    for (const PakTexture *t : order) {
+        if (t->vramOffset != retail_end) throw Stop("AssertionError: the retail HUD textures are not one after the other");
+        retail_end += t->vramSize;
+        const auto it = texels.find(t->vramOffset);
+        const Bytes now = it != texels.end() ? it->second : r.vram_bytes(t->vramOffset, t->vramSize);
+        const uint64_t b = r.pbase(t->page) + t->off + 0x20;
         put32(b + 8, uint32_t(vram.size()));
         put32(b + 12, uint32_t(uint64_t(vram.size()) >> 32));
-        put32(b + 0x10, uint32_t(2 * size + tail.size()));
-        vram.insert(vram.end(), own.begin(), own.end());
-        vram.insert(vram.end(), other.begin(), other.end());
-        vram.insert(vram.end(), tail.begin(), tail.end());
+        put32(b + 0x10, uint32_t(now.size()));
+        vram.insert(vram.end(), now.begin(), now.end());
     }
+    if (r.vram_base + retail_end != r.d.size()) throw Stop("AssertionError: the retail HUD pak has bytes behind its textures");
     put32(0x20, uint32_t(vram.size()));
     Bytes out(d.begin(), d.begin() + r.vram_base);
     out.insert(out.end(), vram.begin(), vram.end());

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// gow3 23 Dec 2026 (Uncharted 3 net games): fast approximate anti-aliasing of the finished scene, before the HUD is drawn on it.
+// gow3 23 Dec 2026 (Uncharted): fast approximate anti-aliasing of the finished scene, before the HUD is drawn on it.
 // An implementation of Timothy Lottes' published FXAA 3.11 method (quality variant, longest edge search), which the
 // games run over the finished frame including the HUD.
 

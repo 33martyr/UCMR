@@ -139,7 +139,7 @@ public:
     bool OnComposite(u64 pixel_shader, VideoCore::ImageId target_id);
     /// OnComposite takes over this session's frames (see above).
     [[nodiscard]] bool CompositeFrames() const noexcept { return composite_frames; }
-    /// gow3 23 Dec 2026 (Uncharted 3 net games at the output size): the game runs FXAA over its finished
+    /// gow3 23 Dec 2026 (Uncharted at the output size): the game runs FXAA over its finished
     /// frame with the HUD already drawn on it, which blurs the HUD's icons and thin outlines.
     /// Called for every draw: the same anti-aliasing runs at the draw after the tonemap, on the
     /// scene alone, and the game's own pass is left out (returns true: skip this draw).

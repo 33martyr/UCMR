@@ -498,9 +498,10 @@ public:
         b->u64(0);
         ptr_or_null(*b, shape(ptr(a, 24)));
         const uint16_t ntags = u16(a, 28);
-        b->u16(ntags).u16(u16(a, 30)).u32(PADW);
+        const uint16_t nscripts = u16(a, 30);
+        b->u16(ntags).u16(nscripts).u32(PADW);
         const OAddr sc = ptr(a, 32);
-        ptr_or_null(*b, sc ? script(*sc) : nullptr);
+        ptr_or_null(*b, sc ? script(*sc, nscripts) : nullptr);
         const OAddr t = ptr(a, 36);
         ptr_or_null(*b, t ? region_tags(*t, ntags) : nullptr);
         return b;
@@ -545,7 +546,7 @@ public:
         }
         return b;
     }
-    // Uncharted 2 region scripts: two {u32 sid, ptr lambda} entries (U3: one entry). A lambda is {ptr body, u32 sid}
+    // Uncharted 2 region scripts: two {u32 sid, ptr lambda} entries (U3: as many as the region says). A lambda is {ptr body, u32 sid}
     // (PS4 {ptr body, pad}); a body {ptr code, ptr consts, u32 hash, u32 tag} (PS4 {ptr code, ptr consts, u32 hash, pad
     // x3}). The code is copied as it is, except that a last word equal to the body's tag becomes padding on PS4; the
     // constants widen from 4 to 8 bytes as in U3.
@@ -597,12 +598,17 @@ public:
         bb->u32(hash).u32(PADW).u32(PADW).u32(PADW);
         return bb;
     }
-    BlobP script(const Addr &a) {
+    // A region's scripts, {u32 sid, ptr lambda} each: tags whose value a script works out while the game runs. Desert
+    // Village's outdoor region has two, the render settings (the storm's or the normal ones) and their blend time.
+    BlobP script(const Addr &a, uint32_t n) {
         if (g_u2) return script_u2(a);
         if (auto it = memo.find(a); it != memo.end()) return it->second;
         auto b = fresh(a, "script");
-        const Addr x = need(ptr(a, 4), "lambda");
-        b->u32(u32(a, 0)).u32(PADW);
+        for (uint32_t k = 0; k < n; k++) b->u32(u32(a, 8 * k)).u32(PADW).ptr(lambda(need(ptr(a, 8 * k + 4), "lambda")));
+        return b;
+    }
+    BlobP lambda(const Addr &x) {
+        if (auto it = memo.find(x); it != memo.end()) return it->second;
         auto xb = fresh(x, "lambda");
         const OAddr code = ptr(x, 0), consts = ptr(x, 4);
         if (!code || *code != Addr{x.first, x.second + 20}) throw Stop("AssertionError: lambda layout");
@@ -621,8 +627,7 @@ public:
             else kb->u32(u32(k, 4 * c)).u32(0);
         }
         xb->ptr(cb).ptr(kb).u32(u32(x, 8)).u32(u32(x, 12)).u32(u32(x, 16)).u32(PADW);
-        b->ptr(xb);
-        return b;
+        return xb;
     }
 };
 

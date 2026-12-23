@@ -859,11 +859,11 @@ overlay-r3	u3data/build/main/pak23/ps4/coop-airport-stage.pak	derived-or-convert
 overlay-r3	u3data/build/main/pak23/ps4/coop-airport-wide.pak	derived-or-converted	loose		6057512	69b63d7e572d38daaa741e57358b351e0223a6b8a7b59d1c8b77e7c56dbff434
 overlay-r3	u3data/build/main/pak23/ps4/coop-ldn-atwood-station-ingame12.pak	derived-or-converted	loose		257112	ad23fa67c7449aba5b6f9d4f2a6e97ebada1582bb54485e4a3188769ebd8d3d1
 overlay-r3	u3data/build/main/pak23/ps4/coop-ldn-atwood-station.pak	derived-or-converted	loose		32500952	2d78a9b22777152991683db49f7ecd33dbcfad8984e6fed3396178042eeff290
-overlay-r3	u3data/build/main/pak23/ps4/coop-ldn-library-inner-ingame12.pak	derived-or-converted	loose		242136	0f5e13a8c642377b3d4378448dcf0298ae8720c4f9c4eddc710a9fb090254a65
+overlay-r3	u3data/build/main/pak23/ps4/coop-ldn-library-inner-ingame12.pak	derived-or-converted	loose		242552	341c3a065fc69ec84e7b7ee255e078031bfc108da56bcc086eb2f88fc69c2c7c
 overlay-r3	u3data/build/main/pak23/ps4/coop-ldn-library-inner.pak	derived-or-converted	loose		38795072	51991cc47a9f9d27347af711d062a978a3bfa3d8ce2c20d88b995b009701b4c8
 overlay-r3	u3data/build/main/pak23/ps4/coop-ldn-pak-ingame12.pak	derived-or-converted	loose		468752	e0437ea6625f62f68ff1c9388a607d59d9d9f4ede393ddd8631e3ae1d1665f43
 overlay-r3	u3data/build/main/pak23/ps4/coop-ldn-sound-ingame12.pak	transfer-batch	loose	inbox/inst4/h017-coop-adv-worlds/u3data/build/main/pak23/ps4/coop-ldn-sound-ingame12.pak	20712	e8031ae8eca1eef45cf466d51c53f646d44574dd0631c6487c6c7f7e3d7f5909
-overlay-r3	u3data/build/main/pak23/ps4/coop-ldn-station-entrance-ingame12.pak	derived-or-converted	loose		217008	41f7db440770c17c3816623b462ebd11d0279cb67b3f841856750e3d06f81315
+overlay-r3	u3data/build/main/pak23/ps4/coop-ldn-station-entrance-ingame12.pak	derived-or-converted	loose		217168	0a47fcfed45daed1b4b8ba0951d71568d43d5791190132f00682b31094940e65
 overlay-r3	u3data/build/main/pak23/ps4/coop-ldn-station-entrance-outside-ingame12.pak	derived-or-converted	loose		294408	34998b7a5112411fe2b3b1af4402b30e523cda4fb4f180d5236ec3a917b1426b
 overlay-r3	u3data/build/main/pak23/ps4/coop-ldn-station-entrance-outside.pak	derived-or-converted	loose		36492000	18659ee1767f697d0ed044aae1fc725ab24355a345005aca409f18ff93111d54
 overlay-r3	u3data/build/main/pak23/ps4/coop-ldn-station-entrance.pak	derived-or-converted	loose		18711776	8ce4561d191fd3ff086cfaa510f9c5b1252ce1cc0e33c049f8af42816290403e
@@ -898,7 +898,7 @@ overlay-r3	u3data/build/main/pak23/ps4/coop-syria-walls-low.pak	derived-or-conve
 overlay-r3	u3data/build/main/pak23/ps4/coop-syria-walls.pak	derived-or-converted	loose		7262888	84fdd3927a6ca3703a07629adfa34857599336e522be6323e7d258c962d53ee9
 overlay-r3	u3data/build/main/pak23/ps4/coop-syria-wide.pak	derived-or-converted	loose		15607312	2f90ccfd7f8a02c82b2619b4d060729c90b2ebf2d6079d7cb3a2c10c6271ea34
 overlay-r3	u3data/build/main/pak23/ps4/desert-multi-comp-pak-ingame12.pak	derived-or-converted	loose		139008	e621dd16301ad3205e66da02c95d6199c7ce7b720af222ae36d3d121c65bedc2
-overlay-r3	u3data/build/main/pak23/ps4/desert-multi-pak-ingame12.pak	derived-or-converted	loose		226896	119ddfb4702f5e6935a19ac14ac8fa3a7a5f890976e83caa20d7dfbc250bf0c0
+overlay-r3	u3data/build/main/pak23/ps4/desert-multi-pak-ingame12.pak	derived-or-converted	loose		227968	7304cd49bb05eef5a89e5c49dd60baeda7e07c589613ded62a9b76522ce16146
 overlay-r3	u3data/build/main/pak23/ps4/desert-multi-stage-ingame12.pak	derived-or-converted	loose		56136	c30f8bf5266982ab7d1d3f18181c5a8ca6f483abb8a1867b58d319681be76e82
 overlay-r3	u3data/build/main/pak23/ps4/desert-multi-stage.pak	derived-or-converted	loose		18111840	cc0b7671f79990acf6fbc22c70ddb0a471dc5473da38e6d8fcbd5da2cd9ed38b
 overlay-r3	u3data/build/main/pak23/ps4/desert-multi-wide.pak	derived-or-converted	loose		3164920	5118ba3068d68f17439800b67475360c700d2fc95130b10eb559b74edbc3cfdb
@@ -969,7 +969,7 @@ overlay-r3	u3data/build/main/pak23/ps4/highrise-multi-stage-ingame12.pak	derived
 overlay-r3	u3data/build/main/pak23/ps4/highrise-multi-stage.pak	derived-or-converted	loose		35924768	943f230536db9d1abeb0fc091b13253cba6b694651456db9f125443fe6f3f31d
 overlay-r3	u3data/build/main/pak23/ps4/highrise-multi-wide.pak	derived-or-converted	loose		15552152	03a5ff2c92b35beeaf81f1d8fc7035cf2c5cad363ee1ce4d10d7fd58785ef446
 overlay-r3	u3data/build/main/pak23/ps4/highrise-multi.pak	derived-or-converted	loose		88973200	a025b50311daead46780a53d45340d89d925f68c46dca5fcac0c1650494a0cc8
-overlay-r3	u3data/build/main/pak23/ps4/hud.pak	derived-or-converted(retail path exists)	loose		33060512	5dc368d0168248843a629910e0b6cf4eb30074e768e19d46f7c510686d34a4c0
+overlay-r3	u3data/build/main/pak23/ps4/hud.pak	derived-or-converted(retail path exists)	loose		31316640	ea3ad6a6eb10aa37fa5908e9dd3953aadaeccd2449cc0dec90507ebd620a4624
 overlay-r3	u3data/build/main/pak23/ps4/lab-multi-01-ingame12.pak	derived-or-converted	loose		432384	d3d2461d872a8caf4d3e02111de34144a7a33e626b4871ff52a2a6c86c5e543b
 overlay-r3	u3data/build/main/pak23/ps4/lab-multi-01-pak-ingame12.pak	derived-or-converted	loose		19264	deea9b5391359c1722361dad13b2087ea9c5c37c007ed4ca7aa1963e40b747d1
 overlay-r3	u3data/build/main/pak23/ps4/lab-multi-01-pak.pak	transfer-batch	loose	inbox/inst4/h017-coop-adv-worlds/u3data/build/main/pak23/ps4/coop-airport-3b-low.pak	248	e6360ea79b7607df1f65a4cac3b5d1eaa6f94c53a3e5d20d9a4c9e6156211375
@@ -1059,7 +1059,7 @@ overlay-r3	u3data/build/main/pak23/ps4/ldn-train-multi-tunnel.pak	derived-or-con
 overlay-r3	u3data/build/main/pak23/ps4/ldn-train-multi.pak	derived-or-converted	loose		61609744	f65faf8657cfb3b86cca4e5bb9adb80cef9ee046c33bf50a09f4f20bdd10f74d
 overlay-r3	u3data/build/main/pak23/ps4/ldn-train-stage-coop-ingame12.pak	derived-or-converted	loose		57416	d6f7b5d8cffbc68996f8d411206a30aec32eb9e5286cd9395e3ca9a3cbb1eb2b
 overlay-r3	u3data/build/main/pak23/ps4/ldn-train-stage-coop.pak	derived-or-converted	loose		18264016	5ebb4a084f264f6ec2fef7f26ea254dd3e3c5de0e8c4cfccfdb465e456fd9433
-overlay-r3	u3data/build/main/pak23/ps4/mon-adv-pak-ingame12.pak	derived-or-converted(retail path exists)	loose		580160	f389494738ad823d3eca8887ad43a1299188f60785a9f3f6182dfb03ca9aa708
+overlay-r3	u3data/build/main/pak23/ps4/mon-adv-pak-ingame12.pak	derived-or-converted(retail path exists)	loose		580288	74c4e8c987e4f2b19c291c82850f41d6d69fee3562f00ca30459ec96b33536ce
 overlay-r3	u3data/build/main/pak23/ps4/mon-coop-church-exterior.pak	derived-or-converted	loose		3785744	fb56c46f0fe48a8f2dcde577c19467141d10a0614d81edd94353872fab563c34
 overlay-r3	u3data/build/main/pak23/ps4/mon-coop-church.pak	derived-or-converted	loose		47496256	e81a5b60ce1b2635fed77de7b256b3dd9a7ed78679e323d39682001fba7c7730
 overlay-r3	u3data/build/main/pak23/ps4/mon-coop-cloister.pak	derived-or-converted	loose		57009520	f6b18f4689f31db1f33decba4299d4f2743fa89f4fb292c16e8aee33c08ce8f0
@@ -1493,7 +1493,7 @@ overlay-r2	u3data/build/main/pak23/ps4/coop-syria-hub-low-ingame12.pak	derived-o
 overlay-r2	u3data/build/main/pak23/ps4/coop-syria-hub-low.pak	derived-or-converted	loose		4750824	0ab6b4c1d6986628a23bbfdf5121c2a901bc7b38cc8e5d378ee4500ea33af5e2
 overlay-r2	u3data/build/main/pak23/ps4/coop-syria-pak-ingame12.pak	derived-or-converted	loose		759008	6202c510f43ee0defc00b825a99fa1a6e63cf46be81f3f376a579928561c960f
 overlay-r2	u3data/build/main/pak23/ps4/coop-syria-pak.pak	transfer-batch	loose	inbox/inst4/h017-coop-adv-worlds/u3data/build/main/pak23/ps4/coop-airport-3b-low.pak	248	e6360ea79b7607df1f65a4cac3b5d1eaa6f94c53a3e5d20d9a4c9e6156211375
-overlay-r2	u3data/build/main/pak23/ps4/coop-syria-persistent-ingame12.pak	derived-or-converted	loose		74208	372b3ef8ffd919b3ad0532ae7ca01531927cc39e1ebb65d18f7044437edb2d19
+overlay-r2	u3data/build/main/pak23/ps4/coop-syria-persistent-ingame12.pak	derived-or-converted	loose		74352	ddd94bf790dd017325c04feaea3ea68cf284ef1291316f8ea72d200ca2234fd4
 overlay-r2	u3data/build/main/pak23/ps4/coop-syria-persistent.pak	transfer-batch	loose	inbox/inst4/h017-coop-adv-worlds/u3data/build/main/pak23/ps4/coop-airport-3b-low.pak	248	e6360ea79b7607df1f65a4cac3b5d1eaa6f94c53a3e5d20d9a4c9e6156211375
 overlay-r2	u3data/build/main/pak23/ps4/coop-syria-sound-ingame12.pak	derived-or-converted	loose		79848	28fdea02d610237c9974f2e5abc813feb82d16f7ed29bb1d6cb588e5ef940614
 overlay-r2	u3data/build/main/pak23/ps4/coop-syria-sound.pak	transfer-batch	loose	inbox/inst4/h017-coop-adv-worlds/u3data/build/main/pak23/ps4/coop-airport-3b-low.pak	248	e6360ea79b7607df1f65a4cac3b5d1eaa6f94c53a3e5d20d9a4c9e6156211375
@@ -2634,7 +2634,7 @@ overlay-port	u3data/build/main/pak23/ps4/village-multi-comp-pak-ingame12.pak	der
 overlay-port	u3data/build/main/pak23/ps4/village-multi-comp-pak.pak	transfer-batch	loose	inbox/inst4/h017-coop-adv-worlds/u3data/build/main/pak23/ps4/coop-airport-3b-low.pak	248	e6360ea79b7607df1f65a4cac3b5d1eaa6f94c53a3e5d20d9a4c9e6156211375
 overlay-port	u3data/build/main/pak23/ps4/village-multi-hunter-pak-ingame12.pak	derived-or-converted	loose		112128	b2f23f1f2583a389776856fb9cc9b7bc075e4015e8cde42d995db797ab0c8189
 overlay-port	u3data/build/main/pak23/ps4/village-multi-hunter-pak.pak	transfer-batch	loose	inbox/inst4/h017-coop-adv-worlds/u3data/build/main/pak23/ps4/coop-airport-3b-low.pak	248	e6360ea79b7607df1f65a4cac3b5d1eaa6f94c53a3e5d20d9a4c9e6156211375
-overlay-port	u3data/build/main/pak23/ps4/village-multi-ingame12.pak	derived-or-converted	loose		702384	49b6ebf99020e690fdf1a9827fab57452f95a45ef09621e976b0db7aa3b0826d
+overlay-port	u3data/build/main/pak23/ps4/village-multi-ingame12.pak	derived-or-converted	loose		702512	159c8486621a4196be82e6e4fd817545f56536fc145879db621fdc51a1746efb
 overlay-port	u3data/build/main/pak23/ps4/village-multi-killvis.pak	transfer-batch	loose	inbox/inst4/h017-coop-adv-worlds/u3data/build/main/pak23/ps4/coop-airport-3b-low.pak	248	e6360ea79b7607df1f65a4cac3b5d1eaa6f94c53a3e5d20d9a4c9e6156211375
 overlay-port	u3data/build/main/pak23/ps4/village-multi-npc-ingame12.pak	derived-or-converted	loose		177320	d82a81c86f42035aa3dec1e0b959be09a4eeb9102767ffbfe060399c1f633b5b
 overlay-port	u3data/build/main/pak23/ps4/village-multi-npc.pak	transfer-batch	loose	inbox/inst4/h017-coop-adv-worlds/u3data/build/main/pak23/ps4/coop-airport-3b-low.pak	248	e6360ea79b7607df1f65a4cac3b5d1eaa6f94c53a3e5d20d9a4c9e6156211375
