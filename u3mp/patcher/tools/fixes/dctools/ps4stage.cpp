@@ -60,9 +60,8 @@ uint32_t sidu(const std::string &latin1) { return sid(bg::utf8_of(latin1)); }
 
 // a float32 as Python gives it back after struct.unpack + struct.pack (a signalling NaN comes out quiet)
 uint32_t quiet(uint32_t bits) { return ((bits & 0x7f800000u) == 0x7f800000u && (bits & 0x7fffffu)) ? bits | 0x400000u : bits; }
-// a shader constant name as its parts: 'g_fUvScale_fUv2Scale' -> {g_fUvScale, g_fUv2Scale},
-// 'g_slopeParamIn_slopeParamOut' -> {g_slopeParamIn, g_slopeParamOut} (every part after 'g_' camelCase, one float each);
-// any other name is one part
+}  // namespace
+
 std::vector<std::string> name_parts(const std::string &k) {
     if (k.compare(0, 2, "g_") != 0) return {k};
     std::vector<std::string> parts;
@@ -87,6 +86,8 @@ std::vector<std::string> name_parts(const std::string &k) {
     for (std::string &s : parts) s = "g_" + s;
     return parts;
 }
+
+namespace {
 // the scalar parts of a material's constants: each part of a packed name, and every one-float constant
 std::map<std::string, double> packed_parts(const bg::Params &ps) {
     std::map<std::string, double> out;

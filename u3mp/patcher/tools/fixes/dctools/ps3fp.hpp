@@ -12,6 +12,8 @@
 //  * spec mask scale: the mean of the mask channel the program reads from the material's '-spec' texture.
 #pragma once
 #include "ps3bg.hpp"
+#include "texcodec.hpp"
+#include <array>
 #include <set>
 #include <tuple>
 
@@ -50,8 +52,10 @@ struct BlendTerm {
     bool inv = false;
 };
 std::optional<BlendTerm> blend_term(Ps3Programs &P, const std::string &name);
-// one channel of a PS3 texture as grey BC1 (PS4 tiled, the full mip chain): (texels, w, h, mips)
+// one channel of a PS3 texture or of a picture as grey BC1 (PS4 tiled, the full mip chain): (texels, w, h, mips). times: the
+// channel is sRGB and is multiplied by the blue of this second picture (linear, the same coordinates)
 std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> derive_texels(const Pak &p, const PakTexture &t, const std::string &chan, bool gamma, bool invert);
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> derive_texels(const tc::Img &img, const std::string &chan, bool gamma, bool invert, const tc::Img *times = nullptr);
 std::optional<double> mask_scale(Ps3Programs &P, const std::string &name);
 
 // the texture reads of the main-pass program with UV set 2 (f[TEX0].zw), where the U3 overlay layers are laid out
@@ -75,6 +79,8 @@ bool no_specular(Ps3Programs &P, const std::string &name);
 // the normal map whose blue channel the main program multiplies something by ("" = none): PS3 actors without a
 // '-spec-mask' texture keep the mask of their highlight there
 std::string normal_blue_mask(Ps3Programs &P, const std::string &name);
+// ... the same of hair, whose main program only writes its normals: from its lit programs
+std::string hair_blue_mask(const Pak &p, const std::string &name);
 // U3: for each fragment program of a material, the constants it is given -> the components the program reads, one letter per
 // read ("xxy": x twice, y once; "" = handed over but not read)
 std::vector<std::map<std::string, std::string>> constant_reads(const Pak &p, const std::string &name);
@@ -132,6 +138,12 @@ VertexTint vertex_tint(Ps3Programs &P, const std::string &name);
 // alpha: keep the texture's alpha (a BC3 copy) when it has one; `bc3` says which it became. mask: multiply by the green of
 // this second texture, read with the same coordinates
 std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB, bool alpha, bool &bc3, const PakTexture *mask = nullptr);
+// the same for a decoded picture: each linear colour x mult + add
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_picture(const tc::Img &img, const std::array<double, 3> &mult, const std::array<double, 3> &add, bool alpha, bool &bc3,
+                                                                            const tc::Img *mask = nullptr);
+// the mean of an sRGB picture in linear light, each texel weighted by the green of the cut-out map at its place; nothing drawn: 0
+std::array<double, 3> mean_linear(const tc::Img &img, const tc::Img &cut);
+tc::Img ps3_picture(const Pak &p, const PakTexture &t);   // the largest level as the PS3 sampler returns it; empty: not a DXT picture
 // U3: the colour layers (1 to `layers`) whose g_colorTint<d> x g_colorBrightness<d> is not 1
 struct LayerTint {
     int layer = 0;

@@ -2637,6 +2637,7 @@ std::optional<Bytes> dict_mips(const fs::path &pak_dir, const std::string &path,
 
 std::optional<DictTexture> dict_texture_short(const fs::path &dict_dir, const std::string &shrt, uint32_t max_w, uint32_t max_h) {
     const Dicts &D = texture_dicts(dict_dir);
+    if (const auto p = D.by_path.find(shrt); p != D.by_path.end()) return dict_read(p->second, max_w, max_h);
     auto it = D.by_short.find(shrt);
     if (it == D.by_short.end()) return std::nullopt;
     return dict_read(*it->second, max_w, max_h);

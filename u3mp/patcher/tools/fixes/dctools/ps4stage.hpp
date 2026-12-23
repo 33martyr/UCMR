@@ -63,6 +63,11 @@ Bytes sky_convert(const fs::path &ps3, const std::string &level, const Options &
 // stage plan has no sky shader: its fallback made the sky a lit prime-shader surface, e.g. a flat red-brown Airport sky)
 bool sky_level(const std::string &level);
 
+// a shader constant name as its parts: 'g_fUvScale_fUv2Scale' -> {g_fUvScale, g_fUv2Scale},
+// 'g_slopeParamIn_slopeParamOut' -> {g_slopeParamIn, g_slopeParamOut} (every part after 'g_' camelCase, one float each);
+// any other name is one part
+std::vector<std::string> name_parts(const std::string &k);
+
 // the cube texels of a PS3 cube map in the retail PS4 layout (mip-major, 8 slots per mip, PS4 tiled); none when the
 // PS3 data is short
 std::optional<Bytes> cube_texels(const PakTexture &t3, const Bytes &data, int bpb);
