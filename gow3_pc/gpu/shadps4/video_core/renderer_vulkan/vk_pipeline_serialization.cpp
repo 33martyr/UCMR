@@ -1477,7 +1477,6 @@ bool PipelineCache::StartBackgroundWarmUp() {
     }
     LoadDriverCache();
     background = new BackgroundWarmup;
-    warming_up = true;
     auto& warm = *background;
     warm.started = std::chrono::steady_clock::now();
     warm.threads = WarmupThreadCount(std::max(1u, std::thread::hardware_concurrency()));
@@ -1894,7 +1893,6 @@ void PipelineCache::PumpWarmUp() {
                 g_gow3_pipeline_total_ns / 1e9);
     // The idle threads stay parked (StopWarmUp).
     warm.finished = true;
-    warming_up = false;
     Gow3Overlay::SetBackgroundLoading(0, 0);
     Storage::DataBase::Instance().FinishPreload();
     warm.pool->Push([this] {
@@ -1913,7 +1911,6 @@ void PipelineCache::StopWarmUp() {
     // while the game ran crashed in ntdll (RtlWakeAllConditionVariable). Join them once the
     // cause is known.
     background = nullptr;
-    warming_up = false;
     Gow3Overlay::SetBackgroundLoading(0, 0);
 }
 

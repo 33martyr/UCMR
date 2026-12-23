@@ -240,7 +240,6 @@ void TextureCache::QueueTinyReadback(ImageId image_id, const Image& image) {
     }
     std::unique_lock lk{download_images_mutex};
     tiny_downloads.emplace(image_id);
-    downloads_queued.store(true, std::memory_order_release);
 }
 
 void TextureCache::CancelTinyReadbacks(VAddr, u64) {
@@ -696,46 +695,13 @@ size_t TextureCache::DebugInvalidateAll() {
 void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {
     // Partial buffer writes still need the image's untouched bytes in guest memory.
     ResolveReadbacks(address, max_size, true, ReadbackSource::GpuPartialWrite);
-    // gow3 22 Dec 2026: only an image that starts at `address` is touched below. None does when the
-    // page was noted without one and no image was registered or unregistered since (image_starts.h;
-    // a registered image keeps its address). The generation goes up before the page table changes:
-    // under `mutex`, or on the thread that makes this call (FindDepthTarget registers a stencil
-    // plane without the lock, from BeginRenderingFull only), so the notes never miss an image. The
-    // texture binding helper does not run while a buffer is written (HelperEligible).
-    // GOW3_IMAGE_START_MEMO=0: off. GOW3_AB_TEST=1 looks every 8th time all the same.
-    const bool memo = Gow3Ab::image_start_memo.load(std::memory_order_relaxed);
-    const u64 generation = RegistryGeneration();
-    const bool none = memo && image_starts.NoneAt(address, generation);
-    if (memo) {
-        Gow3Ab::Count(none ? Gow3Ab::image_start_hits : Gow3Ab::image_start_misses);
-    }
-    if (none && !Gow3Ab::CheckNow()) {
-        return;
-    }
     std::scoped_lock lock{mutex};
-    // A page is noted once per generation: where an image may start at `address`, the calls after
-    // that one only do the walk below.
-    if (const u64 current = RegistryGeneration(); memo && !image_starts.Noted(address, current)) {
-        image_starts.Begin(address, current);
-        if (const auto* ids = page_table.find(address >> Traits::PageBits)) {
-            for (const ImageId image_id : *ids) {
-                const VAddr start = slot_images[image_id].info.guest_address;
-                if (start >> Traits::PageBits == address >> Traits::PageBits) {
-                    image_starts.Add(start);
-                }
-            }
-        }
-        if (image_starts.NoneAt(address, current)) {
-            return; // the walk would look at the same images again and touch none
-        }
-    }
     ForEachImageInRegion(address, max_size, [&](ImageId image_id, Image& image) {
         // Only consider images that match base address.
         // TODO: Maybe also consider subresources
         if (image.info.guest_address != address) {
             return;
         }
-        Gow3Ab::Checked(!none || RegistryGeneration() != generation);
         // Ensure image is reuploaded when accessed again.
         InvalidateAlias(image);
         image.flags |= ImageFlagBits::GpuDirty;
@@ -1475,7 +1441,6 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc, Vi
             image.info.guest_address != 0) {
             std::unique_lock lk{download_images_mutex};
             download_images.emplace(image_id);
-            downloads_queued.store(true, std::memory_order_release);
         } else {
             QueueTinyReadback(image_id, image);
         }
@@ -1508,7 +1473,6 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
     if (readback_linear_images && (!image.info.props.is_tiled || image.info.size.width <= 8)) {
         std::unique_lock lk{download_images_mutex};
         download_images.emplace(image_id);
-        downloads_queued.store(true, std::memory_order_release);
     } else {
         QueueTinyReadback(image_id, image);
     }

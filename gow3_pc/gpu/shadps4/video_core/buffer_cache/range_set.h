@@ -21,10 +21,9 @@ namespace VideoCore {
 struct RangeSet {
     /// Nodes are edited in place where they can be: only an interval that touches no other one
     /// (Add) or a hole inside one (Subtract) takes a new node.
-    /// gow3 22 Dec 2026: returns the interval the range is in now ({0, 0} for an empty range).
-    std::pair<VAddr, VAddr> Add(VAddr base_address, size_t size) {
+    void Add(VAddr base_address, size_t size) {
         if (size == 0) {
-            return {0, 0};
+            return;
         }
         const VAddr start = base_address;
         VAddr end = base_address + size;
@@ -34,14 +33,14 @@ struct RangeSet {
             if (prev->second >= start) {
                 // joins the interval before it, which grows
                 if (prev->second >= end) {
-                    return *prev;
+                    return;
                 }
                 while (it != m_ranges.end() && it->first <= end) {
                     end = std::max(end, it->second);
                     it = m_ranges.erase(it);
                 }
                 prev->second = end;
-                return *prev;
+                return;
             }
         }
         if (it != m_ranges.end() && it->first <= end) {
@@ -55,10 +54,9 @@ struct RangeSet {
             node.key() = start;
             node.mapped() = end;
             m_ranges.insert(it, std::move(node));
-            return {start, end};
+            return;
         }
         m_ranges.emplace_hint(it, start, end);
-        return {start, end};
     }
 
     void Subtract(VAddr base_address, size_t size) {

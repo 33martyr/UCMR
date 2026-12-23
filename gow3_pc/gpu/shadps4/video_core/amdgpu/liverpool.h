@@ -290,7 +290,6 @@ private:
     Task ProcessCompute(std::span<const u32> acb, u32 vqid);
 
     void ProcessCommands();
-    void RunQueuedCommands();
     void Process(std::stop_token stoken);
     void ProcessLoop(std::stop_token stoken);
 

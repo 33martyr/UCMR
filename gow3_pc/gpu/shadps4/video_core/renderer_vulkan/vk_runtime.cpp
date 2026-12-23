@@ -936,60 +936,23 @@ static bool UnorderedDispatches() {
     return enabled;
 }
 
-bool Runtime::IsDispatchWriteHazard(const VideoCore::Buffer* handle, u64 offset, u64 size) {
+bool Runtime::IsDispatchWriteHazard(const VideoCore::Buffer* handle, u64 offset, u64 size) const {
     const AddressRange range = {
         .resource = reinterpret_cast<u64>(handle),
         .range_start = offset,
         .range_end = offset + size - 1,
     };
-    const auto look_up = [&] {
-        if (barrier_tracker.FindRange(range, Access::Write) ||
-            barrier_tracker.FindRange(range, Access::Read)) {
-            return true;
-        }
-        return dispatch_window_closed && (dispatch_tracker.FindRange(range, Access::Write) ||
-                                          dispatch_tracker.FindRange(range, Access::Read));
-    };
-    // gow3 22 Dec 2026: the slices of a run of dispatches follow one another in memory: the look-up
-    // for the first of them also finds how far the free stretch around it goes (vk_free_extents.h).
-    // GOW3_HAZARD_FREE_EXTENTS=0: off. GOW3_AB_TEST=1 looks every 8th one up all the same.
-    if (size == 0 || !Gow3Ab::hazard_free_extents.load(std::memory_order_relaxed)) {
-        return look_up();
-    }
-    if (free_extents.Holds(range.resource, range.range_start, range.range_end)) {
-        Gow3Ab::Count(Gow3Ab::free_extent_hits);
-        if (Gow3Ab::CheckNow()) {
-            const bool hazard = look_up();
-            Gow3Ab::Checked(!hazard);
-            return hazard;
-        }
-        return false;
-    }
-    Gow3Ab::Count(Gow3Ab::free_extent_misses);
-    u64 lo = 0;
-    u64 hi = ~u64{0};
-    if (!barrier_tracker.FreeAround(range, Access::Write, lo, hi) ||
-        !barrier_tracker.FreeAround(range, Access::Read, lo, hi)) {
+    if (barrier_tracker.FindRange(range, Access::Write) ||
+        barrier_tracker.FindRange(range, Access::Read)) {
         return true;
     }
-    if (dispatch_window_closed && (!dispatch_tracker.FreeAround(range, Access::Write, lo, hi) ||
-                                   !dispatch_tracker.FreeAround(range, Access::Read, lo, hi))) {
-        return true;
-    }
-    free_extents.Keep(range.resource, lo, hi, range.range_start);
-    return false;
+    return dispatch_window_closed && (dispatch_tracker.FindRange(range, Access::Write) ||
+                                      dispatch_tracker.FindRange(range, Access::Read));
 }
 
 void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size,
                            vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access,
                            bool game_dispatch) {
-    // gow3 22 Dec 2026: an access of 0 bytes touches nothing, so nothing has to wait for it (a
-    // compute release that stores 0 dwords from GDS would make one). In a tracker it would be a
-    // range that ends before it starts, and one that starts at the same place would be hidden
-    // behind it from FindRange and FreeAround.
-    if (size == 0) {
-        return;
-    }
     AddressRange range = {
         .resource = reinterpret_cast<u64>(handle),
         .range_start = offset,
@@ -1020,20 +983,9 @@ void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size
     // not waited since the first of them; after a wait they count like any other access.
     const bool unordered = game_dispatch && !dispatch_window_closed && UnorderedDispatches();
     auto& tracker = unordered ? dispatch_tracker : barrier_tracker;
-    // gow3 22 Dec 2026: what IsDispatchWriteHazard counts from here on (all but the accesses of
-    // dispatches the game has not waited for) leaves the free stretches it knows, with the bytes
-    // before the range that InsertRange may count as accessed too. Also with the switch off, so
-    // the stretches stay right when it is turned on again.
-    const auto track = [&](Access access) {
-        if (!unordered) {
-            const u64 gap = std::min<u64>(BarrierTracker::MergeGap(), range.range_start);
-            free_extents.Cut(range.resource, range.range_start - gap, range.range_end);
-        }
-        tracker.InsertRange(range, access);
-    };
     const auto insert = [&](Access access) {
         if (Gow3Toggle::Disabled(Gow3Toggle::AccessMemo)) {
-            track(access);
+            tracker.InsertRange(range, access);
             return;
         }
         u64 hash = range.resource ^ range.range_start * 0x9E3779B97F4A7C15ull ^
@@ -1045,7 +997,7 @@ void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size
             memo.access == (u32(access) | u32(unordered) << 4)) {
             return;
         }
-        track(access);
+        tracker.InsertRange(range, access);
         memo = {range.resource, range.range_start, range.range_end, access_epoch,
                 u32(access) | u32(unordered) << 4};
     };
@@ -1139,7 +1091,6 @@ void Runtime::FlushBarriers() {
     barrier_tracker.Clear();
     dispatch_tracker.Clear();
     dispatch_window_closed = false;
-    free_extents.Clear(); // still free, but only up to the accesses that are gone now
     ++access_epoch;
 }
 
@@ -1162,7 +1113,6 @@ void Runtime::FlushBarriersForDispatch() {
     barrier_tracker.Clear();
     dispatch_tracker.Clear();
     dispatch_window_closed = false;
-    free_extents.Clear();
     ++access_epoch;
 }
 

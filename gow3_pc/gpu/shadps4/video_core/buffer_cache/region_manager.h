@@ -190,16 +190,6 @@ public:
         return bits.AnyInRange(start_page, end_page);
     }
 
-    /// gow3 22 Dec 2026: every page of the range counts as GPU-modified and none as CPU-modified
-    /// (see MemoryTracker::IsRegionGpuOnly).
-    [[nodiscard]] bool IsRegionGpuOnly(u64 offset, u64 size) const noexcept {
-        const size_t start_page = SanitizeAddress(offset) / TRACKER_BYTES_PER_PAGE;
-        const size_t end_page =
-            Common::DivCeil(SanitizeAddress(offset + size), TRACKER_BYTES_PER_PAGE);
-        return start_page < NUM_PAGES_PER_REGION && end_page > start_page &&
-               gpu.AllInRange(start_page, end_page) && !cpu.AnyInRange(start_page, end_page);
-    }
-
     LockType lock;
 
 private:

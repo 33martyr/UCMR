@@ -29,7 +29,6 @@
 #include "shader_recompiler/runtime_info.h"
 #include "gow3_netgame.h"
 #include "gow3_settings.h"
-#include "gow3_toggles.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/cache_storage.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
@@ -1136,24 +1135,6 @@ void PipelineCache::AdoptPrecompiled() {
     }
 }
 
-void PipelineCache::AdoptFinishedBuilds(bool dispatch) {
-    // gow3 22 Dec 2026: nearly always there is nothing to take, and each call below finds that out
-    // by itself: four calls and an atomic exchange per dispatch. The same tests first. Only this
-    // thread changes the lists, and `warming_up` goes with `background`; a precompile that ends right
-    // after the load is taken at the next dispatch, as one that ended right after the exchange was.
-    if (Gow3Ab::idle_checks_in_place.load(std::memory_order_relaxed) && pending_programs.empty() &&
-        pending_graphics.empty() && !warming_up &&
-        !(dispatch && precompile_ready.load(std::memory_order_relaxed))) {
-        return;
-    }
-    PublishShaders();
-    PublishGraphics();
-    PumpWarmUp();
-    if (dispatch) {
-        AdoptPrecompiled();
-    }
-}
-
 void PipelineCache::Adopt(PrecompiledCompute& job) {
     if (!job.ok || !job.program) {
         return;
@@ -1405,7 +1386,9 @@ const GraphicsPipeline* PipelineCache::JoinVariant(const GraphicsPipeline& base,
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
                                                            const PreparedDraw* prepared) {
     SeedWorkerCaches();
-    AdoptFinishedBuilds(false);
+    PublishShaders();
+    PublishGraphics();
+    PumpWarmUp();
     used_prepared = nullptr;
     if (prepared) {
         if (const auto* pipeline = TryPreparedPipeline(*prepared)) {
@@ -1507,7 +1490,10 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
 }
 
 const ComputePipeline* PipelineCache::GetComputePipeline() {
-    AdoptFinishedBuilds(true);
+    PublishShaders();
+    PublishGraphics();
+    PumpWarmUp();
+    AdoptPrecompiled();
     if (!RefreshComputeKey()) {
         return nullptr;
     }
@@ -2166,30 +2152,7 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
     info.pgm_base = params.Base(); // Needs to be actualized for inline cbuffer address fixup
     info.user_data = params.user_data;
     info.RefreshFlatBuf();
-    // gow3 22 Dec 2026: nearly every dispatch ends at the variant its program used last. The first
-    // comparison below, made on the resource tables themselves, without a specialization for it.
-    const Program::Module* same = nullptr;
-    if (hw_stage == HwStage::Compute && program->last_used < program->modules.size() &&
-        Gow3Ab::spec_in_place.load(std::memory_order_relaxed)) {
-        const auto& last = program->modules[program->last_used];
-        if (last.module && last.spec.MatchesTables(info, runtime_info, binding)) {
-            Gow3Ab::Count(Gow3Ab::spec_hits);
-            same = &last;
-        } else {
-            Gow3Ab::Count(Gow3Ab::spec_misses);
-        }
-    }
-    const bool check_same = same && Gow3Ab::CheckNow();
-    if (same && !check_same) {
-        info.AddBindings(binding);
-        return std::make_tuple(&program->info, same->module,
-                               AssignFetch(fetch, same->spec.fetch_shader_data),
-                               HashCombine(params.hash, program->last_used));
-    }
     auto spec = Shader::StageSpecialization(info, runtime_info, profile, binding);
-    if (check_same) {
-        Gow3Ab::Checked(same->spec == spec);
-    }
 
     vk::ShaderModule module{};
 

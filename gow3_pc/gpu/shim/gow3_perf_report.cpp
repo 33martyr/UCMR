@@ -17,7 +17,6 @@
 
 #include "common/thread.h"
 #include "core/emulator_settings.h"
-#include "gow3_card_state.h"
 #include "gow3_perf_log.h"
 #include "gow3_perf_stats.h"
 #include "gow3_settings.h"
@@ -241,15 +240,6 @@ void PrintSystemLine(double window_s, ProcessTimes& last_process, SystemTimes& l
     PrintLine(text);
 }
 
-// What the graphics card does and what holds its clocks back (NVIDIA; nothing on other cards).
-void PrintCardLine() {
-    static const std::string card = g_instance ? std::string(g_instance->GetModelName()) : std::string();
-    const std::string text = Gow3CardState::Text(Gow3CardState::Read(card));
-    if (!text.empty()) {
-        PrintLine("Perf card (5 s): " + text);
-    }
-}
-
 void RefreshMemory() {
     const Gow3PerfStats::HostMemory host = Gow3PerfStats::QueryHostMemory();
     last_ram_private_mib = host.private_mib;
@@ -392,7 +382,6 @@ void LogThread() {
         if (FiveSecondLines()) {
             PrintThreadLine(window_s, draws - window_draws);
             PrintSystemLine(window_s, window_process, window_system);
-            PrintCardLine();
         } else {
             window_process = QueryProcess();
             window_system = QuerySystemTimes();

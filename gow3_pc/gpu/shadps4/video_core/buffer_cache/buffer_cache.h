@@ -18,7 +18,6 @@
 #include <deque>
 #include <map>
 #include <memory>
-#include <optional>
 #include <source_location>
 #include <unordered_map>
 #include <functional>
@@ -32,7 +31,6 @@
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/fault_manager.h"
 #include "video_core/buffer_cache/gpu_write_notes.h"
-#include "video_core/buffer_cache/landing_ranges.h"
 #include "video_core/buffer_cache/range_set.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 
@@ -195,22 +193,10 @@ public:
         if (cpu_write_hot.empty()) {
             return false;
         }
-        // gow3 22 Dec 2026: the clock is read when the first window is found. Most written bindings
-        // have none in the map, and the clock alone was 1.4% of the draw recording thread with two
-        // views in Uncharted 3. GOW3_HOT_WINDOW_LAZY_CLOCK=0: read for every binding, as before.
-        std::optional<std::chrono::steady_clock::time_point> now;
-        if (!Gow3Ab::hot_window_lazy_clock.load(std::memory_order_relaxed)) {
-            now = std::chrono::steady_clock::now();
-        }
+        const auto now = std::chrono::steady_clock::now();
         for (u64 window = address >> 20; window <= (address + size - 1) >> 20; ++window) {
-            const auto it = cpu_write_hot.find(window);
-            if (it == cpu_write_hot.end()) {
-                continue;
-            }
-            if (!now) {
-                now = std::chrono::steady_clock::now();
-            }
-            if (!HotWindowTtl().count() || *now - it->second < HotWindowTtl()) {
+            if (const auto it = cpu_write_hot.find(window);
+                it != cpu_write_hot.end() && (!HotWindowTtl().count() || now - it->second < HotWindowTtl())) {
                 return true;
             }
         }
@@ -353,17 +339,6 @@ public:
                                                              bool is_written,
                                                              bool is_texel_buffer = false,
                                                              u32 written_size = 0);
-    /// gow3 22 Dec 2026: asks the processor for the entry of the static range table ObtainBuffer
-    /// may read for this range (UseArenaForStatic), often a cache miss for an index buffer. Only for
-    /// the sizes it looks up there: from 1024 bytes (the default of GOW3_STATIC_MIN_BYTES) to
-    /// STREAM_THRESHOLD. A hint only: it reads and changes nothing.
-    void PrefetchStaticRange(VAddr device_addr, u32 size) const {
-        if (size < 1024 || size > STREAM_THRESHOLD) {
-            return;
-        }
-        const u64 key = device_addr ^ (u64(size) << 44);
-        __builtin_prefetch(&static_ranges[(key * 0x9E3779B97F4A7C15ull) >> (64 - StaticRangeBits)]);
-    }
 
     /// Attempts to obtain a buffer without modifying the cache contents.
     [[nodiscard]] std::pair<const Buffer*, u64> ObtainBufferForImage(VAddr device_addr, u32 size);
@@ -580,16 +555,9 @@ private:
         // kept intervals it overlaps). GOW3_RECORDER_NOTES_FAST=0: off.
         const bool fast = size && Gow3Ab::recorder_notes_fast.load(std::memory_order_relaxed);
         if (!fast || !gpu_spans.Holds(address, size)) {
-            const auto added = gpu_modified_ranges.Add(address, size);
+            gpu_modified_ranges.Add(address, size);
             Gow3Ab::Count(Gow3Ab::span_misses);
-            if (fast && Gow3Ab::range_add_bounds.load(std::memory_order_relaxed)) {
-                // gow3 22 Dec 2026: the interval comes from the add itself, without a second
-                // descent of the tree. GOW3_RANGE_ADD_BOUNDS=0: off.
-                gpu_spans.Grow(added.first, added.second);
-                if (Gow3Ab::CheckNow()) {
-                    Gow3Ab::Checked(added == gpu_modified_ranges.Containing(address));
-                }
-            } else if (fast) {
+            if (fast) {
                 const auto [lo, hi] = gpu_modified_ranges.Containing(address);
                 if (lo <= address && address + size <= hi) {
                     gpu_spans.Keep(lo, hi);
@@ -666,9 +634,6 @@ private:
         }
         gpu_spans.Drop(address, end);
     }
-    /// gow3 22 Dec 2026: GpuRangesSubtract for each of the ranges of a readback that landed (InOrder
-    /// ones), with one pass over gpu_add_cache for all of them.
-    void GpuRangesSubtractAll(std::span<const AddressRange> ranges);
 
     std::unique_ptr<FaultManager> fault_manager;
     std::unique_ptr<Buffer> bda_pagetable_buffer;
@@ -786,11 +751,6 @@ private:
         u8* mapped = nullptr;
         std::vector<std::pair<VAddr, u64>> pieces; ///< address, size
         std::vector<u64> offsets;                  ///< of each piece in `mapped`
-        /// gow3 22 Dec 2026: the bytes of `pieces` in address order, each once (PutInOrder; set when
-        /// queued). The tracker reports whole 4 KiB pages: windows of the small-write readback that
-        /// share a page list its ranges once each, so `pieces` can repeat and go back. The ranges
-        /// of an end-of-pipe readback come in any order.
-        std::vector<AddressRange> in_order;
         RangeSet rewritten;
         /// gow3 20 Oct 2026: the address span of `pieces` (set when queued; pieces never change
         /// after). `rewritten` is only ever looked at inside the pieces, so writes outside the
@@ -798,28 +758,12 @@ private:
         /// every pending readback's set, growing it until landing).
         VAddr span_lo = ~VAddr{0};
         VAddr span_hi = 0;
-        /// gow3 22 Dec 2026: the pieces of the small-write readback are spread over many windows, so
-        /// its span holds writes that touch none of them. Those are left out like the ones outside
-        /// the span (adding to these sets was 1.1% of the draw recording thread in Uncharted 3
-        /// multiplayer). GOW3_REWRITE_FILTER=0: off.
         void NoteRewrite(VAddr address, u64 size) {
             const VAddr lo = std::max(address, span_lo);
             const VAddr hi = std::min<VAddr>(address + size, span_hi);
-            if (lo >= hi) {
-                return;
+            if (lo < hi) {
+                rewritten.Add(lo, hi - lo);
             }
-            if (Gow3Ab::rewrite_filter.load(std::memory_order_relaxed) &&
-                !OverlapsInOrder(in_order, lo, hi)) {
-                Gow3Ab::Count(Gow3Ab::rewrites_left_out);
-                if (Gow3Ab::CheckNow()) {
-                    Gow3Ab::Checked(std::none_of(pieces.begin(), pieces.end(), [&](const auto& piece) {
-                        return piece.first < hi && lo < piece.first + piece.second;
-                    }));
-                }
-                return;
-            }
-            Gow3Ab::Count(Gow3Ab::rewrites_noted);
-            rewritten.Add(lo, hi - lo);
         }
         /// Pages to read-protect (merged ranges) until the data is back: a CPU read of them waits
         /// for this readback only (GOW3_ASYNC_READBACK=1; =2 leaves them readable, stale).

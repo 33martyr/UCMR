@@ -14,7 +14,6 @@
 #include <cstdlib>
 #include "gow3_threads.h"
 #include "gow3_profiler.h"
-#include "gow3_toggles.h"
 
 #include <array>
 #include <atomic>
@@ -122,16 +121,11 @@ public:
         // gow3 11 Dec 2026: on every platform, on by default on macOS (vk_pipe_drain_wait.h);
         // GOW3_PIPE_DRAIN_SLEEP=1/0 turns it on or off.
         const bool drain_sleep = PipeDrainWait::Enabled();
-        // gow3 22 Dec 2026: without the sleep, pauses between the yields (PauseOrYield): the system
-        // calls took 9% of a core in Uncharted 3. `consumed` is read after every pause.
-        const bool pause = Gow3Ab::pause_waits.load(std::memory_order_relaxed);
         for (u32 spins = 0; consumed.load(std::memory_order_acquire) != head; ++spins) {
             if (spins < 4096) {
                 __builtin_ia32_pause();
             } else if (drain_sleep) {
                 drain_wait.Sleep(consumed, head);
-            } else if (pause) {
-                Gow3Threads::PauseOrYield(spins);
             } else {
                 std::this_thread::yield();
             }

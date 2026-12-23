@@ -38,18 +38,6 @@ public:
         spans[next++ % spans.size()] = {lo, hi};
     }
 
-    /// gow3 22 Dec 2026: the same in the place of a kept interval that is part of the new one, so
-    /// writes that follow one another take one entry and do not push the others out.
-    void Grow(u64 lo, u64 hi) noexcept {
-        for (auto& span : spans) {
-            if (lo <= span.first && span.second <= hi) {
-                span = {lo, hi};
-                return;
-            }
-        }
-        Keep(lo, hi);
-    }
-
     /// [address, end) leaves the set.
     void Drop(u64 address, u64 end) noexcept {
         for (auto& span : spans) {
