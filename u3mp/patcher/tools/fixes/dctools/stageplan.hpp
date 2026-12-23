@@ -129,7 +129,8 @@ bool dict_texture(const fs::path &pak_dir, const std::string &path, uint32_t max
 // A compatible retail mip chain for a material whose selected donor has no resident texture.
 std::optional<Bytes> dict_mips(const fs::path &pak_dir, const std::string &path, uint32_t format, uint32_t w, uint32_t h, uint32_t mips);
 // a texture of the dictionaries in dict_dir by its short path ('art/.../x-spec-mask.tga'): full cook path, VRAM_DESC
-// data (0x40 bytes) and texels, its top mips above max_w x max_h left out (2D textures only)
+// data (0x40 bytes) and texels, its top mips above max_w x max_h left out (2D textures only); a full cook
+// path gets exactly that one (a short path can have several cooks of different sizes)
 struct DictTexture {
     std::string path;
     Bytes desc, texels;

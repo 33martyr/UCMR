@@ -444,6 +444,54 @@ std::string second_last(const std::string &full) {   // full.split('/')[-2] if '
     return v[v.size() - 2];
 }
 
+// the program text of a pass node; throws when something on the way is missing
+std::optional<std::vector<std::string>> node_program(const Pak &p, const Ref &node, const ORef &sr) {
+    const uint32_t pid = bg::be16(p, p.pbase(node.first) + node.second);
+    const Ref s = bg::need(sr);
+    const ORef t = bg::res(p, s.first, s.second + 0x10ull * pid + 12);
+    if (!t) return std::nullopt;
+    const uint64_t B = p.pbase(t->first) + t->second;
+    const uint32_t size = be32(p.d, B), off = be32(p.d, B + 16);
+    for (int k = 2; k < 8; k++) be32(p.d, B + 4ull * k);
+    const uint64_t a = std::min<uint64_t>(B + off, p.d.size()), e = std::min<uint64_t>(B + off + size, p.d.size());
+    return dis(Bytes(p.d.begin() + std::ptrdiff_t(a), p.d.begin() + std::ptrdiff_t(std::max(a, e))));
+}
+
+// the texture references of a pass node, in its order
+Refs node_textures(const Pak &p, const Ref &node, const ORef &th, const std::vector<bg::Texture3> &texs) {
+    const ORef tl = bg::res(p, node.first, node.second + 0x18);
+    Refs nref;
+    for (uint64_t y = 0; y < 0x200; y += 0x10) {
+        const ORef r = tl ? bg::res(p, tl->first, tl->second + y) : std::nullopt;
+        const Ref t = bg::need(th);
+        if (!(r && r->first == t.first && t.second <= r->second && r->second < t.second + 4ull * texs.size())) break;
+        const std::string full = texs[(r->second - t.second) / 4].name;
+        Ps3Programs::Ref_ e;
+        const uint64_t a = p.pbase(tl->first) + tl->second + y + 4;
+        for (int k = 0; k < 3; k++) e.fl[k] = be32(p.d, a + 4 * k);
+        e.shrt = second_last(full);
+        e.full = full;
+        nref.push_back(e);
+    }
+    return nref;
+}
+
+// U3: the hardware sampler units of a pass node -> the index into its node_textures
+std::map<int, size_t> node_units(const Pak &p, const Ref &node, size_t textures) {
+    std::map<int, size_t> um;
+    const uint64_t nb = p.pbase(node.first) + node.second;
+    const uint32_t cnt = nb + 12 <= p.d.size() ? bg::be16(p, nb + 10) : 0;
+    const ORef pt = bg::res(p, node.first, node.second + 0x14);
+    const uint64_t tb = pt ? p.pbase(pt->first) + pt->second : 0;
+    for (uint32_t k = 0; pt && k < cnt && tb + 0x10ull * k + 16 <= p.d.size(); k++) {
+        const uint32_t w0 = be32(p.d, tb + 0x10ull * k);
+        const uint32_t w1 = be32(p.d, tb + 0x10ull * k + 4);
+        const uint32_t w3 = be32(p.d, tb + 0x10ull * k + 12);
+        if ((w1 & 0xffffu) == 0x0202u && w3 < textures) um[int(w0 >> 16)] = size_t(w3);
+    }
+    return um;
+}
+
 // the program text of a material's first pass node; throws when something on the way is missing
 std::optional<std::pair<std::vector<std::string>, Ref>> program(const Pak &p, const Ref &m, const ORef &sr) {
     // ps3params._walk: the first node of the technique passes (count at +0xc on U3)
@@ -459,15 +507,9 @@ std::optional<std::pair<std::vector<std::string>, Ref>> program(const Pak &p, co
             if (const ORef nd = bg::res(p, ps->first, ps->second + 0x10)) node = *nd;
         }
     if (!node) return std::nullopt;
-    const uint32_t pid = bg::be16(p, p.pbase(node->first) + node->second);
-    const Ref s = bg::need(sr);
-    const ORef t = bg::res(p, s.first, s.second + 0x10ull * pid + 12);
-    if (!t) return std::nullopt;
-    const uint64_t B = p.pbase(t->first) + t->second;
-    const uint32_t size = be32(p.d, B), off = be32(p.d, B + 16);
-    for (int k = 2; k < 8; k++) be32(p.d, B + 4ull * k);
-    const uint64_t a = std::min<uint64_t>(B + off, p.d.size()), e = std::min<uint64_t>(B + off + size, p.d.size());
-    return std::make_pair(dis(Bytes(p.d.begin() + std::ptrdiff_t(a), p.d.begin() + std::ptrdiff_t(std::max(a, e)))), *node);
+    auto lines = node_program(p, *node, sr);
+    if (!lines) return std::nullopt;
+    return std::make_pair(std::move(*lines), *node);
 }
 
 void build_table(Ps3Programs &P) {
@@ -492,41 +534,16 @@ void build_table(Ps3Programs &P) {
             auto pr = program(p, m, sr);
             if (!pr) continue;
             const Ref node = pr->second;
-            const ORef tl = bg::res(p, node.first, node.second + 0x18);
-            Refs nref;
-            for (uint64_t y = 0; y < 0x200; y += 0x10) {
-                const ORef r = tl ? bg::res(p, tl->first, tl->second + y) : std::nullopt;
-                const Ref t = bg::need(th);
-                if (!(r && r->first == t.first && t.second <= r->second && r->second < t.second + 4ull * texs.size())) break;
-                const std::string full = texs[(r->second - t.second) / 4].name;
-                Ps3Programs::Ref_ e;
-                const uint64_t a = p.pbase(tl->first) + tl->second + y + 4;
-                for (int k = 0; k < 3; k++) e.fl[k] = be32(p.d, a + 4 * k);
-                e.shrt = second_last(full);
-                e.full = full;
-                nref.push_back(e);
-            }
+            const Refs nref = node_textures(p, node, th, texs);
             (*P.table)[nm] = {pr->first, nref};
-            if (!g_u2) {
-                const uint64_t nb = p.pbase(node.first) + node.second;
-                const uint32_t cnt = nb + 12 <= p.d.size() ? bg::be16(p, nb + 10) : 0;
-                if (const ORef pt = bg::res(p, node.first, node.second + 0x14)) {
-                    const uint64_t tb = p.pbase(pt->first) + pt->second;
-                    std::map<int, size_t> um;
-                    for (uint32_t k = 0; k < cnt && tb + 0x10ull * k + 16 <= p.d.size(); k++) {
-                        const uint32_t w0 = be32(p.d, tb + 0x10ull * k);
-                        const uint32_t w1 = be32(p.d, tb + 0x10ull * k + 4);
-                        const uint32_t w3 = be32(p.d, tb + 0x10ull * k + 12);
-                        if ((w1 & 0xffffu) == 0x0202u && w3 < nref.size()) um[int(w0 >> 16)] = size_t(w3);
-                    }
-                    if (!um.empty()) (*P.units)[nm] = std::move(um);
-                }
-            }
+            if (!g_u2)
+                if (auto um = node_units(p, node, nref.size()); !um.empty()) (*P.units)[nm] = std::move(um);
         } catch (const std::exception &) {
         }
     }
 }
 
+double lin2srgb(double u);
 double srgb2lin(double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); }
 
 // numpy's pairwise summation of float64 (8 accumulators per block of <= 128, halves above)
@@ -691,12 +708,19 @@ std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> derive_texels(con
             const uint8_t argb[4] = {px[3], px[0], px[1], px[2]};
             tc::sky::gcm_remap(argb, rm, px);
         }
+    return derive_texels(img, chan, gamma, invert);
+}
+
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> derive_texels(const tc::Img &img, const std::string &chan, bool gamma, bool invert, const tc::Img *times) {
+    if (img.px.empty()) return std::nullopt;
+    const uint32_t w = img.w, h = img.h;
     const int ci = xyzw(chan.empty() ? '\0' : chan[0]);
     std::vector<double> lv(size_t(w) * h);
     for (size_t i = 0; i < lv.size(); i++) {
         double v = double(img.px[i * 4 + size_t(ci)]) / 255.0;
         if (gamma) v = srgb2lin(v);
         if (invert) v = 1.0 - v;
+        if (times) v = lin2srgb(srgb2lin(v) * times->px[(i / w * times->h / h * times->w + i % w * times->w / w) * 4 + 2] / 255.0);
         lv[i] = v;
     }
     Bytes all;
@@ -1211,26 +1235,59 @@ std::vector<std::map<std::string, std::string>> constant_reads(const Pak &p, con
     return out;
 }
 
+namespace {
+
+// the normal map of a program whose blue channel it multiplies something by ("" = none); colour: only a colour (.xyz), not an
+// alpha (most hair keeps its cut-out there)
+std::string blue_factor(const std::vector<std::string> &lines, const Refs &nref, const std::map<int, size_t> &units, bool colour = false) {
+    std::vector<Op> O;
+    for (const std::string &l : lines) O.push_back(parse_op(l));
+    for (size_t i = 0; i < O.size(); i++) {
+        if (!starts(O[i].op, "TEX") || O[i].d.find('.') == std::string::npos || dot1(O[i].d) != "z") continue;
+        const auto u = tex_unit(O[i].l);
+        const auto at = u ? units.find(*u) : units.end();
+        if (at == units.end() || at->second >= nref.size()) continue;
+        const std::string &tex = nref[at->second].full;
+        if (tex.find("-normal") == std::string::npos) continue;
+        const std::string blue = base(O[i].d) + ".zzzz";
+        for (size_t k = i + 1; k < O.size() && O[k].d != O[i].d; k++)
+            if ((starts(O[k].op, "MUL") || starts(O[k].op, "MAD")) && (!colour || ends(O[k].d, ".xyz")))
+                for (size_t a = 0; a < std::min<size_t>(2, O[k].a.size()); a++)
+                    if (O[k].a[a] == blue) return tex;
+    }
+    return "";
+}
+
+}  // namespace
+
 std::string normal_blue_mask(Ps3Programs &P, const std::string &name) {
     if (!P.table) build_table(P);
     const auto e = P.table->find(name);
     if (e == P.table->end() || !P.units) return "";
     const auto units = P.units->find(name);
-    if (units == P.units->end()) return "";
-    std::vector<Op> O;
-    for (const std::string &l : e->second.first) O.push_back(parse_op(l));
-    for (size_t i = 0; i < O.size(); i++) {
-        if (!starts(O[i].op, "TEX") || O[i].d.find('.') == std::string::npos || dot1(O[i].d) != "z") continue;
-        const auto u = tex_unit(O[i].l);
-        const auto at = u ? units->second.find(*u) : units->second.end();
-        if (at == units->second.end() || at->second >= e->second.second.size()) continue;
-        const std::string &tex = e->second.second[at->second].full;
-        if (tex.find("-normal") == std::string::npos) continue;
-        const std::string blue = base(O[i].d) + ".zzzz";
-        for (size_t k = i + 1; k < O.size() && O[k].d != O[i].d; k++)
-            if (starts(O[k].op, "MUL") || starts(O[k].op, "MAD"))
-                for (size_t a = 0; a < std::min<size_t>(2, O[k].a.size()); a++)
-                    if (O[k].a[a] == blue) return tex;
+    return units == P.units->end() ? "" : blue_factor(e->second.first, e->second.second, units->second);
+}
+
+std::string hair_blue_mask(const Pak &p, const std::string &name) {
+    const auto mts = p.items_of("MATERIAL_TABLE_1");
+    if (mts.empty()) return "";
+    const uint32_t pg = mts[0].page;
+    const uint64_t b = mts[0].data_off();
+    const ORef ma = bg::res(p, pg, b + 0x20), sr = bg::res(p, pg, b + 0x1c), th = bg::res(p, pg, b + 0x18);
+    std::vector<bg::Material3> mats;
+    std::vector<bg::Texture3> texs;
+    bg::read_materials(p, mats, texs);
+    for (uint32_t i = 0; ma && sr && th && i < p.pu32(pg, b + 0xc); i++) {
+        const Ref m = bg::need(p, ma->first, ma->second + 4ull * i), nn = bg::need(p, m.first, m.second);
+        if (p.pstr(nn.first, nn.second) != name) continue;
+        // (hair's first pass only writes its normals and depth: the lit ones come after it; a pass's first program is its own)
+        for (const bg::WalkNode &w : bg::walk_passes(p, m)) {
+            if (w.e != 0) continue;
+            const Refs nref = node_textures(p, w.node, th, texs);
+            if (const auto lines = node_program(p, w.node, sr))
+                if (const std::string tex = blue_factor(*lines, nref, node_units(p, w.node, nref.size()), true); !tex.empty()) return tex;
+        }
+        break;
     }
     return "";
 }
@@ -2091,37 +2148,59 @@ std::vector<LayerTint> own_tints(const bg::Params &p3, int layers) {
     return out;
 }
 
-std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB, bool alpha, bool &bc3, const PakTexture *mask) {
-    auto decoded = [&](const PakTexture &x) {   // the largest level as the PS3 sampler returns it; empty: not a DXT picture
-        const auto f = tc::ps3_format(x);
-        if (!f || (f->kind != "DXT1" && f->kind != "DXT5" && f->kind != "DXT3") || x.type == 2) return tc::Img();
-        Bytes raw = p.vram_bytes(x.vramOffset, x.vramSize);
-        raw.resize(std::min<size_t>(raw.size(), tc::ps3_linear_size(x.width, x.height, 1, f->bpb)));
-        tc::Img img = tc::decode(raw, x.width, x.height, f->kind);
-        const uint32_t rm = x.gcmRemapCtl & 0xffff;
-        for (size_t i = 0; rm != 0xaae4 && i < size_t(x.width) * x.height; i++) {
-            uint8_t *px = &img.px[i * 4];
-            const uint8_t argb[4] = {px[3], px[0], px[1], px[2]};
-            tc::gcm_remap(argb, rm, px);
+tc::Img ps3_picture(const Pak &p, const PakTexture &x) {
+    const auto f = tc::ps3_format(x);
+    if (!f || (f->kind != "DXT1" && f->kind != "DXT5" && f->kind != "DXT3") || x.type == 2) return tc::Img();
+    Bytes raw = p.vram_bytes(x.vramOffset, x.vramSize);
+    raw.resize(std::min<size_t>(raw.size(), tc::ps3_linear_size(x.width, x.height, 1, f->bpb)));
+    tc::Img img = tc::decode(raw, x.width, x.height, f->kind);
+    const uint32_t rm = x.gcmRemapCtl & 0xffff;
+    for (size_t i = 0; rm != 0xaae4 && i < size_t(x.width) * x.height; i++) {
+        uint8_t *px = &img.px[i * 4];
+        const uint8_t argb[4] = {px[3], px[0], px[1], px[2]};
+        tc::gcm_remap(argb, rm, px);
+    }
+    return img;
+}
+
+std::array<double, 3> mean_linear(const tc::Img &img, const tc::Img &cut) {
+    std::array<double, 256> linear;
+    for (size_t v = 0; v < 256; v++) linear[v] = srgb2lin(double(v) / 255.0);
+    std::array<double, 3> sum{};
+    double drawn = 0;
+    for (size_t y = 0; !img.px.empty() && y < img.h; y++)
+        for (size_t x = 0; x < img.w; x++) {
+            const double weight = cut.px[(y * cut.h / img.h * cut.w + x * cut.w / img.w) * 4 + 1];
+            drawn += weight;
+            for (size_t c = 0; c < 3; c++) sum[c] += weight * linear[img.px[(y * img.w + x) * 4 + c]];
         }
-        return img;
-    };
-    const tc::Img img = decoded(t);
+    for (double &s : sum) s = drawn > 0 ? s / drawn : 0;
+    return sum;
+}
+
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB, bool alpha, bool &bc3, const PakTexture *mask) {
+    const tc::Img img = ps3_picture(p, t);
+    if (img.px.empty() || !mask) return tint_picture(img, {mR, mG, mB}, {0, 0, 0}, alpha, bc3);
+    const tc::Img m = ps3_picture(p, *mask);
+    if (m.px.empty()) return std::nullopt;
+    return tint_picture(img, {mR, mG, mB}, {0, 0, 0}, alpha, bc3, &m);
+}
+
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_picture(const tc::Img &img, const std::array<double, 3> &mult, const std::array<double, 3> &add, bool alpha, bool &bc3,
+                                                                            const tc::Img *mask) {
     if (img.px.empty()) return std::nullopt;
-    const uint32_t w = t.width, h = t.height;
+    const uint32_t w = img.w, h = img.h;
     // (four values per texel: the tinted linear colour and the alpha as it is)
     std::vector<double> lv(size_t(w) * h * 4);
-    const double mult[3] = {mR, mG, mB};
     bc3 = false;
     for (size_t i = 0; i < size_t(w) * h; i++) {
         for (int c = 0; c < 3; c++)
-            lv[i * 4 + c] = std::min(std::max(srgb2lin(double(img.px[i * 4 + c]) / 255.0) * mult[c], 0.0), 1.0);
+            lv[i * 4 + c] = std::min(std::max(srgb2lin(double(img.px[i * 4 + c]) / 255.0) * mult[size_t(c)] + add[size_t(c)], 0.0), 1.0);
         lv[i * 4 + 3] = img.px[i * 4 + 3] / 255.0;
         bc3 = bc3 || (alpha && img.px[i * 4 + 3] != 255);
     }
     if (mask) {   // (read linear)
-        const tc::Img mi = decoded(*mask);
-        if (mi.px.empty()) return std::nullopt;
+        const tc::Img &mi = *mask;
         for (uint32_t y = 0; y < h; y++)
             for (uint32_t x = 0; x < w; x++) {
                 const double g = mi.px[(size_t(uint64_t(y) * mi.h / h) * mi.w + size_t(uint64_t(x) * mi.w / w)) * 4 + 1] / 255.0;
