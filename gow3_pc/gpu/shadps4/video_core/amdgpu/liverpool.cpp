@@ -229,15 +229,19 @@ void Liverpool::ScanPackets(u32 queue, std::span<const u32> words, int depth) {
     }
 }
 
-void Liverpool::ProcessCommands() {
+/// gow3 22 Dec 2026: packets seen while fences waited for readbacks (ProcessCommands; only the GPU
+/// command thread counts them).
+static u32 deferred_packets = 0;
+
+[[gnu::noinline]] void Liverpool::RunQueuedCommands() {
     // gow3: fences deferred until their ray-cast readbacks land are written as soon as those land
     // (checked every 64 packets: the semaphore query is a kernel call), not only per submission.
     if (rasterizer) {
-        static u32 packets = 0;
         auto& cache = rasterizer->GetBufferCache();
         // With multithreaded rendering only while the draw recording thread is idle: it owns the
         // readbacks while it runs (and lands them itself, per draw).
-        if (cache.HasDeferredSignals() && (++packets & 63) == 0 && rasterizer->DrawPipeIdle()) {
+        if (cache.HasDeferredSignals() && (++deferred_packets & 63) == 0 &&
+            rasterizer->DrawPipeIdle()) {
             cache.PollReadbacksNow();
         }
     }
@@ -291,6 +295,23 @@ void Liverpool::ProcessCommands() {
         callback();
         --command_depth;
     }
+}
+
+// gow3 22 Dec 2026: before every packet, where nearly always no command is queued and no poll for
+// readbacks is due. Small enough to go into the packet loops: the tests of RunQueuedCommands, which
+// runs only when one of them says so. A command queued after the test runs before the next packet,
+// as one queued after the last test in there did.
+void Liverpool::ProcessCommands() {
+    if (Gow3Ab::idle_checks_in_place.load(std::memory_order_relaxed) && !num_commands) {
+        if (!rasterizer || !rasterizer->GetBufferCache().HasDeferredSignals()) {
+            return;
+        }
+        if (((deferred_packets + 1) & 63) != 0) {
+            ++deferred_packets;
+            return;
+        }
+    }
+    RunQueuedCommands();
 }
 
 // gow3 21 Oct 2026 (GOW3_WAIT_SERVICES_FAULTS=1): see liverpool.h. Only fault requests (they

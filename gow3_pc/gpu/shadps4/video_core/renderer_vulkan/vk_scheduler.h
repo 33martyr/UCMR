@@ -21,13 +21,16 @@
 #include <thread>
 #include <queue>
 
+#include "gow3_copy.h"
 #include "gow3_toggles.h"
 #include "common/assert.h"
+#include "common/same_bytes.h"
 #include "common/spin_mutex.h"
 #include "common/interval_set.h"
 #include "common/unique_function.h"
 #include "video_core/amdgpu/regs_color.h"
 #include "video_core/amdgpu/regs_primitive.h"
+#include "video_core/renderer_vulkan/vk_handover_list.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 
@@ -64,6 +67,10 @@ struct RenderState {
     u16 num_color_attachments;
 
     bool operator==(const RenderState& other) const noexcept {
+        // gow3 22 Dec 2026: asked twice per draw, and nearly always equal.
+        if (Gow3Ab::compare_in_place.load(std::memory_order_relaxed)) {
+            return Common::SameBytes<sizeof(RenderState)>(this, &other);
+        }
         return std::memcmp(this, &other, sizeof(RenderState)) == 0;
     }
 };
@@ -584,8 +591,22 @@ using SubmitFunc = Common::UniqueFunction<void, SubmitInfo&>;
 /// gow3: a block of deferred Vulkan commands. Commands are closures placed in
 /// fixed storage (no allocation per command) and run in order on the recording thread.
 class RecordChunk {
+    struct CommandBase;
+    template <typename T>
+    friend class HandoverList;
+
 public:
     static constexpr size_t Capacity = 128 * 1024;
+    /// gow3 22 Dec 2026: a chunk handed over in pieces takes no further ones once this much of it
+    /// is used: few chunks go round then, and their lines stay in the caches.
+    static constexpr size_t PiecesEnd = 32 * 1024;
+
+    /// gow3 22 Dec 2026: the commands of one hand-over to the recording thread (Cut, Finish, Run).
+    struct Piece {
+        Piece* next_handed{}; ///< HandoverList
+        CommandBase* first{};
+        RecordChunk* chunk{}; ///< set in the last piece of a chunk
+    };
 
     /// Returns false (and leaves `func` untouched) when the chunk has no room.
     template <typename Func>
@@ -630,12 +651,68 @@ public:
         used = 0;
     }
 
+    /// Cuts the commands recorded since the last cut off as a piece, kept in the chunk behind them,
+    /// for a chunk with less than PiecesEnd used (so there is room). Recording goes on after it, on
+    /// a cache line of its own: the recording thread reads the piece at the same time.
+    Piece* Cut() {
+        void* const at = Allocate(sizeof(Piece), alignof(Piece));
+        auto* const piece = new (at) Piece{.first = std::exchange(first, nullptr)};
+        last = nullptr;
+        used = pending_from = (used + 63) & ~size_t{63};
+        return piece;
+    }
+
+    /// The last piece of the chunk: the commands since the last cut, if any, and the chunk itself.
+    Piece* Finish() {
+        last_piece = {.first = std::exchange(first, nullptr), .chunk = this};
+        last = nullptr;
+        return &last_piece;
+    }
+
+    /// Recording thread: runs the commands of a piece in order and destroys them. Returns the
+    /// chunk, ready for new commands, when this was its last piece.
+    static RecordChunk* Run(const Piece& piece, vk::CommandBuffer cmdbuf) {
+        RecordChunk* const chunk = piece.chunk;
+        for (CommandBase* command = piece.first; command;) {
+            CommandBase* const next = command->next;
+            command->Execute(cmdbuf);
+            command->~CommandBase();
+            command = next;
+        }
+        if (chunk) {
+            chunk->Rewind();
+        }
+        return chunk;
+    }
+
+    /// Starts over in a chunk whose commands have all run.
+    void Rewind() noexcept {
+        used = pending_from = 0;
+    }
+
     [[nodiscard]] bool Empty() const noexcept {
         return first == nullptr;
     }
 
     [[nodiscard]] size_t Size() const noexcept {
         return used;
+    }
+
+    /// The part of Size() that is not cut off yet: all of it in a chunk handed over whole.
+    [[nodiscard]] size_t PendingSize() const noexcept {
+        return used - pending_from;
+    }
+
+    /// gow3 22 Dec 2026: for a chunk that is about to be filled again. The recording thread wrote
+    /// its counters last (Execute) and read its first commands; both are asked for now, for the
+    /// next draw or dispatch, which would wait for them. A hint only (Gow3Ab::draw_prefetch).
+    void PrefetchStart() const {
+        if (Gow3Ab::draw_prefetch.load(std::memory_order_relaxed)) {
+            __builtin_prefetch(&used, 1, 3);
+            for (size_t at = 0; at < 576; at += 64) { // from there on PrefetchAhead does it
+                __builtin_prefetch(storage + at, 1, 3);
+            }
+        }
     }
 
 private:
@@ -668,6 +745,9 @@ private:
     size_t used = 0;
     CommandBase* first{};
     CommandBase* last{};
+    size_t pending_from = 0;    ///< where the commands after the last Cut() start
+    Piece last_piece;           ///< Finish()
+    RecordChunk* next_handed{}; ///< HandoverList
 };
 
 class Scheduler {
@@ -969,7 +1049,39 @@ public:
     /// gow3: runs `signal` once the guest memory copies issued so far are done, without
     /// waiting here: the recording thread reaches it after the copies queued before it and hands
     /// it to the copy threads' completion (Gow3Copy::AfterCopies).
-    void SignalAfterHostCopies(std::function<void()> signal);
+    /// gow3 22 Dec 2026: the signal is kept in the chunk, and while the copy threads have nothing
+    /// to do the recording thread runs it at once, as AfterCopies does then: no std::function, so
+    /// no allocation, per fence (Uncharted 3: ~1,700 a frame). The order stays: the copies this
+    /// thread started before the signal made Idle() false before the recording thread gets it, and
+    /// Idle() turns true only when all of them and every signal still waiting for one have run.
+    /// Gow3Ab::inline_signals (GOW3_INLINE_SIGNALS=0: off).
+    template <typename Func>
+    void SignalAfterHostCopies(Func&& signal) {
+        if (!Gow3Ab::inline_signals.load(std::memory_order_relaxed) || !IsRecordingDeferred()) {
+            SignalAfterHostCopiesShared(std::forward<Func>(signal));
+            return;
+        }
+        NoteDeferredSignal();
+        // `done` and `count` travel with the command: this thread keeps writing to the cache lines
+        // their originals are on, so the recording thread would wait for both with every fence.
+        // What `done` points to outlives that thread (~Scheduler joins it).
+        Record([this, done = deferred_signals_done.get(), count = Gow3Ab::testing,
+                signal = std::forward<Func>(signal)](vk::CommandBuffer) mutable {
+            const bool at_once = Gow3Copy::Idle();
+            if (at_once) {
+                signal();
+                done->fetch_add(1, std::memory_order_release);
+            } else {
+                SignalAfterCopyThreads(std::move(signal));
+            }
+            if (count) {
+                auto& counts = Gow3Ab::recorder_counts;
+                (at_once ? counts.signals_at_once : counts.signals_after_copies)
+                    .fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+        KickRecording(true);
+    }
 
     /// gow3: before a guest-visible write that is not deferred (WriteData, end-of-shader
     /// fences, flip): waits until every signal handed to SignalAfterHostCopies ran, so that
@@ -979,9 +1091,12 @@ public:
 
     /// gow3 statistics: sizes of the scheduler's queues (growth over time).
     std::string DebugSizes() {
-        return std::format("{} pending ops, {} full chunks, {} free chunks, {} queued chunks",
+        return std::format("{} pending ops, {} full chunks, {} free chunks, {} queued chunks, {} "
+                           "queued pieces, {} chunks made",
                            num_pending_ops.load(std::memory_order_relaxed), full_chunks.size(),
-                           free_chunks.size(), recorder_queue.size());
+                           free_chunks.size(), recorder_queue.size(),
+                           pieces_handed - pieces_recorded.load(std::memory_order_relaxed),
+                           chunks_made);
     }
 
     /// Whether a render pass with exactly this state is open.
@@ -1065,6 +1180,17 @@ private:
 
     void RecorderThread(std::stop_token stoken);
 
+    // gow3 22 Dec 2026: the hand-over in pieces (see handed_pieces).
+    void HandOverPieces();
+    bool RunHandedPieces(u64& recorded);
+    void WaitForPieces();
+    void SwitchHandover();
+
+    // gow3 22 Dec 2026: the parts of SignalAfterHostCopies.
+    void NoteDeferredSignal();
+    void SignalAfterCopyThreads(std::function<void()> signal);
+    void SignalAfterHostCopiesShared(std::function<void()> signal); ///< inline_signals off
+
     void SubmitExecution(SubmitInfo& info);
 
     void PriorityPendingOpsThread(std::stop_token stoken);
@@ -1115,7 +1241,17 @@ private:
     std::vector<std::unique_ptr<RecordChunk>> free_chunks;
     bool recorder_busy = false;
     std::atomic<size_t> queued_chunks{0}; ///< recorder_queue.size() for lock-free polling
-    bool recorder_sleeping = false; ///< waiting on recorder_cv (guarded by recorder_mutex)
+    // gow3 22 Dec 2026: the hand-over in pieces (Gow3Ab::recorder_pieces). What one side writes with
+    // every hand-over lies on a cache line of its own; the two flags change only around a sleep.
+    HandoverList<RecordChunk::Piece> handed_pieces; ///< to the recording thread
+    HandoverList<RecordChunk> returned_chunks;      ///< back from it, empty
+    alignas(64) std::atomic<u64> pieces_recorded{0}; ///< by the recording thread, after they ran
+    alignas(64) SleepFlag recorder_sleep; ///< the recording thread waits on recorder_cv
+    SleepFlag sync_sleep;                 ///< SyncRecording waits on recorder_idle_cv
+    // Only the thread recording draws (A or B, as record_chunk) uses these three.
+    alignas(64) u64 pieces_handed = 0;
+    size_t chunks_made = 0; ///< statistics
+    bool in_pieces = false; ///< the way in use; it changes only with everything recorded
     bool direct_mode = false; ///< the command buffer is recorded on the caller's thread
     bool checkpoint_callers = false; ///< GOW3_GPU_CHECKPOINTS=2: marks CommandBuffer() callers
     // gow3 5 Nov 2026: GPU breadcrumbs (vk_scheduler.cpp Checkpoint), for cards without NVIDIA's
