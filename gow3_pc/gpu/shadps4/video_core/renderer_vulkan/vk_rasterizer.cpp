@@ -3042,6 +3042,11 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         begin_frame();
         return; // nothing of the guest's copy is recorded
     }
+    if (!upscaler->CompositeFrames() && fragment &&
+        upscaler->SmoothSceneBeforeHud(fragment->pgm_hash, cb_descs[0].first)) {
+        bind_prepared = nullptr; // as after a finished draw
+        return;                  // the scene has been anti-aliased already, without the HUD
+    }
     if (upscaler->Enabled() && std::popcount(pipeline->GetGraphicsKey().mrt_mask) == 1) {
         const auto& viewport = Regs().viewports[0];
         upscaler->OnDraw(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash,

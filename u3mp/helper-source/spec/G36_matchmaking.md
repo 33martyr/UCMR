@@ -372,7 +372,13 @@ O = `u3h_onm()`.
    - another row with a player: rank = `u3h_ox_rank_of(name)` when that is 0 or more, else 1;
    - then (rows with a player): the image answer of kind 0x29 with the rank as value, and `u3h_rank_icon(base, s,
      ev)`.
-7. Result 1 for everything else, nothing written (no bars, no tint).
+7. Operation 4 with word 0x14 = 0 (result 1): the connection meter. For a row other than 0 with a player:
+   `u3x_link_bars(name, &tint)`; when it returns bars (not 0), the coloured image answer of kind 31 with that value and
+   tint. Otherwise nothing is written.
+   `u3x_link_bars`: the peer link with that name; none: 0. Tint by the link's state: active 0x8000ff00, still being
+   looked up or connecting 0x80ff0000, anything else 0x800000ff. Bars by half the measured round trip in ms: under
+   50: 5, under 80: 4, under 120: 3, under 200: 2, else 1.
+8. Result 1 for everything else, nothing written.
 
 # Part B
 

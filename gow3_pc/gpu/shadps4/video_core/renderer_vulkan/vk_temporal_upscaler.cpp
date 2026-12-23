@@ -17,6 +17,7 @@
 
 #include <vk_mem_alloc.h>
 
+#include "gow3_netgame.h"
 #include "gow3_settings.h"
 #include "gow3_toggles.h"
 #include "ffx_vk_portable.h"
@@ -26,6 +27,7 @@
 #include "video_core/host_shaders/taa_sharpen_comp.h"
 #include "video_core/host_shaders/taa_sharpen_ldr_comp.h"
 #include "video_core/renderer_vulkan/host_passes/fsr_pass.h"
+#include "video_core/renderer_vulkan/host_passes/fxaa_pass.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/renderer_vulkan/vk_camera_motion.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
@@ -2233,6 +2235,70 @@ bool TemporalUpscaler::OnComposite(u64 pixel_shader, VideoCore::ImageId target_i
     display.valid = true;
     composite_done = true; // RedirectColor keeps this frame's remaining UI on the host buffer
     return true;
+}
+
+bool TemporalUpscaler::SmoothSceneBeforeHud(u64 pixel_shader, VideoCore::ImageId target_id) {
+    // The games' tonemap draw, and their FXAA (from a copy back into the display buffer).
+    constexpr u64 TonemapShader = 0x484cdbf5;
+    constexpr u64 FxaaShader = 0x749bbec9;
+    static const bool enabled_here = [] {
+        const char* env = std::getenv("GOW3_UI_FXAA");
+        return !(env && env[0] == '1');
+    }();
+    if (!enabled_here || !target_id || !Gow3NetGame::Active()) return false;
+    if (std::exchange(scene_pending, false) && game_smooths) {
+        SmoothScene(finished_scene);
+    }
+    if (pixel_shader == TonemapShader) {
+        // Frames that are not one tonemap and then the game's pass (split screen has one tonemap
+        // per player) stay as they are: the frame before tells.
+        one_scene = !finished_scene;
+        if (!one_scene) game_smooths = false;
+        const auto& info = texture_cache.GetImage(target_id).info;
+        const bool shown = FrameCapture::IsDisplayBuffer(info.guest_address) &&
+                           UnormAlias(info.pixel_format) == vk::Format::eR8G8B8A8Unorm;
+        finished_scene = shown ? target_id : VideoCore::ImageId{};
+        scene_pending = shown;
+        scene_smoothed = false;
+        return false;
+    }
+    if (pixel_shader != FxaaShader || !finished_scene || target_id != finished_scene) return false;
+    game_smooths = one_scene;
+    finished_scene = {};
+    return std::exchange(scene_smoothed, false);
+}
+
+void TemporalUpscaler::SmoothScene(VideoCore::ImageId scene) {
+    using Stage = vk::PipelineStageFlagBits2;
+    using Access = vk::AccessFlagBits2;
+    using Layout = vk::ImageLayout;
+    auto& frame = texture_cache.GetImage(scene);
+    const vk::Extent2D size{frame.info.size.width, frame.info.size.height};
+    if (!scene_fxaa) {
+        scene_fxaa = std::make_unique<HostPasses::FxaaPass>();
+        scene_fxaa->Create(instance.GetDevice(), instance.GetAllocator());
+    }
+    if (!scene_fxaa->Fits(size)) {
+        scheduler.Finish();
+        scene_fxaa->Resize(size);
+        std::printf("HUD: drawn after the scene's anti-aliasing (%ux%u)\n", size.width, size.height);
+    }
+    scheduler.EndRendering();
+    runtime.Transit(&frame, Layout::eShaderReadOnlyOptimal, Stage::eComputeShader,
+                    Access::eShaderRead);
+    runtime.FlushBarriers();
+    const vk::ImageView view =
+        CachedView(frame, vk::Format::eR8G8B8A8Unorm, vk::ImageAspectFlagBits::eColor);
+    const vk::Image smoothed = scene_fxaa->Render(scheduler.CommandBuffer(), view);
+    runtime.Transit(&frame, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
+    runtime.FlushBarriers();
+    // The display values are copied as they are; an sRGB buffer does not encode them again.
+    scheduler.CommandBuffer().copyImage(smoothed, Layout::eGeneral, frame.GetImage(),
+                                        Layout::eTransferDstOptimal,
+                                        vk::ImageCopy{.srcSubresource = kColorLayer0,
+                                                      .dstSubresource = kColorLayer0,
+                                                      .extent = {size.width, size.height, 1}});
+    scene_smoothed = true;
 }
 
 bool TemporalUpscaler::RedirectDepth(VideoCore::ImageId depth, Target& target,

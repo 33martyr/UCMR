@@ -33,6 +33,7 @@ class TextureCache;
 
 namespace Vulkan::HostPasses {
 class FsrPass; // spatial FSR 1, only reached through a pointer here
+class FxaaPass; // likewise
 }
 
 namespace Vulkan {
@@ -138,6 +139,12 @@ public:
     bool OnComposite(u64 pixel_shader, VideoCore::ImageId target_id);
     /// OnComposite takes over this session's frames (see above).
     [[nodiscard]] bool CompositeFrames() const noexcept { return composite_frames; }
+    /// gow3 23 Dec 2026 (Uncharted 3 net games at the output size): the game runs FXAA over its finished
+    /// frame with the HUD already drawn on it, which blurs the HUD's icons and thin outlines.
+    /// Called for every draw: the same anti-aliasing runs at the draw after the tonemap, on the
+    /// scene alone, and the game's own pass is left out (returns true: skip this draw).
+    /// GOW3_UI_FXAA=1 keeps the game's order.
+    bool SmoothSceneBeforeHud(u64 pixel_shader, VideoCore::ImageId target_id);
     /// gow3 26 Oct 2026 (#237/#243/#222): a compute shader writes the display buffer at
     /// `address` (Uncharted 3's movie player: cs 3e242626 puts the movie frame and the subtitle
     /// layer together straight into it). Such a frame has no composite pass: it is shown from the
@@ -285,6 +292,14 @@ private:
     bool composite_frames{};            ///< frames are upscaled instead of the display copy
     bool composite_done{};              ///< OnComposite ran this frame; its UI draws follow
     std::unique_ptr<HostPasses::FsrPass> spatial_fsr;
+    // Uncharted at the output size (SmoothSceneBeforeHud).
+    void SmoothScene(VideoCore::ImageId scene);
+    std::unique_ptr<HostPasses::FxaaPass> scene_fxaa;
+    VideoCore::ImageId finished_scene{}; ///< target of this frame's tonemap draw
+    bool scene_pending{};                ///< the next draw is the first on top of it
+    bool scene_smoothed{};               ///< anti-aliased before the HUD this frame
+    bool one_scene{};                    ///< one tonemap draw since the game's last pass
+    bool game_smooths{};                 ///< the last frame was one tonemap, then the game's pass
     FfxVkPortableUpscaleContext* context = nullptr;
     bool resources_ready = false; ///< images below match width/height/out size
     bool resources_fsr4 = false;  ///< made for FSR 4 (no FSR 3 context)
