@@ -460,3 +460,18 @@ weapon preview, the kill chime and the Shade animations need the live game.
    keep removes only the 12 entries that got the bit, over the whole remembered list; nothing before the first fill;
    the proto and level drops call the unwant with or without the bit), 4, 5, 6, 7 (also: a missing native 9 or 10
    counts a skip without any native call), 8, 9 (the proto and actors keeps do not read the match state).
+
+## 11. Packages whose file is missing (`failed_packages`)
+
+- The package manager keeps a wanted package whose file cannot be opened in its slot, in state 12 ("failed"), together
+  with its list of open-file entries, although no file is open. The next package that loads gets the same entries.
+- At every update the manager unloads the failed packages that are no longer wanted. Part of that is switching off all
+  art that carries the name in one of their file entries. By then these are the names of the packages loaded later, so
+  art of the current map is switched off, and the map's objects that use it are refused.
+- Train Wreck asks for 13 weapons of Uncharted 2, which no version of Uncharted 3 has. After Train Wreck, Chateau lost
+  the pieces of its burning floor (its fire script waits for them, so neither the fire nor the collapse came), Desert
+  Village lost its sand storm, and other maps lost single objects.
+- The fix: once per frame, every slot in state "failed" gets an empty file list. A failed package has no open files, so
+  nothing else changes. Slots in other states are left alone.
+- Checked in the game, with the maps played in the order Train Wreck, Temple, Desert Village, London Underground,
+  Train Wreck, Chateau: no object refused, the fire and the collapse ran. Desert Village after them: the storm ran.

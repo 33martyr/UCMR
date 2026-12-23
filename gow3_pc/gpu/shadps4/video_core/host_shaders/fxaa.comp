@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// gow3 23 Dec 2026 (Uncharted 3 net games): fast approximate anti-aliasing of the finished scene, before the HUD is drawn on it.
+// An implementation of Timothy Lottes' published FXAA 3.11 method (quality variant, longest edge search), which the
+// games run over the finished frame including the HUD.
+
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D scene; // display values, linear filter, clamped
+layout(binding = 1, rgba8) uniform writeonly image2D result;
+
+// The method's documented defaults.
+const float kSubpixel = 0.75;       // how much single-pixel detail is smoothed
+const float kContrast = 0.166;      // smallest contrast treated, relative to the brightest neighbour
+const float kDarkContrast = 0.0833; // and at least this much
+// Distances of the edge search in pixels, from one look-up to the next ("extreme quality").
+const float kSteps[12] = float[](1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0, 4.0, 8.0);
+
+float Luma(vec3 color) {
+    return dot(color, vec3(0.299, 0.587, 0.114));
+}
+float LumaAt(ivec2 pixel) {
+    return Luma(texelFetch(scene, clamp(pixel, ivec2(0), textureSize(scene, 0) - 1), 0).rgb);
+}
+float LumaOf(vec2 position) {
+    return Luma(textureLod(scene, position / vec2(textureSize(scene, 0)), 0.0).rgb);
+}
+
+vec4 Smooth(ivec2 pixel) {
+    const vec4 center = texelFetch(scene, pixel, 0);
+    const float m = Luma(center.rgb);
+    const float n = LumaAt(pixel + ivec2(0, -1)), s = LumaAt(pixel + ivec2(0, 1));
+    const float w = LumaAt(pixel + ivec2(-1, 0)), e = LumaAt(pixel + ivec2(1, 0));
+    const float brightest = max(m, max(max(n, s), max(w, e)));
+    const float range = brightest - min(m, min(min(n, s), min(w, e)));
+    if (range < max(kDarkContrast, brightest * kContrast)) {
+        return center;
+    }
+    const float nw = LumaAt(pixel + ivec2(-1, -1)), ne = LumaAt(pixel + ivec2(1, -1));
+    const float sw = LumaAt(pixel + ivec2(-1, 1)), se = LumaAt(pixel + ivec2(1, 1));
+
+    // Which way the edge runs: second differences down the columns against those along the rows.
+    const float columns = abs(nw + sw - 2.0 * w) + 2.0 * abs(n + s - 2.0 * m) + abs(ne + se - 2.0 * e);
+    const float rows = abs(nw + ne - 2.0 * n) + 2.0 * abs(w + e - 2.0 * m) + abs(sw + se - 2.0 * s);
+    const bool horizontal = columns >= rows;
+    const vec2 along = horizontal ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+
+    // Detail of a single pixel: how far it is from the weighted mean of its neighbours.
+    const float mean = (2.0 * (n + s + w + e) + nw + ne + sw + se) / 12.0;
+    const float detail = smoothstep(0.0, 1.0, abs(mean - m) / range);
+    const float detail_shift = detail * detail * kSubpixel;
+
+    // The side with the steeper change is where the edge is.
+    const float before = horizontal ? n : w, after = horizontal ? s : e;
+    const bool to_before = abs(before - m) >= abs(after - m);
+    const vec2 across = (to_before ? -1.0 : 1.0) * (horizontal ? vec2(0.0, 1.0) : vec2(1.0, 0.0));
+    const float edge = 0.5 * (m + (to_before ? before : after));
+    const float threshold = 0.25 * max(abs(before - m), abs(after - m));
+
+    // Follow the edge both ways, until its brightness no longer fits.
+    const vec2 position = vec2(pixel) + 0.5;
+    const vec2 start = position + 0.5 * across;
+    float back = 0.0, ahead = 0.0, luma_back = 0.0, luma_ahead = 0.0;
+    bool end_back = false, end_ahead = false;
+    for (int i = 0; i < 12 && !(end_back && end_ahead); ++i) {
+        if (!end_back) back += kSteps[i];
+        if (!end_ahead) ahead += kSteps[i];
+        if (i == 11) break; // the last distance is not looked up
+        if (!end_back) {
+            luma_back = LumaOf(start - back * along) - edge;
+            end_back = abs(luma_back) >= threshold;
+        }
+        if (!end_ahead) {
+            luma_ahead = LumaOf(start + ahead * along) - edge;
+            end_ahead = abs(luma_ahead) >= threshold;
+        }
+    }
+    // The pixel moves across the edge by its place along it, if the nearer end bends that way.
+    const float luma_end = back < ahead ? luma_back : luma_ahead;
+    const bool bends = (luma_end < 0.0) != (m - edge < 0.0);
+    const float edge_shift = bends ? 0.5 - min(back, ahead) / (back + ahead) : 0.0;
+    const vec2 moved = position + max(edge_shift, detail_shift) * across;
+    return vec4(textureLod(scene, moved / vec2(textureSize(scene, 0)), 0.0).rgb, center.a);
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (all(lessThan(pixel, imageSize(result)))) {
+        imageStore(result, pixel, Smooth(pixel));
+    }
+}

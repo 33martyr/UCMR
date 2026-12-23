@@ -33536,6 +33536,7 @@ void u3h_stage_tick(uintptr_t base, void *s);
 void u3h_loadout_tick(uintptr_t base, void *s);
 void u3x_clan_tag_poll(uintptr_t base, void *s);
 const char *u3x_other_member(const uint8_t *session, uint32_t row);
+uint32_t u3x_link_bars(const char *name, int32_t *tint);
 void u3x_icon_answer(int32_t *ev, int32_t kind, int32_t a, int32_t b, int32_t c, int32_t index);
 void u3x_icon_tinted(int32_t *ev, int32_t kind, int32_t value, int32_t tint);
 
@@ -33698,7 +33699,8 @@ extern "C" U3X_FN int u3x_onm_players(uintptr_t base, int32_t *ev, void *s, cons
 
     const bool wants_text = op == OP_TEXT;
     const bool wants_rank = op == OP_IMAGE && static_cast<uint32_t>(ev[W_SLOT]) == SLOT_RANK;
-    if (!wants_text && !wants_rank) return 1;
+    const bool wants_bars = op == OP_IMAGE && static_cast<uint32_t>(ev[W_SLOT]) == SLOT_CONNECTION;
+    if (!wants_text && !wants_rank && !wants_bars) return 1;
     if (wants_text && ev[W_COLUMN] != 0) {
         set_text(ev, empty_text);
         return 1;
@@ -33711,6 +33713,12 @@ extern "C" U3X_FN int u3x_onm_players(uintptr_t base, int32_t *ev, void *s, cons
 
     if (wants_text) {
         set_text(ev, row == 0 || name ? name : u3h_text(base, s, TEXT_FINDING));
+        return 1;
+    }
+    if (wants_bars) {   // the connection meter: the other players' link, as PS3's matchmaking list shows it
+        int32_t tint;
+        const uint32_t bars = row != 0 && name ? u3x_link_bars(name, &tint) : 0;
+        if (bars) u3x_icon_tinted(ev, KIND_BARS, static_cast<int32_t>(bars), tint);
         return 1;
     }
     if (row != 0 && !name) {
@@ -46809,8 +46817,26 @@ namespace split_diag { void tick(uintptr_t base, Log log); }   // splitscreen bl
 namespace split_layout { void tick(uintptr_t base, Log log); }   // splitscreen display layout block at the end
 
 // once per frame in a net game: a boot.log line every ~30 s when the counts changed (40 at most)
+// The level manager's package slots (G39 3.2). A package whose file cannot be opened keeps its slot for good, in state
+// "failed", and the list of its open files too, although those are closed; the next package gets the same entry. When
+// the failed package is no longer wanted, the manager switches off, at every update, all art named like the files in
+// that list, which by then are a later map's: its objects are never made. Train Wreck asks for 13 weapons Uncharted 3
+// does not have; after it Chateau had no ceiling to fall, Desert Village no storm, London Underground no train doors.
+// A failed package has no open files, so its list is emptied.
+U3X_FN [[clang::minsize]] void failed_packages(uintptr_t base) {
+    constexpr uint32_t MANAGER = 0x1afcf10, SLOTS = 210, SLOT_SIZE = 0x250, STATE = 0x30, FILE_COUNT = 0x78;
+    constexpr uint32_t FAILED = 12;
+    const uint64_t *const manager = &at<uint64_t>(base + MANAGER);   // the slots, then one bit per slot in use
+    if (!ptr_ok(reinterpret_cast<const void *>(manager[0]))) return;
+    for (uint32_t i = 0; i < SLOTS; i++) {
+        const uintptr_t slot = manager[0] + i * SLOT_SIZE;
+        if (manager[1 + i / 64] >> (i % 64) & 1 && at<uint32_t>(slot + STATE) == FAILED) at<uint32_t>(slot + FILE_COUNT) = 0;
+    }
+}
+
 extern "C" U3X_FN [[clang::minsize]] void u3x_ring_tick(uintptr_t base, Log log) {
     using namespace ring_tint;
+    failed_packages(base);
     legacy_fill(base);   // v7.294: scoreboard legacy and badge mark of records made too early
     split_layout::tick(base, log);   // splitscreen: the requested display layout becomes the current one (PS3 frame loop)
     split_diag::tick(base, log);   // splitscreen: the two screens' state while a split-screen net game runs
@@ -50779,6 +50805,19 @@ LINK_FN void count_drop() {
 }  // namespace lnk
 
 extern "C" {
+// The connection meter of a player's row: bars from the latency (half the measured round trip) and the colour of the
+// link's state. 0 bars = no link to that player.
+LINK_FN uint32_t u3x_link_bars(const char *name, int32_t *tint) {
+    using namespace lnk;
+    const Peer *const p = find(name);
+    if (!p) return 0;
+    const int32_t st = state(p);
+    const bool pending = st == LOOKUP || st == LOOKUP_SENT || st == ADDR || st == CONNECT;
+    *tint = static_cast<int32_t>(st == ACTIVE ? 0x8000ff00u : pending ? 0x80ff0000u : 0x800000ffu);
+    const uint32_t ms = p->rtt / 2000;   // rtt: microseconds
+    return ms < 50 ? 5 : ms < 80 ? 4 : ms < 120 ? 3 : ms < 200 ? 2 : 1;
+}
+
 
 // pl_open (C): the C part's fields; 0 = the record layouts differ (the link stays off)
 LINK_FN int u3x_link_bind(void *peers, const char *me, void *sock, uint32_t *counters, volatile uint8_t *report_flag,

@@ -625,11 +625,8 @@ void TextureCache::InvalidateAlias(Image& image) {
 }
 
 void TextureCache::MarkAsMaybeDirty(ImageId image_id, Image& image) {
-    if (image.hash == 0) {
-        // Initialize hash
-        const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
-        image.hash = XXH3_64bits(addr, image.info.guest_size);
-    }
+    // gow3: image.hash is the hash of the bytes last uploaded (RefreshImage). It is not taken here:
+    // part of the image may have been untracked, and written, before this call.
     image.flags |= ImageFlagBits::MaybeCpuDirty;
     UntrackImage(image_id);
 }
@@ -699,7 +696,12 @@ void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {
     ForEachImageInRegion(address, max_size, [&](ImageId image_id, Image& image) {
         // Only consider images that match base address.
         // TODO: Maybe also consider subresources
-        if (image.info.guest_address != address) {
+        // gow3: and all others the write touches, unless their newest content is the image itself:
+        // one copy can bring several textures, and a texture can come in two copies. Those kept
+        // the picture that was there before. Not for the largest ranges: they are buffers a shader
+        // could write anywhere, not copies of textures.
+        if (image.info.guest_address != address &&
+            (max_size > 16_MB || True(image.flags & ImageFlagBits::GpuModified))) {
             return;
         }
         // Ensure image is reuploaded when accessed again.
@@ -1700,22 +1702,21 @@ void TextureCache::RefreshImage(Image& image) {
 
     if (True(image.flags & ImageFlagBits::MaybeCpuDirty) &&
         False(image.flags & ImageFlagBits::CpuDirty)) {
-        // The image size should be less than page size to be considered MaybeCpuDirty
-        // So this calculation should be very uncommon and reasonably fast
-        // For now we'll just check up to 64 first pixels
-        const auto addr = std::bit_cast<u8*>(image.info.guest_address);
-        const u32 w = std::min(image.info.size.width, u32(8));
-        const u32 h = std::min(image.info.size.height, u32(8));
-
-        const u32 s_w = image.info.props.is_block ? Common::DivCeil(w, 4u) : w;
-        const u32 s_h = image.info.props.is_block ? Common::DivCeil(h, 4u) : h;
-        const u32 size = s_w * s_h * (image.info.num_bits / 8);
-        const u64 hash = XXH3_64bits(addr, size);
-        if (image.hash == hash) {
+        // gow3: an image of one or two pages whose neighbours were written. All of its bytes are
+        // compared with the ones uploaded: comparing the first 64 pixels only kept the old
+        // picture of an icon whose corner looks the same as the new one's.
+        if (image.hash != 0 && image.hash == XXH3_64bits(std::bit_cast<const u8*>(image.info.guest_address),
+                                                         image.info.guest_size)) {
             image.flags &= ~ImageFlagBits::MaybeCpuDirty;
             return;
         }
-        image.hash = hash;
+    }
+    // Only images of at most two pages are ever MaybeCpuDirty. 0: bytes the GPU wrote, not known.
+    if (image.info.guest_size <= 8_KB) {
+        image.hash = buffer_cache.IsRegionGpuModified(image.info.guest_address, image.info.guest_size)
+                         ? 0
+                         : XXH3_64bits(std::bit_cast<const u8*>(image.info.guest_address),
+                                       image.info.guest_size);
     }
 
     const u32 num_layers = image.info.resources.layers;
