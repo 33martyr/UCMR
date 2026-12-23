@@ -53799,7 +53799,7 @@ ST_FN void wait_line(uintptr_t base) {
     put(l);
 }
 }  // namespace start253
-namespace jip2 { void clear_stale(uintptr_t base); }   // the jip block (below): a join's stale net player records
+namespace jip2 { void clear_stale(uintptr_t base, bool all); }   // the jip block (below): a join's stale net player records
 
 extern "C" {
 
@@ -53924,6 +53924,8 @@ ST_FN uint64_t u3x_start_room(uintptr_t base, const uint8_t *md, uint64_t mark) 
     return room_source(st.m_on ? st.m_room : 0, st.m_go, st.m_started, mark, (md[0x32] & 4) != 0);
 }
 ST_FN void u3x_start_joining(uintptr_t base, uint64_t room) {
+    // The join (304) follows now: a member clears its net player records first (SPEC-custom-start 1.3 step 3)
+    if (!rd<uint64_t>(v7252::session(base, v7252::MATCH), v7252::S_ROOM)) jip2::clear_stale(base, true);
     follow_handshake::u3x_follow_join(base, room, start253::st);
 }
 
@@ -53937,7 +53939,7 @@ ST_FN void u3x_start_102(uintptr_t base, const uint8_t *d, const uint8_t *leader
     uint8_t *ms = sess(base, MATCH);
     const uint64_t old = rd<uint64_t>(ms, S_ROOM);
     if (old && old != room) v7252::leave_room(ms);   // any old match room
-    if (old != room) jip2::clear_stale(base);   // a new match: no records of an old one marked gone
+    if (old != room) jip2::clear_stale(base, false);   // a new match: no records of an old one marked gone
     member_reset();
     st.m_room = room;
     st.m_on = 1;
@@ -54347,19 +54349,23 @@ JP_FN void say(uintptr_t base, const char *text) {
 // Left there, the new match's owner reads as gone at once (the joining page's "owner's record is gone" end, and the
 // game's own leave at 0x12) and every join fails until the game restarts. Such records are cleared with the net game
 // manager reset, the one the matchmaking search runs before every search; without them nothing is done.
-JP_RO const char t_stale[] = "join start: net player records left from the last match (in use, marked gone): ",
+// all = records that are not marked gone too: a match that ended normally leaves them. Member ids are given out per
+// room, so the finished match's player 1 (this PC, when it hosted) reads as the new host's record: no record is made
+// for the new host, the manager still points at the old one, ConnectionDone goes there and the new host waits at 0x2c
+// for ever (every second custom game of one party).
+JP_RO const char t_stale[] = "join start: net player records left from the last match: ",
                  t_stale2[] = ", net game manager reset";
-JP_FN void clear_stale(uintptr_t base) {
+JP_FN void clear_stale(uintptr_t base, bool all) {
     constexpr uintptr_t FIRST = 0x390, SIZE = 0x9c0, R_IN_USE = 0xe1;
-    uint32_t gone = 0;
+    uint32_t left = 0;
     for (uintptr_t i = 0; i < 10; i++) {
         const uintptr_t r = base + NGM + FIRST + i * SIZE;
-        if (at<uint8_t>(r + R_IN_USE) && at<uint8_t>(r + R_GONE)) gone++;
+        if (at<uint8_t>(r + R_IN_USE) && (all || at<uint8_t>(r + R_GONE))) left++;
     }
-    if (!gone) return;
+    if (!left) return;
     game_call<void>(base + FN_NGM_RESET, reinterpret_cast<void *>(base + NGM));
     Line l;
-    put(base, l.s(t_pre).s(t_stale).d(gone).s(t_stale2));
+    put(base, l.s(t_pre).s(t_stale).d(left).s(t_stale2));
 }
 JP_FN bool same16(const char *a, const char *b) { return xp::same(a, b); }
 JP_FN void copy16(char *d, const char *s) {
@@ -54780,7 +54786,7 @@ JP_FN void u3x_jip2_11b(uintptr_t base, const uint8_t *d, uint32_t n, const char
     st.at12 = 0;
     st.hold.seen = 0;
     at<uint32_t>(base + JIP_STATUS) = 4;
-    clear_stale(base);   // the accept needs no match room: records still there are a finished match's
+    clear_stale(base, false);   // the accept needs no match room: records still there are a finished match's
     follow(base, room, d);
 }
 
