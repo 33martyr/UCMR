@@ -5,8 +5,9 @@ do, not how the old ones were written. All offsets are hexadecimal when prefixed
 address `base + X`, where `base` is the game image base every function receives. All multi-byte values are
 little-endian; "u32 / s32 / u16 / s16 / s64 / u8" are unsigned / signed integers of that width, "pointer" is 8 bytes.
 
-Section 4.5 explains why the megabytes text below is specified on its own and must not be routed through a formatter that
-takes the megabyte value as a 32-bit float.
+One function of the group, the C function `cin_fixed`, is not described here: it "formats a float as fixed-point
+text" and is covered by `film_cameras.md`. Section 4.5 explains why the megabytes text below is specified on its own
+and must not be routed through a formatter that takes the megabyte value as a 32-bit float.
 
 ## 1. Purpose and callers
 

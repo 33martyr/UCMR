@@ -10,7 +10,7 @@ Conventions of this document (as in `G12_packets_monitor.md`): "image offset X" 
 game image base). Offsets with 0x are hexadecimal, others decimal. All values are little endian. "u8 / u16 / u32 /
 u64 / s16 / s32" are integers of that width; "pointer" is 8 bytes. Clock values are 32 bits; their sums and
 differences wrap modulo 2^32. Game functions use the System V x86-64 convention (integer and pointer arguments in
-order, result in rax). "Native k" is the function pointer the helper's state object holds at 768 + 8·k (G23 4.2,
+order, result in rax). "Native k" is the function pointer the helper's state object holds at 768 + 8·k (G23 3.2,
 G10 3.4); any of them may be null.
 
 No function of this group takes, returns or computes a float.

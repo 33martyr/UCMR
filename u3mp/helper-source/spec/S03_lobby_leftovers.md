@@ -14,7 +14,7 @@ two button rules of part 1), `G39_mp_startup.md` (level manager, its want lists 
 state object 3.4, `u3x_stage_tick` that calls `u3h_match_stage_cleanup` and `u3h_register_lobby_click`),
 `G59_lobby_scene.md` (menu scene at image 0x17bba90, customisation manager CM at image 0x17f9938, 0x5b7040 /
 0x5b6e40), `G35_custom_game_start.md` (calls `u3h_cg_commit_selection`), `G38_custom_settings.md` (net game table),
-`G23_boosters.md` 14.1 (the name-id rule), `G08_lan_room_client.md` (the frame step that calls `e03_side`).
+`G23_boosters.md` 3.9 (the name-id rule), `G08_lan_room_client.md` (the frame step that calls `e03_side`).
 
 The group is written as **three independent parts**. No part calls another part's functions.
 
@@ -90,7 +90,7 @@ lobby's 3D stage and replays a few PS3 call sequences. All of it runs on the gam
 |---|---|---|---|
 | `u3h_ext` / `ext_ea` / `ext_eb` | CONVENTIONS.h | the helper's state block and its ea / eb words; ec[n] = u32 at `u3h_ext()` + 0x4450 + 4n | all |
 | `u3h_text` | `const char *u3h_text(uintptr_t base, void *s, uint32_t id)` | localized text of a text id; never null | 1 |
-| `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *text)` | the game's name id (G23 14.1 rule) | 2 |
+| `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *text)` | the game's name id (G23 3.9 rule) | 2 |
 | `u3x_mp_lan_or_online` | `int u3x_mp_lan_or_online(uintptr_t base)` | non-zero while a LAN or online multiplayer session exists (G39 2.4) | 2 |
 | `u3x_loc_now` | `int32_t u3x_loc_now(uintptr_t base)` | the local engine clock (s32 at image 0x17b4ba4), 300 ticks per second | 2 |
 | `u3x_netgame_cur` | `uint8_t *u3x_netgame_cur(uintptr_t base, void *s)` | the current net game entry (net game table 3.3, index s16 at image 0x17d167c) or null; uses the state object's lookup (s + 656) | 2 |
@@ -104,7 +104,7 @@ lobby's 3D stage and replays a few PS3 call sequences. All of it runs on the gam
 ### 3.1 Name ids: a rule, not a table
 
 Every widget id and page id below is the **name id** of the widget's or page's name in the game's menu data: the
-CRC of G23 14.1 (polynomial 0x04C11DB7, most significant bit first, start 0, no final inversion; = `u3h_crc_sid`).
+CRC of G23 3.9 (polynomial 0x04C11DB7, most significant bit first, start 0, no final inversion; = `u3h_crc_sid`).
 The names are written in the menu data file the game loads (PS4 `menu.bin`), and every id used by the old code was
 checked against this rule. The new code computes the ids from the names (once or on every call, not observable)
 and holds no literal list of ids.

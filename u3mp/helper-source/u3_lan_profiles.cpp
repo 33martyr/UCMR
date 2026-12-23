@@ -5285,10 +5285,9 @@ static const char rp_path[]=PLAT_DATA_DIR "/u3-rpcn.cfg",rp_host[]="u3.final.pro
  * EBOOT.elf and writes it (32 hex digits) to /data/u3-session.key; rp_load reads that file once. */
 static const char sk_path[]=PLAT_DATA_DIR "/u3-session.key";
 static uint8_t sm_keyb[16] EXT_BSS,sm_keyok EXT_BSS;
-/* v7.244: the import's PS3-only values (u3mp/patcher/importer/ps3values.cpp; the launcher copies the file to /data), read by
- * u3h_ps3_values_read ("values of the PS3 game" at the end of this file) */
+/* v7.244: the import's PS3-only values (u3mp/patcher/importer/ps3values.cpp; the launcher copies the file to /data);
+ * rp_load has u3x_pv_load (C++) read it once, through u3h_ps3_values_read */
 static const char pv_path[]=PLAT_DATA_DIR "/u3-ps3-values.bin";
-__attribute__((visibility("hidden"))) int64_t u3h_ps3_values_read(void *s_,const uint8_t **data);
 
 static int rp_len(const char *t){int n=0;while(t[n])n++;return n;}
 static int rp_starts(const char *t,const char *k){while(*k)if(*t++!=*k++)return 0;return 1;}
@@ -8042,9 +8041,7 @@ __attribute__((section(".text.ext"),noinline)) static void vox_req_out119(uint64
 __attribute__((section(".text.entry")))
 int u3_profile_event(uintptr_t base,int32_t *event,int kind,ProfileState *s,uintptr_t a5){
  if(!s||!event)return 0;
- if(kind==44){if(base){PLAT_BIND(s);plat_init(base);natives_link(base);u3x_sincos_bind(base);
-  const uint8_t *d;u3h_ps3_values_read(s,&d);}   /* the names of the PS3 game: here, before the first level asks for one */
-  return 1;}   /* v5.13 script natives: before load(), this runs during early engine init; r2 G56: sin / cos coefficients */
+ if(kind==44){if(base){PLAT_BIND(s);plat_init(base);natives_link(base);u3x_sincos_bind(base);}return 1;}   /* v5.13 script natives: before load(), this runs during early engine init; r2 G56: sin / cos coefficients */
  load(s);
  if(kind==40){if(base)mp_page_event(base,s,event);return 1;}   /* page event catch-all 0x672460 entry */
  if(kind==41){if(base)mp_match_saved(base,s);return 1;}         /* post-match state enter 0x67cb40 */
@@ -8419,7 +8416,8 @@ EXT static void f05_place(uintptr_t base){
  *    if that actor is loaded: PS3 f_45f24(0x1352e20, name) at 0x24b36c, PS4 0x10eb380(0x1afcf10, sid) state 8 at
  *    0x5b4100..0x5b4112. Otherwise it returns: no gun, an empty banner (ps4-weapon-mods.png).
  *  - Every competitive long gun / pistol (net.bin 0xe77d8fba / 0xa94f33c0) and co-op weapon (0x556e3fb5) resolves to one
- *    of 10 actors.
+ *    of 10 actors: ak74-mp, beretta-m93r-pistol-mp, dragunov-mp, fn-fal-mp, galil-mp, hk416-mp, machinegun-mp, mpa930-mp,
+ *    p99-mp, pistol-sniper-mp.
  *  - Nothing in the menu wants those actors on PS3 either: they are actors of the level group "multi-all" (pak23.txt), which
  *    NetInit wants once (1.19 0x2962e0, f_8bafac(0x1352e20, "multi-all")) and only NetShutdown drops (f_280f68
  *    0x28132c..0x281370). PS4 has no multi-all level; b038 restored only its anim-proto-multiplayer actor.
@@ -8428,7 +8426,7 @@ EXT static void f05_place(uintptr_t base){
  * (NetShutdown level step, after k38_drop) clears the bit and unwants them, as f_280f68 drops the group.
  * Not wanted (no PS4 actor): all-pistols-mp, all-rifles-mp, m4-rifle; anim-proto-multiplayer stays b038's.
  * Switches: U3MP_MULTI_ALL=0 (eb[1] bit27) none of this; U3MP_MULTI_ALL=2 (eb[1] bit26) only the 10 gun actors and their two
- * bases (the weapon preview set: the first 12 of the list, u3h_multi_all_actor).
+ * bases pistol-mp-base / rifle-mp-base (the weapon preview set).
  * Diagnostics g01_d (EXT_BSS): [0] actors wanted, [1] keep bits set, [2] wants refused (actor list full / not ready),
  * [3] NetShutdown unwants, [4] actors of the set that are loaded (state 8) in the last pass, [5] set size of the last pass,
  * [6] sid of the first set actor not loaded in the last pass (0 when all are). */
@@ -8436,6 +8434,16 @@ EXT static void f05_place(uintptr_t base){
 /* i004 diag g01_x: [0] actor want list count, [1] capacity, [2] first not-loaded actor's level entry {state byte | type << 8}
  * (0xffff = no level entry at all), [3] its want entry {flags | u16 +0xc << 8 | index << 16} (all ones = no want entry),
  * [4] set actors with a want entry this pass, [5] passes, [6] anim-proto-multiplayer's want flags (b038, for comparison). */
+/* multi-all actors (PS3 dlc-patch18 pak23.txt order inside each part); the first 12 are the weapon preview set */
+static const char g01_names[]=
+ "ak74-mp\0beretta-m93r-pistol-mp\0dragunov-mp\0fn-fal-mp\0galil-mp\0hk416-mp\0machinegun-mp\0mpa930-mp\0p99-mp\0"
+ "pistol-sniper-mp\0pistol-mp-base\0rifle-mp-base\0"
+ "anim-proto-shield\0anim-proto-sprint\0baseball-grenade\0beretta-burst-pistol-magazine\0capture-idol-gold\0"
+ "colt-defender-magazine\0dragunov-magazine\0dummy-camera-object\0fn-fal-clip\0m4-rifle-magazine\0m79-grenade-shell\0"
+ "m79-projectile\0machine-gun-clip\0mpa930-magazine\0p99-magazine\0pistol-base\0pkm-clip\0rifle-base\0riot-shield-rubble\0"
+ "rpg_rocket\0temple-spider-grp-10\0tkiv-sniper-magazine\0colt-defender-pistol\0m32-grenade-launcher\0pkm-rifle\0"
+ "riot-shield-hvk\0rpg\0shotgun-pistol\0shotgun-sawedoff\0spas12-shotgun\0sw629-revolver\0tkiv-sniper-rifle\0uber-pistol\0";   /* i005: uber-pistol back (i004 dropped it on a misread: type 2 = actor, see i05_actor_find) */
+EXT static const char *g01_name(uint32_t i){const char *p=g01_names;for(uint32_t k=0;k<i&&*p;k++){while(*p)p++;p++;}return p;}
 /* main m001's m001_find (GetLevel's walk without the assert) is replaced by i05_actor_find below (i005). */
 EXT static void g01_keep(uintptr_t base,ProfileState *s){u3x_multi_all_actors_keep(base,s);}   /* v7.213 C++ (S02) */
 EXT static void g01_drop(uintptr_t base){u3x_multi_all_actors_drop(base);}   /* v7.213 C++ (S02) */
@@ -9528,7 +9536,7 @@ EXT static void h05_playlist_img(uintptr_t base,int32_t *ev,ProfileState *s){
  * (1) Find Game > PAGE_PLAYLISTS was empty. PS4's playlist source (enum 0x24, 0x752630 = 1.19 f_341570) counts DC 0xc1b0be0d
  *     entries whose content pack (+0x2c) is installed (0x17c3a40[pack], PS3 f_2a2adc(ent, pack)) and, when the LAN byte
  *     0x17d5c60 is set, whose co-op byte (+0x28) equals 0x17d6065. Every playlist is pack 1, the base multiplayer pack; PS3
- *     owns it on every retail disc, the Collection never sets it, so the list was empty.
+ *     owns it on every retail disc, the Collection never sets it (v4.90 only marks the DLC packs), so the list was empty.
  *     m04_tick marks pack 1 installed. And PS3 lists playlists only online (LAN byte 0: all 12, co-op included, see the user's
  *     PS3 1.19 shot); offline mode runs Play Online on the LAN backend with the LAN byte set, so m04_source answers the widget
  *     (BUTTON_MULTIPLAYER_STARTMATCH 0x70e80076 on PAGE_PLAYLISTS, retagged 0xcf / 0x4d4d0024 at menu load) by running the
@@ -11630,6 +11638,12 @@ _Static_assert(offsetof(ProfileState,reserved)==84&&offsetof(ProfileState,profil
 /* G49: the first id of the 15 consecutive animation layers that are never sent (a single id: named constant) */
 #define LAYER_RANGE_FIRST 0xb4e30afau
 U3H uint32_t u3h_layer_range_first(void){return LAYER_RANGE_FIRST;}
+/* G51 / S06: PS3-only values. Interim (INTEGRATION-PLAN 4.4): they answer from the old v7.212 lists, kept here in one place,
+ * until the import file u3-ps3-values.bin replaces them (batch B13). */
+static const char civ_packages[3][24]={"anim-civilian","anim-civillian-female","anim-civillian-child"};   /* old anim_packages rows 3..5 */
+U3H const char *u3h_civ_package(int which){return which>=0&&which<3?civ_packages[which]:0;}
+static const float e01_origins[2][2]={{89.0f,54.0f},{96.0f,72.0f}};   /* weapon panel origin: PS4's shipped pair, PS3 1.19's pair (old e01_hud) */
+U3H const uint32_t *u3h_e01_origin(int which){return (const uint32_t*)e01_origins[which?1:0];}
 /* ===== end of r2 exports (G41-G52, G61, S06) ===== */
 
 /* r2 private groups (G15, G16, S05; their code is in the private u3x_private.cpp): the C part's own glue and platform calls
@@ -11646,11 +11660,28 @@ U3H int u3h_mp_load(uintptr_t base,void *s_,uint32_t slot,uint8_t *lan_copy){   
  int r=onp_on?onp_load(base,s,slot,lan_copy):mp_read(base,s,slot,lan_copy);
  return onp_fail?-2:r;}   /* op03: no record from the server */
 U3H void u3h_l01_apply(uintptr_t base,void *s,uint8_t *profile,uint32_t slot){l01_apply(base,(ProfileState*)s,profile,slot);}
+/* r2 PS3-only exports (G53, G54, G55; INTEGRATION-PLAN.md 4.4): interim bodies that answer from the v7.212 lists, kept
+ * here in one place until the import supplies them (B13). */
+#pragma clang section rodata=".rodata.ext"
+/* the hat-stat class ids of the v7.212 hat-stat code: [0..2] shown as the inverse, [3..7] "+" (counts, then the two flag
+ * stats; [6] is the flag stat the PS4 image does not hold), [8..11] a lower value helps */
+static const uint32_t stat_class_ids[12]={0x7da763c9u,0x2d57beb9u,0x8b73121au,0x2df81dfeu,0x93a5a7c2u,0xbe693215u,
+ 0x974e6226u,0xd0ab3f8bu,0x1d20653cu,0x4f6e6534u,0x63e03907u,0xbf8f5f50u};
+/* the content packs the overlay ships (the v7.212 list) */
+static const uint8_t content_packs[]={19,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,50,70,53,54,56,57,58,59,60,72,73,74,75,76,77,78,95,97,99,20,55,66,67,90,15,79,80,104,105,106,107,108,109,111,112,113,114,115,116,117,118,119,121,122,123,124};
+#pragma clang section rodata=""
+U3H int u3h_stat_class(uint32_t stat){
+ for(int i=0;i<12;i++)if(stat_class_ids[i]==stat)return i<3?1:i<8?2:3;
+ return 0;}   /* 1 inverse, 2 "+", 3 lower helps, 0 other */
+U3H uint32_t u3h_stat_flag2_id(void){return stat_class_ids[6];}
+U3H const char *u3h_taunt_row_name(uint32_t row){return taunt_row_name119(row);}
+U3H const uint8_t *u3h_content_packs(uint32_t *count){*count=(uint32_t)sizeof content_packs;return content_packs;}
 /* ===== r2 exports (merge-prep p3: G30-G40, S01-S03): one-line U3H exports the reimpl2 parts call ===== */
 U3H void u3h_n09_reset(uintptr_t base){n09_reset(base);}   /* G30, G36 */
 U3H void u3h_n02_arm(uint32_t now){n02_gone=0;n02_tarm=now;}   /* G30, G36 */
 U3H void u3h_rp_tick(uintptr_t base,void *s){rp_tick(base,(ProfileState*)s);}   /* G33 */
 U3H void u3h_fi_netinit(uintptr_t base,void *s){fi_netinit(base,(ProfileState*)s);}   /* G39 */
+U3H const char *u3h_multi_all_actor(uint32_t i){const char *p=g01_name(i);return *p?p:0;}   /* S02; interim (plan 4.4): answers from the old list g01_names until B13 */
 U3H volatile uint8_t *u3h_elim_send(void){return &lnb_elim_tx;}   /* G35 */
 U3H uint32_t *u3h_onm(void){return (uint32_t*)&onm;}   /* G36, S01 */
 U3H void u3h_onm_arm(uintptr_t base){onm_arm(base);}   /* G36 */
@@ -11691,91 +11722,13 @@ U3H int32_t u3h_pl_send(const void *data,uint32_t size,uint32_t ip,uint32_t port
 U3H int32_t u3h_pl_recv(uintptr_t base,void *buffer,uint32_t size,uint32_t *ip,uint32_t *port){return pl_recv_fn?pl_recv_fn(base,buffer,size,ip,port):-2;}   /* G11 */
 U3H void u3h_onb_addr_reset(void){onb_addr_reset();}   /* G13 */
 /* ===== end of r2 exports (p1) ===== */
-/* ===== values of the PS3 game (begin) =====
- * Names and numbers that only the PS3 game has: its list of taunts, the animation packages of its civilians, the weapon
- * actors that a session keeps loaded, the place of the weapon panel and how the stats of a hat read. None of them is in
- * this source: the import reads them from the player's own PS3 files into u3-ps3-values.bin, and the launcher puts that
- * file into the game's /data. Little endian (u3mp/patcher/importer/ps3values.cpp): "U3PV", u32 version 1, then records:
- * u32 kind, u32 count, u32 bytes, data.
- * The launcher leaves that file away while the data of another server is in place, because its other records belong to one
- * server. The records used here do not, so the helper keeps them in a file of its own (u3-ps3-names.bin, the same form)
- * and reads that one when the import's file is not there.
- * Each record is taken once, into memory of its own (every read uses the read buffer again). A record that is missing or
- * not as expected is left out; the game then goes on without it: no name (nothing more is loaded), the weapon panel where
- * PS4 has it, no class for a stat. */
-namespace ps3v {
-enum:uint32_t{TAUNTS=1,CIVILIANS=3,WEAPON_ACTORS=4,PANEL_PLACE=5,STAT_CLASSES=6,FLAG_STAT=7};   /* the record kinds used here */
-/* all zero = not there. Texts lie one after another, each with its end zero; an empty text ends the list */
-static char taunts[0x600] EXT_BSS,civilians[0x80] EXT_BSS,weapon_actors[0x400] EXT_BSS;
-static uint32_t panel_place[2] EXT_BSS,stat_classes[12] EXT_BSS,flag_stat[1] EXT_BSS;
-EXT static uint32_t word(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
-/* exactly `count` texts of 1..63 letters and nothing behind the last one */
-EXT static void take_texts(char *list,uint32_t room,const uint8_t *d,uint32_t count,uint32_t bytes){
- if(list[0]||bytes>=room)return;
- uint32_t texts=0,letters=0;
- for(uint32_t k=0;k<bytes;k++){
-  if(d[k]){if(++letters>63)return;}
-  else{if(!letters)return;letters=0;texts++;}}
- if(letters||texts!=count)return;
- while(bytes--)list[bytes]=(char)d[bytes];}   /* from the end: the list is there as soon as its first letter is */
-/* exactly `want` words */
-EXT static void take_words(uint32_t *to,uint32_t want,const uint8_t *d,uint32_t count,uint32_t bytes){
- if(to[0]||count!=want||bytes!=4*want)return;
- while(want--)to[want]=word(d+4*want);}
-/* the file's n bytes at b; a record that goes past the end ends it */
-EXT static void take(const uint8_t *b,uint32_t n){
- if(n<8||word(b)!=0x56503355u||word(b+4)!=1)return;   /* "U3PV", version 1 */
- for(uint32_t at=8;n-at>=12;){
-  const uint32_t kind=word(b+at),count=word(b+at+4),bytes=word(b+at+8);
-  const uint8_t *d=b+at+12;
-  if(bytes>n-at-12)return;
-  if(kind==TAUNTS)take_texts(taunts,sizeof(taunts),d,count,bytes);
-  else if(kind==CIVILIANS)take_texts(civilians,sizeof(civilians),d,count,bytes);
-  else if(kind==WEAPON_ACTORS)take_texts(weapon_actors,sizeof(weapon_actors),d,count,bytes);
-  else if(kind==PANEL_PLACE)take_words(panel_place,2,d,count,bytes);
-  else if(kind==STAT_CLASSES)take_words(stat_classes,12,d,count,bytes);
-  else if(kind==FLAG_STAT)take_words(flag_stat,1,d,count,bytes);
-  at+=12+bytes;}}
-static const char names_path[]=PLAT_DATA_DIR "/u3-ps3-names.bin";
-/* the records of the n bytes at b that are used here, into the helper's own file */
-EXT static void keep(ProfileState *s,const uint8_t *b,uint32_t n){
- if(!taunts[0]||n<8)return;   /* an old import without them: what is kept stays */
- const int64_t fd=plat_open(s,names_path,0x601,0600);if(fd<0)return;
- plat_write(s,(int)fd,b,8);
- for(uint32_t at=8;n-at>=12;){
-  const uint32_t kind=word(b+at),bytes=word(b+at+8);
-  if(bytes>n-at-12)break;
-  if(kind==TAUNTS||(kind>=CIVILIANS&&kind<=FLAG_STAT))plat_write(s,(int)fd,b+at,12+(uint64_t)bytes);
-  at+=12+bytes;}
- plat_close(s,(int)fd);}
-}   /* namespace ps3v */
-/* u3-ps3-values.bin read into game memory (16 KiB, allocated once); its length, -1 none. First at the start of the game
- * (kind 44), then for the parts of u3x_fixes.cpp that take other records of it (u3x_pv_load, u3x_cg_load) */
-EXT static int64_t ps3_file_read(ProfileState *s,const char *path,uint8_t *b){
- const int64_t fd=plat_open(s,path,0,0);if(fd<0)return -1;
- int64_t n=0;for(int64_t got;n<0x4000&&(got=plat_read(s,(int)fd,b+n,(uint64_t)(0x4000-n)))>0;)n+=got;
- plat_close(s,(int)fd);ps3v::take(b,(uint32_t)n);return n;}
+/* v7.244: /data/u3-ps3-values.bin read into game memory (16 KiB, allocated once) for u3x_pv_load; its length, -1 none */
 U3H int64_t u3h_ps3_values_read(void *s_,const uint8_t **data){
- ProfileState *s=(ProfileState*)s_;static uint8_t *b EXT_BSS;static uint8_t again EXT_BSS;*data=0;
+ ProfileState *s=(ProfileState*)s_;static uint8_t *b EXT_BSS;*data=0;
  if(!b)b=(uint8_t*)plat_alloc(0x4000u);if(!b)return -1;
- const int first=!again;again=1;
- const int64_t n=ps3_file_read(s,pv_path,b);
- if(n<0){if(first)ps3_file_read(s,ps3v::names_path,b);return -1;}
- if(first)ps3v::keep(s,b,(uint32_t)n);
- *data=b;return n;}
-/* the names by their number, 0 past the last one (r2 G54, G51, S02) */
-U3H const char *u3h_taunt_row_name(uint32_t row){return u3x_nth_name(ps3v::taunts,row);}
-U3H const char *u3h_civ_package(int which){return which<0?0:u3x_nth_name(ps3v::civilians,(uint32_t)which);}
-U3H const char *u3h_multi_all_actor(uint32_t i){return u3x_nth_name(ps3v::weapon_actors,i);}   /* the first 12: the weapon preview set */
-/* the place of the weapon panel, x and y as float patterns: 0 PS4's own, 1 the PS3 game's (S06) */
-static const float ps4_panel_place[2]={89.0f,54.0f};
-U3H const uint32_t *u3h_e01_origin(int which){return which&&ps3v::panel_place[0]?ps3v::panel_place:(const uint32_t*)ps4_panel_place;}
-/* how a stat of a hat reads: 1 as its inverse, 2 always "+", 3 better when lower, 0 any other (G53) */
-U3H int u3h_stat_class(uint32_t stat){
- for(int i=0;stat&&i<12;i++)if(ps3v::stat_classes[i]==stat)return i<3?1:i<8?2:3;
- return 0;}
-U3H uint32_t u3h_stat_flag2_id(void){return ps3v::flag_stat[0];}   /* the stat without a number that PS4's program does not hold; 0 none (G55) */
-/* ===== values of the PS3 game (end) ===== */
+ int64_t fd=plat_open(s,pv_path,0,0);if(fd<0)return -1;
+ int64_t n=0;for(int64_t got;n<0x4000&&(got=plat_read(s,(int)fd,b+n,(uint64_t)(0x4000-n)))>0;)n+=got;
+ plat_close(s,(int)fd);*data=b;return n;}
 }  /* extern "C" */
 /* ===== u3x (C++): the generated assembly block is not published =====
  * The maintainer's build compiles u3x_fixes.cpp, together with private parts that are not in this repository,

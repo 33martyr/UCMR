@@ -118,9 +118,9 @@ the new code may call `u3x_net_player_id` (pure, same values).
 | 0x17d1868 | s32 | net state; the value 2 = a match is running ("team pass" of the looks) |
 | 0x17d5c61 | u8 | "multiplayer active" (set by the network start, cleared by the shutdown) |
 | 0x17bde75 | u8 | non-zero: the menu acts for user 1 |
-| 0x17bf714 | u32 | the menu's user index otherwise. "Menu user" = 1 when the u8 at 0x17bde75 is non-zero, else this word (same rule as G23 section 3) |
+| 0x17bf714 | u32 | the menu's user index otherwise. "Menu user" = 1 when the u8 at 0x17bde75 is non-zero, else this word (same rule as G22 3.4 / G23 3.5) |
 | 0x17dd610 | pointer | array of profile objects, 0x7b00 bytes per user; null while they do not exist. The emblem of a profile: 32 bytes at profile + 0x1510 (four layers of 8 bytes) |
-| 0x17dd780 | u32 | member count of the match score object (the object is at image 0x17dd778; G30 5.1 calls it SM, count at SM + 8) |
+| 0x17dd780 | u32 | member count of the match score object (the object is at image 0x17dd778; G30 3 calls it SM, count at SM + 8) |
 | 0x17e2864 + 0xa4·j | u32 | member record j of the score object: the member's net player id (SM + 0x50ec + 0xa4·j) |
 | 0x17e384c + 0x130·j | s16 | first word of the stat block of member j (SM + 0x60d4 + 0x130·j): "this member's emblem represents its team" when it is 1 |
 | 0x1b7f114 | s16 | the game's default stat block (used when a player has no member record); same first word |

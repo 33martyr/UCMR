@@ -195,7 +195,7 @@ name).
 
 ### 3.4 Data-source requests and menu pages
 
-A request is an array of 32-bit words (G23 4.1). Fields used here:
+A request is an array of 32-bit words (G23 3.3). Fields used here:
 
 | Field | Meaning |
 |---|---|
@@ -248,7 +248,7 @@ Called with the game's normal calling convention through `game_call`.
 |---|---|---|---|---|
 | 0x7511f0 | (pointer to three u32: a game type, a map id, the text id of a record's name) | none used | the game's "select net game by type, map and name": makes the matching record the selected net game | A |
 | 0x73f630 | none | u32 | the key of the playlist the player has chosen (0 = none). It reads the menu user's profile and may reset a profile record in passing: call it exactly where section 5 says | B |
-| 0x62aa60 | (const char *format, ...) variadic | pointer: the address of the static buffer (image 0x1b676f0) | printf-style formatting into the static buffer, at most 0xff characters. It is variadic: call it through a variadic function type so that no vector-register count is announced (al = 0), as G22 section 9 says | B |
+| 0x62aa60 | (const char *format, ...) variadic | pointer: the address of the static buffer (image 0x1b676f0) | printf-style formatting into the static buffer, at most 0xff characters. It is variadic: call it through a variadic function type so that no vector-register count is announced (al = 0), as G22 3.6 says | B |
 
 ### 3.8 Ids and numbers
 

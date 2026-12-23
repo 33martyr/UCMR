@@ -4,7 +4,7 @@ Behaviour description for a reimplementation (reimpl2 pipeline, describer's docu
 do, not how the old ones were written. All offsets are hexadecimal when prefixed with 0x. "Image offset X" means the
 address `base + X`, where `base` is the game image base. All multi-byte values are little-endian; "u8 / u16 / u32 /
 s8 / s16 / s32" are unsigned / signed integers of that width, "pointer" is 8 bytes. Names follow
-`G22_rank_xp.md`, `G23_boosters.md` (the string id rule, 14.1 there), `G24_kickbacks.md` and `G28_medals_records.md`.
+`G22_rank_xp.md`, `G23_boosters.md` (the string id rule, 3.9 there), `G24_kickbacks.md` and `G28_medals_records.md`.
 
 Float work of this group is small: four products "integer × booster value", one sum of three squares, one
 addition of 1.5. Every float step is a single-precision operation on 32-bit patterns with the `f_*` tools of
@@ -122,7 +122,7 @@ Declare them; do not reimplement them.
 | `u3h_kr_30feec` | `int u3h_kr_30feec(uintptr_t base)` | existing C export; after integration it reaches `u3x_kr_30feec` (4.3) | A (4.13) |
 | `u3h_kr_statw` | `uint32_t u3h_kr_statw(uintptr_t base, uint32_t index)` | existing C export: the weapon id of a weapon stat index (0 when out of range). For an index below 0x13 it only reads the image; from 0x13 on it first makes one game call 0x11f2bf0(0x9e354807) | B |
 | `u3h_kr_np_by_id`, `u3h_kr_prec`, `u3h_kr_stat` | as 2.1 (`u3h_kr_prec(uint8_t *S, uint8_t *np)`) | existing C exports over part A's functions | B |
-| `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *name)` | existing C export: the string id of a name (G23 14.1: 32-bit CRC, polynomial 0x04C11DB7, most significant bit first, start 0, no final inversion). Pure; how often it is called is not part of the behaviour | B |
+| `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *name)` | existing C export: the string id of a name (G23 3.9: 32-bit CRC, polynomial 0x04C11DB7, most significant bit first, start 0, no final inversion). Pure; how often it is called is not part of the behaviour | B |
 | float-result call | `uint32_t u3x_float_call(uintptr_t fn, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3)` | calls the game function `fn` with four integer arguments and returns the 32-bit pattern of its single-precision result. Today this is the file-private `call_float` of the animation lookups group (G51); see section 7, question 1 | B |
 
 "NGM" below = the net game manager, image 0x17cb060.
@@ -306,7 +306,7 @@ character + 0xb0, same word layout.
 
 ### 3.7 Ids
 
-Single ids, with their names where the string id rule (G23 14.1) gives exactly the id (checked by computing the
+Single ids, with their names where the string id rule (G23 3.9) gives exactly the id (checked by computing the
 CRC; the new code may use either the number or `u3h_crc_sid` of the name):
 
 | Id | What | Name |
@@ -349,7 +349,7 @@ give exactly the five old values (checked by computing the CRC of each name):
 | 5 | "net-kill-heavy" |
 
 The new code holds the names (as U3X_RO character arrays) and obtains each id with `u3h_crc_sid` (or its own
-bit-by-bit CRC of G23 14.1). No literal list of the ids.
+bit-by-bit CRC of G23 3.9). No literal list of the ids.
 
 ## 4. Behaviour
 
@@ -651,7 +651,7 @@ Part B (stubs for `u3h_kr_np_by_id`, `u3h_kr_prec`, `u3h_kr_stat`, `u3h_kr_statw
    different word. Kept as it is (see question 2).
 5. In 4.20 the "multiple of every" test passes for a count of 0, which can happen when the newest record is not
    counted; then ammunition is given although no category kill is in the history.
-6. Symbol lookups go straight to 0x11f2e30, which (G24 section 3) stops the game for a symbol whose module is not
+6. Symbol lookups go straight to 0x11f2e30, which (G24 3.2) stops the game for a symbol whose module is not
    loaded. The old code relies on the multiplayer scripts being loaded during a match. Kept.
 7. `u3x_weapon_definition` makes its lookup call before it tests `w` = 0.
 8. `u3x_ai_kill_points` returns the default 100 unscaled (no co-op factor, no difficulty factor) when the kind is

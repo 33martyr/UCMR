@@ -83,16 +83,16 @@ The parts do not call each other.
 
 | Name | Signature | Effect |
 |---|---|---|
-| `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *name)` | string id of a name by G23 14.1 (CRC, polynomial 0x04C11DB7, MSB first, start 0, no final inversion). Pure |
-| `u3x_strcasecmp` | `int u3x_strcasecmp(const char *a, const char *b)` | G18 section 9: compare ignoring ASCII case; -1, 0, 1 |
+| `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *name)` | string id of a name by G23 3.9 (CRC, polynomial 0x04C11DB7, MSB first, start 0, no final inversion). Pure |
+| `u3x_strcasecmp` | `int u3x_strcasecmp(const char *a, const char *b)` | G18 4.1: compare ignoring ASCII case; -1, 0, 1 |
 | `u3x_v_command` | `uint32_t *u3x_v_command(void *visitor, uint16_t type, uint16_t words)` | G52 4.1: reserves one command (writes word 0 = type, length; advances the position) and returns its word 0, or null |
 | `u3x_v_max` | `void u3x_v_max(void *visitor, uint32_t index)` | G52 4.1: raises the buffer's highest instance index |
 | `u3h_gate_closed` | `int u3h_gate_closed(uintptr_t base, int32_t *ev)` | G38 2.2: 0 while multiplayer is active; else answers empty text and returns 1 |
 | `u3h_set_text` | `void u3h_set_text(int32_t *ev, const char *t)` | stores `t` as the request's text answer (pointer at ev byte 0x40) |
-| `u3x_sym_table` | `uint8_t *u3x_sym_table(void *s, uint32_t id)` | G19 section 3: data of a script symbol through the state's lookup (pointer at s + 656), or null |
+| `u3x_sym_table` | `uint8_t *u3x_sym_table(void *s, uint32_t id)` | G19 2.2: data of a script symbol through the state's lookup (pointer at s + 656), or null |
 | `u3x_has_digit` | `int u3x_has_digit(const char *text)` | G38 2.2: 1 when the text holds '0'..'9' |
-| `u3x_page_tab_text` | `uint32_t u3x_page_tab_text(uintptr_t base, void *s)` | G19 section 10: text id of the selected tab of the top page, or 0 |
-| `u3x_players_met_fetch` | `void u3x_players_met_fetch(uintptr_t base, void *s)` | G19 6.2: the Players Met refresh |
+| `u3x_page_tab_text` | `uint32_t u3x_page_tab_text(uintptr_t base, void *s)` | G19 4.6: text id of the selected tab of the top page, or 0 |
+| `u3x_players_met_fetch` | `void u3x_players_met_fetch(uintptr_t base, void *s)` | G19 5.4: the Players Met refresh |
 
 ## 3. Game facts
 
@@ -113,7 +113,7 @@ The parts do not call each other.
   each; s32 base value at +0x1c, s32 step at +0x24 of an entry).
 - **UI texture table** (`u3x_icon_index`): u16 count at +2, pointer to entries at +8, 40-byte entries, icon id u32
   at entry +8.
-- **Friend entry** (`u3x_friend_in_game`, G18 4.1): presence title text (NUL-terminated) at +0x28, s32 presence
+- **Friend entry** (`u3x_friend_in_game`, G18 3.4): presence title text (NUL-terminated) at +0x28, s32 presence
   state at +0x1b0.
 - **Multiplayer record** (`u3x_count_quit`): u32 "in a match" at +0x558, u32 quit counters at +0x5b0 and +0x1f24.
 - **Visitor record** (G50 3.2): u8 abort +0x14c, u8 active +0x14d, s32 kind +0x150.

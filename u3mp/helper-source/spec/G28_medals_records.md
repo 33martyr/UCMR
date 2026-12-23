@@ -8,8 +8,8 @@ address `base + X`, where `base` is the game image base. All multi-byte values a
 u8 / u64 / s64" are unsigned / signed integers of that width, "pointer" is 8 bytes. "Word n" of a request means the
 32-bit word at byte offset 4·n. A "float pattern" is the 32-bit pattern of a single-precision float, carried in a
 u32. Names and conventions follow `G22_rank_xp.md`, `G23_boosters.md`, `G24_kickbacks.md` and `G27_treasures.md`
-("menu user", "native k", ea[n] / eb[n], "text answer", image answers, `u3x_sym_table`). Read G23 sections 4.1 to
-4.6 first: this document refers to them and does not repeat them.
+("menu user", "native k", ea[n] / eb[n], "text answer", image answers, `u3x_sym_table`). Read G23 sections 3.1 to
+3.5 first: this document refers to them and does not repeat them.
 
 Only one function of this group has float arithmetic (the stat bar, 4.12). Two float patterns are stored as plain
 32-bit words elsewhere (4.4, 4.5).
@@ -40,7 +40,7 @@ texts name / description / "earned N" / points, the medal picture, selection, co
   player's profile, are answered by the helper; everything else goes to the game's own source.
 - *The Records rows in LAN play* (`u3x_n32_call`): the game shows three Records rows while its LAN byte is set and
   five online. The helper shows five (the two online-only rows and the three LAN rows; v7.256: no Message of the Day row).
-  `u3x_n32_call` is the row translation; it is called by the Records list source `u3x_records_source` (G22 6.5,
+  `u3x_n32_call` is the row translation; it is called by the Records list source `u3x_records_source` (G22 4.8,
   which also owns the Legacy row's picture) and by nothing else. `u3x_n32_records` (existing, stays) says whether
   this mode is on.
 - *The player card's tab bar and body* (`u3x_n32_retag`, `u3x_n32_source`): the script data has only an "online"
@@ -143,12 +143,12 @@ pointer or null.
 | `u3h_fmt_int` | `char *u3h_fmt_int(char *o, char *end, int64_t v, int32_t commas)` | writes `v` in decimal from `o` on, never at or beyond `end`: a leading "-" for a negative value, and with `commas` non-zero a comma between groups of three digits. Returns the position after the last character written; writes no NUL | A |
 | `u3h_current_tab` | `uint32_t u3h_current_tab(uintptr_t base, void *s)` | text id of the tab shown on the active menu page; 0 when there is none (G26) | A |
 | `u3x_sym_table` | `uint8_t *u3x_sym_table(void *s, uint32_t id)` | the data of a script symbol: one call of the state's lookup function (pointer at `s` + 656) with `id`; null when that pointer, the returned handle or the pointer the handle holds is null (G27). "Lookup of X" always means one such call, no caching | A, C |
-| `u3h_player_profile` | `uint8_t *u3h_player_profile(uintptr_t base)` | pure read: the profile object of the menu user (G23 4.5), or null when the profile array pointer is null or the menu user is 4 or more | B, C |
+| `u3h_player_profile` | `uint8_t *u3h_player_profile(uintptr_t base)` | pure read: the profile object of the menu user (G23 3.5), or null when the profile array pointer is null or the menu user is 4 or more | B, C |
 | `u3h_show_dialog` | `void u3h_show_dialog(uintptr_t base, void *s, uint32_t body, uint32_t title, uint32_t action, int32_t buttons, uint32_t extra, uint32_t close)` | fills the game's message dialog record with these six words and opens the dialog page; does nothing when the dialog record or the show-page function is missing (G26) | B, C |
 | `u3h_onb_mode` | `int u3h_onb_mode(void)` | pure read: the play mode word of the C part; 2 = offline mode | (inside `u3x_n32_mode`) |
 | `u3h_active_page` | `uint32_t u3h_active_page(uintptr_t base)` | pure read: id of the menu page on top of the game's page stack; 0 when there is none (G26) | C |
 | `u3h_show` | `int u3h_show(uintptr_t base, void *s, uint32_t page, int silent)` | shows a menu page by id through the state's show-page function (which it does not test for null). The page's activation runs inside this call. The result is not used here | C |
-| `u3h_lg_rec` | `uint8_t *u3h_lg_rec(uintptr_t base, void *s, uint8_t *p)` | the multiplayer record of a profile object, `p` + 0x248, after the lazy default of G22 section 10. `p` must not be null | C |
+| `u3h_lg_rec` | `uint8_t *u3h_lg_rec(uintptr_t base, void *s, uint8_t *p)` | the multiplayer record of a profile object, `p` + 0x248, after the lazy default of G22 4.1. `p` must not be null | C |
 | `u3h_i05_state` | `void *u3h_i05_state(void)` | address of the "whose card" mark in the C part (3.7) | C |
 | `u3x_same_player` | `int u3x_same_player(const uint8_t *selected, const uint8_t *id)` | existing C++ function (stays), pure: 1 when `selected` is not empty and both texts are equal up to their NUL, at most 32 bytes compared; else 0 | C |
 | `u3x_remove_name` | `void u3x_remove_name(uint8_t *names, uint32_t count, uint32_t index, uint32_t bytes)` | existing C++ function (stays): in an array of `count` names of `bytes` bytes each, the names after `index` move down one place and the last one is cleared | C |
@@ -202,9 +202,9 @@ Counters are plain 32-bit increments (wrapping) unless section 4 says otherwise.
 | 0x78 | 0x210 bytes | the LAN profile store (3.13) |
 | 648 | pointer to function | show-page function (used through `u3h_show` / `u3h_show_dialog`) |
 | 656 | pointer to function | script symbol lookup (used through `u3x_sym_table`) |
-| 768 + 8·k | pointer to function | "native k" (G23 4.2). Any of them may be null |
+| 768 + 8·k | pointer to function | "native k" (G23 3.2). Any of them may be null |
 | 0x2800 | 0x210 bytes | the medal list state, owned by part A |
-| 0x2b00 | at least 231 bytes | a text buffer shared with the treasures list (G27 4.1); the points line is composed here |
+| 0x2b00 | at least 231 bytes | a text buffer shared with the treasures list (G27 3.2); the points line is composed here |
 
 Natives used here (the game function each normally holds is given for orientation only; always call through the
 pointer in the state object):
@@ -213,7 +213,7 @@ pointer in the state object):
 |---|---|---|---|
 | 13 | (u32 symbol id) | pointer to the symbol's value, or null | 0x11f2e30 |
 | 19 | (image 0x17bb878, pointer to a medal record, u32 user) | u32: how often the user earned the medal | 0x5ada60 |
-| 20 | (image 0x1b31128, pointer to a NUL-terminated texture name) | a texture object or null; a miss queues the load (G22 4.2) | 0x1189430 |
+| 20 | (image 0x1b31128, pointer to a NUL-terminated texture name) | a texture object or null; a miss queues the load (G22 3.2) | 0x1189430 |
 
 The medal list state (offsets from `s` + 0x2800):
 
@@ -230,7 +230,7 @@ The layout is kept (the old-versus-new test compares the state object). The stat
 
 ### 3.3 Data-source requests
 
-As G23 4.1. The fields this group uses:
+As G23 3.3. The fields this group uses:
 
 | Field | Meaning |
 |---|---|
@@ -289,11 +289,11 @@ medal's index:
 | 0x18 | pointer | the name of the medal's picture, a NUL-terminated texture path (may be null) |
 | 0x20 | s32 | points value |
 
-**The tab table**, symbol 0xf1514340 (as G19 section 10): u32 number of rows at +0; pointer to the rows at +8. A row is
+**The tab table**, symbol 0xf1514340 (as G27 3.4): u32 number of rows at +0; pointer to the rows at +8. A row is
 0x20 bytes: +0 u32 page id, +4 u32 LAN value (0 or 1), +0x10 pointer to the tabs, +0x18 s32 index of the selected
 tab. A tab is 0xc bytes: +0 u32 text id of the tab.
 
-**Symbol 0xc27df04c** (as G22 section 10): a value copied into a fresh record; its data starts with that u32.
+**Symbol 0xc27df04c** (as G22 4.1): a value copied into a fresh record; its data starts with that u32.
 
 ### 3.6 The Records rows (game data)
 
@@ -304,12 +304,12 @@ the online table at run time.
 
 ### 3.7 Profile objects, the viewed profile, the "whose card" mark
 
-Profile objects and "menu user": G23 4.5. A profile object is 0x7b00 bytes. Fields used here:
+Profile objects and "menu user": G23 3.5. A profile object is 0x7b00 bytes. Fields used here:
 
 | Offset | Type | Meaning |
 |---|---|---|
-| 0x248 | 0x2828 bytes | the multiplayer record (G22 4.1); u32 at 0x248 = format version, 0x56 |
-| 0x74c | u32 | record + 0x504, the cash (G22 section 10) |
+| 0x248 | 0x2828 bytes | the multiplayer record (G22 3.5); u32 at 0x248 = format version, 0x56 |
+| 0x74c | u32 | record + 0x504 (G22 3.5) |
 | 0xac8 | u32 | the "DLC" setting of row 11; 0 = on |
 | 0x215c | u32 | the "Hat Stats" setting of row 10; 0 = on |
 | 0x7ac0 | text | the player's id (name), NUL-terminated |
@@ -424,7 +424,7 @@ Part C:
 
 **Record defaults (8 words).** The old code reached a literal copy of the eight default words of a fresh
 multiplayer record (inside the old function `u3x_record_defaults`). The new code must not contain them: it reads
-them from the running game exactly as G22 section 10 says: eight consecutive 12-byte entries from image offset
+them from the running game exactly as G22 3.11 (a) says: eight consecutive 12-byte entries from image offset
 0x662812, entry k at 0x662812 + 12·k: 4 instruction bytes, then an s32 = the destination offset **from the profile
 object**, then a u32 = the value. (Unaligned 32-bit reads. Checked for this group against the PS4 image: the eight
 entries are the old code's eight words at the old code's offsets.) Used by 4.13 only.
@@ -599,7 +599,7 @@ while `u3h_onb_mode()` is not 2. `u3x_n32_records(base)`: non-zero when bit 0 of
 
 ### 4.9 `u3x_n32_call(base, ev, s, native)`
 
-The caller (G22 6.5) calls it only while `u3x_n32_records` holds. The list then has five rows (v7.256: the Message of the Day row is removed): 0 and 1 = rows 0 and
+The caller (G22 4.8) calls it only while `u3x_n32_records` holds. The list then has five rows (v7.256: the Message of the Day row is removed): 0 and 1 = rows 0 and
 1 of the game's online table (3.6); 2, 3 and 4 = the game's LAN rows 0, 1 and 2 (Legacy).
 `native` answers with the LAN rows, because the LAN byte is set.
 
@@ -683,7 +683,7 @@ The rectangle and colour buffers passed to 0x647470 are four floats each, 16-byt
 
 ### 4.13 `u3x_stats_defaults(base, s, object)`
 
-Makes the multiplayer record inside `object` a fresh one: the same writes as the record reset of G22 section 10, without
+Makes the multiplayer record inside `object` a fresh one: the same writes as the record reset of G22 4.1, without
 its load-state write and without its conditions.
 
 - The 0x2824 bytes from `object` + 0x24c are cleared.
@@ -738,7 +738,7 @@ G = the u32 at image 0x1b6a400 (3.8); "store" = the LAN profile store at `s` + 0
 ## 5. Test scenarios
 
 Parts A and B and most of part C can be tested with a fake image (the fields of 3.8, the Records rows, the profile
-array and menu user fields of G23 4.5, the 96 bytes of 3.12), a state object with recording stand-ins for its
+array and menu user fields of G23 3.5, the 96 bytes of 3.12), a state object with recording stand-ins for its
 function pointers (lookup, natives 13, 19, 20, platform open / close / rename), the two script tables in test
 memory, and recording stubs for the functions of the "calls" table of section 2 and for the game functions of 3.9.
 Compare memory (request, state object, image fields, counters, the helper's state block), results, and the order

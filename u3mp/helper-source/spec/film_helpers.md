@@ -1,4 +1,4 @@
-# film_helpers: float helpers, the call bridge, camera spawn, overrides, bookmarks (b003)
+# film_helpers: float helpers, the call bridge, blend and power maths, camera spawn, overrides, bookmarks (b003)
 
 Group of the clean-room pipeline (reimpl2): the parts of work groups G01 and G02 that `film_maths.md` and
 `film_cameras.md` do not cover. Old code: v7.212, `u3_lan_profiles.c` hand-written part (lines 5100 to 5456) and
@@ -11,6 +11,10 @@ Covered here:
 |---|---|---|
 | `fbits`, `bitsf`, `rd_f`, `rp_fsel`, `kf`, `rp_sqrt` | C, inline one-liners | float helpers (4.1) |
 | `rp_fcall` | C file, top-level assembly | call bridge for game functions with float register arguments (4.2) |
+| `rp_powf` | C, inline | x87 power (4.3) |
+| `rp_sinq`, `rp_slerp` | C, inline | sine by quadrant reduction, quaternion blend (4.4) |
+| `rp_follow_dir` | C | flat direction of the Follow camera (4.5) |
+| `rp_cam_mode12` | C | free camera step of camera modes 1 and 2 (4.6) |
 | `u3x_camera_spawn`, `u3x_camera_rerecord`, `u3x_camera_type` | C++ | camera spawn, camera re-record, the two rebuilt camera types (4.7) |
 | `u3x_rp_hud_flag` | C++ | HUD flag with element stamping (4.8) |
 | `u3x_rp_trk_by_id`, `u3x_rp_isa` | C++ | tracker by network id, class test (4.9) |
@@ -18,9 +22,12 @@ Covered here:
 | `u3x_bookmark_create` | C++ | film bookmark snapshot (4.11) |
 | `rp_screenshot_step` | C++, file-private | screenshot request step (4.12) |
 
-The power, the sine with the blend and the flat direction are not described here any more: see `film_maths.md` (6.5 blend, 6.9
-power inside the render settings) and `film_cameras.md` (6.2 flat direction of the Follow camera). The free camera step of camera
-modes 1 and 2 (`u3x_rp_cam_mode12`) is in section 10 of `film_cameras.md`.
+Overlap, to be settled by whoever merges the specs (see section 8): `film_cameras.md` also describes
+`rp_cam_mode12` (its 4.8), the flat direction (its 4.3 step 9) and the blend with its sine (its 4.6);
+`film_maths.md` also describes the blend with its sine (its 4.11) and the power (its 4.12, as an internal step of
+the render-variable function). Sections 4.3 to 4.6 here describe the same behaviour and agree with them in the
+operation sequence; they add the exact rounding of the shipped build, value by value (it differs between the three
+inlined copies of the sine). Implement each of them once.
 
 ## 1. Purpose and callers
 
@@ -31,11 +38,15 @@ per-frame function is `u3x_rp_update`.
 |---|---|---|
 | float one-liners | every float function of the film block (C); `kf`, `fbits`, `bitsf` also from other C sections (game time, colour and exposure code of other groups) | - |
 | bridge `rp_fcall` | only through the export `u3h_rp_fcall`, from `u3x_camera_rerecord`, `u3x_rp_send`, `u3x_ovr_blend`, `u3x_ovr_scale`, `u3x_ovr_byte` | whenever a game function needs a float in xmm0 |
-| `u3x_camera_spawn` | free camera step; follow / fixed camera step (`film_cameras.md` section 10); C wrapper `rp_cam_spawn` | no live camera yet |
+| power | the render-variable function (`rp_render_vars`, see `film_maths.md`), once per frame while the film's colour settings are applied | exponent always 2.2 |
+| blend, sine | the death look (`film_cameras.md` 4.5), once per frame while the followed player is dead | - |
+| flat direction | the Follow setter (`film_cameras.md` 4.3) | every frame an orbit camera exists |
+| free camera step | `u3x_rp_update` through the export `u3h_rp_cam_mode12`, at the start of the update | camera mode 1 or 2 |
+| `u3x_camera_spawn` | free camera step; follow / fixed camera step (`film_cameras.md` 4.2); C wrapper `rp_cam_spawn` | no live camera yet |
 | `u3x_camera_rerecord` | free camera step; C wrapper `rp_rerecord_cam` | every 9 clock ticks |
 | `u3x_camera_type` | follow / fixed camera step; C wrapper `rp_camtype` | before a Follow / Fixed spawn |
-| `u3x_rp_hud_flag` | scope HUD (`film_cameras.md` 6.4); C wrapper `rp_hud_flag` | flags 8 and 0x40 |
-| `u3x_rp_trk_by_id` | Fixed setter (`film_cameras.md` section 10); C wrapper `rp_trk_by_id` | - |
+| `u3x_rp_hud_flag` | scope HUD (`film_cameras.md` 4.7); C wrapper `rp_hud_flag` | flags 8 and 0x40 |
+| `u3x_rp_trk_by_id` | Fixed setter (`film_cameras.md` 4.4); C wrapper `rp_trk_by_id` | - |
 | `u3x_rp_isa` | camera steps (C wrapper `rp_isa`); also the C code at line 3616 (class 0xa5a63e9b, another group) | - |
 | `u3x_rp_send` | scope HUD (C wrapper `rp_send`); `u3x_rp_update` (play, pause, camera mode messages) | - |
 | `u3x_ovr_blend` | render-variable function (C wrapper `ovr_blend`), up to 26 times per frame | - |
@@ -66,6 +77,15 @@ wrappers and the C++ callers stay as they are):
 | `void u3x_ovr_byte(uintptr_t base, uint32_t hash, uint8_t *addr, const uint8_t *val, int32_t frames, int32_t time)` | override id; address of the byte; pointer to the value byte; hold frames; time offset |
 | `void u3x_bookmark_create(uintptr_t base, uint8_t *bm, int32_t t)` | a bookmark slot (0x30 bytes); the film clock time |
 | `int rp_screenshot_step(uintptr_t base, uint8_t *st, uint8_t *own)` | file-private (anonymous namespace), called only by `u3x_rp_update`; returns 1 |
+
+New functions for what is still C (proposed names; the first two are the names `film_cameras.md` already uses):
+
+| new function | replaces | parameters / result | C wrapper that remains |
+|---|---|---|---|
+| `void u3x_rp_cam_mode12(uintptr_t base, uint8_t *st, uint8_t *own)` | `rp_cam_mode12` | base; the state object; the owner | `rp_cam_mode12(base, st, own)` forwards unchanged (reached through `u3h_rp_cam_mode12`); or `u3x_rp_update` calls it directly and the export goes away |
+| `void u3x_rp_slerp(const float *q0, const float *q1, uint32_t t_bits, float *out)` | `rp_slerp` + `rp_sinq` | two quaternions (4 floats each, in memory), the blend factor as a float pattern, 4 floats out (may be the buffer of q0 or q1: all inputs are read before the first output is written). Same signature as in `film_maths.md` and `film_cameras.md` | none: its only caller (the death look) moves to C++ with it |
+| `void u3x_rp_follow_dir(uint8_t *cam)` | `rp_follow_dir` | a Follow camera object: reads the rotation at +0x1f0, writes the 3 floats at +0x1c4 | none: only the Follow setter calls it |
+| `uint32_t u3x_rp_pow_mul(uint32_t x_bits, uint32_t y_bits, uint32_t factor_bits)` | `rp_powf` and the product its caller forms | patterns of base, exponent and a factor; returns the pattern of F32(factor x POW(x, y)), the power not rounded before the product (4.3). Only needed when the power is not written inside the render-variable function, as `film_maths.md` 4.12 has it | none: only the render-variable function uses it |
 
 The float one-liners get no exported form (they take or return floats): the C++ part's `x87_bits`, `x87_float`,
 `x87_const` and `rd<float>` are the same contracts as `fbits`, `bitsf`, `kf`, `rd_f`; SEL and the x87 square root
@@ -105,7 +125,7 @@ xmm3 = 0 and al = 4), and that is kept.
 | `uint8_t *u3h_camera_manager(uintptr_t base)` (C part) | the screen-0 camera manager: the object of the handle at image 0x1d52b80; when there is none it raises the game's assert (handler at 0x1bf27b8, then interrupt 0x41) and returns null |
 | `uint8_t *u3x_rp_h(const uint8_t *handle)` | a handle is {u64 pointer to an object slot, u32 id at +8}; returns the object in the slot when slot pointer, id and object are non-zero and the object's u32 at +0x7c equals the id, else null |
 | `void u3x_frame_make(uint8_t *frame, const uint8_t *location)` | writes a frame without binding: all zero, the two marker words 0x7fcccccc, parent rotation (0, 0, 0, 1), local position and rotation = the 0x20 bytes of the location |
-| WORLD(frame) = `void u3x_rp_frame_world(uintptr_t base, uint8_t *frame, float *out)` | `film_maths.md` 6.6: refreshes the frame's parent, then world location (8 floats) = parent after local |
+| WORLD(frame) = `void u3x_rp_frame_world(uintptr_t base, uint8_t *frame, float *out)` | `film_maths.md` 4.8 (old `bf_world`): refreshes the frame's parent, then world location (8 floats) = parent after local |
 | `void u3x_camera_cinema_set(uint8_t *cam, const void *location)` | Cinema camera: position +0x1e0, rotation +0x1f0, byte +0x224 = 1 |
 | `void u3x_stream_write(uintptr_t base, uint8_t *stream, uint32_t value, uint32_t n)` | writes the low n bits of value at the stream's bit position (most significant bit first, 32-bit words), adds n to the position (u32 +8) and raises the game's assert when the new position is past the capacity (u32 +0xc) |
 | `uint32_t *u3x_rp_pad(uintptr_t base)` | address of pad 0's "pressed buttons" word: (pointer at image 0x16e2fa0) + 0x874 |
@@ -199,6 +219,10 @@ read at run time):
   pattern is a 32-bit float; every result written to memory or returned as a pattern is F32.
 * The formulas give the exact sequence and grouping of the elementary operations. Each operation is one x87
   operation at register precision unless F32 is written around it. Do not re-associate.
+* Because the old helpers are inlined into their callers, the compiler decided where intermediates are rounded
+  (it rounds a value only when it puts it into a 4-byte stack slot). Sections 4.3 to 4.5 state the rounding of the
+  shipped v7.212 object code (read from its assembly). Where this differs from what the old source text suggests,
+  the place is marked "(shipped)"; section 8 says what that means for the test.
 * SEL(a, b, c): b when a >= 0, otherwise c; a NaN `a` gives c; -0.0 counts as >= 0.
 * Comparisons are ordered: any comparison with a NaN is false.
 * An integer converted to float is loaded exactly (not rounded to 24 bits) unless F32 is written. Float to integer
@@ -232,9 +256,105 @@ The result is the callee's rax, unchanged. The bridge reads all of r before the 
 afterwards; it keeps the callee-saved registers. Every caller in this group zeroes all 14 slots first and never
 reads r[13].
 
-### 4.3 to 4.6
+### 4.3 POW(x, y) and `u3x_rp_pow_mul` (old `rp_powf`)
 
-Described in `film_maths.md` and `film_cameras.md` (see the top).
+POW takes two 32-bit floats and yields a register-precision value:
+* x == 0 (either sign): +0.0.
+* x < 0: z = x - x, result z / z: a NaN (for a finite x this is 0 / 0, the x87 default NaN; stored as a float it is
+  0xffc00000).
+* otherwise (x > 0, or x a NaN), with the x87 transcendental operations: L = y x log2(x) (one operation, the x87
+  "y log2 x" instruction); I = L rounded to an integer in the current rounding mode (nearest, ties to even);
+  F = L - I; R = (2^F - 1) + 1.0 (the x87 "2^x - 1" instruction, then the addition); result = R x 2^I (the x87 scale
+  instruction). Consequences to keep: POW(1, y) = 1.0 exactly; POW(+infinity, y) for y > 0 is a NaN (infinity minus
+  infinity in F); a NaN x gives a NaN.
+* The result is not rounded to 32 bits. (shipped) The only caller multiplies four 32-bit floats with it, and each
+  product is formed with the unrounded power and then rounded: value_k = F32(factor_k x POW(x, 2.2)).
+
+`u3x_rp_pow_mul(x_bits, y_bits, factor_bits)` returns the pattern of F32(factor x POW(x, y)). Calling it four times
+with the same x and y gives the four values of the old code (the power is a pure function of x and y).
+
+The four x87 transcendental instructions define the result; their last bits are a property of the processor, so
+old and new can only be compared on the same machine, and the new code has to use the same four operations in the
+same order. This is the standard x87 exponentiation and carries no game-specific expression.
+
+### 4.4 SIN and the blend `u3x_rp_slerp(q0, q1, t_bits, out)` (old `rp_sinq`, `rp_slerp`; PS3 f_a6e818 / 1.19 f_a82dbc)
+
+Spherical interpolation of two quaternions in the branch-free PS3 form. The result is not normalised. Inputs:
+q0 and q1 (4 floats x y z w each, F32 in memory), t = the float of t_bits. All inputs are read before the first
+output is written.
+
+1. D = ((q0x x q1x + q0y x q1y) + q0z x q1z) + q0w x q1w, register precision throughout.
+2. When 0 > D: every lane of q1 is replaced by (0.0 - q1_i) (a subtraction from +0.0, not a sign flip: a zero lane
+   becomes +0.0). Call the result q1'.
+3. d = F32(D). When 0 > d: d = 0.0 - d. (shipped: the test of step 2 uses the unrounded D, this one the rounded
+   value. They differ only when D is negative and rounds to -0.0: then q1 is negated and d stays -0.0.)
+4. linear = not (0.999 > d) (true also for a NaN d). sign = the sign bit of the pattern of d (set only for -0.0 or
+   a NaN with the sign bit). a = |d|. x = 1.0 - a.
+5. Arc cosine factor, with the A&S coefficients k0 .. k7 of 3.5 (magnitudes):
+   u = ((k6 - k7 x a) x a - k5) x a + k4; v = ((k2 - k3 x a) x a - k1) x a + k0; a2 = a x a; a4 = a2 x a2;
+   P = u x a4 + v. No rounding to 32 bits anywhere in this step.
+6. root = sqrt(x) (x itself when x == 0, which is the same value). theta = root x P; when the sign of step 4 is
+   set: theta = pi - root x P (pi = 0x40490fdb). theta stays at register precision.
+7. u1 = 1.0 - t (register precision). Three sines (below): s0 = SIN of theta, s1 = SIN of (u1 x theta),
+   s2 = SIN of (t x theta); both products use the unrounded theta and u1.
+8. Weights: linear: w0 = F32(u1), w1 = t. Otherwise w0 = s1 / s0 and w1 = s2 / s0, with s1 rounded to 32 bits
+   before the division (shipped), s0 and s2 not rounded, the quotients not rounded. The three sines and both
+   quotients are computed in the linear case too (their results are then unused; a zero divisor has no visible
+   effect).
+9. out_i = F32( q0_i x w0 + q1'_i x w1 ) for the 4 lanes (two products and the sum at register precision, one
+   rounding at the store).
+
+SIN(A), sine by quadrant reduction (A is a register-precision value):
+1. y0 = A x (2/pi) [0x3f22f983]. h = -0.5 when the sign bit of F32(y0) is set, else +0.5. y = y0 + h (y0 unrounded).
+2. n (int32) = 0x7fffffff when y >= 2147483520.0; otherwise 0x80000000 when y <= -2147483648.0; otherwise y
+   truncated toward zero (a NaN gives 0x80000000).
+3. x = (A* - n x 1.57079625) - n x 7.54979e-08, with n as an exact integer; x2 = x x x; x3 = x x x2.
+4. sine = ((S5 - S7 x x2) x x2 - S3) x x3 + x; cosine = ((C4 - C6 x x2) x x2 - C2) x x2 + 1.0 (coefficients of 3.5).
+5. Result = sine when n is even, cosine when n is odd; negated (sign flip) when bit 1 of n is set.
+No step rounds to 32 bits except (shipped) the following, which differ between the three uses:
+
+| use | A in step 1 | A* in step 3 | x3 | result |
+|---|---|---|---|---|
+| s0 (theta) | theta, unrounded | F32(theta) | unrounded | unrounded |
+| s1 (u1 x theta) | the product, unrounded | F32(product) | unrounded | F32 |
+| s2 (t x theta) | the product, unrounded | the same unrounded product | F32(x x x2) | unrounded |
+
+The old source text has none of these six roundings, and would round n to a float in step 3 (no difference for
+|n| < 2^24); they are the compiler's register spills in the shipped build.
+
+For theta in [0, pi] the quadrant n is 0, 1 or 2.
+
+### 4.5 Flat direction `u3x_rp_follow_dir(cam)` (old `rp_follow_dir`; PS3 f_1b928c, inlined in the PS4 Follow init 0x4c4810)
+
+Input: the rotation q = (x, y, z, w), 4 floats at cam +0x1f0. Output: 3 floats d0, d1, d2 at cam +0x1c4, +0x1c8,
++0x1cc: the camera's x axis flattened to the ground plane and normalised; when that is shorter than 0.01, the z
+axis turned by 90 degrees instead.
+
+1. X axis, lanes 0 and 2 only: e0 = (0.0 - (y x y + z x z)) x 2.0 + 1.0; e2 = (x x z - w x y) x 2.0. Register
+   precision, nothing rounded (shipped: the values the source stores in between are not re-read).
+2. len = sqrt(e0 x e0 + e2 x e2). When len < 0.01 (0x3c23d70a; false for a NaN), the pair is replaced, from the z
+   axis: g = (F32(x x z) + w x y) x 2.0; e0 = (0.0 - (x x x + F32(y x y))) x 2.0 + 1.0; e2 = 0.0 - g.
+   (shipped: only the two products x x z and y x y are rounded to 32 bits here, because the compiler reuses the
+   copies it kept from step 1; in step 1 itself they are not rounded.)
+3. l = sqrt(e0 x e0 + e2 x e2); m = SEL(2^-63 - l, 1.0, l); r = 1.0 / m (register precision; exactly 1.0 when the
+   first branch of SEL is taken).
+4. Stores: d0 = F32(e0 x r), d2 = F32(e2 x r), d1 = F32(0.0 x r) (so +0.0 unless r is a NaN).
+Nothing else is written; no game call. Before step 4 the old code also stores the unnormalised values of steps 1 and
+2 into the same three fields (d1 = 0); only the final values can be observed.
+
+### 4.6 Free camera step `u3x_rp_cam_mode12(base, st, own)` (old `rp_cam_mode12`; PS3 1.19 0x279de4..0x27a00c)
+
+1. clock = the pointer at 0x17c3580. When the i32 at st +0x18 is <= the i32 at clock +0xc:
+   `u3x_camera_rerecord(base, own)`; then st +0x18 = (clock +0xc, read again after the call) + 9.
+2. When the i32 at owner +0xa60 is 0 or the camera mode (0x17c5a10, read now) is not 1: return.
+3. A local frame, made with `u3x_frame_make(frame, base + 0x16ea550)`.
+4. When `u3x_rp_h(owner + 0x1a0)` is null: L = WORLD(frame);
+   `u3x_camera_spawn(base, own, base + 0x17b30e8, 0x42960000, &L, null)`.
+5. Game 0x7a3e30(owner + 0x6c0, frame).
+6. cam = `u3x_rp_h(owner + 0x1a0)` (resolved again). When it exists and its u32 at +0x30 equals 0xb1f56f8c (an exact
+   class id, not the is-a test): L = WORLD(frame) (after the game call changed the frame);
+   `u3x_camera_cinema_set(cam, &L)`.
+No float arithmetic of its own. Identical to `film_cameras.md` 4.8.
 
 ### 4.7 Cameras
 
@@ -327,8 +447,32 @@ PS4 has no photo utility; every step takes PS3's failure path.
 ## 5. Test scenarios
 
 Float code: compare patterns bit for bit, old and new built with the helper's command line and run on the same
-machine with the same x87 control word.
+machine (4.3) with the same x87 control word.
 
+* POW / `u3x_rp_pow_mul`: x = +0.0 and -0.0 (products are zeros with the factor's sign rule of a multiplication by
+  +0.0); x = 1.0 (product = factor exactly); negative x and -infinity (NaN, 0xffc00000 for a non-NaN factor);
+  +infinity (NaN); a NaN x; x = 0.5, 0.18, 2.0, 100.0, the smallest subnormal, the largest float (overflow of the
+  product to infinity only at the F32 store); factors 0, 1, -3.5, subnormal; thousands of random x in (0, 4] with
+  y = 2.2 and random factors. One case that separates "power rounded first" from the required behaviour must be
+  included (search random inputs for a pair where F32(factor x F32(p)) differs from F32(factor x p)).
+* `u3x_rp_slerp`: equal quaternions (linear, w0 = 1 - t); dot just below and just above 0.999; opposite
+  quaternions (negation of q1); orthogonal ones (dot 0: theta = pi/2, quadrant 1 for s0); dot exactly -0.0 (q0 all
+  zero lanes against negative lanes: sign set, theta = pi - ...); t = 0, 1, 0.5, 1e-10 (F32(1 - t) = 1), 0.25, a
+  NaN; a NaN lane; non-unit quaternions with a dot above 1 (x negative: NaN root; linear by the 0.999 test);
+  thousands of random unit pairs and t in [0, 1]. Mutations to catch: rounding theta before the two products,
+  rounding s0 or s2, not rounding s1, taking |D| instead of |F32(D)|, rounding n to 24 bits, swapping the
+  quadrant rule.
+* `u3x_rp_follow_dir`: identity rotation (direction (1, 0, 0)); rotations about the up axis by several angles; a
+  rotation whose x axis is vertical (fallback, e.g. 90 degrees about z); flat length just below and just above
+  0.01; a zero quaternion (e0 = 1 in step 1: no fallback, result (1, 0, 0)); (0.5, 0.5, 0.5, 0.5) (step 1 gives
+  exactly (0, 0), the fallback (0, -1)); (0, 0.70710677, 0, 0) (both pairs tiny but not zero: divisor l, result
+  (1, 0, 0) or (-1, 0, 0)); NaN lanes (all three outputs NaN); infinite lanes; random unit and non-unit
+  quaternions. The first branch of SEL in step 3 (divisor 1) needs a final pair shorter than 2^-63; no plain
+  rotation reaches it (see section 6).
+* `u3x_rp_cam_mode12`: re-record due / not due (equal times are due; the new time is clock + 9 with the clock value
+  after the call); owner +0xa60 zero; mode 2 (return after the re-record part); mode 1 without a camera (spawn with
+  the kCameraCinema type, fov 75, the frame's world location, no target), with a Cinema camera (location set after
+  the controller call), with a camera of another class id (controller call only).
 * `u3x_camera_spawn`: locator null / given, target null / given (block bytes compared in full), manager returning
   null (owner handle zeroed) and an object; the two words passed by address.
 * `u3x_camera_rerecord`: reader word zero (no call, 0x1b68840 untouched); non-zero: bridge record (speed pattern in
@@ -356,6 +500,16 @@ machine with the same x87 control word.
 
 ## 6. Bugs, dead code and oddities to keep
 
+1. 4.4: the "linear" case still computes three sines and two quotients; a dot product of -0.0 keeps its sign bit and
+   takes the pi - ... branch; q1 is negated by subtraction from +0.0; the negation test and the later sign handling
+   look at differently rounded values (4.4 step 3); the result is not normalised.
+2. 4.4: the three copies of the sine round at different places (table in 4.4). This is an accident of the shipped
+   build, but it is what the shipped helper computes.
+3. 4.5: lane 1 of the x axis and lane 1 of the z axis are never needed; the middle output is 0.0 x r, not a plain
+   zero; the length is computed twice with the same value on the main path. The "divisor 1" branch (final length
+   <= 2^-63) is practically dead: without the fallback the length is at least 0.01, and the fallback pair is only
+   that short for specially constructed lanes. Keep the branch.
+4. 4.3: POW(+infinity) is a NaN; a negative base gives a NaN whatever the exponent.
 5. 4.7 `u3x_camera_spawn`: the camera manager call is made even when the manager is missing (after the assert).
 6. 4.7 `u3x_camera_rerecord` passes only the low bytes of the mode and of the followed selection.
 7. 4.9 `u3x_rp_trk_by_id` reads the trackers through the pointer at 0x16e2f50 without a null test and without the
@@ -379,6 +533,7 @@ machine with the same x87 control word.
   without SSE to load xmm registers and place stack arguments for a game call; it is a pure calling-convention
   bridge with no game logic, fully determined by the System V convention and the record layout of 4.2. A rewrite
   from 4.2 would be the same instructions.
+* The four transcendental operations of POW (4.3): dictated by the processor's instruction set.
 * The C one-liners `fbits`, `bitsf`, `rd_f`, `rp_fsel`, `kf`, `rp_sqrt` while C callers exist (other groups use
   `kf`, `fbits`, `bitsf`); the C++ part has its own equivalents.
 * The C wrappers `rp_trk_by_id`, `rp_isa`, `rp_send`, `ovr_blend`, `rp_cam_spawn`, `rp_rerecord_cam`, `rp_camtype`,
@@ -387,27 +542,66 @@ machine with the same x87 control word.
 
 ## 8. Open questions
 
-None.
+1. Which rounding is the reference for 4.3 to 4.5. The values marked "(shipped)" come from the assembly the
+   helper's own command line produces for v7.212 (`rp_death_look`, `rp_follow_cam`, `u3h_rp_render_vars`, where the
+   old inline helpers end up). The same old source compiled in another context (another caller, a test harness,
+   another target) can round at other places, because the compiler rounds a `float` exactly where it happens to put
+   it into a 4-byte stack slot. Proposal: the reference of the test is the old code in its original inlining context
+   built with the helper's exact command line, and the new code makes every rounding explicit. For that the new
+   code needs (a) a way to keep a value at register precision across statements without the compiler rounding it
+   and (b) a way to force F32 that the optimiser does not remove (a pattern round trip through `x87_bits` /
+   `x87_float` is folded away). `CONVENTIONS.h` offers neither today.
+2. `film_cameras.md` (4.6, section 8) and `film_maths.md` (4.11, section 8) describe the blend at source level and
+   state for the shipped build that |dot| is taken from the unrounded dot product. The assembly read for this spec
+   shows otherwise (4.4 steps 2 and 3): the unrounded dot product is only used for the test that negates q1 and is
+   then discarded; the value whose sign is tested again, whose absolute value is taken and which is compared with
+   0.999 is the copy reloaded from a 4-byte slot, so it is F32. The table of the three sines in 4.4 is likewise
+   more specific than their "rounded where the compiler parked them". The three texts must be made to agree before
+   an implementer starts.
+3. The power's result must reach its products unrounded (4.3; `film_maths.md` 4.12 and its section 8 say the same).
+   Either the power is written inside the render-variable function, or the four values are taken from
+   `u3x_rp_pow_mul`; a function that returns the power as a 32-bit pattern would change last bits.
+4. The x87 precision control of the game threads on the PC build is not known here (PS4: 64-bit significand). Old
+   and new must be compared under the same control word; with a 53-bit setting the "register precision" above is
+   53 bits.
+5. `u3x_rp_cam_mode12` and the flat direction are described here and in `film_cameras.md`; the blend here, in
+   `film_cameras.md` and in `film_maths.md` (which assumes it implements it); the power here and in `film_maths.md`.
+   They agree in the operation sequence; decide which group implements each.
+6. `film_maths.md` (open question 1) proposes to accept differences from the shipped build's last bits as the cost
+   of un-inlining. Question 1 here proposes the opposite for the pieces of this spec. One rule is needed for the
+   whole film block.
 
 ## 9. Clarifications (tester, 2026-11-14)
 
-Facts confirmed by the old-versus-new test (old = the v7.212 functions, new = `reimpl2/film_helpers/part.cpp`).
+Facts confirmed by the old-versus-new test `reimpl2\film_block\test_film.cpp` (old = the v7.212 functions, new =
+`reimpl2\film_helpers\part.cpp`, `reimpl2\film_maths\part.cpp`, `reimpl2\film_cameras\part.cpp`).
 
-1. The helpers part holds 4.7 to 4.12.
-2. 4.12: the screenshot step is delivered as
+1. Who delivers what (open questions 3 and 5). The helpers part holds 4.7 to 4.12. The power (4.3), the sine and
+   the blend (4.4) are in the film maths part; the flat direction (4.5) and the free camera step (4.6) are in the
+   film cameras part. `u3x_rp_pow_mul` and `u3x_rp_follow_dir` are not delivered: the power is a private function
+   of the maths part and the flat direction is inside `u3x_rp_follow_set`.
+2. Arithmetic of 4.3 to 4.5 (open questions 1 and 6). The "Float rule" of `reimpl2\PIPELINE.md` decides it: every
+   elementary operation is one single-precision operation in the order given, and the power is rounded to 32 bits
+   before its products. The rounding places marked "(shipped)" are not reproduced. With single-precision arithmetic
+   old and new agree bit for bit (see the Clarifications of `film_maths.md` and `film_cameras.md`, which also give
+   the measured differences from the old x87 build and the exact results of the flat direction). In single
+   precision the blend's step 3 has no special case: the dot product is one rounded value.
+3. Section 5, flat direction, corrected for single precision: (0, 0.70710677, 0, 0) gives (1, 0, 0). The "divisor 1"
+   case is reached by (2^-12, 0.70710677 [0x3f3504f3], 0, 0): result (0, 0, 0).
+4. 4.12: the screenshot step is delivered as
    `extern "C" int u3x_rp_screenshot_step(uintptr_t base, uint8_t *st, uint8_t *own)`, not as the file-private
    `rp_screenshot_step`; its caller `u3x_rp_update` has to use that name. Behaviour as described.
-3. 4.7, camera types: the new part keeps one 0x28-byte object per kind in its zero-initialised storage, 16-aligned
+5. 4.7, camera types: the new part keeps one 0x28-byte object per kind in its zero-initialised storage, 16-aligned
    and apart from each other; the first call per kind makes exactly one hash call, later calls none (checked on the
    new part's own objects as loaded).
-4. 4.11 and section 6 item 9, without a net game (byte 0x17d5c61 = 0): the old code compiled for the host does not
+6. 4.11 and section 6 item 9, without a net game (byte 0x17d5c61 = 0): the old code compiled for the host does not
    fault. The compiler drops the null case (a read through a null pointer cannot happen in a valid program), so
    the network id is read from the first tracker at 0x17cb3f0 whatever the byte says. The new code reads it the
    same way, without looking at the byte. What the shipped helper does in that case was not checked; it cannot
    occur while a film plays.
-5. 4.10, `u3x_ovr_byte`: "(old value AND 0xdb) OR 4" clears bit 0x20 and sets bit 0x04; the other bits stay.
+7. 4.10, `u3x_ovr_byte`: "(old value AND 0xdb) OR 4" clears bit 0x20 and sets bit 0x04; the other bits stay.
    `frames + 1` and the time sum wrap as 32-bit values in all three override functions.
-6. Everything else of 4.7 to 4.12 is confirmed as described: block contents, bridge slots, the order and the
+8. Everything else of 4.7 to 4.12 is confirmed as described: block contents, bridge slots, the order and the
    arguments of the game calls, the fields written.
-7. Not covered: `u3x_rp_hud_fade` (inventory group G01, C++ "moved as written", next to `u3x_rp_hud_flag` in the
+9. Not covered: `u3x_rp_hud_fade` (inventory group G01, C++ "moved as written", next to `u3x_rp_hud_flag` in the
    old source) is described by none of the three film specs.

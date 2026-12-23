@@ -198,7 +198,7 @@ All are arrays of 32-bit words handed in by the game.
   the game registered with the callback: 0 for "LAN" on the multiplayer choice page, 1 for "Splitscreen" on the
   co-op choice page.
 - **Row click event** (`u3x_lobby_row`): word 1 = the row pressed, counted from 0.
-- **Data-source request** (`u3x_profile_list_op`; G23 4.1): word 0 = operation; word 1 = row index (in) or the
+- **Data-source request** (`u3x_profile_list_op`; G23 3.3): word 0 = operation; word 1 = row index (in) or the
   answer of operations 5 and 6 (out); word 0x15 = the text slot asked (operation 2); the pointer at byte offset
   0x40 = the text answer.
 
@@ -209,7 +209,7 @@ All are arrays of 32-bit words handed in by the game.
 | 0x17b4ba4 | s32 | the game clock, 300 ticks per second |
 | 0x17bd080 | object | the menu (first argument of the menu functions); its u32 at +8 (image 0x17bd088) is the UI state, 7 and 8 = the menu is changing pages |
 | 0x17bf714 | u32 | the menu's user: which local user drives the menus |
-| 0x17c3570 | u8 | the "party locked" setting (G18 4.4) |
+| 0x17c3570 | u8 | the "party locked" setting (G18 3.7) |
 | 0x17cb060 | object | the net game manager (only its address is passed) |
 | 0x17d603c | u32 | net menu mode: 1 = matchmaking (Find Game), 2 = Custom Game |
 | 0x17d6065 | u8 | "split-screen co-op" flag: 1 = the co-op menus |

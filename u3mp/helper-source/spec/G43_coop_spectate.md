@@ -11,7 +11,7 @@ record `p`, state object `s`, natives, hunter classes), `G40_respawn.md` (manage
 words (4.5). Nothing here uses the x87 unit or the `f_*` tools.
 
 **Tables.** Section C of the inventory lists no literal table of game values for this group, and the new code needs
-none. The only literal game bytes are three 12-byte code checks (3.3), kept as in G25 section 3 and G33 3.6. Two
+none. The only literal game bytes are three 12-byte code checks (3.3), kept as in G25 3.10 and G33 3.6. Two
 constants of a public algorithm occur: the 32-bit FNV-1a offset basis and prime (3.6).
 
 ## 1. Purpose and callers
@@ -100,7 +100,7 @@ All `extern "C"`.
 | `u3x_menu_show` | `void u3x_menu_show(uintptr_t base, uint8_t *m, uint32_t page)` | G33 4.8: opens the menu on that page | A |
 | `u3x_menu_back` | `int u3x_menu_back(uintptr_t base, uint8_t *m, int silent)` | G33 4.9: back one page; accepts a null menu | A |
 | `u3x_menu_close` | `void u3x_menu_close(uintptr_t base, uint8_t *m)` | G33 4.10: closes the menu; accepts a null menu | A |
-| `u3x_sym_table` | `uint8_t *u3x_sym_table(void *s, uint32_t id)` | data of a script symbol (G23 section 3), or null | C |
+| `u3x_sym_table` | `uint8_t *u3x_sym_table(void *s, uint32_t id)` | data of a script symbol (G40 2.2), or null | C |
 | `u3x_fix_hero_look` | `int u3x_fix_hero_look(uint8_t *look)` | existing (the helper's own rule, 3.8): turns the first four bytes of a look back when they are reversed; 1 when it changed them, else 0 | C |
 
 The old spectate code used file-private twins of the five "existing" hunter / pad helpers; the exported forms do
@@ -137,7 +137,7 @@ Both descriptor words are read from the image on every call of the native; they 
 
 | Offset | Type | Meaning |
 |---|---|---|
-| 0x10 | handle (G40 5.5) | the player's character |
+| 0x10 | handle (G40 3.4) | the player's character |
 | 0xe1 | u8 | non-zero: joined |
 | 0x1e4 | u32 | id bits |
 | 0x1e8 | s32 | user / screen number (0 or 1) |
@@ -157,7 +157,7 @@ non-zero and those 12 bits are not 0, plus 0x1000 times the s32 at +0x1e8. An un
 
 **In the game**: u8 at +0xe1 non-zero and u8 at +0x5e4 zero.
 
-**Handle**: as G40 5.5 (pointer H, u32 id 8 bytes later; valid when H is not null, the id is not 0, the pointer O
+**Handle**: as G40 3.4 (pointer H, u32 id 8 bytes later; valid when H is not null, the id is not 0, the pointer O
 at H is not null and the u32 at O + 0x7c equals the id; its object is O).
 
 **Virtual call**: "slot X of object O" = the function whose address is the pointer at (pointer at O + 0) + X bytes,
