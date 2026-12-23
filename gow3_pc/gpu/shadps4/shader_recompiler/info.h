@@ -3,12 +3,9 @@
 
 #pragma once
 
-#include <cstring>
 #include <span>
-#include <utility>
 #include <vector>
 #include <boost/container/static_vector.hpp>
-#include "gow3_toggles.h"
 #include "common/assert.h"
 #include "common/types.h"
 #include "shader_recompiler/backend/bindings.h"
@@ -139,10 +136,6 @@ struct Info : InfoPersistent {
     std::span<const u32> user_data;
     std::vector<u32> flattened_ud_buf;
     PersistentSrtInfo srt_info;
-    /// gow3 22 Dec 2026: the renderer's plan of the tables a walker reads, with that walker. Read
-    /// and written only in Rasterizer::SrtPlanFor, by the GPU command thread; copies of an Info,
-    /// other threads make some, carry it along unused.
-    mutable std::pair<PFN_SrtWalker, const void*> srt_plan{};
 
     AttributeFlags loads{};
     AttributeFlags stores{};
@@ -261,19 +254,9 @@ struct Info : InfoPersistent {
     }
 
     void RefreshFlatBuf() {
-        // gow3 22 Dec 2026: runs for every stage of every draw and dispatch. The table keeps its
-        // size, and the user data are nearly always all 16 registers: no library call for either.
-        const bool fast = Gow3Ab::flat_refresh_fast.load(std::memory_order_relaxed);
-        if (!fast || flattened_ud_buf.size() != srt_info.flattened_bufsize_dw) {
-            flattened_ud_buf.resize(srt_info.flattened_bufsize_dw);
-        }
+        flattened_ud_buf.resize(srt_info.flattened_bufsize_dw);
         ASSERT(user_data.size() <= NUM_USER_DATA_REGS);
-        if (fast && user_data.size() == NUM_USER_DATA_REGS) {
-            std::memcpy(flattened_ud_buf.data(), user_data.data(),
-                        NUM_USER_DATA_REGS * sizeof(u32));
-        } else {
-            std::memcpy(flattened_ud_buf.data(), user_data.data(), user_data.size_bytes());
-        }
+        std::memcpy(flattened_ud_buf.data(), user_data.data(), user_data.size_bytes());
         if (srt_info.walker_func) {
             if (g_srt_pre_walk) {
                 g_srt_pre_walk(*this);

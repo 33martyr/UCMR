@@ -36,7 +36,6 @@ folder, and environment values that could hold such data show `<set>`.
 | `Perf encoders (5 s, per frame, as MoltenVK encodes for Metal)` | The recorded Vulkan commands, counted as MoltenVK 1.4.2 turns them into Metal encoders (one GPU pass each): render, compute (dispatches and buffer fills), copy (buffer and image copies) and other (image blits, resolves and clears), on every system, so a Windows log shows what a Mac would be given. Only one encoder is open at a time; a pipeline barrier outside a render pass ends the open one. Then what ended the compute encoders (a barrier between two dispatches makes two GPU passes of one), and for the render passes on the attachments of the pass before, what lay between the two (`barrier` alone: one pass cut in two by a barrier). On Apple silicon each encoder costs GPU time of its own, so these counts, not the draws, are what a slow frame there is made of. |
 | `Perf threads (5 s, % of one core)` | Processor time of every named thread: game threads (`main`, `NdJobWorkerThread x6`, ...), the GPU command thread (`GpuCommandProcessor`), the draw recording thread (`DrawRec`), the Vulkan recorder (`VkRecorder`), draw preparation (`DrawScan`), copy threads, the swap thread. It also gives the GPU command thread's µs per draw, now on macOS too. That is processor time, so it counts the time the thread waits for the draw recording thread (`stage A waited` in `Draw pipe`) when that wait spins instead of sleeping: the wait sleeps on macOS by default, elsewhere with `GOW3_PIPE_DRAIN_SLEEP=1` (`=0` turns the macOS sleep off). |
 | `Perf system (5 s)` | The game's processor time against the whole system's. "Other programs" is processor time the game did not use: a browser, an emulator, a recorder. Also page faults (from disk on macOS and Linux), thermal state (macOS) and memory (system free memory on macOS = free + inactive pages, as in the header). |
-| `Perf card (5 s)` | NVIDIA only: the graphics card's clock and memory clock against their maximum, its load, power against its limit, temperature, and what holds the clocks back (power limit, heat, power supply ...). |
 | `Frame stats` | FPS, worst frame, compiles, GPU command thread idle share, and blocked shares (recorder, host copies, copy threads, GPU ticks = waiting for the GPU; of that, the frames-ahead wait and the part on the draw recording thread). |
 | `Frame pacing` | Median, spread and p99 of frame times. |
 | `Stall:` (plus indented lines) | Breakdown of each frame over 40 ms. |
@@ -62,8 +61,6 @@ folder, and environment values that could hold such data show `<set>`.
 - **Video memory**: `Memory: video memory X of Y MiB` near Y, slow image creates, and FPS that follows memory use.
 - **RAM or swap**: `System memory` shows swap written or pressure warning, and `Perf system` shows page faults from
   disk.
-- **A slow graphics card**: `Stall` shows most of the frame in "GPU ticks" and `Perf card` a clock far below its
-  maximum at a high load: "held back by" says why (a weak power supply, a power saving mode, heat).
 - **Another program or a throttled laptop**: `Perf system` shows high "other programs", a battery in the header, or a
   thermal state other than nominal.
 

@@ -6,7 +6,6 @@
 #include "common/types.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderer_vulkan/vk_barrier_tracker.h"
-#include "video_core/renderer_vulkan/vk_free_extents.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/types.h"
@@ -122,15 +121,13 @@ public:
     /// write ~135 times a frame into the same output buffers, each dispatch its own slice:
     /// without the barriers 73 -> 83 FPS at 1600p (FSR 3.1 Performance), 61 -> 66 FPS at 1600p
     /// (FSR 3.1 Quality) on an M5 Pro (macOS, MoltenVK). GOW3_UNORDERED_DISPATCHES=0: off.
-    /// gow3 22 Dec 2026: keeps what it learns about free stretches (free_extents).
-    bool IsDispatchWriteHazard(const VideoCore::Buffer* handle, u64 offset, u64 size);
+    bool IsDispatchWriteHazard(const VideoCore::Buffer* handle, u64 offset, u64 size) const;
 
     /// gow3 14 Dec 2026: the game made the GPU wait; the dispatches before it count as ordered
     /// (IsDispatchWriteHazard). Runs in order with the recorded commands.
     void NoteGameWait() {
-        if (!dispatch_tracker.Empty() && !dispatch_window_closed) {
+        if (!dispatch_tracker.Empty()) {
             dispatch_window_closed = true;
-            free_extents.Clear(); // looked up without the accesses that count from here on
         }
     }
 
@@ -172,10 +169,6 @@ private:
     // the game has not waited since the first of them (IsDispatchWriteHazard).
     BarrierTracker dispatch_tracker;
     bool dispatch_window_closed = false;
-    // gow3 22 Dec 2026: stretches without an access IsDispatchWriteHazard counts: none in
-    // barrier_tracker and, while the window is closed, none in dispatch_tracker. AccessBuffer alone
-    // adds accesses and cuts them out here; used by the thread that uses the trackers.
-    FreeExtents free_extents;
     VideoCore::Image::Barriers image_barriers;
     vk::MemoryBarrier2 memory_barrier{};
     // gow3: ranges inserted into barrier_tracker since its last Clear(); re-inserting a

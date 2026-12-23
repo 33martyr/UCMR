@@ -1410,21 +1410,6 @@ VideoCore::ImageId Rasterizer::FindTargetMemoized(VideoCore::TextureCache::Image
                                                   LastTarget& last, auto&& make_desc,
                                                   const Parts&... parts) {
     static_assert((sizeof(Parts) + ...) <= 256, "target memo key too large");
-    // gow3 22 Dec 2026: most draws keep the targets of the draw before. The test below, made on the
-    // parts where they are: the key is put together only when one of them differs.
-    if (Gow3Ab::compare_in_place.load(std::memory_order_relaxed) &&
-        !Gow3Toggle::Disabled(Gow3Toggle::TextureBindingMemo) &&
-        last.generation == texture_cache.RegistryGeneration() &&
-        last.key_size == (sizeof(Parts) + ...)) {
-        const u8* kept = last.key.data();
-        const auto same = [&]<typename Part>(const Part& part) {
-            return Common::SameBytes<sizeof(Part)>(std::exchange(kept, kept + sizeof(Part)), &part);
-        };
-        if ((same(parts) && ...)) {
-            texture_cache.MarkFound(last.image_id);
-            return last.image_id;
-        }
-    }
     std::array<u8, 256> key{};
     u32 key_size = 0;
     const auto append = [&](const auto& part) {
@@ -1819,16 +1804,7 @@ void Rasterizer::NotePendingGpuWrite(VAddr address, u64 size) {
             pending_copy_writes.push_back({address, end, copy_position});
         }
     }
-    // gow3 22 Dec 2026: the scan starts at the entry it would end at.
-    const u32 first = Gow3Ab::write_note_hints.load(std::memory_order_relaxed)
-                          ? pending_hints.Find(pending_writes, address, end)
-                          : 0;
-    if (first && Gow3Ab::CheckNow()) {
-        Gow3Ab::Checked(std::none_of(
-            pending_writes.begin(), pending_writes.begin() + first,
-            [&](const auto& write) { return address <= write.end && write.begin <= end; }));
-    }
-    for (u32 i = first; i < pending_writes.size(); ++i) {
+    for (u32 i = 0; i < pending_writes.size(); ++i) {
         auto& write = pending_writes[i];
         if (address <= write.end && write.begin <= end) {
             write.begin = std::min(write.begin, address);
@@ -1839,7 +1815,6 @@ void Rasterizer::NotePendingGpuWrite(VAddr address, u64 size) {
             if (uncommitted) {
                 uncommitted_indices.push_back(i);
             }
-            pending_hints.Grown(pending_writes, i);
             return;
         }
     }
@@ -1896,11 +1871,9 @@ bool Rasterizer::PendingWriteOverlaps(VAddr address, u64 size) {
     // Now and then drop entries whose writes the recording thread has done: the bounds shrink.
     // (Not while PostDraw notes a packet: uncommitted_indices point into the vector.)
     if ((++pending_checks & 63) == 0 && uncommitted_indices.empty()) {
-        if (std::erase_if(pending_writes, [&](const PendingWrite& write) {
-                return draw_pipe->Reached(write.position);
-            })) {
-            pending_hints.Clear();
-        }
+        std::erase_if(pending_writes, [&](const PendingWrite& write) {
+            return draw_pipe->Reached(write.position);
+        });
         pending_min = ~VAddr{0};
         pending_max = 0;
         for (const auto& write : pending_writes) {
@@ -2254,47 +2227,6 @@ bool Rasterizer::RunInOrder(OrderedTask task, const void* data, u32 size, u64 to
     return true;
 }
 
-/// gow3 22 Dec 2026: what the draw or dispatch of a packet reads first lies in memory other cores
-/// wrote last or that was not used for a while: its pipeline and the sharps a worker prepared.
-/// Each of these cache lines was waited for on its own where it was first read (DrawRecord); asked
-/// for here, while the registers are copied, they arrive together. Hints only: nothing is read or
-/// written, so neither the result nor the order between the threads changes.
-static void PrefetchDraw(const DrawPacket& packet) {
-    if (!packet.pipeline || !Gow3Ab::draw_prefetch.load(std::memory_order_relaxed)) {
-        return;
-    }
-    const auto lines = [](const void* begin, const void* end) {
-        constexpr uintptr_t line = 64;
-        for (uintptr_t at = reinterpret_cast<uintptr_t>(begin) & ~(line - 1);
-             at < reinterpret_cast<uintptr_t>(end); at += line) {
-            __builtin_prefetch(reinterpret_cast<const void*>(at));
-        }
-    };
-    lines(packet.pipeline, packet.pipeline + 1); // the handle, the layout and the stages
-    if (packet.kind == PacketKind::Draw || packet.kind == PacketKind::Indirect) {
-        // The end of the key (targets, blending, write masks) and the fetch shader behind it.
-        const auto* graphics = static_cast<const GraphicsPipeline*>(packet.pipeline);
-        lines(&graphics->GetGraphicsKey().color_buffers, graphics + 1);
-    }
-    if (const PreparedDraw* prepared = packet.prepared) {
-        lines(&prepared->num_stages, &prepared->stages[2]); // vertex and pixel shader
-        lines(&prepared->vertex, &prepared->vertex + 1);
-    }
-}
-
-/// gow3 22 Dec 2026: the same for a shader of the packet: its hash and how many buffers, images and
-/// samplers it has (a static_vector keeps its size at its end, in front of the next member).
-static void PrefetchStage(const Shader::Info& info) {
-    if (Gow3Ab::draw_prefetch.load(std::memory_order_relaxed)) {
-        __builtin_prefetch(&info.pgm_hash);
-        for (const void* next : {static_cast<const void*>(&info.images),
-                                 static_cast<const void*>(&info.samplers),
-                                 static_cast<const void*>(&info.fmasks)}) {
-            __builtin_prefetch(static_cast<const u8*>(next) - 1);
-        }
-    }
-}
-
 void Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
     auto& self = *static_cast<Rasterizer*>(context);
     if (*reinterpret_cast<const PacketKind*>(data) == PacketKind::Task) {
@@ -2303,7 +2235,6 @@ void Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
         return;
     }
     const auto& packet = *reinterpret_cast<const DrawPacket*>(data);
-    PrefetchDraw(packet);
     if (LateConstantsEnabled()) {
         // gow3 21 Oct 2026: this draw's constant ring copies are checked at the next submission.
         NoteLateDue(packet.ring_end);
@@ -2323,7 +2254,6 @@ void Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
     ASSERT(packet.num_stages <= Shader::Info::MaxUdSnapshots);
     for (u32 i = 0; i < packet.num_stages; ++i) {
         const auto& stage = *reinterpret_cast<const PacketStage*>(in);
-        PrefetchStage(*stage.info);
         in += sizeof(PacketStage);
         self.ring_stages[i] = {stage.info, reinterpret_cast<const RingBinding*>(in),
                                stage.num_ring};
@@ -2475,33 +2405,6 @@ void Rasterizer::PrintPipeStats() {
         };
         // The newest first: they get the first OFF windows of a run.
         static Item ab_items[] = {
-            {"recorder pieces", Gow3Ab::recorder_pieces, Gow3Ab::recorder_pieces.load()},
-            {"inline signals", Gow3Ab::inline_signals, Gow3Ab::inline_signals.load()},
-            {"pause waits", Gow3Ab::pause_waits, Gow3Ab::pause_waits.load()},
-            {"empty downloads", Gow3Ab::empty_downloads, Gow3Ab::empty_downloads.load()},
-            {"dynamic state memo", Gow3Ab::dynamic_state_memo, Gow3Ab::dynamic_state_memo.load()},
-            {"draw prefetch", Gow3Ab::draw_prefetch, Gow3Ab::draw_prefetch.load()},
-            {"texture set trims", Gow3Ab::texture_set_trims, Gow3Ab::texture_set_trims.load()},
-            {"compare in place", Gow3Ab::compare_in_place, Gow3Ab::compare_in_place.load()},
-            {"draw trims", Gow3Ab::draw_trims, Gow3Ab::draw_trims.load()},
-            {"image start memo", Gow3Ab::image_start_memo, Gow3Ab::image_start_memo.load()},
-            {"hazard free extents", Gow3Ab::hazard_free_extents, Gow3Ab::hazard_free_extents.load()},
-            {"written sync skip", Gow3Ab::written_sync_skip, Gow3Ab::written_sync_skip.load()},
-            {"range add bounds", Gow3Ab::range_add_bounds, Gow3Ab::range_add_bounds.load()},
-            {"effect note sampled", Gow3Ab::effect_note_sampled, Gow3Ab::effect_note_sampled.load()},
-            {"meta clear early", Gow3Ab::meta_clear_early, Gow3Ab::meta_clear_early.load()},
-            {"hot window lazy clock", Gow3Ab::hot_window_lazy_clock,
-             Gow3Ab::hot_window_lazy_clock.load()},
-            {"spec in place", Gow3Ab::spec_in_place, Gow3Ab::spec_in_place.load()},
-            {"flat refresh fast", Gow3Ab::flat_refresh_fast, Gow3Ab::flat_refresh_fast.load()},
-            {"idle checks in place", Gow3Ab::idle_checks_in_place,
-             Gow3Ab::idle_checks_in_place.load()},
-            {"landing one pass", Gow3Ab::landing_one_pass, Gow3Ab::landing_one_pass.load()},
-            {"landing in place", Gow3Ab::landing_in_place, Gow3Ab::landing_in_place.load()},
-            {"rewrite filter", Gow3Ab::rewrite_filter, Gow3Ab::rewrite_filter.load()},
-            {"write note hints", Gow3Ab::write_note_hints, Gow3Ab::write_note_hints.load()},
-            {"cond list", Gow3Ab::cond_list, Gow3Ab::cond_list.load()},
-            {"job wait direct", Gow3Ab::job_wait_direct, Gow3Ab::job_wait_direct.load()},
             {"copy wait range", Gow3Ab::copy_wait_range, Gow3Ab::copy_wait_range.load()},
             {"descriptor block", Gow3Ab::descriptor_block, Gow3Ab::descriptor_block.load()},
             {"copy handover", Gow3Ab::copy_handover, Gow3Ab::copy_handover.load()},
@@ -2552,27 +2455,6 @@ void Rasterizer::PrintPipeStats() {
                     "a guest copy: %llu; render state memo tests in place: %llu\n",
                     take(Gow3Ab::descriptor_blocks), take(Gow3Ab::copy_handovers),
                     take(Gow3Ab::begin_tests_in_place));
-        std::printf("    commands handed to the Vulkan recording thread in pieces: %llu, wake-ups of "
-                    "it: %llu; fences it signalled at once: %llu, left to the copy threads: %llu\n",
-                    take(Gow3Ab::pieces_handed), take(Gow3Ab::recorder_wakes),
-                    take(Gow3Ab::recorder_counts.signals_at_once),
-                    take(Gow3Ab::recorder_counts.signals_after_copies));
-        std::printf("    parts of the dynamic state: %llu kept, %llu worked out; images of "
-                    "remembered texture sets: %llu readable already, %llu through Transit\n",
-                    take(Gow3Ab::dynamic_parts_kept), take(Gow3Ab::dynamic_parts_set),
-                    take(Gow3Ab::images_readable), take(Gow3Ab::images_transited));
-        std::printf("    buffer writes: hazard test %llu from a free stretch, %llu looked up; page "
-                    "states: %llu settled, %llu under the lock; images at the start: %llu none "
-                    "without the lock, %llu looked up\n",
-                    take(Gow3Ab::free_extent_hits), take(Gow3Ab::free_extent_misses),
-                    take(Gow3Ab::written_syncs_skipped), take(Gow3Ab::written_syncs),
-                    take(Gow3Ab::image_start_hits), take(Gow3Ab::image_start_misses));
-        std::printf("    dispatches at their shader's last variant: %llu, others: %llu\n",
-                    take(Gow3Ab::spec_hits), take(Gow3Ab::spec_misses));
-        std::printf("    readbacks: %llu runs landed after one comparison, %llu line by line; GPU "
-                    "writes within the span of a pending one: %llu between its pieces, %llu recorded\n",
-                    take(Gow3Ab::landings_in_place), take(Gow3Ab::landings_by_line),
-                    take(Gow3Ab::rewrites_left_out), take(Gow3Ab::rewrites_noted));
         last_frames = frames;
         // The next window: all on after an OFF window, else the next allowed item off.
         for (Item& item : ab_items) {
@@ -2943,7 +2825,7 @@ static bool WallEmblemRecord(const u32 wall_emblem) {
 // The textures are the draw's own (the prepared sharps when a worker read them). Nothing is drawn
 // differently.
 static void LogDisplayModelDraw(const AmdGpu::Regs& regs, const GraphicsPipeline* pipeline,
-                                const Shader::Info* fragment, auto&& find_prepared) {
+                                const Shader::Info* fragment, const PreparedStage* prepared) {
     static std::atomic<bool> done{false};
     if (!fragment || !regs.depth_control.depth_enable || done.load(std::memory_order_relaxed)) {
         return;
@@ -2983,7 +2865,6 @@ static void LogDisplayModelDraw(const AmdGpu::Regs& regs, const GraphicsPipeline
         u32(key.display_encode), depth.DepthAddress(), depth.Pitch(), depth.Height(),
         u32(regs.depth_control.depth_write_enable), std::abs(viewport.xscale) * 2.0f,
         std::abs(viewport.yscale) * 2.0f);
-    const PreparedStage* prepared = find_prepared();
     for (u32 i = 0; i < fragment->images.size(); ++i) {
         const auto image =
             prepared ? prepared->image_sharps[i] : fragment->images[i].GetSharp(*fragment);
@@ -2998,16 +2879,6 @@ static void LogDisplayModelDraw(const AmdGpu::Regs& regs, const GraphicsPipeline
 
 void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw* used_prepared,
                             bool is_indexed, u32 index_offset) {
-    if (is_indexed && Gow3Ab::draw_prefetch.load(std::memory_order_relaxed)) {
-        // gow3 22 Dec 2026: the range ResolveIndexBuffer looks up once this draw's resources are
-        // bound.
-        const auto& regs = Regs();
-        const bool is_index16 = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
-        const u32 index_size = is_index16 ? sizeof(u16) : sizeof(u32);
-        buffer_cache.PrefetchStaticRange(
-            regs.index_base_address.Address<VAddr>() + index_offset * index_size,
-            regs.num_indices * index_size);
-    }
     const auto* fragment=pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
     if (SkippedShader(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash,
                       fragment ? fragment->pgm_hash : 0,
@@ -3160,14 +3031,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     motion_geometry = 0;
 
     PrepareRenderState(pipeline);
-    // gow3 22 Dec 2026: the prepared sharps are for its text only, which hardly any draw prints:
-    // looked up there (nothing on the way changes them) and no longer for every draw.
-    const bool look_up_late = Gow3Ab::draw_trims.load(std::memory_order_relaxed);
-    const PreparedStage* early =
-        fragment && !look_up_late ? FindPreparedStage(*fragment) : nullptr;
-    LogDisplayModelDraw(regs, pipeline, fragment, [&] {
-        return look_up_late ? FindPreparedStage(*fragment) : early;
-    });
+    LogDisplayModelDraw(regs, pipeline, fragment,
+                        fragment ? FindPreparedStage(*fragment) : nullptr);
     const bool upscaled_instead = upscaler->CompositeFrames() && fragment &&
                                   upscaler->OnComposite(fragment->pgm_hash, cb_descs[0].first);
     if (upscaled_instead) {
@@ -3949,40 +3814,15 @@ void Rasterizer::DispatchDirect() {
 // effect/crowd skinning shaders (Shader::IsEffectShader) loop per vertex over a count from buffer
 // 0 (u32 count, u32 offset per vertex; vertex count = dword 0 at the user-data pointer s[2:3]).
 // Their last 32 dispatches are kept with buffer 0's V# and the largest of the first 16 counts in
-// guest memory, and printed when the device is lost; a count over 4096 that is read with its
-// dispatch (22 Dec 2026: 1 in 17, NoteEffectDispatch) is logged at once (the shaders clamp their
-// loop there, effect_loop_clamp_pass.cpp). GOW3_EFFECT_DISPATCH_LOG=0: off.
+// guest memory, and printed when the device is lost; a count over 4096 is logged at once (the
+// shaders clamp their loop there, effect_loop_clamp_pass.cpp). GOW3_EFFECT_DISPATCH_LOG=0: off.
 namespace {
 struct EffectDispatch {
     u64 hash, base, sequence;
     u32 num_records, stride, vertices, max_count, groups;
-    bool counts_read; ///< max_count was read when the dispatch was recorded (NoteEffectDispatch)
 };
-/// gow3 22 Dec 2026: one dispatch in this many reads its loop counts when it is recorded
-/// (GOW3_EFFECT_NOTE_SAMPLED): odd, as two views run the crowd twice a frame, so the turn moves on
-/// through the crowd.
-constexpr u64 EffectCountsEvery = 17;
 std::array<EffectDispatch, 32> g_effect_dispatches{};
 std::atomic<u64> g_effect_dispatch_count{0};
-
-/// gow3 22 Dec 2026: the largest of the loop counts NoteEffectDispatch did not read, from guest
-/// memory as it is now. Any thread can report the loss, so this takes the backing view: no page
-/// fault, no lock of the renderer, and it stops at the end of mapped memory.
-u32 LargestEffectCount(const EffectDispatch& d) {
-    const u32 stride = d.stride ? d.stride : 8;
-    const u32 n = stride >= 8 && stride <= 512
-                      ? std::min<u32>(std::min<u32>(d.vertices, d.num_records), 512u / stride)
-                      : 0u;
-    u32 largest = 0;
-    for (u32 v = 0; v < n; ++v) {
-        u32 value = 0;
-        if (!Core::Memory::Instance()->TryReadBacking(d.base + u64(v) * stride, &value, 4)) {
-            break;
-        }
-        largest = std::max(largest, value);
-    }
-    return largest;
-}
 
 void ReportEffectDispatches() {
     // gow3 28 Nov 2026: one stdout write (lines from several threads came out mixed in boot.log)
@@ -3993,12 +3833,11 @@ void ReportEffectDispatches() {
          i < count; ++i) {
         const auto& d = g_effect_dispatches[i % g_effect_dispatches.size()];
         text += fmt::format("  #{} cs {:08x}: {} vertices, {} groups; buffer 0 at {:#x}, {} records, "
-                            "stride {}; largest count of the first 16: {}{}\n",
+                            "stride {}; largest count of the first 16: {}\n",
                             static_cast<unsigned long long>(d.sequence),
                             static_cast<unsigned long long>(d.hash), d.vertices, d.groups,
                             static_cast<unsigned long long>(d.base), d.num_records, d.stride,
-                            d.counts_read ? d.max_count : LargestEffectCount(d),
-                            d.counts_read ? "" : " (read now, after the loss)");
+                            d.max_count);
     }
     std::fwrite(text.data(), 1, text.size(), stdout);
     std::fflush(stdout);
@@ -4034,19 +3873,9 @@ void Rasterizer::NoteEffectDispatch(const Shader::Info& cs, u32 groups) {
     if (counts_ptr && IsMapped(counts_ptr, 4)) {
         memory->CopySparseMemory(counts_ptr, reinterpret_cast<u8*>(&d.vertices), 4);
     }
-    // gow3 22 Dec 2026: reading the loop counts below was 1.7% of the draw recording thread, half
-    // of this note (Uncharted 3, two views, ~1,500 of these dispatches a frame). They are for the
-    // log only: the shaders clamp them to 4096 (effect_loop_clamp_pass.cpp, on unless
-    // GOW3_EFFECT_LOOP_CLAMP=0). One dispatch in 17 reads them here; for the others of the last 32
-    // the report of a lost device does (LargestEffectCount). The vertex count above is read every
-    // time: the game may have used that memory again by then.
-    // GOW3_EFFECT_NOTE_SAMPLED=0: every dispatch reads its loop counts.
-    const u64 sequence = g_effect_dispatch_count.load(std::memory_order_relaxed);
-    d.counts_read = sequence % EffectCountsEvery == 0 ||
-                    !Gow3Ab::effect_note_sampled.load(std::memory_order_relaxed);
     // One copy of at most 512 bytes: the first counts (stride 8 in every dispatch seen).
     const u32 stride = d.stride ? d.stride : 8;
-    const u32 n = d.counts_read && stride >= 8 && stride <= 512
+    const u32 n = stride >= 8 && stride <= 512
                       ? std::min<u32>(std::min<u32>(d.vertices, d.num_records), 512u / stride)
                       : 0u;
     if (d.base && n && IsMapped(d.base, u64(n) * stride)) {
@@ -4058,6 +3887,7 @@ void Rasterizer::NoteEffectDispatch(const Shader::Info& cs, u32 groups) {
             d.max_count = std::max(d.max_count, value);
         }
     }
+    const u64 sequence = g_effect_dispatch_count.load(std::memory_order_relaxed);
     d.sequence = sequence;
     g_effect_dispatches[sequence % g_effect_dispatches.size()] = d;
     g_effect_dispatch_count.store(sequence + 1, std::memory_order_release);
@@ -4790,39 +4620,6 @@ static bool SrtSyncReport() {
     return enabled;
 }
 
-// gow3 22 Dec 2026: the plan of this shader's walker, kept in its Info: the small cache by walker
-// address in FindSrtPlan has 32 places for the 250 walkers of a session, and its conflicts went to
-// the map. The walker is compared, as a shader made again has another one; plans are never erased
-// and do not move, so the address stays good. The pair is read and written only here, by the GPU
-// command thread, and written only while the Info has no plan for its walker: the draw recording
-// thread copies the pair with the whole Info (PipelineCache::JoinVariant), but never uses it.
-const Rasterizer::SrtPlan& Rasterizer::SrtPlanFor(const Shader::Info& info) {
-    if (!Gow3Ab::flat_refresh_fast.load(std::memory_order_relaxed) || !OnStageA()) {
-        return FindSrtPlan(info);
-    }
-    auto& [walker, plan] = info.srt_plan;
-    const bool kept = plan && walker == info.srt_info.walker_func;
-    if (kept && !Gow3Ab::CheckNow()) {
-        return *static_cast<const SrtPlan*>(plan);
-    }
-    const SrtPlan* found = &FindSrtPlan(info); // decodes a new walker
-    // Kept and compared is what the map itself says. The small cache has no lock, and reports of
-    // other threads use it too (DescribeSharpSource): a place that two threads use at the same
-    // moment can name another walker's plan. That ends when the place is written again; a plan
-    // kept here stays for the session.
-    if (const auto it = srt_plans.find(reinterpret_cast<const void*>(info.srt_info.walker_func));
-        it != srt_plans.end()) {
-        found = &it->second;
-        if (kept) {
-            Gow3Ab::Checked(plan == found);
-        } else {
-            plan = found;
-            walker = info.srt_info.walker_func;
-        }
-    }
-    return *found;
-}
-
 // gow3: resource tables (SRT) that another shader writes earlier in the same command stream.
 // Uncharted 2's treasure pickup effect (cs 7d7e7206, 8f067540) bound garbage V#s and the GPU
 // faulted (device lost): the CPU-side walker reads guest memory, which receives GPU writes only
@@ -4830,7 +4627,7 @@ const Rasterizer::SrtPlan& Rasterizer::SrtPlanFor(const Shader::Info& info) {
 // there yet. The tables a walker reads come from its code (PushPtr: push rdi; mov rdi,
 // [rdi + off]; reads [rdi + off]; pop rdi). Tables with GPU-written bytes are downloaded before
 // the walk (one GPU wait each). GOW3_SRT_SYNC=0 turns this off.
-const Rasterizer::SrtPlan& Rasterizer::FindSrtPlan(const Shader::Info& info) {
+const Rasterizer::SrtPlan& Rasterizer::SrtPlanFor(const Shader::Info& info) {
     const auto& srt = info.srt_info;
     // gow3 20 Oct 2026 (laptop CPUs): the map lookup on every walk was ~1% of the GPU command
     // thread on a Ryzen 7840HS (NVIDIA GPU and 780M, Uncharted 3). Plans are never erased and the
@@ -6200,36 +5997,8 @@ void Rasterizer::ResetBindings(bool is_compute) {
     needs_barrier = false;
 }
 
-/// gow3 22 Dec 2026: the full test below (IsComputeMetaClear) must say no: its answer is yes only
-/// when a guest buffer the shader writes starts at a metadata surface and the shader has no xor.
-/// Reading the V# of every buffer for every dispatch was 3.4% of the draw recording thread
-/// (Uncharted 3, two views); the pipeline alone answers for a shader with an xor or without a
-/// written guest buffer, and for the others only the written buffers are looked at.
-static bool CannotClearMeta(const Shader::Info& info, const VideoCore::TextureCache& texture_cache) {
-    if (info.has_bitwise_xor) {
-        return true;
-    }
-    for (const auto& desc : info.buffers) {
-        if (desc.IsSpecial() || !desc.is_written) {
-            continue;
-        }
-        const VAddr address = desc.GetSharp(info).base_address;
-        if (texture_cache.IsMeta(address) || texture_cache.IsRetiredMeta(address)) {
-            return false;
-        }
-    }
-    return true;
-}
-
 bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
     if (!pipeline->IsCompute()) {
-        return false;
-    }
-    // GOW3_META_CLEAR_EARLY=0: always the full test. GOW3_AB_TEST=1 runs it for every 8th no.
-    const bool cannot =
-        Gow3Ab::meta_clear_early.load(std::memory_order_relaxed) &&
-        CannotClearMeta(pipeline->GetStage(Shader::SwStage::Compute), texture_cache);
-    if (cannot && !Gow3Ab::CheckNow()) {
         return false;
     }
 
@@ -6272,7 +6041,6 @@ bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
             if (texture_cache.ClearMeta(address)) {
                 // Assume all slices were updates
                 LOG_TRACE(Render_Vulkan, "Metadata update skipped");
-                Gow3Ab::Checked(!cannot);
                 return true;
             }
             // gow3 2 Nov 2026 (GitHub #161, GOW3_HTILE_KEEP_CLEARS): the HTILE of a depth image
@@ -6280,7 +6048,6 @@ bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
             // image made again there. The dispatch still runs (guest memory as before).
             if (VideoCore::TextureCache::KeepHtileClears() &&
                 texture_cache.ClearRetiredMeta(address)) {
-                Gow3Ab::Checked(!cannot);
                 static std::atomic<int> lines{0};
                 if (lines.fetch_add(1, std::memory_order_relaxed) < 4) {
                     std::printf("GPU: HTILE fill by cs %08llx at %#llx: the HTILE of a freed depth "
@@ -7258,14 +7025,6 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
         BindSamplers(stage, prepared, binding, write_index);
         return;
     }
-    BindTexturesFull(stage, prepared, binding, write_index, barrier, on_helper, first_image_idx,
-                     set_slot);
-}
-
-void Rasterizer::BindTexturesFull(const Shader::Info& stage, const PreparedStage* prepared,
-                                  Shader::Backend::Bindings& binding, u32& write_index,
-                                  bool& barrier, bool on_helper, const u32 first_image_idx,
-                                  TextureSet* set_slot) {
     image_bindings.clear();
     image_binding_entries.clear();
     image_desc_overflow.clear();
@@ -7766,10 +7525,7 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
     u64 key = XXH3_64bits_withSeed(prepared->image_hashes, count * sizeof(u64),
                                    reinterpret_cast<u64>(&stage));
     key |= 1; // 0 marks an empty slot
-    // gow3 22 Dec 2026: that bit is always set, so it is left out of the slot number: with it only
-    // every second slot was used.
-    const bool trims = Gow3Ab::texture_set_trims.load(std::memory_order_relaxed);
-    auto& set = texture_sets[(trims ? key >> 1 : key) % texture_sets.size()];
+    auto& set = texture_sets[key % texture_sets.size()];
     slot = &set;
     const u64 generation = texture_cache.RegistryGeneration();
     const bool match = set.key == key && set.stage == &stage && set.count == count &&
@@ -7792,11 +7548,6 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
         const auto& entry = set.entries[i];
         if (!entry.id) {
             continue;
-        }
-        if (trims) { // the loop below reads its state (two cache lines for some)
-            const auto* backing = static_cast<const VideoCore::Image::BackingImage*>(entry.backing);
-            __builtin_prefetch(&backing->state);
-            __builtin_prefetch(&backing->image_view_infos);
         }
         const auto& image = texture_cache.GetImage(entry.id);
         // Proxy entries need a current proxy; native entries of a proxied image go through
@@ -7843,31 +7594,8 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
         const auto new_layout = image.info.props.is_depth
                                     ? vk::ImageLayout::eDepthStencilReadOnlyOptimal
                                     : vk::ImageLayout::eShaderReadOnlyOptimal;
-        // gow3 22 Dec 2026: most images are in that layout already, all of it, and are asked for as
-        // a whole. For such a one Transit adds the access and the stage to the image's state and
-        // records no barrier (Image::GetBarriers: reads need none between them): done here. Its
-        // two hooks have no work either: SceneTargets::NativeAccess returns for an image without
-        // a proxy, and the bind helper is not running (BindResources joins it before it gets here,
-        // and the helper itself does not come here).
-        auto& state = image.backing->state;
-        const bool readable = trims && state.layout == new_layout && !image.scene_proxy &&
-                              image.backing->subresource_states.empty() &&
-                              entry.range.base == VideoCore::SubresourceBase{} &&
-                              entry.range.extent == image.info.resources;
-        Gow3Ab::Count(readable ? Gow3Ab::images_readable : Gow3Ab::images_transited);
-        if (readable && !Gow3Ab::CheckNow()) {
-            state.access_mask |= vk::AccessFlagBits2::eShaderRead;
-            state.pl_stage |= vk::PipelineStageFlagBits2::eAllCommands;
-            image_infos.emplace_back(VK_NULL_HANDLE, entry.view, new_layout);
-            continue;
-        }
-        const bool transited =
-            runtime.Transit(&image, new_layout, vk::PipelineStageFlagBits2::eAllCommands,
-                            vk::AccessFlagBits2::eShaderRead, entry.range);
-        if (readable) {
-            Gow3Ab::Checked(!transited && state.layout == new_layout);
-        }
-        barrier |= transited;
+        barrier |= runtime.Transit(&image, new_layout, vk::PipelineStageFlagBits2::eAllCommands,
+                                   vk::AccessFlagBits2::eShaderRead, entry.range);
         image_infos.emplace_back(VK_NULL_HANDLE, entry.view, image.backing->state.layout);
     }
     (void)first_image_idx;
@@ -7946,9 +7674,8 @@ bool Rasterizer::TryColorlessJoin(const GraphicsPipeline*& pipeline, RenderState
         }
         // GOW3_FRAME_STATS=1: what the switch did, every 5 s.
         static auto report = std::chrono::steady_clock::now();
-        // (gow3 22 Dec 2026: the clock is read only when there is a line to print.)
-        if (const auto now = Gow3Stats::enabled ? std::chrono::steady_clock::now() : report;
-            now - report >= std::chrono::seconds(5)) {
+        if (const auto now = std::chrono::steady_clock::now();
+            Gow3Stats::enabled && now - report >= std::chrono::seconds(5)) {
             report = now;
             std::printf("Colorless join (5 s): %llu colourless draws with a pass open before, "
                         "%llu joined; not joined: pass closed %llu, other depth/area/samples "
@@ -7997,9 +7724,7 @@ void Rasterizer::NoteJoinSource(const GraphicsPipeline* pipeline, const RenderSt
 RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
     // gow3: RenderStateMemo (see BeginMemo).
     const bool memo_on = !Gow3Toggle::Disabled(Gow3Toggle::RenderStateMemo) && !FrameCapture::Active();
-    // (The counters first, gow3 22 Dec 2026: they belong to this thread, the switch shares a cache
-    // line with a counter the GPU thread writes for every draw.)
-    if (((begin_memo_hits + begin_memo_misses) & 0x3FFFF) == 0x3FFFF && Gow3Stats::enabled) {
+    if (Gow3Stats::enabled && ((begin_memo_hits + begin_memo_misses) & 0x3FFFF) == 0x3FFFF) {
         std::printf("Render state memo: %llu hits, %llu misses; texture sets: %llu hits, %llu "
                     "misses\n",
                     static_cast<unsigned long long>(begin_memo_hits),
@@ -8021,13 +7746,13 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         // In place, the signature is tested last: the other tests are cheaper (none has side
         // effects). Off: built first and compared, as before.
         const bool in_place = Gow3Ab::begin_test_in_place.load(std::memory_order_relaxed);
-        std::optional<BeginSignature> signature; // (empty costs nothing, a default one is filled)
+        BeginSignature signature;
         if (!in_place) {
             signature = MakeBeginSignature(pipeline);
         }
         const auto same_signature = [&] {
             if (!in_place) {
-                return *signature == begin_memo.signature;
+                return signature == begin_memo.signature;
             }
             Gow3Ab::Count(Gow3Ab::begin_tests_in_place);
             const bool same = SameBeginSignature(pipeline, begin_memo.signature);
@@ -9003,13 +8728,6 @@ bool Rasterizer::ReadMemory(VAddr addr, u64 size, bool assume_locks) {
 
 void Rasterizer::ProcessDownloadImages() {
     DrainDrawPipe();
-    // gow3 22 Dec 2026: nothing to copy back since the last fence, as nearly always.
-    if (Gow3Ab::empty_downloads.load(std::memory_order_relaxed) && !texture_cache.TakeDownloadsQueued()) {
-        if (Gow3Ab::CheckNow()) {
-            Gow3Ab::Checked(texture_cache.NothingToDownload());
-        }
-        return;
-    }
     texture_cache.ProcessDownloadImages();
     for (const auto& range : texture_cache.TakeTinyReadbacks()) {
         if (eop_soft_readbacks.size() < 64) {
@@ -9110,7 +8828,7 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
     }
 }
 
-void Rasterizer::UpdateAllState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
+void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
     {
         const auto* vs = pipeline ? pipeline->GetStages()[u32(Shader::SwStage::Vertex)] : nullptr;
         dynamic_vs_hash = vs ? u32(vs->pgm_hash) : 0;
@@ -9122,95 +8840,6 @@ void Rasterizer::UpdateAllState(const GraphicsPipeline* pipeline, const bool is_
     UpdatePrimitiveState(is_indexed, pipeline && QuadListAsTriangles(pipeline, Regs()));
     UpdateRasterizationState();
     UpdateColorBlendingState(pipeline);
-}
-
-/// gow3 22 Dec 2026: whether DepthCompareProbe (below) may change the depth state on its own.
-static bool DepthProbeWanted() {
-    static const bool wanted = [] {
-        const char* path = std::getenv("GOW3_DEPTH_PROBE_FILE");
-        return path && path[0];
-    }();
-    return wanted;
-}
-
-// gow3 22 Dec 2026: UpdateAllState works the whole state out for every draw and nearly always finds
-// what the draw before had set. Its functions read nothing but the inputs listed here and constants
-// of the device (polygon_control's window offset bit only decides about an error line): a register
-// they read in the future has to be listed too. So a part whose inputs are the same bytes as at its
-// last run is left out. Run again it would call the same setters with the same values, and a setter
-// does nothing when it is given the value it holds. Nothing else changes a held value:
-// DynamicState::Invalidate, for a new command buffer, only marks all of them to be recorded again,
-// and CommitWith (UpdateDynamicState) still runs for every draw. The one difference: a NaN never
-// equals itself, so UpdateAllState records it again for every draw, with the value that is set.
-// The registers, the scheduler's state and these memos are used by one thread at a time, the one
-// that records the draws (the GPU thread records one itself only when the draw pipe is empty).
-void Rasterizer::UpdateChangedState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
-    const auto& regs = Regs();
-    const auto& key = pipeline->GetGraphicsKey();
-    const auto shader_hash = [&](Shader::SwStage stage) {
-        const auto* info = pipeline->GetStages()[u32(stage)];
-        return info ? u32(info->pgm_hash) : 0;
-    };
-    dynamic_vs_hash = shader_hash(Shader::SwStage::Vertex);
-    dynamic_ps_hash = shader_hash(Shader::SwStage::Fragment);
-
-    const bool clear_far =
-        shadow_clear_far.load(std::memory_order_relaxed) && dynamic_vs_hash == 0xa7fbc2a8u;
-    const bool viewports_kept = viewport_inputs.Repeat(
-        regs.viewports, regs.viewport_scissors, regs.screen_scissor, regs.window_offset,
-        regs.window_scissor, regs.generic_scissor, regs.viewport_control, regs.clipper_control,
-        regs.mode_control, regs.primitive_type, target_scale, draw_jitter, clear_far);
-    if (!viewports_kept) {
-        UpdateViewportScissorState();
-    }
-    const u32 wall_emblem = key.wall_emblem;
-    const bool bias_off = depth_bias_off.load(std::memory_order_relaxed);
-    const bool depth_kept = depth_inputs.Repeat(
-        regs.depth_control, regs.depth_render_control, regs.depth_render_override,
-        regs.depth_buffer, regs.depth_bounds_min, regs.depth_bounds_max, regs.polygon_control,
-        regs.poly_offset, regs.poly_offset_db_fmt, regs.stencil_control, regs.stencil_ref_front,
-        regs.stencil_ref_back, wall_emblem, bias_off);
-    if (!depth_kept) {
-        UpdateDepthStencilState(wall_emblem);
-        if (DepthProbeWanted()) {
-            depth_inputs.Forget(); // the probe's file is an input too
-        }
-    }
-    const bool quad_triangles = QuadListAsTriangles(pipeline, regs);
-    const bool primitive_kept = primitive_inputs.Repeat(
-        regs.primitive_type, regs.polygon_control, regs.clipper_control,
-        regs.enable_primitive_restart, regs.primitive_restart_index, is_indexed, quad_triangles,
-        regs.line_control, regs.blend_constants, key.write_masks, attachment_feedback_loop);
-    if (!primitive_kept) {
-        UpdatePrimitiveState(is_indexed, quad_triangles);
-        UpdateRasterizationState();
-        UpdateColorBlendingState(pipeline);
-    }
-    for (const bool kept : {viewports_kept, depth_kept, primitive_kept}) {
-        Gow3Ab::Count(kept ? Gow3Ab::dynamic_parts_kept : Gow3Ab::dynamic_parts_set);
-    }
-    if (Gow3Ab::CheckNow()) { // the full run must find nothing left to set
-        auto& dynamic_state = scheduler.GetDynamicState();
-        const auto dirty = std::exchange(dynamic_state.dirty_state, {});
-        UpdateAllState(pipeline, is_indexed);
-        const bool same = !dynamic_state.AnyDirty();
-        dynamic_state.dirty_state = dirty;
-        if (!same) {
-            dynamic_state.Invalidate();
-        }
-        Gow3Ab::Checked(same);
-    }
-}
-
-void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
-    if (Gow3Ab::dynamic_state_memo.load(std::memory_order_relaxed)) {
-        UpdateChangedState(pipeline, is_indexed);
-    } else {
-        viewport_inputs.Forget();
-        depth_inputs.Forget();
-        primitive_inputs.Forget();
-        UpdateAllState(pipeline, is_indexed);
-    }
 
     auto& dynamic_state = scheduler.GetDynamicState();
     dynamic_state.CommitWith(instance.IsDepthBoundsSupported(),
@@ -9226,16 +8855,6 @@ void Rasterizer::NoteSceneViewport() {
         return;
     }
     const auto& ctl = regs.viewport_control;
-    // gow3 22 Dec 2026: a draw with the viewport of the one before counts for the same entry. The
-    // index was set by that draw, so it is good unless the list was emptied since (count 0).
-    if (!Gow3Ab::draw_trims.load(std::memory_order_relaxed)) {
-        scene_viewport_inputs.Forget();
-    } else if (scene_viewport_inputs.Repeat(vp, ctl) &&
-               scene_viewport_index < scene_viewports.count) {
-        ++scene_viewports.draws[scene_viewport_index];
-        return;
-    }
-    scene_viewport_index = ~0u;
     const float xs = ctl.xscale_enable ? vp.xscale : 1.0f;
     const float ys = std::abs(ctl.yscale_enable ? vp.yscale : 1.0f);
     const float xo = ctl.xoffset_enable ? vp.xoffset : 0.0f;
@@ -9246,12 +8865,10 @@ void Rasterizer::NoteSceneViewport() {
     for (u32 i = 0; i < views.count; ++i) {
         if (views.rect[i] == rect) {
             ++views.draws[i];
-            scene_viewport_index = i;
             return;
         }
     }
     if (views.count < views.rect.size()) {
-        scene_viewport_index = views.count;
         views.rect[views.count] = rect;
         views.draws[views.count++] = 1;
     }

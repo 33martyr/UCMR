@@ -233,27 +233,6 @@ public:
         return false;
     }
 
-    /// gow3 22 Dec 2026: every bit of [start, end) is set (start < end <= N, as AnyInRange).
-    inline constexpr bool AllInRange(size_t start, size_t end) const {
-        const size_t first_word = start / BITS_PER_WORD;
-        const size_t last_word = (end - 1) / BITS_PER_WORD;
-        const u64 start_mask = ~0ULL << (start % BITS_PER_WORD);
-        const u64 end_mask = ~0ULL >> (BITS_PER_WORD - 1 - (end - 1) % BITS_PER_WORD);
-        if (first_word == last_word) {
-            const u64 mask = start_mask & end_mask;
-            return (data[first_word] & mask) == mask;
-        }
-        if ((data[first_word] & start_mask) != start_mask) {
-            return false;
-        }
-        for (size_t i = first_word + 1; i < last_word; ++i) {
-            if (data[i] != ~0ULL) {
-                return false;
-            }
-        }
-        return (data[last_word] & end_mask) == end_mask;
-    }
-
     Range FirstRangeFrom(size_t start) const {
         if (start >= N) {
             return {N, N};
