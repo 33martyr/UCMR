@@ -10,7 +10,7 @@ Source of the list: `reimpl2\S09\FUNCTIONS.txt` (26 GAME rows, 13 UNSURE rows of
 `u3x_fixes.cpp`), about 45 lines in all (one or two lines per function).
 
 Related documents (names and rules used here, not described again): `G11_game_sockets_time.md` (net clock),
-`G12_packets_monitor.md` 3.1 (net player id), `G18_friends_list.md` 5.4 (friend click), `G22_rank_xp.md` 6.1
+`G12_packets_monitor.md` 3.1 (net player id), `G18_friends_list.md` 4.x (friend click), `G22_rank_xp.md` 4.5
 ("box XP"), `G23_boosters.md`, `G30_post_match.md`, `G36_matchmaking.md` 5.9, `G42_death_cameras.md`,
 `G44_kill_rewards.md` 4.13, `G46_kill_record.md`, `G05_cinema_directory.md`, `S01_matchmaking_leftovers.md` 4.9,
 `S06_net_kill_leftovers.md` 4.17, `S07_texts_helpers_leftovers.md` 4.13, `film_helpers.md`, `G03_film_playback.md`.
@@ -52,7 +52,7 @@ already described by S06 4.17 and gets no new code here (1.3).
 |---|---|
 | `f4_mp` (C :12238) | Gates the helper's own switch word (eb[3]) in its own kind-234 draw diagnostic/fix `f4_inst`. It only reads two documented game flags (u8 image 0x17d5c61 "net active", u8 image 0x17d5c60 "LAN"); the decision to apply the helper's switch in multiplayer is the helper's, not a game condition. Stays as it is. |
 | `n03_offline` (C :12363) | Combines the helper's own switch (ec[2] bit 0), the helper's own backend mode (`onb_mode` = 2) and the same two game flags. Helper logic only. Stays. |
-| `u3x_booster_level_mark` (C++ :1104) | The tag 0x2e4c0000 ("." "L") OR level is the helper's own marker: written into an unused word of a type-3 icon answer by the helper (G23 section 8) and read back only by the helper's own draw hook `k46_draw` (kind 168, C :9518). The game never reads it. Stays as it is (G23 section 3 gives its contract). |
+| `u3x_booster_level_mark` (C++ :1104) | The tag 0x2e4c0000 ("." "L") OR level is the helper's own marker: written into an unused word of a type-3 icon answer by the helper (G23 4.3) and read back only by the helper's own draw hook `k46_draw` (kind 168, C :9518). The game never reads it. Stays as it is (G23 2.x already gives its contract). |
 
 ### 1.3 Rows whose rule is already described by another spec (no new code here)
 
@@ -63,10 +63,10 @@ that calls it. When that group is merged, the old function has no caller left an
 |---|---|---|---|
 | `gt_timed_out` (C :6483) | PS3 f_947d28 link silence test (20 s) | S06 4.17 (`u3x_link_timeout`) | only caller `gt_link_timeout` becomes S06's wrapper: delete |
 | `fr_closed` (C :4159) | PS3 f_283640: closed when presence data is missing or its byte 7 is set | G18 (friend click, "D byte 7 is 0") | only caller `fr_click` replaced by G18: delete |
-| `lg_xp4fc` (C :4736) | PS3 1.19 f_5b134 "box XP": record +0x4fc only in load state 3 | G22 6.1 ("Box XP of a profile") | callers `legacy_kind`, `lg_profile_box` replaced by G22: delete |
-| `cin_net_flag` (C :4954) | PS3 f_3255c4: net object +0x14 or +0x10 non-zero | G05 6.10 ("current online flag", 5.7), S04 A4 | only caller `cin_scan` replaced by G05: delete |
+| `lg_xp4fc` (C :4736) | PS3 1.19 f_5b134 "box XP": record +0x4fc only in load state 3 | G22 4.5 ("Box XP of a profile") | callers `legacy_kind`, `lg_profile_box` replaced by G22: delete |
+| `cin_net_flag` (C :4954) | PS3 f_3255c4: net object +0x14 or +0x10 non-zero | G05 4.5 ("current online flag", 3.7), S04 A4 | only caller `cin_scan` replaced by G05: delete |
 | `onm_members` (C :11582) | count of the 10 member slots in use | S01 4.9 ("members") | S01 deletes it with `onm_tick`'s helpers (4.4 below is the same count, for `fj_solo`) |
-| `u3x_camera_slot` (C++ :2279) | fixed-camera slot = index remainder, −1 when negative | G42 6.1 | only caller (C :3014) replaced by G42: delete |
+| `u3x_camera_slot` (C++ :2279) | fixed-camera slot = index remainder, −1 when negative | G42 step 5 (G42 6.4) | only caller (C :3014) replaced by G42: delete |
 | `u3x_mm_starting`, `u3x_mm_joining` (C++ :2225, :2226) | net states 0x2c..0x30 / joining 0xb, 0xf, creating 0x11, 0x28 | G36 5.9 step 2 | only caller `mm_start_tick` replaced by G36: delete |
 | `local` (C++ :16407, member of the kill-record struct) | PS3 f_359694 "local player": address equals NGM +0x370 or +0x378 | G44 3.x / 6.5, G46 ("Local(P)") | the struct goes with G44 / G46's new code |
 
@@ -191,7 +191,7 @@ little-endian; the name is bytes.
 | session room id | u64 at session + 0x18 | 0 = no room |
 | own / host member id | u32 at session + 0x12e4 / + 0x12e8 | |
 | net player record | (G12, G35) | u8 +0xe1 joined; u8 +0x5e4 leaving; u8 +0x5f9 joined late; u8 +0x5fa spawned this round |
-| menu user | u8 image 0x17bde75 (non-zero: the menu acts for user 1); u32 image 0x17bf714 (the menu's user otherwise) | G23 section 3, G24 4.4 |
+| menu user | u8 image 0x17bde75 (non-zero: the menu acts for user 1); u32 image 0x17bf714 (the menu's user otherwise) | G22, G24 3.5 |
 | split screen | u8 image 0x17d7b06; s32 image 0x17f2fc0 | second local player present when the byte is set or the word is 3 |
 | net state | u32 image 0x1b68810 (state), u32 image 0x1b68814 (clock value when it was entered) | G30, G32, G35, G36 |
 | game clock | u32 image 0x17b4ba4 | |

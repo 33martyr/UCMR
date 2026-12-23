@@ -55,13 +55,13 @@ lists (pad commands, callee addresses, callee first words) and the private varia
 
 | Function | Signature | What it does | Owner assumed |
 |---|---|---|---|
-| `u3h_pm_type` | `int32_t u3h_pm_type(uintptr_t base, void *s)` | C export, forwards to `u3x_pm_type`: the game type number of the current net game (pure query) | G30 (section 4) |
-| `u3h_pm_coop` | `int u3h_pm_coop(uintptr_t base, void *s)` | C export, forwards to `u3x_pm_coop`: non-zero when the current net game is a co-op game (pure query) | G30 (section 4) |
+| `u3h_pm_type` | `int32_t u3h_pm_type(uintptr_t base, void *s)` | C export, forwards to `u3x_pm_type`: the game type number of the current net game (pure query) | G30 (4.2) |
+| `u3h_pm_coop` | `int u3h_pm_coop(uintptr_t base, void *s)` | C export, forwards to `u3x_pm_coop`: non-zero when the current net game is a co-op game (pure query) | G30 (4.3) |
 | `u3h_ol01_tick` | `void u3h_ol01_tick(uintptr_t base)` | C part: the online layer's per-frame tick | C part (stays C; not in a reimpl2 group) |
 | `u3h_rc_auto_tick` | `void u3h_rc_auto_tick(uintptr_t base)` | C part: the automatic sign-in after a drop and a pending Connect, per frame | C part (stays C; private) |
 | `u3x_rp_h` | `uint8_t *u3x_rp_h(const uint8_t *handle)` | object of a handle {u64 pointer to an object slot, u32 id at +8}: the object in the slot when slot pointer, id and object are non-zero and the object's u32 at +0x7c equals the id, else null | film helpers (`film_helpers.md`, G02) |
 | `u3x_rp_dead` | `int u3x_rp_dead(const uint8_t *record)` | non-zero when the s32 at record + 0x3a0 is less than the s32 at record + 0x39c (the old group had its own identical copy) | film helpers (G02) |
-| `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *name)` | the string id of a name (G23 14.1: 32-bit CRC, polynomial 0x04C11DB7, most significant bit first, start 0, no final inversion); pure | C part; rule in G23 |
+| `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *name)` | the string id of a name (G23 3.9: 32-bit CRC, polynomial 0x04C11DB7, most significant bit first, start 0, no final inversion); pure | C part; rule in G23 |
 | `u3h_ext`, `ext_eb()` | CONVENTIONS.h | the diagnostic / switch words eb[] | shared tools |
 
 The old code read "second local player present" itself (3.3); `u3x_split_screen(base)` of G31's list is the same
@@ -184,7 +184,7 @@ u32 in all; the game function 0x10dda70 copies ten words when the count is ten o
 
 Where the PS4 game holds it: nowhere. The list comes from the PS3 function this code replaces; the PS4 image has
 no copy of it (six of the nine ids occur in PS4 code only as scattered single immediates, three do not occur at
-all). So the values are generated: each entry is the string id (`u3h_crc_sid`, G23 14.1) of a command name. In list
+all). So the values are generated: each entry is the string id (`u3h_crc_sid`, G23 3.9) of a command name. In list
 order:
 
 1. "medal-streak"
@@ -541,7 +541,7 @@ every call, argument, store order, counter, condition and float grouping above a
 A / B (2.1), the state / transition view (4.2.4), the assembly checks of the float rounding (4.2.3, 4.3).
 
 - The eight command names of 3.5 and the names "Rewind", "Leave", "get-watch-player-index", "get-show-hud",
-  "get-free-cam" were recomputed with the string id rule of G23 14.1 and give exactly the old words.
+  "get-free-cam" were recomputed with the string id rule of G23 3.9 and give exactly the old words.
 - Command 9 (open question 1) is still unknown: about 250 further candidate names (buttons, pause / start / select,
   scoreboard, camera, weapon, chat and the press / hold / release / repeat forms of the known names) do not give the
   old word. The PS4 image holds no copy of the list: the word of command 9 does not occur in it at all, and the
@@ -562,7 +562,7 @@ was built twice for it: with single-precision floats (to compare the logic exact
 it (x87, `-mno-sse`, -O2; run with the x87 precision control at 53 and at 64 bits) to measure the float rule.
 
 1. Pad command list (3.5, open question 1). The eight names give exactly the old first eight words under the string
-   id rule of G23 14.1; the new code's named ninth id equals the old ninth word; the tenth word is 0. All ten words
+   id rule of G23 3.9; the new code's named ninth id equals the old ninth word; the tenth word is 0. All ten words
    that reach game function 0x10dda70 are the same as before, with the count 0x24.
 2. Event and state ids (3.3). The string ids of "Rewind", "Leave", "get-watch-player-index", "get-show-hud" and
    "get-free-cam" equal the old words; the slot-3 page id written by `u3x_r19_frame` is the same word as before.

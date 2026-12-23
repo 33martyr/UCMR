@@ -279,7 +279,7 @@ No table of these values is written into the new code.
 |---|---|---|
 | 0x17d6010 | text, field of 0x24 bytes | the player's own network name (set by the net init just before the set-up of this group) |
 | 0x17d5c80 | u8 | net error byte (the net state object 0x17d5c58 + 0x28): 1 = "cannot connect" |
-| 0x17caeb0 (part C) | object | the friend object "NF" of G18 4.1: +0 u32 number of friends, +8 pointer to the friend entries (0x240 bytes each, id text at entry +1), +0xc8 u64 busy marker of the list fetch |
+| 0x17caeb0 (part C) | object | the friend object "NF" of G18 3.3: +0 u32 number of friends, +8 pointer to the friend entries (0x240 bytes each, id text at entry +1), +0xc8 u64 busy marker of the list fetch |
 
 Game function (part C only), called with the game's normal calling convention through `game_call`:
 
@@ -287,7 +287,7 @@ Game function (part C only), called with the game's normal calling convention th
 |---|---|---|---|
 | 0x781ea0 | (pointer: profile object) | u32 | the rank value of a profile (G22; in the patched game this enters the helper again through stub kind 64) |
 
-The multiplayer record (part C; `u3h_lg_rec`, G22 4.1), s32 words: +0x1c54 the score of board 0x514, +0x1f38 the
+The multiplayer record (part C; `u3h_lg_rec`, G22 3.5), s32 words: +0x1c54 the score of board 0x514, +0x1f38 the
 score of board 0x515, +0x1f34 the score of board 0x516, +0x1f2c the score of board 0x517; +0x1f30, +0x1f28,
 +0x1c58, +0x1f24, +0x1eac the blob values of 3.3.
 

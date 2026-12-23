@@ -123,8 +123,8 @@ Not to be described or reimplemented here. `u3h_` are exports of the C part.
 | `u3x_netgame_type` | `int32_t u3x_netgame_type(uintptr_t base, void *s)` | existing C++ function: the s32 at +0xc of `u3x_netgame_cur(base, s)` (it calls it once more), 0 when that is null | A |
 | `u3x_pm_coop` | `int u3x_pm_coop(uintptr_t base, void *s)` | existing C++ function of G30: non-zero when the net game at index NGM +0x661c exists and is of a co-op game type (one symbol lookup) | A |
 | `u3x_session_host` | `int u3x_session_host(const uint8_t *s)` | existing C++ function: 1 when the session has no room (u64 at +0x18 is 0) or its own member id (+0x12e4) equals the host's (+0x12e8); else 0 | B |
-| `u3x_quick_action_add`, `QuickActions` | see G18 section 3 | appends a (text id, action id) pair to a quick-action list (at most 8) | B |
-| `u3h_fr_qa_push` | `void u3h_fr_qa_push(uintptr_t base, void *q)` | G18 section 3: shows a quick-action list (game function 0x6528d0 with (menu, list, 1)) unless it is empty | B |
+| `u3x_quick_action_add`, `QuickActions` | see G18 2.2 | appends a (text id, action id) pair to a quick-action list (at most 8) | B |
+| `u3h_fr_qa_push` | `void u3h_fr_qa_push(uintptr_t base, void *q)` | G18 2.2: shows a quick-action list (game function 0x6528d0 with (menu, list, 1)) unless it is empty | B |
 | `u3h_pad_pressed` | `uint32_t u3h_pad_pressed(uintptr_t base, int32_t screen)` | pure read: the buttons newly pressed this frame on the pad of that screen, 0 when the game has no pad object | B |
 | `u3h_active_page_object` | `uint8_t *u3h_active_page_object(uintptr_t base)` | pure read: the page object on top of the menu's page stack (pointer at menu +0x8b0 + 8 x depth, depth = u32 at menu +0xdb0), null when the depth is 160 or more; the slot itself may hold null | B |
 | `u3x_sym_table` | `uint8_t *u3x_sym_table(void *s, uint32_t id)` | existing C++ function: the data of a script symbol, or null | B |
@@ -184,13 +184,13 @@ group.)
 
 ### 3.5 The list request `ev`
 
-The structure of G19 4.2 (array of 32-bit words; "word n" is at byte 4 x n). Used here:
+The structure of G19 3.3 (array of 32-bit words; "word n" is at byte 4 x n). Used here:
 
 | Word | Meaning |
 |---|---|
 | 0 | operation: 1 title, 2 row text, 4 row image, 5 get selection, 6 get last row index, 8 "is the list shown", 9 refresh, 10 row selected, 11 value query, 20 row colour, 21 "can the list take the focus" |
 | 1 | row index (in); the answer of operations 5, 6, 8, 21 (out) |
-| 2, 4 .. 12 | image answer. "The image answer of kind K with value V" is that of G19 4.2: word 2 = K, words 4 and 5 = 0, word 6 = V, words 7 and 8 = 0, word 9 = -1, word 10 = 0, word 11 = -1, word 12 = 0x3f800000 (1.0); word 3 stays |
+| 2, 4 .. 12 | image answer. "The image answer of kind K with value V" is that of G19 3.3: word 2 = K, words 4 and 5 = 0, word 6 = V, words 7 and 8 = 0, word 9 = -1, word 10 = 0, word 11 = -1, word 12 = 0x3f800000 (1.0); word 3 stays |
 | 0xe | the answer of a value query (operation 11) |
 | 0xf | the answer of operation 20: a colour word |
 | 0x13 | which value operation 11 asks: 0 = "is the row valid", 1 = connection state |
@@ -211,8 +211,8 @@ this group answers. "Shown colour of c" = (c AND 0xffffff) OR 0x80000000.
 | 0x17b4ba4 | u32 | the game clock (0x17b4a90 + 0x114), one value per game tick |
 | 0x17bd080 | object | the menu: +0x898 pointer to the popup that is up (null = none; its u32 at +0x10 is its page id); +0x8b0 the page stack and +0xdb0 its depth (through `u3h_active_page_object`) |
 | 0x17c3570 | u8 | "party locked" setting |
-| 0x17c3871 | 0x24 bytes | the selected player's id (G18 4.4) |
-| 0x17c3898 | u64 | written as 0 by the click (G18 4.4) |
+| 0x17c3871 | 0x24 bytes | the selected player's id (G18 3.7) |
+| 0x17c3898 | u64 | written as 0 by the click (G18 3.7) |
 | 0x17cb060 | object | the net game manager ("NGM"): +0x661c s16 net game index; net player record i (i = 0..9) at +0x390 + i x 0x9c0 |
 | 0x17d5c58 | object | the net state ("NET"): +8 u8 non-zero = LAN (image 0x17d5c60); +0x3e4 u32 the net menu mode (image 0x17d603c), 2 = custom game; +0x408 s32 (image 0x17d6060) |
 | 0x17d6420 | object | the match session |
@@ -698,7 +698,7 @@ the C callers `i_kind`, `ox_party_tick`, `lobby_focus`, `u3h_team_colour`, `u3h_
    not checked; the spec keeps the numbers.
 3. `u3x_pm_coop` in place of the old inline test (section 8): is the one extra read-only lookup per request
    accepted, and does G30 keep `u3x_pm_coop` with this meaning?
-4. The meaning of the s32 at NET +0x408 (a non-zero value hides Kick, 5.1; G18 5.4 tests the same field) is not
+4. The meaning of the s32 at NET +0x408 (a non-zero value hides Kick, 5.1; G18 4.13 tests the same field) is not
    known here.
 
 ## Clarifications

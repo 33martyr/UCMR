@@ -1,630 +1,575 @@
-# G45. Medal conditions over the kill history
+# G45. Medal conditions (the checks a kill runs over the kill history)
 
-The code: `../reimpl2/G45/redone.cpp`, written from this text only. Section 10 describes the functions of the group
-that stayed as they were.
+Behaviour description for a reimplementation (reimpl2 pipeline, describer's document). It says what the functions
+do, not how the old ones were written. All offsets are hexadecimal when prefixed with 0x. "Image offset X" means the
+address `base + X`, where `base` is the game image base. All multi-byte values are little-endian; "u32 / s32 / u16 /
+s16 / u8 / s8 / u64" are unsigned / signed integers of that width, "pointer" is 8 bytes. A "float pattern" is the
+32-bit pattern of a single-precision float, carried in a u32. Names follow `G28_medals_records.md` (medals, player
+records) and `G22_rank_xp.md`; the kill record, the kill message and the functions of G44 (kill rewards) and G46
+(kill record: history, K/D statistics, medal dispatch) are named here only as far as this group reads them.
 
-Behaviour description: what the code must achieve. Any shape (other branches,
-other helpers, other order of work) is fine as long as every rule and example holds. Offsets are hexadecimal when
-written with 0x; "image X" means the address `base + X`; values are little-endian; s8 / s32 / u8 / u16 / u32 are
-signed or unsigned integers of that width.
+## 1. Purpose and callers
 
-## 1. Purpose
+PS3 1.19 runs, for every kill in multiplayer, a set of checks over the history of kills ("this player killed three
+enemies within the chain window", "the kill came from far away", "it ended an enemy's streak", ...). Each check that
+holds reports a **stat event** (an event id, an amount and a player) to the game's stat system, which turns events
+into medals, mission progress and statistics. The PS4 game has the stat system and the medal data but lost the
+function that makes the checks. The helper's kill record (G46) restores it; this group is the thirteen checks, plus
+one small predicate only they use.
 
-For every kill in a multiplayer match the helper's kill record (another group) fills a kill history and then runs a
-set of medal checks over it: "this player made two kills with the same explosive within one second", "the kill ended
-the victim's streak", "every opponent is down", and so on. Each check that applies sends a **report** (an event id,
-an amount and a player) to the game's stat system, which turns reports into medals, mission progress and
-statistics. This group is nine of those checks:
+All thirteen are called by G46's `kill_statistics`, `kill_aftermath` and `streaks` (C++), in this order, each only
+when G46's "medals" switch is on, after record 0 of the kill history has been filled with the current kill:
 
-| Function | Check |
-|---|---|
-| `u3x_kr_3817b8` | explosive multi-kill (and the player's best one) |
-| `u3x_kr_37992c` | close-combat weapon tallies and streak |
-| `u3x_kr_37ab00` | kill chains within a time window (a plain one and one for two special weapons) |
-| `u3x_kr_379ed8` | run of kills with the same objective value, credited to the killer's whole team |
-| `u3x_kr_379ff0` | the smallest number of kills the killer has on any opponent |
-| `u3x_kr_3791ec` | trade kills |
-| `u3x_kr_37a914` | all opponents down |
-| `u3x_kr_37a16c` | the kill ended the victim's streak |
-| `u3x_kr_37a32c` | revenge |
+| Order | Function | G46 calls it when |
+|---|---|---|
+| 1 | `u3x_kr_379c18` | the kill counts and its victim is not "uncounted" |
+| 2 | `u3x_kr_37952c` | as 1, directly after it |
+| 3 | `u3x_kr_3817b8` | the victim is not "uncounted" |
+| 4 | `u3x_kr_37992c` | as 3, and the kill's weapon is of weapon group 6 |
+| 5 to 9 | `u3x_kr_37ab00`, `u3x_kr_37a4bc`, `u3x_kr_379ed8`, `u3x_kr_379ff0`, `u3x_kr_379430` | as 3, in this order |
+| 10 | `u3x_kr_37a32c` | as 3, and the victim is a net player |
+| 11, 12 | `u3x_kr_3791ec`, `u3x_kr_37a914` | as 10 |
+| 13 | `u3x_kr_37a16c` | as 10 (after G44's `u3x_three_of_each`) |
 
-Everything runs on the game thread that handles the kill message; no locking, no timing, no state kept between
-calls. Apart from the reports, the only write is one byte of a player record (section 6.1).
+The C file `kr_port.inc` also holds thirteen one-line C wrappers (`kr_379c18` ... `kr_37a32c`) that pass their
+arguments on unchanged; they stay. `u3x_kr_3590b0` is called only by `u3x_kr_37a914`.
 
-## 2. What the new code must provide
+Everything runs on the game thread that handles the kill message. No locking, no timing rule, no state of its own:
+every function is a pure reader of game memory except for the stat events it sends, the game lookups it makes and
+one byte of a player record (4.3).
 
-Nine functions with external C linkage, each marked `U3X_FN`, names and signatures exactly:
+## 2. Interface
 
-| Declaration |
-|---|
-| `extern "C" void u3x_kr_3817b8(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info, int team_mode);` |
-| `extern "C" void u3x_kr_37992c(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info);` |
-| `extern "C" void u3x_kr_37ab00(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info);` |
-| `extern "C" void u3x_kr_379ed8(uintptr_t base, void *s, uint8_t *S);` |
-| `extern "C" void u3x_kr_379ff0(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);` |
-| `extern "C" void u3x_kr_3791ec(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *vnp, uint8_t *info);` |
-| `extern "C" void u3x_kr_37a914(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);` |
-| `extern "C" void u3x_kr_37a16c(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);` |
-| `extern "C" void u3x_kr_37a32c(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info);` |
+All functions are `extern "C"`, exist today under these names and keep name and signature (the callers stay). None
+takes or returns a float.
 
-They are called by the kill record code of the same file and by one-line wrappers of the helper's C part; the callers
-stay as they are. Parameters:
+| Function | Signature | What it reports |
+|---|---|---|
+| steep kill | `void u3x_kr_379c18(uintptr_t base, void *s, uint8_t *knp, uint8_t *info)` | victim steeply above / below the killer |
+| deaths before this kill | `void u3x_kr_37952c(uintptr_t base, void *s, uint8_t *S, uint8_t *knp)` | the killer's deaths since its previous kill |
+| explosive multi-kill | `void u3x_kr_3817b8(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info, int team_mode)` | kills by the same explosive within one second |
+| group-6 weapon counts | `void u3x_kr_37992c(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info)` | kills with this weapon, with group 6, and the group-6-only run |
+| chains | `void u3x_kr_37ab00(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info)` | kills chained within a time window (two chains) |
+| long range | `void u3x_kr_37a4bc(uintptr_t base, void *s, uint8_t *S, uint8_t *knp)` | number of long-range kills |
+| objective chain | `void u3x_kr_379ed8(uintptr_t base, void *s, uint8_t *S)` | run of kills with the same objective value, to a whole team |
+| least-killed enemy | `void u3x_kr_379ff0(uintptr_t base, void *s, uint8_t *S, uint8_t *knp)` | the smallest number of kills on any opponent |
+| flagged kills | `void u3x_kr_379430(uintptr_t base, void *s, uint8_t *S, uint8_t *knp)` | number of the killer's kills with record flag +0x21 |
+| trade kills | `void u3x_kr_3791ec(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *vnp, uint8_t *info)` | a kill made after the killer's own death; a kill by the victim's explosive at the same moment |
+| all opponents down | `void u3x_kr_37a914(uintptr_t base, void *s, uint8_t *S, uint8_t *knp)` | every opponent is down, each last killed by this player |
+| streak ended | `void u3x_kr_37a16c(uintptr_t base, void *s, uint8_t *S, uint8_t *knp)` | the victim had a run of kills |
+| revenge | `void u3x_kr_37a32c(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info)` | the victim was the killer's last killer |
+| player is up | `int u3x_kr_3590b0(uintptr_t base, uint8_t *np)` | predicate of 4.14 (a stray, see 7) |
 
-- `base`: game image base. `s`: the helper's state object, opaque here; only passed on to `u3h_kr_stat`.
-- `S`: the score manager holding the kill history (4.1). Never null. The caller has already written the current kill
-  as entry 0, so the entry count n is at least 1.
-- `knp`: the killer's net player (4.4), never null. `vnp`: the victim's net player, never null where
-  `u3x_kr_3791ec` is called; only passed on to `u3h_kr_stat`.
-- `info`: the game's kill message (4.3), never null.
-- `team_mode`: the caller's mode flag; only zero / non-zero matters (6.1).
+Parameters:
 
-Internal helpers are free (any number, any names). The file already has two namespaces named `g45a` and `g45b` (they
-hold other functions of the same block that stay: `u3x_kr_379c18`, `u3x_kr_37952c`, `u3x_kr_37a4bc`,
-`u3x_kr_379430`, `u3x_kr_3590b0`); put new helpers in a namespace of another name or make them file-private, and do
-not define those five functions.
+- `base`: game image base. `s`: the helper's state object, opaque here: it is only passed on to `u3h_kr_stat`.
+- `S`: the score manager (image 0x17dd780; G46 passes it), see 3.2. Never null.
+- `knp`: the killer's net player (3.3). Never null. `vnp`: the victim's net player; never null where G46 calls
+  `u3x_kr_3791ec`. It is only passed on to `u3h_kr_stat`.
+- `info`: the game's kill message (3.4). Never null.
+- `team_mode`: G46's mode flag (non-zero in the modes in which G46 also handles a co-operative AI victim). Only
+  zero / non-zero matters.
+- `np` of `u3x_kr_3590b0`: a net player, never null.
 
-## 3. Existing project functions the new code may call
+Two independent parts, should two implementers work at once (they share only the facts of section 3 and the small
+readers of 3.5, which each part writes for itself): **part A** = `u3x_kr_379c18`, `u3x_kr_37952c`, `u3x_kr_3817b8`,
+`u3x_kr_37992c`, `u3x_kr_37ab00`, `u3x_kr_37a4bc` (weapons and float maths, about 125 old lines); **part B** =
+`u3x_kr_379ed8`, `u3x_kr_379ff0`, `u3x_kr_379430`, `u3x_kr_3791ec`, `u3x_kr_37a914`, `u3x_kr_37a16c`,
+`u3x_kr_37a32c`, `u3x_kr_3590b0` (players and teams, about 125 old lines).
 
-Exact declarations; declare them `extern "C"` in the part. They stay as they are.
+### Functions the new code calls (declare them; do not reimplement them)
 
-| Declaration | Outcome |
-|---|---|
-| `void u3h_kr_stat(uintptr_t base, void *s, uint32_t id, uint32_t amount, uint8_t *np);` | One **report**: stat event `id` with `amount` for net player `np`. Every call is a visible effect (the game's stat system receives it, the helper's diagnostics log its id). "Report (id, amount, player)" below always means exactly one call. |
-| `uint8_t *u3h_kr_prec(uint8_t *S, uint8_t *np);` | The player record (0x130 bytes) of `np` in the score manager, or a shared spare record for a player the score manager does not know. Never null. No side effect. |
-| `uint32_t u3x_net_player_id(const uint8_t *np);` | The player id of a net player (may be wider than 16 bits). Pure. |
-| `int u3x_net_player_in_game(const uint8_t *np);` | Non-zero when that net player slot has joined and is not leaving ("joined" below). Pure. |
-| `uint32_t u3x_weapon_for_stat(const uint32_t *fixed, const uint32_t *extra, uint32_t number);` | The weapon id of weapon stat number `number`: entry `number` of `fixed` for numbers below 0x13, otherwise from the extra weapon list `extra` (0 when `extra` is null or the number is past its end). Pure. |
-| `uint32_t u3x_weapon_stat_number(const uint32_t *fixed, const uint32_t *extra, uint32_t weapon);` | The weapon stat number of a weapon id; 0 when the weapon is in neither list (`extra` may be null). Pure. |
-| `int u3x_kr_weapon_group(uintptr_t base, uint32_t weapon);` | The weapon class of a weapon id; this group only asks "is it 6" (the close-combat weapons, which are F[1], F[6], F[7], F[8], F[9] and F[13] of 4.5). Pure. |
-| `int u3x_kr_3590b0(uintptr_t base, uint8_t *np);` | Non-zero when the player `np` is up (alive / back in play), 0 when down. No side effect. |
-| `int32_t u3h_kr_mode_type(uintptr_t base);` | The current mode type, or −1 when there is none. Type 0xe is the mode without teams (the **no-teams mode** below). No side effect. |
-| `int u3x_kr_friendly(uintptr_t base, const uint8_t *a, const uint8_t *b);` | Non-zero when net players `a` and `b` are the same pointer; otherwise 0 in the no-teams mode; otherwise non-zero exactly when both are non-null and their team values (4.4) are equal. No side effect. |
-| `int u3x_med_np_index(uintptr_t base, uint32_t id);` | The lowest slot index 0..9 whose net player has player id `id` (full width, compared with `u3x_net_player_id`), or −1 when `id` is 0 or no slot has it. Looks at neither the slots flag nor "joined". Pure. |
+| Name | Signature | What it does |
+|---|---|---|
+| `u3h_kr_stat` | `void u3h_kr_stat(uintptr_t base, void *s, uint32_t id, uint32_t amount, uint8_t *np)` | C export (G44): reports stat event `id` with `amount` for net player `np` to the game's stat system (it also counts the event in the helper's diagnostics and obeys the helper's "no stat events" switch). "Report (id, amount, player)" below always means one call of it |
+| `u3h_kr_prec` | `uint8_t *u3h_kr_prec(uint8_t *S, uint8_t *np)` | C export (G44): the player record (0x130 bytes) of net player `np` in the score manager, or the helper's spare record when the player is not in the member table; never null |
+| `u3x_net_player_id` | `uint32_t u3x_net_player_id(const uint8_t *np)` | existing: the id of a net player (from its fields +0x1e4, +0x1e8, +0x1ec); pure |
+| `u3x_net_player_in_game` | `int u3x_net_player_in_game(const uint8_t *np)` | existing: non-zero when the player slot has joined and is not leaving (bytes +0xe1, +0x5e4); pure |
+| `u3x_weapon_for_stat` | `uint32_t u3x_weapon_for_stat(const uint32_t *fixed, const uint32_t *extra, uint32_t number)` | existing: weapon id of weapon stat number `number`: `fixed[number]` below 0x13, else from the extra weapon list (0 when `extra` is null or the number is past its end); pure |
+| `u3x_weapon_stat_number` | `uint32_t u3x_weapon_stat_number(const uint32_t *fixed, const uint32_t *extra, uint32_t weapon)` | existing: the weapon stat number of a weapon id (0 when unknown; `extra` may be null); pure |
+| `u3x_kr_weapon_group` | `int u3x_kr_weapon_group(uintptr_t base, uint32_t weapon)` | G46 (4.15): 6, 4 or 0 for a weapon id (two small weapon classes the kill rewards treat apart); pure. See 3.7 (c) |
 
-Game function used directly (through `game_call`): **script symbol lookup** at image 0x11f2bf0, `(u32 symbol id)` →
-pointer to a pointer to the symbol's data, or null. "The data of symbol X" is null when the result is null or the
-pointer it points to is null; otherwise it is that inner pointer. No side effect.
+The shared tools of CONVENTIONS.h used here: `game_call`, `at`, `rd`, `f_add`, `f_sub`, `f_mul`, `f_div`, `f_root`,
+`f_from_int`, `f_less`. "a ≤ b" on float patterns is not in CONVENTIONS.h: it is true when neither value is a NaN
+and b < a is false.
 
-From `CONVENTIONS.h`: `game_call`, `at`, `rd`, `f_from_int`, `f_mul`, `f_sub`, `f_less`, `U3X_FN`.
+## 3. Game facts
 
-How often and in what order the side-effect-free functions and the symbol lookup are called is free. The effects
-that count are the reports (which ones, their arguments, and their order within one call, see 5.4) and the player
-record byte of 6.1.
+### 3.1 Game functions
 
-## 4. Records and layouts
+| Image offset | Arguments → result | Meaning |
+|---|---|---|
+| 0x721050 | (pointer net game manager) → pointer or null | the current mode entry; s32 at +0xc of it = the mode type |
+| 0x11f2bf0 | (u32 symbol id) → pointer or null | script symbol lookup: the result points to a pointer (u64) to the symbol's data |
+| 0x793280 | (pointer net player, u32 id, u32 0) → u8 (low byte of the result) | whether the player has the effect / state `id`. Used with id 0xc054e78b only |
 
-### 4.1 Score manager `S`
+None of them uses float registers. The net game manager is the object at image 0x17cb060.
+
+**Mode type**: one call of 0x721050 with the net game manager; the s32 at +0xc of the result, or −1 for a null
+result. Type 0xe is the mode without teams ("free for all" below). Every evaluation is one game call; where this
+document says "the mode type is read", exactly one call is made at that point.
+
+**Symbol data** of id X: one call of 0x11f2bf0 with X; null when the result is null or the pointer it points to is
+null, otherwise that pointer. Every "lookup of X" below is exactly one call, made at the point stated.
+
+### 3.2 The score manager and the kill history
+
+`S` (image 0x17dd780):
 
 | Offset | Type | Meaning |
 |---|---|---|
-| 0xe0 | u32 | n = number of history entries (1 to 0x200 when these functions run) |
-| 0xe4 + 0x28·i | 0x28 bytes | history entry i, i = 0 .. n−1; entry 0 (**e0**) is the current kill, a higher index is an older kill |
+| 0xe0 | u32 | n = number of kill records (at most 0x200) |
+| 0xe4 + 0x28·i | record | kill record i; record 0 is the current kill, higher numbers are older |
 
-### 4.2 History entry
+A kill record (0x28 bytes; written by G46):
+
+| Offset | Type | Name here | Meaning |
+|---|---|---|---|
+| 0 | u8 | type | 6 = explosive kill (others not used here) |
+| 2 | u16 | killer | low 16 bits of the killer's player id (0 = none) |
+| 4 | u16 | victim | low 16 bits of the victim's id (0 = none) |
+| 6 | s8 | killer team | −1 = none |
+| 7 | s8 | victim team | |
+| 8 | s32 | time | game clock ticks, 300 per second |
+| 0xc | u8 | weapon number | the weapon stat number of the kill's weapon |
+| 0xe | 3 × s16 | killer position | x, y, z in sixteenths of a unit |
+| 0x14 | 3 × s16 | victim position | same |
+| 0x1c | s32 | objective value | 0 = none; otherwise a stat event id (4.7) |
+| 0x21 | u8 | flag A | set by G46 (its "avenged betrayal" marking; doubles the kill's points there) |
+| 0x22 | u8 | flag B | set by G46 (a marked victim; used in 4.12 only) |
+| 0x25 | u8 | uncounted | non-zero: the victim does not count for statistics |
+
+"An enemy kill" = a record whose killer team and victim team differ. "The team pair" of a record = the u16 at +6
+(both team bytes together).
+
+A player record (from `u3h_kr_prec`): only the u8 at +0x52, the player's best explosive multi-kill, is used (4.3).
+
+### 3.3 Net players
+
+The net game manager holds ten net player slots: slot i (0 to 9) is at image 0x17cb060 + 0x390 + 0x9c0·i.
 
 | Offset | Type | Meaning |
 |---|---|---|
-| 0 | u8 | kill type; 6 = explosive kill |
-| 2 | u16 | killer: low 16 bits of the killer's player id |
-| 4 | u16 | victim: low 16 bits of the victim's id |
-| 6 | s8 | killer side (the killer's team) |
-| 7 | s8 | victim side (the victim's team) |
-| 8 | s32 | clock time, game clock ticks (300 per second) |
-| 0xc | u8 | stat number of the kill's weapon |
-| 0x1c | s32 | objective value: 0 = none, otherwise a stat event id |
-| 0x21 | u8 | tag A (non-zero = set) |
-| 0x22 | u8 | tag B (non-zero = set) |
-| 0x25 | u8 | non-zero = **exempt** (the victim does not count for statistics) |
+| 0x10 | handle | the player's character: pointer to a pointer at +0x10 (u64), u32 id at +0x18 |
+| 0x21c | s32 | team |
+| 0x39c | s32 | a game clock time: taken as the player's last death |
+| 0x3a0 | s32 | a game clock time: taken as the player's last spawn (a player with spawn < death is down) |
+| 0x770 | u8 | a flag (4.14) |
 
-### 4.3 Kill message `info`
+**A valid handle**: the pointer at +0x10 is not null, the id at +0x18 is not 0, the pointer it points to is not
+null, and the u32 at +0x7c of that object equals the id.
+
+**The u8 at image 0x17d5c61** ("slots flag"): while it is 0, "slot i" below yields no player (null).
+
+### 3.4 The kill message `info`
 
 | Offset | Type | Meaning |
 |---|---|---|
-| 0 | s32 | clock time of the kill (game clock ticks) |
+| 0 | s32 | time of the kill (game clock ticks) |
+| 0x10 | 3 float patterns | killer position x, y, z |
+| 0x20 | 3 float patterns | victim position x, y, z |
 | 0x30 | u32 | killer's player id |
 | 0x34 | u32 | victim's id |
 | 0x38 | u32 | weapon id |
 | 0x60 | u32 | flags; bit 0x20 = explosive kill |
 
-### 4.4 Net players
+### 3.5 Small readers used throughout (part of the new code)
 
-- Ten slots; slot i (0..9) is the net player at image 0x17cb060 + 0x390 + 0x9c0·i.
-- **Slots flag**: the u8 at image 0x17d5c61. While it is 0, the slots hold no players for the rules that say
-  "slot player" (a position with no player).
-- Net player fields: team s32 at +0x21c; last-death clock s32 at +0x39c; last-spawn clock s32 at +0x3a0. A player
-  whose last-spawn clock is below its last-death clock is **down**.
+- **id(np)** = `u3x_net_player_id(np)`. Where a record's killer or victim is compared with a player id, the id is
+  cut to its low 16 bits first, **except in 4.4**, where the full 32-bit id is compared with the 16-bit field.
+- **slot(i)**: null when the slots flag is 0 or i > 9, else the address of slot i.
+- **in-game count**: the number of the ten slots for which `u3x_net_player_in_game` is non-zero (the slots flag is
+  not looked at).
+- **slot of id v**: −1 when v is 0; else the lowest i in 0 .. 9 whose slot's id (full 32 bits) equals v (neither
+  the slots flag nor "in game" is looked at); −1 when none. (The inventory lists the old helper for this under
+  G44; nothing else uses it: it belongs here.)
+- **friendly(a, b)**: true when a and b are the same pointer (no game call). Otherwise the mode type is read; type
+  0xe gives false; else true exactly when both are non-null and their teams are equal. (With b null the result is
+  false, after the mode type read.)
+- **extra weapon list**: symbol data of 0x9e354807 (one lookup per use): u32 count at +0, pointer at +8 to that
+  many u32 weapon ids. It may be null.
+- **weapon of number k**: `u3x_weapon_for_stat(base + 0x13a6170, extra, k)` where `extra` is null without any
+  lookup when k < 0x13, and the extra weapon list (one lookup) otherwise.
+- **number of weapon w**: `u3x_weapon_stat_number(base + 0x13a6170, extra weapon list, w)`: always one lookup.
+- **seconds(t)** of an s32 t: `f_mul(f_from_int(t), 0x3b5a740e)` (0x3b5a740e = 1/300).
+- **squared distance of a record**: with kx, ky, kz the killer position and vx, vy, vz the victim position of the
+  record (s16), d_c = `f_mul(f_sub(f_from_int(k_c), f_from_int(v_c)), 0x3d800000)` (0x3d800000 = 1/16) for
+  c = x, y, z; the result is ((0 + d_x·d_x) + d_y·d_y) + d_z·d_z, every operation one single-precision operation,
+  starting from the pattern 0. (The inventory lists the old helper under G44; only 4.6 uses it.)
 
-### 4.5 Weapon tables (read from the running image; never copy their values into the code)
+### 3.6 Constants
 
-- **F** = the u32 table at image 0x13a6170 (0x13 entries; entry k is the weapon of stat number k). Pass
-  `base + 0x13a6170` as `fixed` to the two weapon functions of section 3.
-- **G** = the u32 table at image 0x13a66d0.
-- **Q5b** = the u32 at image 0xc478bb (not 4-byte aligned; read it as four bytes, little-endian).
-- **Extra weapon list** = the data of symbol 0x9e354807 (may be null); pass it as `extra`.
-- **wid(e)** of an entry = `u3x_weapon_for_stat(F, extra list, e's weapon stat number)`.
+| Pattern | Value | Meaning |
+|---|---|---|
+| 0x40a00000 / 0xc0a00000 | 5.0 / −5.0 | least height difference of a steep kill |
+| 0x3f5db3d7 / 0xbf5db3d7 | 0.8660254 / −0.8660254 | least vertical share of the direction (sine of 60 degrees) |
+| 0x3f800000 | 1.0 | explosive multi-kill window, seconds |
+| 0x3b5a740e | 1/300 | clock ticks to seconds |
+| 0x3d800000 | 1/16 | record positions to units |
 
-### 4.6 Tuning values (first value of a symbol's data)
+Tuning values the game's script data holds (read at run time by symbol lookup, never copied; the first value of
+each symbol's data):
 
 | Symbol | Type | Meaning |
 |---|---|---|
-| 0x47efb8e4 | float (bit pattern) | W1, plain chain window, seconds |
-| 0xee602459 | float (bit pattern) | W2, special chain window, seconds |
-| 0xa84641cc | s32 | threshold of 6.7 (opponents downed) |
-| 0xdd9356ec | u32 | threshold of 6.8 (streak size) |
+| 0x47efb8e4 | float pattern | chain window, seconds (4.5, first chain) |
+| 0xee602459 | float pattern | chain window of the two special weapons, seconds (4.5, second chain) |
+| 0x42b7081b | float pattern | long range, units (4.6) |
+| 0xa84641cc | s32 | least number of opponents for 4.11 |
+| 0xdd9356ec | u32 | least run of kills for 4.12 |
 
-### 4.7 Stat event ids
+### 3.7 Ids, and where the running game holds them
 
-Fixed ids of the game's stat definitions (single constants in the code are fine):
+**(a) Stat event ids.** Each check reports under its own event id (a string id of the game's script data: the
+medal, mission and statistics definitions listen for it). They are single ids, one per condition, given where the
+behaviour uses them (section 4): 0x427bfc52, 0x8a14a6a4 (4.1), 0x5852e7ed (4.2), 0x5bc68f9c, 0x2de62476, 0x55917637
+(4.3), 0xd2b04848, 0x7fdbcbbf (4.4), 0xf2c76c63, 0x4bae48b4 (4.5), 0xa8932480 (4.6), 0x610ae399 (4.8), 0x8d70ef29
+(4.9), 0x9d715fda (4.10), 0x4a9da8a5 (4.11), 0xf69e35a3 (4.12), 0x6623a3f4 (4.13). The PS4 image contains none of
+these seventeen 32-bit patterns (checked over the whole image file), and their names are not known, so neither an
+image read nor the name rule of G23 3.9 can produce them: see open question 1.
 
-| Id | Check |
-|---|---|
-| 0x5bc68f9c | explosive multi-kill |
-| 0x2de62476 | explosive multi-kill with weapon G[17], team mode |
-| 0x55917637 | explosive multi-kill with weapon F[5], team mode |
-| 0xd2b04848 | close-combat streak |
-| 0x7fdbcbbf | kills with F[13] / Q5b |
-| 0xf2c76c63 | plain chain |
-| 0x4bae48b4 | special chain |
-| 0x610ae399 | least-killed opponent |
-| 0x9d715fda | trade kill |
-| 0x4a9da8a5 | all opponents down |
-| 0xf69e35a3 | streak ended |
-| 0x6623a3f4 | revenge |
+**(b) Weapon ids.** The checks name eleven weapons. The new code holds none of their ids: it reads them from the
+running game image, which holds every one of them (checked against the unpatched PS4 image; the old code already
+reads both tables at run time; that the builder leaves the four bytes at 0xc478bb alone is for the tester to
+confirm on a built image):
 
-Some reports use a weapon id read from F as the event id (6.2), and one uses e0's objective value (6.4).
+- Table F = image 0x13a6170: the game's fixed weapon table, 0x13 u32 entries; entry k is the weapon of weapon stat
+  number k.
+- Table G = image 0x13a66d0: the game's second weapon table, u32 entries (entries 1 to 0x1a are weapons).
+- One u32 at image 0xc478bb (unaligned): the immediate of a compare instruction in a game function that treats
+  that weapon and the weapon F[13] alike.
 
-## 5. Common terms and rules
-
-### 5.1 Entry terms
-
-- **cross-team**: an entry whose killer side and victim side bytes differ.
-- **non-exempt**: an entry whose exempt byte (+0x25) is 0.
-- **side bytes** of an entry: its two bytes at +6 and +7 together.
-- **older entries**: indexes 1 .. n−1. "Newest" means the lowest index.
-- **KS** = `u3x_net_player_id(knp)` cut to its low 16 bits. **MK / MV** = the message killer / victim id cut to its
-  low 16 bits; **MK32** = the message killer id at full width; **MW** = the message weapon id; **MT** = the message
-  clock time. Ids are compared with the 16-bit entry fields as numbers.
-
-### 5.2 Which checks look at what
-
-| Function | Exempt entries | Killer id used | Mode lookup |
-|---|---|---|---|
-| 3817b8 | skipped | MK | no |
-| 37992c | skipped for the two tallies, **taken into account** for the streak | MK32 (an id of 0x10000 or more never matches an entry) | no |
-| 37ab00 | skipped by the plain chain, **taken into account** by the special chain | KS | no |
-| 379ed8 | taken into account | (none) | no |
-| 379ff0 | taken into account | KS | through `u3x_kr_friendly` |
-| 3791ec | part 1 skips them, part 2 takes them into account | MK, MV | no |
-| 37a914 | taken into account | KS | through `u3x_kr_friendly` |
-| 37a16c | skipped | (entry fields only) | yes |
-| 37a32c | skipped | MK, MV | yes |
-
-"Skipped" means such an entry neither counts nor ends a walk; it behaves as if absent.
-
-### 5.3 Opponents
-
-A slot player p is an **opponent** of `knp` when `u3x_kr_friendly(base, knp, p)` is 0. A position with no player
-(slots flag 0) is therefore an opponent in every mode.
-
-### 5.4 Report order
-
-Within one call, reports go out in the order the sections below list them (and in rising slot order in 6.4). The
-stat system and the helper's diagnostics ring see each report as it arrives, so this order is observable. Nothing
-else has an order requirement.
-
-### 5.5 Chain time test (exact)
-
-Times are compared in seconds as single-precision values:
-
-- tsec(x) = the single-precision value of x (s32, rounded to nearest) multiplied by P, product rounded to nearest
-  single precision, where P is the float with bit pattern 0x3b5a740e (about 1/300). With CONVENTIONS.h this is
-  `f_mul(f_from_int(x), 0x3b5a740e)`.
-- gap(ref, x) = tsec(ref) − tsec(x), rounded to nearest single precision (`f_sub`).
-- An entry at clock time x is **outside** the window W (a float bit pattern) of a chain whose reference time is
-  `ref` exactly when W < gap(ref, x) as floats (`f_less(W, gap)`). This is false when W is a NaN, so a NaN window
-  never ends a chain. With W ≥ 0, an entry newer than `ref` (negative gap) never ends it; a negative W can.
-
-The result is not a fixed number of ticks: with W = 5.0 a gap of 1500 ticks is inside at ref = 3000 but outside at
-ref = 10000 (examples in 8.3). An implementation in integer ticks fails.
-
-## 6. Rules per function
-
-### 6.1 `u3x_kr_3817b8`: explosive multi-kill
-
-- If bit 0x20 of the message flags is clear: no effect at all (no report, no write).
-- Otherwise let **H** = the number of entries (e0 included) for which every row of this table holds (the rows are
-  independent; test them in any order):
-
-  | Condition on entry e |
-  |---|
-  | wid(e) = MW |
-  | clock time within 299 ticks of MT: d = entry time − MT as a wrapping 32-bit difference read as s32; inside when −299 ≤ d ≤ 299 |
-  | cross-team |
-  | killer = MK |
-  | non-exempt |
-
-  **H8** = H mod 256.
-- Report, chosen by the first matching row:
-
-| team_mode | MW | Report |
+| Name here | Where | Used in |
 |---|---|---|
-| non-zero | = F[10] | none |
-| non-zero | = G[17] | (0x2de62476, H8, knp) |
-| non-zero | = F[5] | (0x55917637, H8, knp) |
-| any other case | | (0x5bc68f9c, H8, knp) |
+| E1 | F[10] | 4.3: an explosive that reports nothing in team mode |
+| E2 | G[17] | 4.3: an explosive with its own event in team mode |
+| E3 | F[5] (the string id of "propane") | 4.3: as E2 |
+| Q0 | F[1] | 4.4: its id is also the event id of the group count |
+| Q1, Q2, Q3, Q4 | F[6], F[7], F[8], F[9] | 4.4: each one's id is also its own event id |
+| Q5 | F[13] | 4.4: reports under 0x7fdbcbbf |
+| Q5b | u32 at image 0xc478bb | 4.4: as Q5 |
+| C1, C2 | G[14], G[15] | 4.5: the two special weapons of the second chain |
 
-- Best byte (the u8 at +0x52 of `u3h_kr_prec(S, knp)`, the player's best explosive multi-kill): after the call it
-  holds max(the value it held, H8), also when no report was made. Its new value is written after the report,
-  never before it (the stat system may read the player record).
+All are 32-bit reads at call time (the one at 0xc478bb is unaligned); whether a value is read on every call or
+kept after the first is not observable.
 
-### 6.2 `u3x_kr_37992c`: close-combat weapon tallies
+**(c) Weapon groups.** `u3x_kr_weapon_group(base, weapon)` (G46 4.15; formerly the old `u3x_weapon_group`) still
+holds a literal list of ten weapon ids (inventory section C, "weapon group ids"). This group only calls it. For
+whoever replaces it: group 6 is exactly {F[1], F[6], F[7], F[8], F[9], F[13]} (= Q0 to Q5 above) and group 4 is
+exactly {G[20], G[21], G[22], G[23]}; the function has no `base` parameter today.
 
-- If e0 is not cross-team: no effect.
-- "A hit" = an entry with killer = MK32 (full width, see 5.2) that is cross-team. "Close-combat" =
-  `u3x_kr_weapon_group(base, wid(e)) == 6`.
-- **Tw** = number of non-exempt hits (e0 included) with wid(e) = MW.
-- **Tc** = number of non-exempt hits with wid(e) = MW or close-combat.
-- **Rc** = number of close-combat hits, from e0 towards older entries, before the newest entry that is either a hit
-  whose weapon is not close-combat, or an entry with victim = MK32 that is not a hit. Other entries are ignored;
-  exempt ones are taken into account.
-- Reports, in this order, all to `knp`:
-  1. (F[1], Tc, knp): the weapon id F[1] is the event id.
-  2. (0xd2b04848, Rc, knp).
-  3. When MW is one of F[6], F[7], F[8], F[9]: (MW, Tw, knp), the weapon id being the event id. Otherwise, when MW
-     is F[13] or Q5b: (0x7fdbcbbf, Tw, knp). Otherwise no third report.
+**(d) Other ids**: mode type 0xe (3.1); effect id 0xc054e78b (3.1, 4.14); symbol ids of 3.5 and 3.6.
 
-### 6.3 `u3x_kr_37ab00`: chains
+## 4. Behaviour
 
-- If the data of symbol 0x47efb8e4 is null: no effect at all (neither chain).
-- A **chain** with window W and a link rule: e0 is always the first link (its killer is not checked), and the
-  reference time `ref` starts at **MT** (not e0's time). Going through the older entries from newest to oldest
-  (leaving out the entries the chain skips), the first entry that is outside the window (5.5) ends the chain, whoever
-  it belongs to; an entry inside the window that satisfies the link rule is a further link and moves `ref` to its
-  clock time; any other entry inside the window changes nothing. The chain size is the number of links.
-- **Plain chain**: window W1, skips exempt entries, link rule = killer = KS and cross-team. When e0 is cross-team:
-  report (0xf2c76c63, chain size, knp).
-- **Special chain**: sp1 = `u3x_weapon_stat_number(F, extra list, G[14])`, sp2 = the same for G[15]. If the data of
-  symbol 0xee602459 is null: no special chain. Otherwise, when e0's weapon stat number is sp1 or sp2 and e0 is
-  cross-team: report (0x4bae48b4, chain size, knp) for the chain with window W2, no skipped entries, link rule =
-  killer = KS, cross-team, and weapon stat number sp1 or sp2. (A weapon missing from both lists gives number 0, which
-  then matches stat number 0.)
-- The plain chain's report comes first.
+Notation: n = the u32 at `S` + 0xe0, read when a loop starts its test (the functions do not change it); r(i) =
+kill record i; r0 = record 0. "For i = a .. n − 1" visits the records in rising order and makes no step when a ≥ n.
+Nothing checks n against 0x200 or n ≥ 1: r0 is read as it is even when n is 0. "Report (id, amount, player)" = one
+`u3h_kr_stat(base, s, id, amount, player)`. All float steps are single-precision operations on patterns, one
+rounding each, in the order written; comparisons with a NaN are false. The old code already computed this way (no
+extended precision anywhere), so results are expected to match bit for bit.
 
-### 6.4 `u3x_kr_379ed8`: objective chain
+### 4.1 `u3x_kr_379c18`: steep kill
 
-- X = e0's objective value. If X is 0: no effect.
-- **Ro** = 1 + the number of older entries with the same side bytes as e0 that come before (are newer than) the
-  newest older entry with the same side bytes whose objective value is not X. Entries with other side bytes are
-  ignored; exempt ones are taken into account.
-- J = the number of the ten slots whose net player is joined (`u3x_net_player_in_game`, slots flag not looked at).
-- Recipients: the slot players at positions 0 .. J−1 (**the first J positions**, whether or not those slots are
-  joined; none when the slots flag is 0) whose team (s32) equals e0's killer side (s8, sign-extended). Each gets
-  (X, Ro, that slot's net player), in rising slot order.
+From `info`: dx, dy, dz = victim position minus killer position, per coordinate (`f_sub(victim, killer)`).
 
-### 6.5 `u3x_kr_379ff0`: least-killed opponent
+1. Unless 5.0 ≤ dy or dy ≤ −5.0: return (also for a NaN dy).
+2. len = `f_root`((dz·dz + dx·dx) + dy·dy), in exactly this grouping; share = `f_div(dy, len)`.
+3. If 0.8660254 < share: report (0x427bfc52, 1, `knp`) (the victim is steeply above the killer). Otherwise, if
+   share < −0.8660254: report (0x8a14a6a4, 1, `knp`) (steeply below). Otherwise nothing.
 
-- For each slot position j: tally(j) = (number of entries, e0 included, with killer = KS and
-  `u3x_med_np_index(base, victim field)` = j) mod 256. Exempt entries and sides are not looked at; the victim field
-  (16 bits) is matched against the full slot ids, so a slot whose id is 0x10000 or more never collects kills.
-- J = the joined count as in 6.4 (at most 10).
-- Result = the smallest of 16 and tally(i) for every position i in 0 .. J−1 whose slot player (none when the slots
-  flag is 0) is an opponent (5.3).
-- Always report (0x610ae399, result, knp).
+No game call, no other read.
 
-### 6.6 `u3x_kr_3791ec`: trade kills
+### 4.2 `u3x_kr_37952c`: deaths before this kill
 
-- **Part 1**, when e0 is cross-team and the message has the explosive bit: Td = the clock time of the newest
-  non-exempt entry (e0 included) with victim = MK, or 0 when there is none. If the last-spawn clock of `knp` < Td <
-  MT (signed): report (0x9d715fda, 1, knp).
-- **Part 2**: look at the leading entries from e0 on whose clock time is ≥ MT, up to the first entry with time < MT.
-  If one of them has killer = MV, is cross-team and has kill type 6: report (0x9d715fda, 1, vnp), once. Exempt
-  entries are taken into account.
-- Part 1's report comes first.
+me = id(`knp`). count = 0. For i = 1 .. n − 1: when r(i)'s killer equals me (16 bits), stop; otherwise when its
+victim equals me, count += 1. (Neither "uncounted" nor the teams are looked at.) Then, always: report (0x5852e7ed,
+count, `knp`).
 
-### 6.7 `u3x_kr_37a914`: all opponents down
+### 4.3 `u3x_kr_3817b8`: explosive multi-kill
 
-- If the data of symbol 0xa84641cc is null: no effect. Th = its first value (s32).
-- The opponents here are the slot players (slots flag non-zero, positions 0..9) that are joined and are opponents
-  (5.3).
-- If any opponent is up (`u3x_kr_3590b0` non-zero): no effect.
-- For each opponent, its newest entry (e0 included, exempt included) with victim = its id cut to 16 bits decides:
-  killer = KS makes it **downed by the killer**; any other killer **spoils** the check; no such entry is neutral.
-- Report (0x4a9da8a5, 1, knp) when no opponent spoils and Th ≤ (number downed by the killer), as signed values. With
-  no opponents at all this is "Th ≤ 0".
+1. When bit 0x20 of the message flags is clear: return (nothing else happens).
+2. w = message weapon id, k = message killer id, t = message time. count = 0. For i = 0 .. n − 1 (record 0
+   included): the record takes part when it is not uncounted, its killer equals k (16 bits), it is an enemy kill,
+   and |seconds(r(i).time − t)| < 1.0 (the difference is a wrapping 32-bit subtraction; the absolute value is the
+   pattern with its sign bit cleared). Only for a record that takes part, the weapon of its weapon number is
+   looked up (3.5; so the extra weapon list is looked up once for each such record with a number of 0x13 or
+   more), and count += 1 when that weapon equals w.
+3. amount = count & 0xff. The event id is 0x5bc68f9c. When `team_mode` is non-zero: for w = E1 nothing is
+   reported; for w = E2 the event id is 0x2de62476; for w = E3 it is 0x55917637. Unless suppressed: report (event
+   id, amount, `knp`).
+4. Always (also when step 3 reported nothing): rec = `u3h_kr_prec(S, knp)`; when amount is greater than the u8 at
+   rec + 0x52, that byte becomes amount.
 
-### 6.8 `u3x_kr_37a16c`: streak ended
+### 4.4 `u3x_kr_37992c`: group-6 weapon counts
 
-- Terms: V = e0's victim field. "Tagged" = e0's tag A or tag B is set. Th = the first value (u32) of the data of
-  symbol 0xdd9356ec, when that data is not null.
-- No effect when any row of this table holds (the rows are independent; test them in any order):
+1. When r0 is not an enemy kill: return.
+2. k = message killer id as a full u32 (a record's 16-bit killer or victim equals it only when k < 0x10000 and
+   the values match), w = message weapon id.
+3. First pass, i = 0 .. n − 1: skip the record when it is uncounted, its killer is not k, or it is not an enemy
+   kill. Otherwise x = the weapon of its weapon number (3.5): when x equals w, same += 1 and group += 1; otherwise
+   when `u3x_kr_weapon_group(base, x)` is 6, group += 1.
+4. Report (the id of Q0, group, `knp`).
+5. Second pass, i = 0 .. n − 1, run = 0: when the record's killer is k and it is an enemy kill: when
+   `u3x_kr_weapon_group(base, ...)` of the weapon of its weapon number is not 6, stop; else run += 1. Otherwise, when the
+   record's victim is k, stop. Otherwise go on. ("Uncounted" is not looked at in this pass.)
+6. Report (0xd2b04848, run, `knp`).
+7. When w is Q1, Q2, Q3 or Q4: report (w, same, `knp`). Otherwise, when w is Q5 or Q5b: report (0x7fdbcbbf, same,
+   `knp`). Otherwise nothing more.
 
-  | No-effect condition |
-  |---|
-  | e0 is not tagged, the mode is not the no-teams mode, and e0 is not cross-team |
-  | e0's killer = V |
-  | the data of symbol 0xdd9356ec is null |
+Steps 4 and 6 always report once step 1 has passed. The weapon lookups of 3.5 happen once per record that reaches
+them, in record order, pass 1 before step 4, pass 2 between steps 4 and 6.
 
-- **Sv** = the number of non-exempt older entries with killer = V that come before (are newer than) the end of V's
-  run. The run ends at the newest non-exempt older entry that has victim = V, or (only when the mode is not the
-  no-teams mode and e0 is not tagged) killer = V and victim side = e0's victim side (V killed a team mate). An entry
-  with victim = V ends the run even when its killer is V.
-- Report (0xf69e35a3, 1, knp) when Th ≤ Sv (unsigned).
+### 4.5 `u3x_kr_37ab00`: chains
 
-### 6.9 `u3x_kr_37a32c`: revenge
+1. Lookup of 0x47efb8e4 (always first). me = id(`knp`). When the data is null: return (no further lookup).
+2. **First chain**, only when r0 is an enemy kill: last = message time, count = 1. For i = 1 .. n − 1: skip an
+   uncounted record. When window < `f_sub`(seconds(last), seconds(r(i).time)) (window = the float pattern at the
+   symbol data, read again each time): stop. (This test is made for every record that is not uncounted, whoever
+   its killer is.) Then, when the record's killer equals me (16 bits) and it is an enemy kill: count += 1 and
+   last = r(i).time. After the loop: report (0xf2c76c63, count, `knp`).
+3. Always after step 2, in this order: n1 = number of weapon C1 (one lookup of the extra weapon list), n2 =
+   number of weapon C2 (another lookup), then a lookup of 0xee602459.
+4. **Second chain**, only when that data is not null, r0's weapon number equals n1 or n2 (the u8 widened to 32
+   bits, compared with the whole number), and r0 is an enemy kill: last = message time, count = 1. For
+   i = 1 .. n − 1 ("uncounted" is not looked at here): when window2 < `f_sub`(seconds(last), seconds(r(i).time)):
+   stop. When the record's killer equals me (16 bits), it is an enemy kill and its weapon number equals n1 or n2:
+   count += 1 and last = r(i).time. After the loop: report (0x4bae48b4, count, `knp`).
 
-No effect when any row of this table holds (the rows are independent; test them in any order):
+Neither chain checks that r0's killer is `knp`. A weapon the game does not know has number 0, so it then matches
+weapon number 0 (kept as it is).
 
-| No-effect condition |
-|---|
-| the last-spawn clock of `knp` is below its last-death clock |
-| n < 2 |
-| the mode is not the no-teams mode and e0 is not cross-team |
+### 4.6 `u3x_kr_37a4bc`: long range
 
-Otherwise two kinds of older entry matter:
+1. Lookup of 0x42b7081b; null data: return.
+2. me = id(`knp`). When r0's killer is not me (16 bits) or r0 is not an enemy kill: return.
+3. R2 = `f_mul`(range, range) with range = the float pattern at the symbol data. When R2 ≤ squared distance of r0
+   is false (also for a NaN): return.
+4. count = 1. For i = 1 .. n − 1: count += 1 when the record is not uncounted, its killer equals me (16 bits), it
+   is an enemy kill and R2 ≤ its squared distance.
+5. Report (0xa8932480, count, `knp`).
 
-- **kind 1**: victim = MV and killer = MK;
-- **kind 2**: victim = MK and (the no-teams mode, or killer side = e0's victim side).
+### 4.7 `u3x_kr_379ed8`: objective chain
 
-D = the newest non-exempt older entry that is of kind 1 or kind 2 (or both). Exactly one row applies:
+1. When r0's objective value is 0: return.
+2. count = 1. For i = 1 .. n − 1: a record whose team pair differs from r0's is skipped; a record with the same
+   team pair stops the loop when its objective value differs from r0's, and otherwise count += 1.
+3. m = the in-game count (3.5). For i = 0 .. m − 1: p = slot(i); when p is not null and its team equals r0's
+   killer team (the s8 sign-extended): report (r0's objective value as u32, count, p).
 
-| D | Effect |
-|---|---|
-| D exists, is of kind 2, has killer = MV, and is not of kind 1 | report (0x6623a3f4, 1, knp) |
-| D exists, is of kind 2, and has a killer other than MV | none |
-| D exists and is of kind 1 | none |
-| no such D | none |
+Step 3 walks the first m slots, not the m slots that are in game (kept as it is); a slot that is not in game but
+lies below m and has the team receives the event.
 
-Deaths of the killer at the hands of a side other than e0's victim side (outside the no-teams mode) are ignored.
+### 4.8 `u3x_kr_379ff0`: least-killed enemy
 
-## 7. Edge cases
+1. Ten u8 counters, one per slot, all 0. me = id(`knp`).
+2. For i = 0 .. n − 1: when the record's killer equals me (16 bits): j = slot of id (the record's victim, 3.5);
+   when j ≥ 0, counter j += 1 (8-bit wrap).
+3. least = 0x10. m = the in-game count. For i = 0 .. min(m, 10) − 1: p = slot(i); when friendly(`knp`, p) is false
+   (3.5: one mode type read unless p is `knp`; a null p is not friendly) and counter i ≤ least: least = counter i.
+4. Report (0x610ae399, least, `knp`), always (0x10 when no slot qualified).
 
-| Case | Outcome |
-|---|---|
-| n = 1 | every walk over older entries is empty: 6.3 chain sizes 1; 6.4 Ro = 1; 6.9 no effect |
-| a symbol's lookup result is non-null but points to null | same as a missing symbol |
-| 6.1: 257 matching entries | H8 = 1; best byte becomes max(old, 1) |
-| 6.1: MT = INT_MIN (0x80000000), entry at 0x7fffff00 | wrapping difference −256, inside |
-| 6.2: MK32 ≥ 0x10000 | no entry matches: reports (F[1], 0), (0xd2b04848, 0), and the third report with 0 when MW qualifies |
-| 6.3: window NaN | the chain never ends early |
-| 6.3: window ≥ 0 and an entry newer than `ref` | negative gap, inside |
-| 6.3: window −1.0 | an entry at the same time as `ref` (gap 0) ends the chain |
-| 6.4: slots flag 0 | no reports |
-| 6.5: no opponent among the first J positions | result 16 |
-| 6.5: 260 kills of the only opponent | tally 4, result 4 |
-| 6.5: 20 kills of the only opponent | result 16 |
-| 6.5: slots flag 0 | every position 0..J−1 is an opponent, so the result is the smallest of 16 and tally(0..J−1) (tally(0) includes the killer's kills of himself) |
-| 6.6: the killer has no non-exempt death entry | Td = 0: report only when the last-spawn clock is negative |
-| 6.7: slots flag 0 | no opponents: report when Th ≤ 0 |
-| 6.8: Th = 0 | report whenever the early exits do not apply |
+### 4.9 `u3x_kr_379430`: flagged kills
 
-## 8. Examples
+k = r0's killer. Return when k differs from id(`knp`) (16 bits), when r0's victim equals k, or when r0's flag A is
+0. Otherwise count = 1; for i = 1 .. n − 1: when the record's killer is k and its victim is not k, count += 1 when
+its flag A is not 0. Report (0x8d70ef29, count, `knp`).
 
-Stand-ins take the place of the game's functions and data; the time-test
-table and the "largest gap" lines of 8.3 follow the single-precision rule of 5.5. Players:
-A = id 0x101 (slot 0, team 0, `knp`), B = 0x102 (slot 1, team 1, `vnp`), C = 0x103 (slot 2, team 0), D = 0x104
-(slot 3, team 1); slots 0..3 joined unless said otherwise; slots flag 1; mode type 3 unless "NT" (no-teams mode,
-0xe). Weapon tables of the examples: F[k] = 0xa000 + k, G[k] = 0xb000 + k, Q5b = 0xc5b0, extra list = {G[14], G[15],
-G[17]} (stat numbers 0x13, 0x14, 0x15). An entry is written killer→victim (killer side/victim side) @clock time,
-weapon stat number, extras; sides are 0/1 or 1/0 by the players' teams unless written. "—" = no report.
+### 4.10 `u3x_kr_3791ec`: trade kills
 
-### 8.1 `u3x_kr_3817b8` (message: time 1000, killer A, weapon F[3] unless said; explosive bit set unless said)
+now = message time; flags = message flags.
 
-| History (e0 first) | team_mode, MW | Reports | Best byte after (before 0) |
-|---|---|---|---|
-| A→B@1000 w3, A→D@900 w3; explosive bit clear | 0, F[3] | — | 0 |
-| A→B@1000 w3, A→D@900 w3 | 0, F[3] | (0x5bc68f9c, 2, A) | 2 |
-| A→B@1000, A→D@701 | 0, F[3] | (0x5bc68f9c, 2, A) | 2 |
-| A→B@1000, A→D@700 | 0, F[3] | (0x5bc68f9c, 1, A) | 1 |
-| A→B@1000, A→D@1299 | 0, F[3] | (0x5bc68f9c, 2, A) | 2 |
-| A→B@1000, A→D@1300 | 0, F[3] | (0x5bc68f9c, 1, A) | 1 |
-| A→B@1000, A→D@900 exempt | 0, F[3] | (0x5bc68f9c, 1, A) | 1 |
-| A→B@1000, A→C(0/0)@900 | 0, F[3] | (0x5bc68f9c, 1, A) | 1 |
-| A→B@1000 w4, A→D@900 w3 | 0, F[3] | (0x5bc68f9c, 1, A) | 1 |
-| A→B@1000 w0x15, A→D@990 w0x15 | 0, G[17] | (0x5bc68f9c, 2, A) | 2 |
-| A→B@1000 w10, A→D@900 w10 | 1, F[10] | — | 2 |
-| A→B@1000 w0x15, A→D@900 w0x15 | 1, G[17] | (0x2de62476, 2, A) | 2 |
-| A→B@1000 w5, A→D@900 w5 | 1, F[5] | (0x55917637, 2, A) | 2 |
-| A→B@1000 w10, A→D@900 w10 | 0, F[10] | (0x5bc68f9c, 2, A) | 2 |
-| A→B@1000, A→D@900, best byte before = 5 | 0, F[3] | (0x5bc68f9c, 2, A) | 5 |
-| A→B@1000 w4 | 0, F[3] | (0x5bc68f9c, 0, A) | 0 |
-| A→B@1000, A→D@900; message killer 0x10101 | 0, F[3] | (0x5bc68f9c, 2, A) | 2 |
+1. Only when r0 is an enemy kill: t = 0; for i = 0 .. n − 1: the first record that is not uncounted and whose
+   victim equals the message killer id (16 bits) gives t = its time, and the search stops. Then, when (s32 at
+   `knp` + 0x3a0) < t and t < now and bit 0x20 of flags is set: report (0x9d715fda, 1, `knp`). (The killer died
+   after its last spawn and before this explosive kill happened.)
+2. Always: for i = 0 .. n − 1: when the record's time is below now, stop. When the record's killer equals the
+   message victim id (16 bits), it is an enemy kill and its type is 6: report (0x9d715fda, 1, `vnp`) and return.
+   ("Uncounted" is not looked at.)
 
-### 8.2 `u3x_kr_37992c` (message killer A unless said)
+Both reports can happen in one call, in this order.
 
-| History (e0 first) | MW | Reports, in order (all to A) |
-|---|---|---|
-| A→C(0/0) w6 | F[6] | — |
-| A→B w6, A→D w1, A→B w3, B→A w6, A→D w6 | F[6] | (F[1], 3), (0xd2b04848, 2), (F[6], 2) |
-| A→B w6, B→A w6, A→D w6 | F[6] | (F[1], 2), (0xd2b04848, 1), (F[6], 2) |
-| A→B w6, A→C(0/0) w6, A→D w6 | F[6] | (F[1], 2), (0xd2b04848, 2), (F[6], 2) |
-| A→B w6, A→D w7 exempt, A→D w6 | F[6] | (F[1], 2), (0xd2b04848, 3), (F[6], 2) |
-| A→B w13, A→D w13 | F[13] | (F[1], 2), (0xd2b04848, 2), (0x7fdbcbbf, 2) |
-| A→B w0x15, A→D w13 | Q5b | (F[1], 1), (0xd2b04848, 0), (0x7fdbcbbf, 0) |
-| A→B w1, A→D w6 | F[1] | (F[1], 2), (0xd2b04848, 2) |
-| A→B w3, A→D w6, A→D w3 | F[3] | (F[1], 3), (0xd2b04848, 0) |
-| A→B w6, A→D w6; message killer 0x10101 | F[6] | (F[1], 0), (0xd2b04848, 0), (F[6], 0) |
-| C→B w6, C→D w6; message killer C (`knp` is still A) | F[6] | (F[1], 2), (0xd2b04848, 2), (F[6], 2) |
+### 4.11 `u3x_kr_37a914`: all opponents down
 
-### 8.3 `u3x_kr_37ab00` (W1 = 5.0, W2 = 3.0, MT = 10000 unless said; weapon stat number 3 unless said)
+1. Lookup of 0xa84641cc; null data: return.
+2. all = true, count = 0 (s32), me = id(`knp`). For i = 0 .. 9: p = slot(i). Skip the slot when p is null, when
+   `u3x_net_player_in_game(p)` is 0, or when friendly(`knp`, p) (tested in this order; so one mode type read for
+   every in-game slot other than `knp`). When `u3x_kr_3590b0(base, p)` is non-zero: return at once, nothing
+   reported. Otherwise v = id(p), and the newest record whose victim equals v (16 bits; i = 0 .. n − 1, first
+   match) decides: its killer equals me (16 bits): count += 1; otherwise all = false. A player without such a
+   record changes nothing. The slot loop goes on to slot 9 also after all became false.
+3. When all is still true and the s32 at the symbol data ≤ count: report (0x4a9da8a5, 1, `knp`).
 
-| History (e0 first) / setup | Reports, in order |
-|---|---|
-| A→B@10000, A→D@9000, B→A@8000, A→B@7600 | (0xf2c76c63, 3, A) |
-| A→B@10000, A→D@9000, A→B@7400 | (0xf2c76c63, 2, A) |
-| A→B@10000, A→D@8500 (computed gap 5.0000019) | (0xf2c76c63, 1, A) |
-| A→B@10000, A→D@8501 | (0xf2c76c63, 2, A) |
-| MT = 3000: A→B@3000, A→D@1500 (computed gap 5.0) | (0xf2c76c63, 2, A) |
-| A→B@10000, B→C(1/0)@8000, A→D@9999 | (0xf2c76c63, 1, A) |
-| A→B@10000, B→C@8000 exempt, A→D@9999 | (0xf2c76c63, 2, A) |
-| A→B@10000, A→C(0/0)@9500, A→D@9000 | (0xf2c76c63, 2, A) |
-| C→B@10000, A→D@9000 | (0xf2c76c63, 2, A) |
-| A→C(0/0)@10000, A→D@9000 | — |
-| A→B@10000 w0x13, A→D@9500 w0x14, A→D@9400 w3, A→B@9000 w0x13 | (0xf2c76c63, 4, A), (0x4bae48b4, 3, A) |
-| A→B@10000 w0x13, A→D@9500 w0x14 exempt | (0xf2c76c63, 1, A), (0x4bae48b4, 2, A) |
-| A→B@10000 w0x13, A→D@9000 w0x14 | (0xf2c76c63, 2, A), (0x4bae48b4, 1, A) |
-| same as the row above, symbol 0xee602459 missing | (0xf2c76c63, 2, A) |
-| same, symbol 0x47efb8e4 missing | — |
-| A→B@10000, A→D@1000, W1 = NaN (0x7fc00000) | (0xf2c76c63, 2, A) |
-| A→B@10000, A→D@10000, W1 = −1.0 | (0xf2c76c63, 1, A) |
-| A→B@10000, A→D@10300, W1 = −1.0 | (0xf2c76c63, 2, A) |
-| A→B@10000 only | (0xf2c76c63, 1, A) |
-| A→B@9000, A→D@8600 (MT 10000) | (0xf2c76c63, 2, A) |
-| A→B@9000, A→D@8400 (MT 10000) | (0xf2c76c63, 1, A) |
+### 4.12 `u3x_kr_37a16c`: streak ended
 
-The chain time test alone (5.5):
+1. Lookup of 0xdd9356ec (always first); null data: return (no mode type read).
+2. v = r0's victim. The mode type is read: ffa = (type is 0xe).
+3. Return when r0's killer equals v. Return unless r0 is an enemy kill, or ffa, or r0's flag B is not 0, or r0's
+   flag A is not 0.
+4. count = 0. For i = 1 .. n − 1: skip an uncounted record. When the record's victim is v: stop. When its killer
+   is v: when its victim team equals r0's victim team and not ffa and r0's flags A and B are both 0: stop;
+   otherwise count += 1.
+5. When the u32 at the symbol data ≤ count (unsigned): report (0xf69e35a3, 1, `knp`).
 
-| ref | x | W | gap | Result |
-|---|---|---|---|---|
-| 10000 | 8500 | 5.0 | 5.00000191 | outside |
-| 10000 | 8501 | 5.0 | 4.99666786 | inside |
-| 3000 | 1500 | 5.0 | 5.0 | inside |
-| 1500 | 0 | 5.0 | 5.0 | inside |
-| 0 | −1500 | 5.0 | 5.0 | inside |
-| 10000 | 9100 | 3.0 | 3.00000191 | outside |
-| 5000 | 6000 | 5.0 | −3.33333206 | inside |
-| 10000 | 1000 | NaN | 30.0000019 | inside |
+### 4.13 `u3x_kr_37a32c`: revenge
 
-Largest gap in ticks still inside, for W = 5.0: 1500 at ref = 0, 300, 1500, 3000, 100000, 1000000, 3000000 and
-−10000; 1499 at ref = 10000; 1501 at ref = 30000000. For W = 3.0: 900, but 899 at ref = 10000 and 901 at
-ref = 30000000. For W = 2.5: 750, but 749 at ref = 10000.
+1. v = message victim id, k = message killer id. The mode type is read (always first): ffa = (type is 0xe).
+2. Return unless r0 is an enemy kill or ffa. Return when n < 2.
+3. Return when (s32 at `knp` + 0x3a0) < (s32 at `knp` + 0x39c) (the killer is down).
+4. For i = 1 .. n − 1: skip an uncounted record. When the record's victim is v and its killer is k (16 bits
+   each): return (the killer already killed this victim since). When the record's victim is k and (its killer
+   team equals r0's victim team, or ffa): when its killer is v, report (0x6623a3f4, 1, `knp`); return in either
+   case.
 
-### 8.4 `u3x_kr_379ed8` (X = 0x12345678, Y = 0x0badf00d)
+### 4.14 `u3x_kr_3590b0`: player is up
 
-| History (e0 first), objective values | Joined | Reports, in order |
-|---|---|---|
-| A→B(0/1) X, C→D(0/1) X, B→A(1/0) Y, A→D(0/1) X, A→B(0/1) Y, A→B(0/1) X | 0..3 | (X, 3, slot 0), (X, 3, slot 2) |
-| A→B value 0, A→B value 0 | 0..3 | — |
-| A→B X only | 0..3 | (X, 1, slot 0), (X, 1, slot 2) |
-| A→B X only | slots 0, 1, 5, 6 (J = 4; slot 6 is team 0) | (X, 1, slot 0), (X, 1, slot 2) |
-| A→B X only, slots flag 0 | 0..3 | — |
-| B→A(1/0) X only | 0..3 | (X, 1, slot 1), (X, 1, slot 3) |
-| A→B X, A→B X exempt | 0..3 | (X, 2, slot 0), (X, 2, slot 2) |
-| A→B(0/1) 7, A→C(0/0) 8, A→B(0/1) 7 | 0..3 | (7, 2, slot 0), (7, 2, slot 2) |
+1. One call of 0x793280 with (`np`, 0xc054e78b, 0): non-zero low byte: return 1.
+2. When the handle at `np` + 0x10 is valid (3.3) and (s32 at +0x39c) ≤ (s32 at +0x3a0): return 1.
+3. Otherwise return the u8 at `np` + 0x770 as it is (0 to 255).
 
-### 8.5 `u3x_kr_379ff0` (`knp` = A)
+## 5. Test scenarios
 
-| Setup | Report |
-|---|---|
-| A→B ×3, A→D ×1 | (0x610ae399, 1, A) |
-| A→B ×3 | (0x610ae399, 0, A) |
-| only slot 0 joined (J = 1) | (0x610ae399, 16, A) |
-| NT, A→B, A→D (C now an opponent with 0) | (0x610ae399, 0, A) |
-| empty history (n = 0, only for this check) | (0x610ae399, 0, A) |
-| slots 0, 1 joined, A→B ×260 | (0x610ae399, 4, A) |
-| slots 0, 1 joined, A→B ×20 | (0x610ae399, 16, A) |
-| slots flag 0, A→B ×2, A→D ×1 | (0x610ae399, 0, A) |
-| A→B, A→D exempt | (0x610ae399, 1, A) |
-| A→(id 0x1ff), A→B, A→D | (0x610ae399, 1, A) |
-| A has id 0x10101, B has 0x10102; entries A(0x101)→B(0x102) ×1, A→D ×2 | (0x610ae399, 0, A) |
+All of it can be tested with call-recording stubs on a fake image: memory for the net game manager with its ten
+slots, the slots flag, the score manager with a history, tables F and G and the u32 at 0xc478bb filled with
+distinct made-up ids, a kill message; stubs for 0x721050 (returning a mode entry with a chosen type, or null),
+0x11f2bf0 (per symbol: null, a slot holding null, or data) and 0x793280; stand-ins for `u3h_kr_stat` (recording)
+and `u3h_kr_prec` (a buffer). Compare the sequence and arguments of all calls and the one byte written. Nothing
+needs the live game; the live check is only that medals appear in a match (G46's test).
 
-### 8.6 `u3x_kr_3791ec` (MT 5000, message killer A, victim B; e0 = A→B(0/1)@5000 unless said)
+1. 4.1: dy just below and at ±5.0; share just below, at and above ±0.8660254; a NaN and an infinite coordinate;
+   random positions (bit-for-bit comparison of the decision).
+2. 4.2: n = 0, 1; the player's own kill directly at record 1; deaths before it; deaths with no earlier kill;
+   ids that differ only above bit 15.
+3. 4.3: flag clear; records inside / at / outside one second on both sides of the message time; uncounted,
+   friendly and other killers' records; weapon numbers below and above 0x13 with a null and a real extra list (the
+   lookup count); `team_mode` 0 and 1 with w = E1, E2, E3 and another weapon; a count above 255; the byte at +0x52
+   lower, equal and higher than the amount, also with w = E1 in team mode.
+4. 4.4: r0 not an enemy kill; k above 0xffff (no record matches); records of the same weapon, of another group-6
+   weapon, of a group-0 weapon; pass 2 ended by a non-group-6 kill, by the player's death, by the end; an uncounted
+   group-6 kill (not in pass 1, counted in pass 2); w = each of Q1 to Q4, Q5, Q5b, Q0 and a foreign weapon.
+5. 4.5: symbol 0x47efb8e4 null (one lookup only); r0 friendly (no first report, lookups still made); gaps below,
+   at and above the window; a foreign record beyond the window ending the chain; uncounted records skipped in the
+   first chain and not in the second; second symbol null; r0's weapon number equal to n1, to n2, to neither; an
+   unknown C1 (number 0) with weapon number 0.
+6. 4.6: symbol null; r0 of another killer; r0 friendly; distance just below, at and above the range (positions
+   differing by one sixteenth); NaN range; older long and short kills, uncounted ones.
+7. 4.7: objective 0; a run broken by another value in the same team pair; records of other team pairs between;
+   slots flag 0 (no report); in-game slots not being the first m slots; teams −1.
+8. 4.8: no opponent (16 reported); an opponent never killed (0); victims that are not net players, victim 0;
+   free for all (mode 0xe: every other slot is an opponent); a null mode entry; slots flag 0.
+9. 4.9: each of the three return conditions; older flagged and unflagged kills, self kills.
+10. 4.10: r0 friendly (part 1 skipped, part 2 still runs); no death record of the killer (t = 0); spawn time
+    below / equal / above t; t equal to now; flag clear; part 2: a record at the same time by the victim with type
+    6, with another type, older than now first; both reports in one call.
+11. 4.11: symbol null; slots flag 0; an opponent up (immediate return after its predicate call, later slots not
+    visited); all opponents down by this player with count below, at and above the minimum; one down by someone
+    else (calls for later slots still made); an opponent without a death record; friendly and not-in-game slots.
+12. 4.12: symbol null; killer equals victim; each of the four admitting conditions alone; the run ended by the
+    victim's death, by a team kill (and not ended by it in free for all or with a flag); count below / at the
+    threshold; uncounted records.
+13. 4.13: n = 1; friendly r0 with and without free for all; killer down; an earlier kill of the same victim by
+    the killer before the death record; the death record by the victim, by someone else of that team, by another
+    team (skipped unless free for all).
+14. 4.14: each of the three exits; the handle invalid in each of its four ways; death equal to spawn; the flag
+    byte 0, 1 and 0x80.
 
-| Older entries / setup | A's last-spawn clock | Explosive bit | Reports, in order |
-|---|---|---|---|
-| D→A(1/0)@4000 | 3000 | set | (0x9d715fda, 1, A) |
-| D→A@4000 | 3000 | clear | — |
-| D→A@4000 | 4500 | set | — |
-| D→A@4000 | 4000 | set | — |
-| D→A@5000 | 3000 | set | — |
-| D→A@4500 exempt, D→A@4000 | 3000 | set | (0x9d715fda, 1, A) |
-| none | 0 | set | — |
-| none | −5 | set | (0x9d715fda, 1, A) |
-| e0 = A→C(0/0)@5000, D→A@4000 | 3000 | set | — |
-| B→C(1/0)@5000 type 6 | 9999 | clear | (0x9d715fda, 1, B) |
-| e0 = B→C(1/0)@5001 type 6 exempt, then A→B@5000 | 9999 | clear | (0x9d715fda, 1, B) |
-| B→C@4999 type 6 | 9999 | clear | — |
-| B→C@5000 type 0 | 9999 | clear | — |
-| B→D(1/1)@5000 type 6 | 9999 | clear | — |
-| C→D@4999, B→C@5000 type 6 | 9999 | clear | — |
-| B→C@5000 type 6, D→A@4000 | 3000 | set | (0x9d715fda, 1, A), (0x9d715fda, 1, B) |
-| D→A@4000; message ids 0x10101 / 0x20102 | 3000 | set | (0x9d715fda, 1, A) |
+## 6. What must stay as it is
 
-### 8.7 `u3x_kr_37a914` (`knp` = A)
+- The thirteen names and signatures, and `u3x_kr_3590b0` (declared in the C part too).
+- `u3h_kr_stat`, `u3h_kr_prec` and the existing pure functions of section 2 are called, not rewritten.
+- The old file-private helpers of this block (slot, team, mode type, friendly, symbol data, weapon lookups,
+  seconds, squared distance, "≤") are not kept: 3.5 describes what the new code needs of them.
 
-| Setup | Th | Report |
-|---|---|---|
-| A→B, A→D | 2 | (0x4a9da8a5, 1, A) |
-| A→B, A→D | 3 | — |
-| A→B, C→D, A→D (D's newest death by C) | 1 | — |
-| A→B (D never died) | 1 | (0x4a9da8a5, 1, A) |
-| A→B (D never died) | 2 | — |
-| A→B, A→D, D is up | 1 | — |
-| A→B, A→D, team mate C is up | 2 | (0x4a9da8a5, 1, A) |
-| symbol missing | 0 | — |
-| only slot 0 joined | 0 | (0x4a9da8a5, 1, A) |
-| only slot 0 joined | 1 | — |
-| NT, A→B, A→D (C never died) | 2 | (0x4a9da8a5, 1, A) |
-| NT, A→B, A→D, A→C | 3 | (0x4a9da8a5, 1, A) |
-| A→B, A→D exempt, C→D | 2 | (0x4a9da8a5, 1, A) |
-| A→B, C→D | −1 | — |
-| ids A 0x10101, B 0x10102, D 0x20104; entries A(0x101)→B(0x102), A→D(0x104) | 2 | (0x4a9da8a5, 1, A) |
-| slots flag 0, C→B | 0 | (0x4a9da8a5, 1, A) |
-| slots flag 0, C→B | 1 | — |
+## 7. Strays, oddities to keep, open questions
 
-### 8.8 `u3x_kr_37a16c` (e0 = A→B(0/1) unless said; Th = 3 unless said)
+**Strays covered here** (in no work group, or listed under another group although only this one uses them):
+`u3x_kr_3590b0` (exported, in no list of the inventory); the private readers of 3.5, among them the two the
+inventory puts into G44 (`med_np_index` = "slot of id", `med_distance2` = "squared distance of a record").
 
-| Older entries / setup | Report |
-|---|---|
-| B→A, B→C, B→A, C→B, B→A | (0xf69e35a3, 1, A) |
-| B→A, B→C, C→B | — |
-| B→A, B→D(1/1), B→A, B→C | — |
-| same, NT | (0xf69e35a3, 1, A) |
-| same, e0 tag A set | (0xf69e35a3, 1, A) |
-| same, e0 tag B set | (0xf69e35a3, 1, A) |
-| B→A, C→B exempt, B→A, B→C | (0xf69e35a3, 1, A) |
-| B→A, B→C exempt, B→A, B→C | (0xf69e35a3, 1, A) |
-| e0 = B→B(1/1), B→A; Th = 0 | — |
-| e0 = A→C(0/0); Th = 0 | — |
-| e0 = A→C(0/0), NT; Th = 0 | (0xf69e35a3, 1, A) |
-| none; Th = 0 | (0xf69e35a3, 1, A) |
-| symbol missing | — |
-| B→A; Th = 0xffffffff | — |
+**Not covered here**: the weapon group rule itself, delivered by G46 as `u3x_kr_weapon_group` (integration correction 2026-11-15).
 
-### 8.9 `u3x_kr_37a32c` (message killer A, victim B; e0 = A→B(0/1) unless said)
+**Behaviour that looks like a mistake or a leftover, to keep** (the new code must do the same):
 
-| Older entries / setup | Report |
-|---|---|
-| B→A(1/0) | (0x6623a3f4, 1, A) |
-| D→A(1/0), B→A | — |
-| A→B, B→A | — |
-| C→A(0/0), B→A | (0x6623a3f4, 1, A) |
-| NT: C→A(0/0), B→A | — |
-| D→A exempt, B→A | (0x6623a3f4, 1, A) |
-| B→A; A's last-spawn 5, last-death 6 | — |
-| B→A; A's last-spawn 6, last-death 6 | (0x6623a3f4, 1, A) |
-| none (n = 1) | — |
-| e0 = A→B(0/0), B→A(0/0) | — |
-| same, NT | (0x6623a3f4, 1, A) |
-| B→D(1/1) only | — |
-| B→A; message ids 0x10101 / 0x10102 | (0x6623a3f4, 1, A) |
+1. 4.4 compares the full 32-bit killer id with the 16-bit record fields; every other check cuts the id to 16 bits.
+2. 4.7 and 4.8 walk the first m slots, m being the number of in-game slots, instead of the in-game slots.
+3. 4.8 starts from 0x10 and reports it when there is no opponent; its counters are 8 bits wide; a null slot counts
+   as an opponent with 0 kills.
+4. 4.5: the first chain is ended by any counted record beyond the window, also another player's; the second chain
+   ignores "uncounted"; an unknown special weapon matches weapon number 0; r0's killer is never compared with
+   `knp`.
+5. 4.3 counts record 0 itself, cuts the amount to 8 bits, and updates the player record also when it reports
+   nothing.
+6. 4.2 and pass 2 of 4.4 and part 2 of 4.10 do not look at "uncounted".
+7. 4.10 part 1 uses t = 0 when the killer has no death record (then the test fails unless the spawn time is
+   negative).
+8. 4.11 keeps calling the game for the remaining slots after the result is already decided, but returns at once
+   for an opponent that is up.
+9. 4.14 returns the raw flag byte, not 0 / 1.
+10. No function guards n = 0 (r0 is then stale memory); G46 never calls them that way.
+11. Symbol data whose slot holds a null pointer counts as "no symbol".
 
-## 9. Helper build constraints
+**Open questions**
 
-- Built with the CONVENTIONS.h flags: freestanding, no library (no `memset` / `memcpy` calls; note that zero-filling
-  or copying a local array can make the compiler emit such a call), no exceptions, no RTTI, no jump tables, no SSE
-  code generation (float values only as 32-bit patterns through the CONVENTIONS.h tools), no float or double passed
-  or returned by value between non-inlined functions, no string literals outside `U3X_RO` arrays, no static tables of
-  game values.
-- Weapon ids are always read from the running image (4.5) at call time; never write their values into the code.
-- The game's image is not patched by this group; it only reads it.
+1. The seventeen stat event ids of 3.7 (a) are written in this document as single ids, like the text, page and
+   symbol ids of the other specs. The PS4 image holds none of them and their names are unknown, so they can
+   neither be read from the image nor generated by the name rule. If they are to be treated as a table of game
+   values: 17 u32 event ids, each the key under which the script data's medal / mission / statistics definitions
+   receive one check; the only known sources are the script data at run time (the definitions that listen for
+   them: layout not known here) or the names, once found, through `u3h_crc_sid`.
+2. Q5b is read from an instruction immediate (image 0xc478bb). It is the only place the image holds it. With G46's
+   present caller it can never be the message weapon (the weapon is not of group 6), so that branch is dead today;
+   the read is still described so that the function does what the old one does.
+3. The meaning of net player +0x39c / +0x3a0 (death / spawn time) and of +0x770 is taken from how the checks use
+   them; only the comparisons of section 4 matter for the behaviour.
 
-## 10. Kept functions
+## 8. Clarifications (tester, 2026-11-14)
 
-These functions of the group stayed as they were (`../reimpl2/G45/part_a.cpp`, `part_b.cpp`). Section 3 describes
-`u3x_kr_3590b0` (is the player up): yes while he has the effect 0xc054e78b (game function 0x793280), yes while his
-character exists (handle at +0x10) and he is not down (4.4), otherwise the u8 at +0x770 decides. The other four are
-checks that report for the killer (`knp`); KS, MK and so on as in 5.1:
+Facts confirmed by the differential test (`reimpl2\G45\test_g45.cpp`, old v7.212 against the new parts A and B; all
+plain cases equal at -O1 and -O2). Items 6 and 7 are read-order facts of the old code that the sections above leave
+open; they can only show when `u3h_kr_stat` changes the value named while a check runs, which nothing it does is
+known to do.
 
-- **`u3x_kr_379c18(base, s, knp, info)`, steep kill**: the victim stands at least 5 units higher or lower than the killer
-  (positions in the kill message: killer at +0x10, victim at +0x20, three floats x, y, z; y is the height), and the
-  height difference is more than 0.8660254 (the sine of 60 degrees) of the whole distance. Victim above: report
-  (0x427bfc52, 1); below: (0x8a14a6a4, 1). A NaN reports nothing.
-- **`u3x_kr_37952c(base, s, S, knp)`, deaths before this kill**: how often KS was the victim since his last kill, counted
-  over the older entries, newest first, up to the first one with KS as killer. Always reports (0x5852e7ed, count), 0
-  too. Exempt entries and teams play no part.
-- **`u3x_kr_37a4bc(base, s, S, knp)`, long range**: when e0 is a cross-team kill of KS from at least R away: report
-  (0xa8932480, count), count = 1 + the older non-exempt cross-team kills of KS from at least R away. R = the float at
-  the data of symbol 0x42b7081b (no data: no report). The distance is that between the two positions in the entry
-  (killer s16 x, y, z at +0xe, victim at +0x14, in 1/16 units); squares are compared, a NaN counts as too near.
-- **`u3x_kr_379430(base, s, S, knp)`, kills with tag A**: when e0 is a kill of KS on somebody else with tag A set: report
-  (0x8d70ef29, count), count = 1 + the older kills of KS on others with tag A set.
+1. **3.7 (b) names twelve weapon ids, not eleven**: E1, E2, E3, Q0, Q1 to Q4, Q5, Q5b, C1, C2. Eleven come from
+   the two tables (F[1], F[5], F[6], F[7], F[8], F[9], F[10], F[13], G[14], G[15], G[17]), one from the compare
+   immediate at image 0xc478bb. In the unpatched PS4 image each of the twelve places holds the id the old code
+   used, the twelve ids are all different, and the byte before the immediate (image 0xc478ba) is the opcode of a
+   32-bit compare with the accumulator. The built v7.212 image still contains that instruction and the one after
+   it unchanged (the twelve bytes from 0xc478ba on occur in it exactly once).
+2. **The `extra` argument** of `u3x_weapon_for_stat` and `u3x_weapon_stat_number` is the symbol data pointer of
+   0x9e354807 itself (the address of the block with the count at +0 and the pointer at +8), or null; `fixed` is
+   `base + 0x13a6170`. In 4.5 step 3 the first call asks for C1 (G[14]), the second for C2 (G[15]).
+3. **4.3 step 3, order of the tests**: E1 first, then E2, then E3; the first that matches decides. So, should two
+   of the three places ever hold the same id: E1 = E2 or E1 = E3 reports nothing, E2 = E3 reports under
+   0x2de62476. With the real ids (all different) the order cannot be observed. Without team mode none of the three
+   places matters. **4.4 step 7** likewise: Q1 to Q4 are tested before Q5 / Q5b (an id that is both reports under
+   the weapon id), and a weapon equal to Q0 only gets no third report.
+4. **4.5 step 4, the three conditions**: no call and no write happens between them and nothing is read through a
+   null pointer whatever their order (the second symbol's data is only read inside the loop), so their order
+   cannot be observed. The three lookups of step 3 are always made, in the order written, also when r0 is not an
+   enemy kill.
+5. **4.8 step 3, a null slot** (slots flag 0): for each of the first min(m, 10) positions the mode type is read
+   once (the killer's net player is never null, so it is never "the same pointer"), the position counts as an
+   opponent in every mode, and its counter takes part. The counters are filled without looking at the slots flag,
+   so with the flag 0 the result is still the smallest counter of the first m positions (at most 0x10). A counter
+   above 0x10 never lowers the result; a counter wraps at 256 (260 kills count as 4).
+6. **4.7 step 3 reads r0 again for every slot**: the event id of each report is r0's objective value at the
+   moment of that report, and the team compared is r0's killer team at that moment. Only the count is fixed
+   before the slot loop. (The new part B takes the objective value once, before step 2: see the tester's report.)
+7. **4.10 reads the message ids where it uses them**: the killer id for every record of part 1, the victim id for
+   every record of part 2, that is after part 1's report. Time and flags are read once at the start. (The new
+   part B takes both ids once at the start: see the tester's report.)
+8. **4.14 step 1**: only the low byte of the game function's result counts; a result with a zero low byte and
+   other bits set is "no effect".
+9. **4.3 step 4**: `u3h_kr_prec` is called after the report (or after the suppressed report), and the byte is
+   written only when the amount is greater; an equal amount writes nothing.
+10. **4.13 step 2, "n < 2"**: has no effect of its own (with n below 2 the loop of step 4 makes no step and
+    nothing is called or written in between).
+11. **3.5, squared distance**: the two s16 coordinates are converted and subtracted as floats; subtracting them as
+    integers first gives the same pattern for every input (all values involved are exact), so that step's form is
+    free. The scaling by 1/16 before squaring and the order of the three additions are not free.
+12. **Float**: every float step of the old code is one scalar single-precision operation on patterns (in the
+    shipped v7.212 helper the group's code holds only single-precision add, subtract, multiply, divide, square
+    root, convert-from-integer and unordered-compare instructions, no x87 and no double-precision instruction).
+    Old and new agree bit for bit on every decision, including NaN, infinite and denormal inputs. In 4.1 the
+    grouping (dz·dz + dx·dx) + dy·dy matters: 400 inputs were found where another grouping of the same three
+    squares gives the other decision.

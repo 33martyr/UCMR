@@ -257,7 +257,7 @@ By kind:
 
 Sets the 0x60 bytes at `frame` to: all zero, except u32 +0 = u32 +4 = 0x7fcccccc (the game's "not bound" marker
 words), u32 +0x3c = 0x3f800000 (parent rotation w = 1.0) and u32 +0x5c = 0x3f800000 (local rotation w = 1.0).
-This is the same frame other specs call "the identity frame" (`G42_death_cameras.md` 5.5).
+This is the same frame other specs call "the identity frame" (`G42_death_cameras.md` 3.6).
 
 ## 5. Test scenarios
 

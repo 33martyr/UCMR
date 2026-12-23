@@ -39,9 +39,6 @@
 //       version> from the frozen v7.212 references (<ref folder>), then link.json against the menu shell made from the
 //       PS4 game (copies of everything the shell holds), and build.json with the image hash. Needs the game: run by the
 //       maintainer (ci_build_helper.sh with GAME and REF set), never on GitHub.
-//   u3_helper_build own-bytes <build folder> <PS4 game folder>
-//       the short stretches of the game that a build folder's link.json still holds become copies too (link-game does
-//       that itself, relink keeps them); the image stays the same.
 //
 // High BSS (on unless --no-high-bss): P1 links .bss.u3ext.x3x (NOBITS) at rw2+EXT_HIGH_OFF, above everything kept at
 // fixed rw2 offsets; P2 grows the rw2 segment to hold it. Without such a section both give the same bytes as before.
@@ -60,7 +57,6 @@
 // Build (MSYS2 clang64), from the Uncharted_Collection_MP folder: u3mp/helper-source/tools/build_u3_helper_build.sh of the launcher repository
 // (the importer's mpimage.cpp gives parse_g3, common.cpp the files, hashes and process runner)
 #include "mpimage.hpp"
-#include "../../ps4pkg-source/held_runs.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -1420,7 +1416,10 @@ std::string b64_decode(const std::string &s) {
     return out;
 }
 
-Ops parse_ops(const std::string &ops) {
+Ops read_ops(const u3imp::Value &link) {
+    const u3imp::Value *z = link.get("ops_zlib_b64");
+    need(z && z->kind == u3imp::Value::String, "link.json without ops");
+    const std::string ops = u3imp::zlib_inflate(b64_decode(z->s));
     Ops o;
     auto u64 = [&](size_t at) {
         need(at + 8 <= ops.size(), "link.json ops damaged");
@@ -1443,11 +1442,6 @@ Ops parse_ops(const std::string &ops) {
         }
     }
     return o;
-}
-Ops read_ops(const u3imp::Value &link) {
-    const u3imp::Value *z = link.get("ops_zlib_b64");
-    need(z && z->kind == u3imp::Value::String, "link.json without ops");
-    return parse_ops(u3imp::zlib_inflate(b64_decode(z->s)));
 }
 std::string write_ops(const Ops &o) {   // adjacent inserts become one, adjacent copies of adjacent shell bytes too
     std::string ops;
@@ -1535,78 +1529,21 @@ void relink_ops(Ops &o, const Bytes &helper) {
     region(D_HELPER, nw.d, nd_len - D_XSTUB);
 }
 
-std::string pack_ops(const Ops &o) {   // as link.json holds them: zlib, base64
-    const std::string ops = write_ops(o);
-    uLongf zn = compressBound(uLong(ops.size()));
-    std::string z(zn, '\0');
-    need(compress2(reinterpret_cast<Bytef *>(z.data()), &zn, reinterpret_cast<const Bytef *>(ops.data()), uLong(ops.size()), 9) == Z_OK,
-         "zlib compress failed");
-    z.resize(zn);
-    return b64_encode(z);
-}
-
-// The hooks' stubs run the game's instructions they push aside, and some patches keep a few of the game's bytes: short
-// stretches (12 bytes and up) that the search for long copies leaves among the inserted bytes. With the menu shell at
-// hand they become copies too, so that a link.json holds the helper build's own bytes only. Left alone: the image header
-// and the helper's regions, which relink reads and writes (own bytes; an equal stretch there is chance).
-i64 copy_short_runs(Ops &o, const Bytes &shell) {
-    const std::optional<Bytes> hdr = o.known(0, 16);
-    need(hdr && std::memcmp(hdr->data(), "G3PROBE5", 8) == 0, "the image header is not the build's own bytes");
-    const i64 size = o.size(), ip = size - i64(rd(*hdr, 8, 8));
-    const std::pair<i64, i64> own[] = {{0, ip}, {ip + HELPER, ip + HELPER + 0xe000}, {ip + RX2, ip + RX2 + B_LIMIT}, {ip + RW2, ip + RW2 + RW2_SEG_NMH}, {ip + D_HELPER, size}};
-    Bytes image(size_t(size), 0);
-    std::vector<std::pair<size_t, size_t>> ranges;
-    i64 at = 0;
-    for (const Piece &q : o.p) {
-        if (!q.copy) {
-            std::copy(q.lit.begin(), q.lit.end(), image.begin() + std::ptrdiff_t(at));
-            i64 from = at;
-            for (const auto &[a, b] : own) {   // in the image's order
-                if (b <= from || a >= at + q.len) continue;
-                if (a > from) ranges.push_back({size_t(from), size_t(a)});
-                from = b;
-            }
-            if (from < at + q.len) ranges.push_back({size_t(from), size_t(at + q.len)});
-        }
-        at += q.len;
-    }
-    const std::vector<HeldRun> runs = held_runs(shell, image, ranges);
-    std::vector<Piece> out;
-    size_t r = 0;
-    i64 n = 0;
-    at = 0;
-    for (const Piece &q : o.p) {
-        const i64 end = at + q.len;
-        if (q.copy) {
-            out.push_back(q);
-        } else {
-            i64 p = at;
-            auto insert = [&](i64 to) {
-                if (to > p) out.push_back({to - p, false, 0, Bytes(image.begin() + std::ptrdiff_t(p), image.begin() + std::ptrdiff_t(to))});
-            };
-            for (; r < runs.size() && i64(runs[r].at) < end; r++) {
-                insert(i64(runs[r].at));
-                out.push_back({i64(runs[r].len), true, i64(runs[r].src), {}});
-                p = i64(runs[r].at + runs[r].len), n += i64(runs[r].len);
-            }
-            insert(end);
-        }
-        at = end;
-    }
-    o.p = std::move(out);
-    std::printf("short stretches of the game made copies: %zu, %lld bytes\n", runs.size(), (long long)n);
-    return n;
-}
-
 // the new helper's link.json from an earlier build's (v7.286 on) and the new container
 u3imp::Value relink(const u3imp::Value &old_link, const Bytes &helper) {
     Ops o = read_ops(old_link);
     const u3imp::Value *osz = old_link.get("output_size");
     need(osz && osz->i == o.size(), "link.json size differs from its ops");
     relink_ops(o, helper);
+    const std::string ops = write_ops(o);
+    uLongf zn = compressBound(uLong(ops.size()));
+    std::string z(zn, '\0');
+    need(compress2(reinterpret_cast<Bytef *>(z.data()), &zn, reinterpret_cast<const Bytef *>(ops.data()), uLong(ops.size()), 9) == Z_OK,
+         "zlib compress failed");
+    z.resize(zn);
     const u3imp::Value *shell = old_link.get("shell_sha256");
     need(shell && shell->kind == u3imp::Value::String, "link.json without shell_sha256");
-    return u3imp::obj({{"shell_sha256", u3imp::str(shell->s)}, {"output_size", u3imp::num(o.size())}, {"ops_zlib_b64", u3imp::str(pack_ops(o))}});
+    return u3imp::obj({{"shell_sha256", u3imp::str(shell->s)}, {"output_size", u3imp::num(o.size())}, {"ops_zlib_b64", u3imp::str(b64_encode(z))}});
 }
 
 // ------------------------------------------------------------------------------------------------ P3 driver
@@ -1839,39 +1776,6 @@ std::string delta_ops(const Bytes &img, const Bytes &shell) {
     return ops;
 }
 
-// the menu shell a build folder's link.json copies from, made from the PS4 game as on the player's PC
-Bytes shell_from_game(const u3imp::BuildInfo &b, const std::string &shell_text, const fs::path &game) {
-    const fs::path work = fs::temp_directory_path() / "u3hb-link-game";
-    fs::create_directories(work);
-    const Bytes raw = u3imp::prepare_base(game, work, b, [](const std::string &l) { std::printf("%s\n", l.c_str()); }, std::nullopt);
-    u3imp::Value shell_delta;
-    need(json::parse(shell_text, shell_delta), "menu-shell.json is not JSON");
-    Bytes shell = u3imp::apply_menu_shell(raw, shell_delta);
-    u3imp::rmtree(work);
-    return shell;
-}
-
-// A build folder whose link.json still holds short stretches of the game (every build up to v7.329): they become copies.
-// The image stays the same; link.json and its hash in build.json change. relink keeps the copies from then on.
-void own_bytes(const fs::path &folder, const fs::path &game) {
-    const u3imp::BuildInfo b = u3imp::build_info(folder.parent_path().parent_path(), u3imp::S(folder.filename()).substr(1));
-    const Bytes shell = shell_from_game(b, u3imp::read_text(folder / "menu-shell.json"), game);
-    u3imp::Value link;
-    need(json::parse(u3imp::read_text(folder / "link.json"), link), "link.json is not JSON");
-    const Bytes before = u3imp::apply_link(shell, link);
-    Ops o = read_ops(link);
-    copy_short_runs(o, shell);
-    link.set("ops_zlib_b64", u3imp::str(pack_ops(o)));
-    need(u3imp::apply_link(shell, link) == before, "the image changed: nothing written");
-    const std::string link_text = u3imp::dump_indent1(link) + "\n";
-    u3imp::Value info = b.info, files = u3imp::Value::object();
-    files.set("link.json", u3imp::str(u3imp::sha256_hex(link_text)));
-    info.set("files", files);
-    u3imp::write_text(folder / "link.json", link_text);
-    u3imp::write_text(folder / "build.json", u3imp::dump_indent1(info) + "\n");
-    std::printf("%s: same image %s, link.json %s\n", u3imp::S(folder).c_str(), u3imp::sha256_hex(before).c_str(), u3imp::sha256_hex(link_text).c_str());
-}
-
 // the new helper's build folder from an earlier one (for its build.json and menu shell), the container, the frozen v7.212
 // references of P2 and the PS4 game
 void link_game(const fs::path &from, const Bytes &helper, const fs::path &ref, const fs::path &game, const fs::path &to, const std::string &ver) {
@@ -1881,15 +1785,24 @@ void link_game(const fs::path &from, const Bytes &helper, const fs::path &ref, c
     const Bytes img = build_image(ref_image(ref, 0), u3imp::read_bytes(ref / "profile-helper.bin"), helper, 0, o);
     const std::string old_ver = u3imp::S(from.filename()).substr(1);   // v<version>
     const u3imp::BuildInfo b = u3imp::build_info(from.parent_path().parent_path(), old_ver);
+    const fs::path work = fs::temp_directory_path() / "u3hb-link-game";
+    fs::create_directories(work);
+    const Bytes raw = u3imp::prepare_base(game, work, b, [](const std::string &l) { std::printf("%s\n", l.c_str()); }, std::nullopt);
     const std::string shell_text = u3imp::read_text(from / "menu-shell.json");
-    const Bytes shell = shell_from_game(b, shell_text, game);
-    Ops ops = parse_ops(delta_ops(img, shell));
-    copy_short_runs(ops, shell);
-    const std::string want = u3imp::sha256_hex(img);
+    u3imp::Value shell_delta;
+    need(json::parse(shell_text, shell_delta), "menu-shell.json is not JSON");
+    const Bytes shell = u3imp::apply_menu_shell(raw, shell_delta);
+    u3imp::rmtree(work);
+    const std::string ops = delta_ops(img, shell), want = u3imp::sha256_hex(img);
+    uLongf zn = compressBound(uLong(ops.size()));
+    std::string z(zn, '\0');
+    need(compress2(reinterpret_cast<Bytef *>(z.data()), &zn, reinterpret_cast<const Bytef *>(ops.data()), uLong(ops.size()), 9) == Z_OK,
+         "zlib compress failed");
+    z.resize(zn);
     const u3imp::Value link = u3imp::obj({{"shell_sha256", u3imp::str(u3imp::sha256_hex(shell))},
                                           {"output_sha256", u3imp::str(want)},
                                           {"output_size", u3imp::num((long long)img.size())},
-                                          {"ops_zlib_b64", u3imp::str(pack_ops(ops))}});
+                                          {"ops_zlib_b64", u3imp::str(b64_encode(z))}});
     need(u3imp::sha256_hex(u3imp::apply_link(shell, link)) == want, "link.json round trip failed");
     const std::string link_text = u3imp::dump_indent1(link) + "\n";
     // build.json: the earlier one with the new version, image hash (after menu_shell_sha256) and link.json hash
@@ -1988,10 +1901,6 @@ int main_utf8(std::vector<std::string> a) {
         link_game(u3imp::P(a[1]), u3imp::read_bytes(u3imp::P(a[2])), u3imp::P(a[3]), u3imp::P(a[4]), u3imp::P(a[5]), a[6]);
         return 0;
     }
-    if (a.size() == 3 && a[0] == "own-bytes") {   // own-bytes <build folder v<version>> <PS4 game>
-        own_bytes(u3imp::P(a[1]), u3imp::P(a[2]));
-        return 0;
-    }
     if (a.size() == 4 && a[0] == "relink-check") {   // relink-check <ref folder> <earlier image> <helper.bin>
         // P4 against P2 on the same inputs: the earlier image (every byte inserted) relinked with <helper.bin> must be
         // the image P2 builds from the frozen references for it (LAN loop 0, every hook of v7.294 and later)
@@ -2018,8 +1927,7 @@ int main_utf8(std::vector<std::string> a) {
                          "       u3_helper_build all [--no-high-bss] <src folder> <new folder> [--install]\n"
                          "       u3_helper_build relink <earlier build folder> <helper.bin> <out folder> <new version>\n"
                          "       u3_helper_build relink-check <ref folder> <earlier image> <helper.bin>\n"
-                         "       u3_helper_build link-game <earlier build folder> <helper.bin> <ref folder> <PS4 game folder> <out folder> <new version>\n"
-                         "       u3_helper_build own-bytes <build folder> <PS4 game folder>\n");
+                         "       u3_helper_build link-game <earlier build folder> <helper.bin> <ref folder> <PS4 game folder> <out folder> <new version>\n");
     return 2;
 }
 

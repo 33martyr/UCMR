@@ -18,7 +18,7 @@ The group is written as **two independent parts**. Neither part calls the other.
 | Part | Subject | Exported names to deliver |
 |---|---|---|
 | 1 | The taunt package wants of a match and the "previous taunt" store | `u3x_taunt_want`, `u3x_taunt_start_record`, `u3x_match_taunt_wants` |
-| 2 | The lobby's package list (kit models, optional taunt packages), diagnostics | `u3x_pkg_taunt_name`, `u3x_pkg_taunt_slot`, `u3x_pkg_taunt_tick`, `u3x_loadout_tick` |
+| 2 | The lobby's package list (kit models, optional taunt packages), content flags, diagnostics | `u3x_pkg_taunt_name`, `u3x_pkg_taunt_slot`, `u3x_pkg_taunt_tick`, `u3x_loadout_tick` |
 
 ## 1. Purpose and callers
 
@@ -84,9 +84,11 @@ signatures.
 | `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *text)` | the game's 32-bit name id of a NUL-terminated text (G39 2) |
 | `u3h_mp_code_is` | `int u3h_mp_code_is(uintptr_t base, uint32_t off, const char *hex12)` | 1 when the 12 bytes at image offset `off` equal the bytes written as 24 lower-case hexadecimal digits in `hex12`, else 0. Reads only |
 | `u3h_s19_count` | `void u3h_s19_count(int what, uint32_t v)` | counters of another group's diagnostics: what 0 = one list entry dropped, 1 = one part refused because the list is full, 2 = `v` entries are in use |
-| `u3h_taunt_row_name` | `const char *u3h_taunt_row_name(uint32_t row)` | name of row `row` of the taunt name list (3.6), null when `row` is past its end |
+| `u3h_taunt_row_name` (to add) | `const char *u3h_taunt_row_name(uint32_t row)` | name of row `row` of the taunt name list (3.6), null when `row` is past its end |
+| `u3h_content_packs` (to add) | `const uint8_t *u3h_content_packs(uint32_t *count)` | the content pack numbers the helper marks as owned (3.7); stores their number in `*count` |
 
-Where the names of the last one come from: 3.6.
+The last two do not exist yet; the integrator adds them (see 3.6, 3.7 and the open questions for where their data
+comes from).
 
 ### 2.3 Functions that go away
 
@@ -138,6 +140,7 @@ after checking their first 12 code bytes with `u3h_mp_code_is`:
 |---|---|---|
 | 0x1afcf0a | u8 | a flag byte just in front of the level manager; the tick sets it to 1 (its meaning is not recorded) |
 | 0x1afcf10 | object | the level manager (G39 3.2) |
+| 0x17c3a40 + n | u8 | content flag of pack number n: non-zero = the player owns that content (G31 3) |
 | 0x17cb3b0 | s32 | the match manager's saved random seed (manager at 0x17cb060, field +0x350); the game expects -1 when no synced random sequence is open |
 | 0x17dd610 | pointer | the array of the local users' multiplayer profile objects (0x7b00 bytes each), or null |
 | 0x17f9938 | object | the player-customisation manager, called "package manager" M below |
@@ -178,7 +181,7 @@ flags u8 at +0xe = 1 (an actor package wanted in the foreground), everything els
 | Offset | Type | Meaning |
 |---|---|---|
 | 768 + 8·k | pointer | native k (3.1: k = 49 and 50; either may be null) |
-| 0x20c0 | u32 | switch word: bit 1 (value 2) = keep requesting the list during a match |
+| 0x20c0 | u32 | switch word: bit 1 (value 2) = keep requesting the list during a match; bit 7 (value 0x80) = do not set content flags |
 | 0x3e40 | 48 u32 | D[0..47]: [0] ticks, [1] ticks with a changed list, [2] requests made, [3] entries in use, [4..47] diagnostics (4.7 steps 11, 12) |
 
 ### 3.5 The helper's state block (`u3h_ext()`)
@@ -204,25 +207,17 @@ The running PS4 game does **not** hold these texts: its converted taunt table (3
 the texts are neither in the PS4 image nor in its converted `net.bin` (checked: no text beginning with
 `multi-celebrate` in either; the PS3 patch-18 `net.bin` holds all 44). There is no formula that produces them. A
 name is needed as text because both the request block (0x10e95b0) and the manager's list request (native 49) hash
-the text. The new code therefore uses **one** source for both uses, `u3h_taunt_row_name(row)` (2.2), which has the
-names from the player's own PS3 files (open question 1 of section 9, settled), and holds no name itself; the second
-list is not delivered again. A name returned by it is the full name (with the common beginning), shorter than 64
-characters.
+the text. **Open question 1** (section 9). The new code therefore uses **one** source for both uses,
+`u3h_taunt_row_name(row)` (2.2), and holds no name itself; the second list is not delivered again. A name returned
+by it is the full name (with the common beginning), shorter than 64 characters.
 
-### 3.7 The content packs (no table any more)
+### 3.7 Table: the content pack numbers (not in the PS4 game)
 
-The game keeps one flag per content pack, the u8 at image offset 0x17c3a40 + n: non-zero = the player owns pack n (G31
-3). It only reads the flags and never writes one. The old code held 73 pack numbers and set their flags on every tick.
-**Both are gone:**
-
-- The 73 are exactly the packs below 0x100 that the unlock table asks for (condition type 6), without packs 51 and 52,
-  whose entries name a helmet where a hero belongs. That holds for every copy of the converted table that was at hand.
-- Nothing else reads one of the 73 flags: no other reader of the array in the game (it is reached in 17 places, all
-  checked), no last word of an unlock entry, none of the helper's own notices (G31).
-
-So the condition itself answers now, in the C part (`dlc_cond119`): every pack from 2 to 0x3ff counts as installed,
-except 51 and 52. Nobody has to import again for that. While everything is unlocked (the default) the game does not even
-ask: every condition passes before its type is looked at.
+A list of 73 pack numbers (u8, all between 15 and 124, no order relied on, no duplicates) of the downloadable
+content that the import puts on disk. The PS4 game only reads the content flags (3.3); it has no table of pack
+numbers and never writes the flags (checked: every reference to the flag array in the PS4 image is a read). There
+is no known rule that generates the list. **Open question 2** (section 9). The new code gets the list from
+`u3h_content_packs(&count)` (2.2) and holds no number itself.
 
 ## 4. Behaviour
 
@@ -319,7 +314,8 @@ the pointer at M + 0xe00 + 0x58·p + 8·k; it counts as present when it is not n
 1. R null: nothing happens at all.
 2. Set the u8 at image offset 0x1afcf0a to 1.
 3. If the s32 at image offset 0x17cb3b0 is 0: set it to -1 and ec[30] plus 1.
-4. (Gone: the tick no longer marks content packs, 3.7.)
+4. If bit 7 of the switch word is clear: for every pack number n of `u3h_content_packs`, set the u8 at image
+   offset 0x17c3a40 + n to 1.
 5. D[0] plus 1.
 6. L = whether M's active byte (+0xf70) is non-zero, read once here and used for steps 7 and 8.
 7. **Dropping unowned entries**, only when L and eb[2] bit 28 is clear. Collect the name ids
@@ -370,8 +366,8 @@ and `u3h_taunt_row_name`; compare memory, ec words, and the order and arguments 
    id 0: checks and table lookup, no request).
 
 Part 2 can be tested the same way: a fake manager, profile array and state block, recording stubs for natives 49
-and 50, `u3h_crc_sid` (the real function is public: G39 2), `u3h_s19_count` and `u3h_taunt_row_name`; compare the
-manager, D, TS, ec and the calls.
+and 50, `u3h_crc_sid` (the real function is public: G39 2), `u3h_s19_count`, `u3h_taunt_row_name` and
+`u3h_content_packs`; compare the manager, D, TS, ec, the content flags and the calls.
 
 4. Name: sid 0, the "no taunt" id, a sid in TS[12..15] (out untouched); each of the names; an unknown sid (TS[9],
    TS[10], out holds the last name).
@@ -382,7 +378,7 @@ manager, D, TS, ec and the calls.
 6. Taunt tick: ec[0] bit 4 clear (three releases); F null; a failed package for each owner with TS[12..15] empty,
    partly and completely filled; an implausible answer of F; profile array null / implausible; load state 3 and
    not 3 for each user; both users with the same taunt (one entry, the second owner owns nothing).
-7. Tick: R null (nothing); seed 0 and non-zero; inactive manager (no drop, no parts, no
+7. Tick: R null (nothing); seed 0 and non-zero; switch bit 7 set / clear; inactive manager (no drop, no parts, no
    taunt tick; request only by the 64-tick rule with switch bit 1); active manager with parts for both players,
    null, empty and "none" names, duplicate names; stale entries dropped / kept by an owner slot / kept with eb[2]
    bit 28; a full list (refused parts counted); D[0] at multiples of 64 with and without entries; a stub R that
@@ -427,14 +423,16 @@ section 4).
 
 ## 9. Open questions
 
-1. **Taunt names (3.6).** 44 texts that only the PS3 patch data holds. **Settled:** the import reads them from the
-   player's own PS3 files into `u3-ps3-values.bin` (record kind 1), the C part takes them from there at the start of
-   the game, and no name is in the source. Without the file or the record `u3h_taunt_row_name` answers null for every
-   row: no taunt package is asked for, so the taunts that PS3 1.19 added have no animation (the taunts of rows 1..14
-   keep theirs).
-2. **Content pack numbers (3.7).** 73 numbers that the old code held. **Settled:** they are exactly the packs that
-   the unlock conditions name, nothing else reads their flags, and the condition answers by a rule now. No list is
-   needed, in the source or from the import.
+1. **Taunt names (3.6).** 44 texts that only the PS3 patch data holds. Until a run-time source exists they stay in
+   one place in the C part behind `u3h_taunt_row_name`. Possible sources that need no literal list: the import
+   keeps the name texts when it converts the player's own patch `net.bin` (for example as an extra table the helper
+   reads through the script symbol lookup), or the helper lists the imported taunt package files and takes their
+   names. To decide by the lead.
+2. **Content pack numbers (3.7).** 73 numbers that state which packs the import ships; the game has no such
+   table. Until decided they stay in one place behind `u3h_content_packs`. A possible source: the import writes
+   the pack numbers it installed into a file the helper reads. Not verified: whether the list equals "every pack
+   number the game's tables refer to" (playlist and level records +0x2c, unlock conditions of type 6); if it does,
+   that rule could replace the list.
 3. The meaning of the byte at image offset 0x1afcf0a is not recorded in the old code (only "set to 1 each tick").
 
 ## 10. Clarifications (tester, 2026-11-14)
@@ -452,7 +450,8 @@ Settled by the differential test `reimpl2\G54\test_g54.cpp` (old v7.212 against 
    S = 0 equals slot[1], so the result is 0 and the slot is kept. Oddity 5's "change" happens only when a name with a
    non-zero id comes.
 5. 4.7 step 13 tests only the low byte of E1: an actor state such as 0x10c counts as "failed" (12).
-6. (Was about `u3h_content_packs`, which is gone: 3.7.)
+6. `u3h_content_packs`: the count starts at 0; a null list or a count of 0 sets no flag, also when the export does
+   not store a count. It is asked once per tick while switch bit 7 is clear, never while it is set.
 7. `u3h_taunt_row_name`: a shorter list makes 4.1 count ec[34] for a matched row past its end, and 4.4 try only the
    rows that exist (TS[9] / TS[10] when none matches; with no row from 15 on, `out` is not written). A name longer
    than 63 characters is compared on its first 63 characters (`u3h_crc_sid` of the cut copy).

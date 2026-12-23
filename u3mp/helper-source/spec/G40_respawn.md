@@ -1,596 +1,605 @@
-# G40. Getting a player of this machine back into the match
+# G40. Respawn: helpers and the per-frame state machine
 
-The code: `../reimpl2/G40/redone.cpp`, written from this text only. Section 10 describes the functions of the group
-that stayed as they were.
+Behaviour description for a reimplementation (reimpl2 pipeline, describer's document). It says what the functions
+do, not how the old ones were written. All offsets are hexadecimal when prefixed with 0x. "Image offset X" means the
+address `base + X`, where `base` is the game image base. All multi-byte values are little-endian; "u8 / u16 / u32 /
+s16 / s32 / u64" are integers of that width, "pointer" is 8 bytes. Reads may be unaligned (a pointer at an odd
+multiple of 4 occurs). Names follow `G25_coop_lists.md` (net player `p`, state object `s`, natives),
+`G11_game_sockets_time.md` (net clock) and `G35_custom_game_start.md` (late join, ec[n]).
 
-Behaviour description: what the code must achieve, not how.
+**Float.** This group has no float arithmetic. Two things are float PATTERNS handled with integer operations only:
+the respawn delay (a 32-bit float pattern converted to ticks by the integer rule of 4.1) and the fade level
+(0x3f800000 = 1.0 or 0x00000000 = 0.0, stored as a plain word). Nothing here uses the x87 unit or the `f_*` tools.
 
-## 1. Purpose
+## 1. Purpose and callers
 
-In a multiplayer match the PS4 game no longer brings a player of THIS machine back after a death or after joining:
-nothing blacks out that player's screen while the area of his spawn point streams in, spawns him once it is there,
-or clears away his body when his respawn delay has run out. This group does that every frame (matching PS3 1.19),
-together with the kill for staying out of bounds, and answers three level-streaming questions on the way: does the
-level have a default spawner, request the streaming area of a chosen spawn position, are the levels a spawner
-depends on present.
+The PS4 game (built from PS3 1.10) lost the piece that respawns a LOCAL net player: on PS3 a per-frame function
+walks each local player through "no character yet: fade, ask for the levels around the spawn point, wait, spawn"
+and "character dead: remove the body after the delay". The helper restores it (rules of PS3 1.19), with the
+screen fade, the out-of-bounds kill and the late-join rule of Elimination.
 
-The spawn, the kill and the body removal are done by functions of the game itself; the game then informs the other
-consoles and PCs itself. Nothing of this group is put into a packet by the helper.
+Two parts, independent of each other (part B reaches part A only through the C part's `u3h_` exports, which
+forward to part A):
 
-## 2. What the new code must provide
-
-All of it goes into the helper's C++ part (appended to `u3x_fixes.cpp`) under the rules of `reimpl2/CONVENTIONS.h`.
-
-| Name | Signature | Result |
+| Part | Content | Exported names |
 |---|---|---|
-| `u3x_spawn_levels_ready` | `int u3x_spawn_levels_ready(uintptr_t base, void *s, uint32_t spawner)` | exactly 1 or 0 (6.1) |
-| `u3x_spawn_region_request` | `void u3x_spawn_region_request(uintptr_t base, void *s, uint8_t *p, uint32_t spawner)` | none (6.2) |
-| `u3x_default_spawner_exists` | `int u3x_default_spawner_exists(uintptr_t base, void *s)` | exactly 1 or 0 (6.3) |
-| `u3x_respawn_tick` | `void u3x_respawn_tick(uintptr_t base, void *s, uint8_t *p, int idx)` | none (6.4) |
+| **A** | the helpers: delay to ticks, type object lookup, default spawner test, spawn locator, fade event, level request, levels-ready test, current net game | `u3x_f_ticks`, `u3x_dc_type_object`, `u3x_default_spawner_exists`, `u3x_spawn_locator`, `u3x_spawn_fade`, `u3x_spawn_region_request`, `u3x_spawn_levels_ready`, `u3x_netgame_cur` |
+| **B** | the late-join fade rule, the per-frame state machine, and two small tests it needs | `u3x_late_join_fade`, `u3x_respawn_tick`, `u3x_net_late_joining`, `u3x_net_coop_mode` |
 
-All four are `extern "C"` and `U3X_FN`, with exactly these names and signatures: they are declared earlier in
-`u3x_fixes.cpp` and called from the C part, from other groups and from the test rigs. Parameter names, internal
-helpers, namespaces and constant names are free.
+Callers (all stay as they are):
 
-Parameters: `base` = load address of the game image (every game address below is `base + offset`); `s` = the
-helper's state object; `p` = the net player record (5.1) of a player on this machine; `spawner` = a spawner id; `idx` = the local
-player number, 0 or 1.
+- `u3x_respawn_tick`: the C one-line wrapper `respawn_tick`, called by the C function `net_local_players_tick`
+  for each of the two local net players (pointers at manager + 0x370 and + 0x378; null ones skipped; index 0 / 1
+  is the `idx` argument). That function runs from two code stubs of the builder inside the game's own two
+  per-frame functions for the local net players (image 0x722e00 and the match's net task 0x7230f0), on the game
+  thread; from the first one, players whose u8 at +0x5e4 (leaving) is set are skipped by the caller. It calls
+  nothing when native 53 or native 62 of the state object is null: part B may rely on both being set. The other
+  natives of 3.2 are resolved together with them and are called without a test, as before. Everything of this
+  group runs on that one thread; nothing is locked.
+- `u3x_late_join_fade`: `u3x_respawn_tick`, and the C wrapper `late_join_fade119` (which has no caller left).
+- Part A functions: each has a C one-line wrapper of the old C name (`f_ticks`, `dc_type_object`,
+  `default_spawner_exists`, `spawn_locator`, `spawn_fade`, `spawn_region_request`, `spawn_levels_ready`,
+  `netgame_cur`) and, for the ones the C++ part calls back, a `u3h_` export forwarding to that wrapper
+  (`u3h_f_ticks`, `u3h_spawn_locator`, `u3h_spawn_fade`, `u3h_spawn_region_request`, `u3h_spawn_levels_ready`,
+  `u3h_netgame`). Users of those exports: `u3x_respawn_tick` (all five spawn ones and `u3h_f_ticks`);
+  `u3x_spoiler_can_pick` of G25 (`u3h_f_ticks`); the camera function `u3x_camera_tick` of G42
+  (`u3h_spawn_fade`); many list sources (`netgame_cur`). Inside part A, `u3x_spawn_locator` calls
+  `u3x_default_spawner_exists`, and `u3x_spawn_region_request` calls `u3x_netgame_cur`, `u3x_spawn_locator` and
+  `u3x_dc_type_object` directly.
+- `u3x_net_late_joining`, `u3x_net_coop_mode`: C wrappers `net_late_joining`, `net_coop_mode` and the exports
+  `u3h_net_late_joining`, `u3h_net_coop_mode` (used by this group, G25, G35, G38, G42 and others).
 
-Callers (unchanged, for context; all on the game thread, nothing is locked):
-- `u3x_respawn_tick`: every frame, for each existing net player record of this machine (at most two), from the helper's
-  local-player tick (`u3x_net_local_players_tick`). That caller does nothing when native 53 or native 62 (5.4) is
-  null, so both are set whenever `u3x_respawn_tick` runs.
-- `u3x_spawn_region_request` and `u3x_spawn_levels_ready`: through the C exports `u3h_spawn_region_request` and
-  `u3h_spawn_levels_ready`, which forward to them unchanged.
-- `u3x_default_spawner_exists`: from `u3x_spawn_locator` (another, existing function) when the wanted spawner does
-  not exist.
+No wrapper changes: every function keeps its name and signature; no function of this group is still in C.
 
-Call sites inside the group (the test rigs put stand-ins there):
-- `u3x_respawn_tick` reaches the spawn helpers only through the `u3h_` exports `u3h_spawn_fade`,
-  `u3h_spawn_locator`, `u3h_spawn_region_request`, `u3h_spawn_levels_ready`, and uses `u3x_late_join_fade` and
-  `u3x_replication` by those names.
-- `u3x_spawn_region_request` uses `u3x_spawn_locator`, `u3x_netgame_cur` and `u3x_dc_type_object` directly.
+## 2. Interface
 
-## 3. Build constraints
+### 2.1 Functions to deliver
 
-- Flags: `-ffreestanding -fno-builtin -mno-sse -O2`, no library, no exceptions, no RTTI, no jump tables.
-- Every function `U3X_FN`; constant byte or text arrays `U3X_RO`; no string literals outside `U3X_RO` arrays; no
-  static tables of game values. No float or double passed or returned by value. This group does no float arithmetic.
-- Game functions: `game_call<Result>(base + offset, args...)`; a function whose address is stored in memory (natives,
-  table entries, the string id function, the filter entry) is called the same way with that address. Game data:
-  `at<Type>(base + offset)`, fields `rd<Type>(pointer, offset)`.
-- Blocks handed to the game (64-byte locator, 0x20-byte request, the 16 position bytes, 264-byte pending list) are
-  16-byte aligned locals.
-- u8 results of game functions, natives and table entries count by their low byte only (the rest of the register is
-  undefined).
-
-## 4. Existing project functions the new code may call
-
-Declare them `extern "C"` exactly as below (`u3h_ext` already comes with CONVENTIONS.h).
-
-```
-int u3h_mp_code_is(uintptr_t base, uint32_t off, const char *hex12);
-uint32_t u3h_crc_sid(const char *p);
-void *u3x_dc_type_object(uintptr_t base, uint32_t key);
-uint8_t *u3x_netgame_cur(uintptr_t base, void *s);
-int u3x_spawn_locator(uintptr_t base, void *s, uint8_t *p, void *loc, uint32_t spawner, uint32_t index);
-int u3h_spawn_locator(uintptr_t base, void *s, uint8_t *p, void *loc, uint32_t spawner, uint32_t index);
-void u3h_spawn_fade(uintptr_t base, void *s, uint8_t *p, int on);
-void u3h_spawn_region_request(uintptr_t base, void *s, uint8_t *p, uint32_t spawner);
-int u3h_spawn_levels_ready(uintptr_t base, void *s, uint32_t spawner);
-int u3h_np_has_effect(void *s, uint8_t *p, uint32_t h);
-int u3h_np_alive(void *s, uint8_t *p);
-uint32_t u3h_respawn_delay(void *s, uint8_t *p);
-int64_t u3h_f_ticks(uint32_t f, int64_t half);
-uint8_t *u3h_screen_player(uintptr_t base, uint8_t *p);
-int u3h_net_late_joining(uintptr_t base);
-int u3h_net_coop_mode(uintptr_t base, void *s);
-int32_t u3h_netgame_type(uintptr_t base, void *s);
-int u3h_vis_oob_tick(uintptr_t base, void *s, uint8_t *p, uint8_t *pl, int32_t now, int test);
-void u3h_camera_tick(uintptr_t base, void *s, uint8_t *p, int idx);
-int u3x_late_join_fade(uintptr_t base, void *s, const uint8_t *p);
-void u3x_replication(uintptr_t base, void *s, uint8_t *np, uint8_t *player);
-```
-
-Black boxes (their own behaviour belongs to other groups):
-
-| Function | Role | Kind |
+| Function | Signature | Result |
 |---|---|---|
-| `u3x_spawn_locator(base, s, p, loc, spawner, index)` / `u3h_spawn_locator(...)` (the export forwards to it) | Asks the game for the 64-byte locator of spawn point `index` of the spawner (written into `loc`; its first 16 bytes are the position); 1 when the game found it, else 0. When the spawner does not exist it first asks `u3x_default_spawner_exists`, and with no default spawner either it returns 0 at once, counting a refusal of its own. | effect |
-| `u3h_spawn_fade(base, s, p, on)` | Tells the game how dark `p`'s screen must be (on = 1: black, 0: clear). One event and one counter per call. | effect |
-| `u3x_late_join_fade(base, s, p)` | The fade (1 or 0) fitting a player who came into a match already under way and has no spawn yet; it counts its own use. | effect |
-| `u3h_vis_oob_tick(base, s, p, pl, now, test)` | Out-of-bounds grid test of character `pl`; it keeps the kill time `p`+0x848 up to date. Result unused here. | effect |
-| `u3x_replication(base, s, np, player)` | Sends this frame's state of net player `np` with character `player` (may be null). | effect |
-| `u3h_camera_tick(base, s, p, idx)` | What the screen of `p` shows this frame (death and spectate cameras; may request fades). | effect |
-| `u3h_spawn_region_request`, `u3h_spawn_levels_ready` | Forward to this group's 6.2 and 6.1. | effect |
-| `u3h_mp_code_is(base, off, hex12)` | 1 when the 12 bytes at image offset `off` equal the 24 lower-case hex digits of `hex12`. | query |
-| `u3h_crc_sid(text)` | The game's 32-bit checksum of a level name (used to find a level). | query |
-| `u3x_dc_type_object(base, key)` | The type object the game keeps under id `key`, or null. | query |
-| `u3x_netgame_cur(base, s)` | The net game record in play (5.3), or null. | query |
-| `u3h_np_has_effect(s, p, h)` | Non-zero when `p` carries the effect with id `h`. | query |
-| `u3h_np_alive(s, p)` | Non-zero when `p` counts as alive. | query |
-| `u3h_respawn_delay(s, p)` | How long `p` must wait before a respawn, in seconds, as a 32-bit float pattern. | query |
-| `u3h_f_ticks(f, half)` | Pure: float pattern `f` (seconds) to net ticks (300 per second) minus `half` half-seconds, cut toward zero; for example (5.0, 1) gives 1350, (1.0, 1) gives 150, (0.5, 1) gives 0, (smallest denormal, 1) gives -150. | query |
-| `u3h_screen_player(base, p)` | The character on `p`'s screen, or null. | query |
-| `u3h_net_late_joining(base)` | Non-zero while this machine is joining a match already running. | query |
-| `u3h_net_coop_mode(base, s)` | Non-zero in a co-op game type. | query |
-| `u3h_netgame_type(base, s)` | Game type in play. | query |
+| delay to ticks | `int64_t u3x_f_ticks(uint32_t f, int64_t half)` | see 4.1 |
+| type object | `void *u3x_dc_type_object(uintptr_t base, uint32_t key)` | object pointer or null |
+| default spawner | `int u3x_default_spawner_exists(uintptr_t base, void *s)` | 1 or 0 |
+| spawn locator | `int u3x_spawn_locator(uintptr_t base, void *s, uint8_t *p, void *loc, uint32_t spawner, uint32_t index)` | 1 or 0; `loc` = 64 bytes, 16-aligned, filled by the game |
+| fade event | `void u3x_spawn_fade(uintptr_t base, void *s, uint8_t *p, int on)` | none (`p` is only read) |
+| level request | `void u3x_spawn_region_request(uintptr_t base, void *s, uint8_t *p, uint32_t spawner)` | none |
+| levels ready | `int u3x_spawn_levels_ready(uintptr_t base, void *s, uint32_t spawner)` | 1 or 0 |
+| current net game | `uint8_t *u3x_netgame_cur(uintptr_t base, void *s)` | record pointer or null |
+| late-join fade | `int u3x_late_join_fade(uintptr_t base, void *s, const uint8_t *p)` | the fade to show: 1 (black) or 0 |
+| respawn tick | `void u3x_respawn_tick(uintptr_t base, void *s, uint8_t *p, int idx)` | none; `idx` is 0 or 1 |
+| late joining | `int u3x_net_late_joining(uintptr_t base)` | 1 or 0 |
+| co-op mode | `int u3x_net_coop_mode(uintptr_t base, void *s)` | 1 or 0 |
 
-## 5. Records and globals
+All are `extern "C"`. One private piece is part of part A: the tag search of 4.3.
 
-### 5.1 Net player record `p`
+### 2.2 Functions of other groups, of the C part and shared ones (declare, do not write)
 
-| Offset | Type | Meaning |
-|---|---|---|
-| +0x10 | handle (5.5) | the player's body (character object) |
-| +0x60 | u8 | non-zero: this group leaves the player alone |
-| +0x61 | u8 | non-zero: the player is not to be spawned now |
-| +0x1e8 | s32 | screen number (0 or 1 occur) |
-| +0x21c | s32 | team; 1 = hunters in co-op |
-| +0x39c | s32 | net time of the last death |
-| +0x3a0 | s32 | net time of the last spawn |
-| +0x3a8 | s32 | net time of the last spawn request the host answered; 0 = none |
-| +0x3b4 | u32 | id of the spawner to use |
-| +0x420 | u8 | non-zero: a respawn request is outstanding |
-| +0x424 | u32 | spawn point number inside that spawner |
-| +0x5f9 | u8 | the player joined late |
-| +0x7c0 | s32 | spawn progress: 0 = not started, 1 = waiting for levels, 2 = ready to spawn |
-| +0x848 | s32 | net time at which the kill for being out of bounds is due; <= 0 = none |
-
-### 5.2 Globals (image offsets)
-
-| Offset | Type | Meaning |
-|---|---|---|
-| 0x17b4ca4 | s32 | net clock, 300 ticks per second |
-| 0x17cb060 | object | the net game manager |
-| 0x1afcf10 | object | the level streamer; u8 at +0x8a10 is copied into area requests |
-| 0x1702720 | pointer to function | the string id function F: F(s32 0, text, s32 1) returns the u32 id of a text |
-| 0x1805fa0 + 0x270 x n | object | HUD of screen n |
-| 0x1bb9508 + 0x10 x n | u32 | id word of the handle of screen n's character (identifies the current life) |
-
-### 5.3 Tables reached through other functions
-
-- Net game record in play (from `u3x_netgame_cur`): u32 net game id at +0, u32 map id at +4.
-- Map table: the value of script symbol 0x0dec97a4 through native 13 (pointer, may be null): s32 entry count at +0,
-  pointer to the entries at +8; entries are 0x98 bytes: u32 map id at +0, pointer to a level name text at +0x70
-  (may be null or empty).
-- Level object (from native 42): u32 state at +0x30; 8 = loaded, 0xc = failed.
-- Spawner list: the level object returned by game function 0x72fb00 has at +0x190 a pointer to the list (may be
-  null); list +8 = pointer to an array of spawner pointers (may be null), list +0x10 = s32 count.
-- Tag table of a spawner: pointer at spawner +0x68 (may be null) to {pointer to entries at +0, u32 count at +8}.
-  Entries are 16 bytes {+0: u32 tag id; +8: pointer to a value}, sorted ascending by tag id (unsigned); one tag
-  id may occur in several consecutive entries. A value: +0 16-bit type, +8 an 8-byte pointer P.
-  - type 0xd: P leads to a u32 id;
-  - type 5: P leads to an 8-byte cell holding a text pointer;
-  - type 1: P leads to a u32.
-  Tags used: 0x5bfae217 (default spawner), 0x38a0841f (a level this spawner depends on). For types 5 and 0xd, P is
-  valid whenever the value exists.
-
-### 5.4 State object `s`, natives, helper words
-
-Native k = the function whose address is the u64 at `s` + 768 + 8 x k:
-
-| k | Arguments | Result | Meaning | Kind |
-|---|---|---|---|---|
-| 13 | u32 symbol id | pointer | script symbol value | query |
-| 42 | streamer; u32 checksum of a level name | pointer | the level object, or null when unknown | query |
-| 53 | `p`; u32 spawner id; s32 1 | u8 | the game's spawn of a net player at a spawner | effect |
-| 57 | object | none | kills a game process (here: a dead body) | effect |
-| 58 | streamer; u32 spawner id | pointer | the spawner object, or null | query |
-| 59 | streamer; 264-byte block | none | writes the levels wanted but not in yet: u32 count at +0 (may exceed 32), up to 32 text pointers at +8 | effect (once per call) |
-| 60 | streamer; 0x20-byte area request (6.2) | none | asks the streamer to load the area around a position | effect |
-| 61 | streamer; level name text | none | asks the streamer to load one level | effect |
-| 62 | type object or null; u32 0x9f2aeafb; u32 0xd3b86d60 | u64 | an id taken from a type object | query |
-
-"Streamer" is the pointer `base` + 0x1afcf10.
-
-Helper words (u32 each; "+ 1" wraps):
-
-| Name | Address | Use here |
-|---|---|---|
-| SW | `s` + 0x20c0 | switches: bit 0 (1) = no HUD request; bit 5 (0x20) = failed levels still count as wanted |
-| HC | `s` + 0x2098 | HUD requests made |
-| RA[n] | `s` + 0x3d40 + 4n | RA[0]: only its LOWEST BYTE is used here, the spawn-gate byte (5.6); RA[2 + idx] frame trace; RA[4] spawns; RA[5] bodies removed; RA[6] last spawn result; RA[7] area requests; RA[8] wanted levels reported; RA[9] spawn attempts refused by the locator; RA[10] last delay pattern; RA[11] last clock value |
-| RB[n] | `s` + 0x3d78 + 4n | RB[0] switches: bit 2 (4) = debug kill timer instead of the grid, bit 5 (0x20) = grid test mode allowed; RB[5] wanted levels reported; RB[6] failed levels ignored; RB[8] last spawn result; RB[9] spawns; RB[10] out-of-bounds kills |
-| LW[n] | `s` + 0x3dc0 + 4n | LW[idx] = clock value when the current life of local player idx was first seen; LW[2 + idx] = that life's id word |
-| XK | `u3h_ext()` + 0x2094 | out-of-bounds kills made by the grid (not by the debug timer) |
-
-No call of this group changes SW or RB[0]; where they are read is free.
-
-### 5.5 Handles
-
-A handle is 16 bytes: pointer to a slot at +0, u32 id at +8. Resolve(handle) = the object pointer stored in the
-slot when the slot pointer is not null, the id is not 0, the stored object pointer is not null and that object's u32
-at +0x7c equals the id; otherwise none.
-
-### 5.6 Fixed hooks of the helper builder
-
-- Spawn-gate byte: the lowest byte of RA[0], checked by code that the helper builder inserted into the game's spawn
-  function. This group writes it only around its own native 53 call: 1 just before, 0 right after. The other three
-  bytes of RA[0] are never written by this group.
-- Spawner filter entry: at address `s` - 0xfce0 the helper builder installs a guarded way into the game's spawner
-  filter. Called
-  with (manager, spawner object) it returns a u8, non-zero when that spawner may be used in the running game. It is
-  present when the 4 bytes at that address are 48 8B 46 68 (u32 0x68468b48). It only answers (query).
-
-### 5.7 Game functions with a code check
-
-| Offset | Arguments | Result | Meaning | Expected first 12 bytes (hex text for `u3h_mp_code_is`) |
-|---|---|---|---|---|
-| 0x72fb00 | manager | pointer | level object of the running match, or null (query) | `554889e553504889fbbf7d06` |
-| 0x11b7d60 | HUD of screen n; u32 0x100000 | none | marks the player of that screen as living for its HUD (effect) | `0977088b473885c0744e488d` |
-
-A function is never called when its 12 bytes differ. The check may use `u3h_mp_code_is` (with the text in a `U3X_RO`
-array) or an own byte compare; it only reads.
-
-Calls through an object's function table: "entry X of O" = calling, with O as the only argument, the address held
-in the u64 at (u64 at O + 0) + X. Used: entries 0x78 and 0x118 of a health object, entry 0x530 of a character.
-
-## 6. Rules
-
-Queries (section 4 and 5.4 "query", code checks, the filter entry, F, the net clock) are free in count and order,
-with the arguments stated, unless a rule below says at which point a value is taken. Every effect happens exactly as
-often as stated, with the arguments stated; the orders that are required are stated with each function, every other
-order is free.
-
-### 6.1 `u3x_spawn_levels_ready(base, s, spawner)`: may the spawn go ahead
-
-Every call makes one native 59 call with a 264-byte block that is all zero before the call. C = the u32 count it
-reports.
-
-Failed name: one of the first min(C, 32) text pointers that is not null, whose text is not empty, for which native
-42 (streamer, `u3h_crc_sid(text)`) returns a level in state 0xc, while SW bit 5 is clear. Let X = the number of failed
-names and k = min(C, 32) - X (the surviving names).
-
-Counters, every call, in any order: RB[6] = X; RB[5] = C; RA[8] = C.
-
-Waiting count Wt = C - X (32-bit unsigned).
-
-Candidate names: the surviving names in their list order, followed by the list's original pointers at positions k,
-k + 1, ..., 31; only the first min(Wt, 32) of that sequence are candidates. (With C <= 32 the candidates are exactly
-the surviving names. With C > 32 some original entries behind the survivors, failed ones included, are candidates.)
-
-Id of a text: 0 for a null pointer or an empty text, otherwise F(0, text, 1). F is never called with a null or empty
-text.
-
-Needed-level ids: for each tag entry of the spawner object with tag 0x38a0841f, by the type of its value: type 0xd
-gives the u32 P leads to; type 5 gives the id of the text in the cell; any other type gives 0; no value (null
-pointer) gives 0.
-
-Result (rows are disjoint; "spawner object" = native 58 (streamer, `spawner`)):
-
-| Wt | Spawner object | Its tag table | Result |
+| Name | Signature | What it does | Part |
 |---|---|---|---|
-| > 0 | object | table pointer, entries pointer and count all non-zero | 1 when some candidate's id equals some needed-level id (0 equals 0), else 0 |
-| > 0 | object | the condition of row 1's column does not hold | 0 |
-| > 0 | null | - | 0 |
-| 0 | any | - | 1 |
+| `u3h_ext` | `uint8_t *u3h_ext(void)` | the helper's extension state (CONVENTIONS.h) | B |
+| `u3h_mp_code_is` | `int u3h_mp_code_is(uintptr_t base, uint32_t off, const char *hex12)` | 1 when the 12 bytes at image offset `off` equal the 24 lower-case hex digits of `hex12`, else 0; reads only | A |
+| `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *p)` | the game's 32-bit name checksum of a zero-terminated text (pure) | A |
+| `u3x_sym_table` | `uint8_t *u3x_sym_table(void *s, uint32_t id)` | data of a script symbol: one call of the state's lookup function (pointer at `s` + 656) when that pointer is not null; null when the pointer, the returned handle or the pointer the handle holds is null | A |
+| `u3x_type_is_coop` | `int u3x_type_is_coop(uintptr_t base, int32_t type)` | G38: 1 when `type` is a co-op game type (it reads the game's own mask from the image), else 0 | B |
+| `u3x_netgame_type` | `int32_t u3x_netgame_type(uintptr_t base, void *s)` | existing one-liner: the s32 at +0xc of `u3x_netgame_cur(base, s)`, 0 when that is null | B |
+| `u3h_netgame_type` | `int32_t u3h_netgame_type(uintptr_t base, void *s)` | C export forwarding to `u3x_netgame_type` | B |
+| `u3h_np_has_effect` | `int u3h_np_has_effect(void *s, uint8_t *p, uint32_t h)` | non-zero when net player `p` carries the effect with id `h` (one call of native 56 with (`p`, `h`, null); its low result byte) | B |
+| `u3h_np_alive` | `int u3h_np_alive(void *s, uint8_t *p)` | non-zero when `p` is alive: it has effect 0xc054e78b; or its character handle (`p` + 0x10, 3.4) is valid and s32 `p` + 0x39c ≤ s32 `p` + 0x3a0; or its u8 at +0x770 is non-zero (tests in this order; the first makes one native 56 call) | B |
+| `u3h_respawn_delay` | `uint32_t u3h_respawn_delay(void *s, uint8_t *p)` | the respawn delay of `p` in seconds as a 32-bit float pattern (one call of native 55) | B |
+| `u3h_f_ticks` | `int64_t u3h_f_ticks(uint32_t f, int64_t half)` | forwards to `u3x_f_ticks` | B |
+| `u3h_screen_player` | `uint8_t *u3h_screen_player(uintptr_t base, uint8_t *p)` | the character object of `p`'s screen: the object of the handle (3.4) at image 0x1bb9500 + 0x10 · (s32 at `p` + 0x1e8), or null; reads only | B |
+| `u3h_net_late_joining` | `int u3h_net_late_joining(uintptr_t base)` | forwards to `u3x_net_late_joining` | B |
+| `u3h_net_coop_mode` | `int u3h_net_coop_mode(uintptr_t base, void *s)` | forwards to `u3x_net_coop_mode` | B |
+| `u3h_spawn_fade` | `void u3h_spawn_fade(uintptr_t base, void *s, uint8_t *p, int on)` | forwards to `u3x_spawn_fade` | B |
+| `u3h_spawn_locator` | `int u3h_spawn_locator(uintptr_t base, void *s, uint8_t *p, void *loc, uint32_t spawner, uint32_t index)` | forwards to `u3x_spawn_locator` | B |
+| `u3h_spawn_region_request` | `void u3h_spawn_region_request(uintptr_t base, void *s, uint8_t *p, uint32_t spawner)` | forwards to `u3x_spawn_region_request` | B |
+| `u3h_spawn_levels_ready` | `int u3h_spawn_levels_ready(uintptr_t base, void *s, uint32_t spawner)` | forwards to `u3x_spawn_levels_ready` | B |
+| `u3h_vis_oob_tick` | `int u3h_vis_oob_tick(uintptr_t base, void *s, uint8_t *p, uint8_t *pl, int32_t now, int test)` | G41: the out-of-bounds grid test of character `pl` of net player `p` at net time `now`; it maintains the kill time at `p` + 0x848 | B |
+| `u3h_camera_tick` | `void u3h_camera_tick(uintptr_t base, void *s, uint8_t *p, int idx)` | G42: the camera half of the per-frame function (death / spectate cameras) | B |
+| `u3x_replication` | `void u3x_replication(uintptr_t base, void *s, uint8_t *np, uint8_t *player)` | the player state sends of net player `np` with character `player` (another group) | B |
 
-### 6.2 `u3x_spawn_region_request(base, s, p, spawner)`: load the area of the spawn point
+Part B calls the `u3h_` forms named in section 4 (that is what the old code does, and what the tester's stand-ins
+record); it never calls a part A function directly.
 
-**Locator.** One call `u3x_spawn_locator(base, s, p, L, spawner, 0)` with L a 64-byte block, all zero before the
-call (spawn point 0, whatever `p`+0x424 holds). When it returns 0 nothing else of this function happens.
+## 3. Game facts
 
-**Area request** (locator returned non-zero): one native 60 call (streamer, Q); RA[7] is one higher at return than
-on entry exactly when that call was made, else unchanged. Q, 0x20 bytes:
+### 3.1 Image data
 
-| Offset | Size | Value |
+| Image offset | Type | Meaning |
 |---|---|---|
-| +0x00 | 8 | pointer to 16 bytes, 16-aligned, holding L's first 16 bytes (the spawn position); it may point at L itself |
-| +0x08 | 8 | native 62 (`u3x_dc_type_object(base, 0x6e51b48f)`, 0x9f2aeafb, 0xd3b86d60); asked also when the type object is null |
-| +0x10 | 4 | 0x2743c4b0 |
-| +0x14 | 4 | net game id (u32 at +0 of the record in play), 0 when `u3x_netgame_cur` gives null |
-| +0x18 | 1 | 0 |
-| +0x19 | 1 | the u8 at streamer +0x8a10 |
-| +0x1a | 6 | 0 |
+| 0x17cb060 | object | the net game manager ("manager") |
+| manager + 0x320 (0x17cb380) | s32 | a countdown of the match's net task; while it is above 0 the fade stays black |
+| manager + 0x661c | s16 | number of the current net game record |
+| manager + 0x66e8 (0x17d1748) | s32 | net time at which the current round started |
+| 0x17b4ca4 | s32 | the net clock, ticks of 1/300 s ("now") |
+| 0x17c3580 | pointer | the net clock object in use (G11) or null; s32 at +0xc = its time |
+| 0x17d5c61 | u8 | non-zero while multiplayer is active |
+| 0x17d6420 | object | the match session: u64 at +0x18 non-zero = it has a room; u32 at +0x12e4 and +0x12e8 equal = this machine leads it |
+| 0x1b69530 | s32 | first word of the game's late-join status (G35); above 3 = this machine is past the first late-join steps |
+| 0x1afcf10 | object | the level manager ("streamer"); u8 at +0x8a10 (0x1b05920) is copied into level requests |
+| 0x1b3ee38 | handle (3.4) | the net game process (receiver of the fade event) |
+| 0x1b3ee70 | hash table (3.5) | the game's type objects by id |
+| 0x1bb9500 + 0x10·n | handle (3.4) | the character of screen n; its id word is at 0x1bb9508 + 0x10·n |
+| 0x1805fa0 + 0x270·n | object | the HUD object of screen n (n = 0, 1) |
+| 0x1702720 | pointer to function | the game's string id function: called as (s32 0, text, s32 1), returns the u32 id of the text |
+| 0x17006d0, 0x1700670 | objects | the event argument type markers "float" and "integer" (only their addresses are used) |
 
-**Level of the map** (only after an area request). Terms: N = the name text of E; E = the lowest-numbered entry of
-the map table whose map id equals G's map id (u32 at G + 4); the map table = native 13 of 0x0dec97a4; G = the net
-game record in play. One native 61 call (streamer, N) is made when all of these hold, else none:
-- native 42 (streamer, `u3h_crc_sid(N)`) gives null, or a level whose state is not 8;
-- N's pointer is not null and the text is not empty;
-- E exists (an entry matches, the map table's count is above 0, its entries pointer is not null and the map table exists);
-- G exists.
+### 3.2 Game functions
 
-Only E counts: a later entry with the same map id is never used, even when E's name is empty.
+Called directly (System V AMD64 convention, integer arguments only):
 
-Required order: the native 60 call comes before the native 61 call (both go to the streamer, which handles load
-requests in the order they arrive; the spawn area is the urgent one).
-
-### 6.3 `u3x_default_spawner_exists(base, s)`: does the running level offer a default spawner
-
-Default-marked spawner: its tag table exists with a non-null entries pointer and contains tag 0x5bfae217; the entry
-that decides is the LOWEST-numbered entry with that tag; it marks a default when the u32 reached through its value's
-P is not 0, with P not null, the value's 16-bit type equal to 1, and the value pointer itself not null. (When that
-first entry does not mark a default, later entries of the same tag do not count.)
-
-Usable spawner: a non-null pointer among the first min(count, 4096) entries of the spawner array (none when the count
-is 0 or negative or the array pointer is null), for which the filter entry (5.6) answers non-zero for (manager, that
-spawner).
-
-Result (rows are disjoint; "level" = 0x72fb00(manager)):
-
-| Filter entry present (5.6) | Spawner list pointer (level +0x190) | Level | Code check of 0x72fb00 | Result |
+| Image offset | Arguments | Result | Meaning | Check before the call |
 |---|---|---|---|---|
-| yes | not null | object | passes | 1 when some usable spawner is default-marked, else 0 |
-| no | not null | object | passes | 1 |
-| - | null | object | passes | 0 |
-| - | - | null | passes | 0 |
-| - | - | not asked | fails | 1 |
+| 0x11b7d60 | (HUD object of the screen, u32 0x100000) | none | "this player is alive" request to the HUD | its first 12 bytes are 09 77 08 8B 47 38 85 C0 74 4E 48 8D |
+| 0x72fb00 | (manager) | pointer | the level object holding the match's spawner list, or null | `u3h_mp_code_is(base, 0x72fb00, "554889e553504889fbbf7d06")` |
+| 0x1197380 | (result block, null, u32 event id, process, arg1, arg2, arg3, arg4) | none | send an event with up to four arguments to a process | `u3h_mp_code_is(base, 0x1197380, "554889e54157415641554154")` |
 
-This function writes nothing. The filter entry is only called when it is present, and only with a non-null spawner
-of the list.
+The two texts must be kept in U3X_RO arrays. The 12-byte comparison of 0x11b7d60 was made by a file-private byte
+compare in the old code; the new code may make it itself or use `u3h_mp_code_is` with the text
+`0977088b473885c0744e488d` (both only read).
 
-### 6.4 `u3x_respawn_tick(base, s, p, idx)`: what this frame does for player `p`
+Called through the state object's natives (pointer to function at `s` + 768 + 8·k; orientation only: always call
+through the native):
 
-**Values of the frame.** T = the net clock, D = `p`+0x39c, R = `p`+0x3a8, TM = `p`+0x21c, ST = `p`+0x7c0, SP =
-`p`+0x3b4, PI = `p`+0x424, SN = `p`+0x1e8 and DL = `u3h_respawn_delay(s, p)` are the values at the start of the
-call; no query and no call made before they are used changes them. H = co-op mode on and TM = 1. "Fade(v)" = one
-call `u3h_spawn_fade(base, s, p, v)`.
+| k | Arguments | Result | Meaning |
+|---|---|---|---|
+| 13 | (u32 symbol id) | pointer | value of a script symbol: the data pointer itself (no handle in between) |
+| 42 | (streamer, u32 name checksum) | pointer | find a level; null when unknown. u32 at level + 0x30 = its state: 8 = loaded, 0xc = failed / missing |
+| 53 | (`p`, u32 spawner id, s32 force) | u8 | the game's "spawn this net player at the spawner" |
+| 54 | (`p`, locator out, u32 spawner id, u32 index) | u8 | fills the 64-byte, 16-aligned locator of spawn point `index` of the spawner; non-zero = found. Its first 16 bytes are the position |
+| 57 | (object) | none | kill a process (here: the dead character) |
+| 58 | (streamer, u32 spawner id) | pointer | find a spawner object, or null |
+| 59 | (streamer, list block) | none | fills the list of levels that are wanted but not loaded yet: u32 count at +0, 32 text pointers from +8 (block of 264 bytes) |
+| 60 | (streamer, request block) | none | want-load the levels around a position (request layout in 4.7) |
+| 61 | (streamer, level name text) | none | want-load a level by name |
+| 62 | (type object or null, u32 0x9f2aeafb, u32 0xd3b86d60) | u64 | an id taken from a type object, used in the level request |
 
-#### 6.4.1 Kind of frame
+Virtual calls of 4.11: "slot X of object O" = the function whose address is the pointer at (pointer at O + 0) + X
+bytes, called with O as its only argument.
 
-| Kind | Condition | What else happens |
+### 3.3 The spawner filter stub
+
+At address `s` − 0xfce0 the builder places its guarded entry to the game's spawner filter (game function
+0x72fbc0): called as (manager, spawner object) it returns a u8, non-zero when the spawner is usable in the
+current game. It is recognised by its first four bytes 48 8B 46 68.
+
+### 3.4 Handles
+
+A handle is 16 bytes: pointer H at +0 (to a slot holding the object pointer), u32 id at +8. It is valid when H is
+not null, the id is not 0, the pointer O at H is not null and the u32 at O + 0x7c equals the id; its object is
+then O. (The shared one-liners `u3x_handle_obj_valid` / `u3x_handle_obj` of the old file do this; they stay, but
+are not in CONVENTIONS.h: the test is written out where needed.)
+
+### 3.5 The type object table (image 0x1b3ee70)
+
+Pointer at +0 = bucket array (8-byte entries), s32 at +0x3c = number of buckets N. Bucket of a u32 key = FNV-1a
+(32-bit, public: offset basis 0x811c9dc5, prime 0x01000193) over the key's four bytes, low byte first, modulo N
+(unsigned). Each bucket entry is a pointer to a chain node or null; node: pointer to the next node at +0, u32 key
+at +0x10, object pointer at +0x18. The array entry with index N (one past the last bucket) holds the address of
+the table's end node, which is not an object.
+
+### 3.6 Tag tables and the spawner list
+
+A spawner (and any level entity) has at +0x68 a pointer to its tag table, or null: pointer D at +0 to the entries,
+u32 count at +8. Entry = 16 bytes: u32 tag id at +0, pointer to the value at +8. The entries are sorted by tag id,
+ascending, unsigned; a tag id may occur several times in a row. A value starts with a 16-bit type and has an
+8-byte pointer at +8 (PS4 layout; +4 is padding, the PS3 layout had it at +4). Types used: 1 (the pointer at +8 leads to a u32), 5 (the pointer at +8 is a text), 0xd (the
+pointer at +8 leads to a u32 id). Tags used: 0x5bfae217 (marks a default spawner), 0x38a0841f (a level the
+spawner needs).
+
+The level object returned by 0x72fb00 has at +0x190 a pointer to the spawner list, or null: pointer at list + 8 to
+an array of spawner pointers, s32 at list + 0x10 = their number.
+
+### 3.7 Script symbols
+
+- 0x3b9a067d, the net game table (through `u3x_sym_table`): s32 number of records at +0, pointer at +8 to the
+  records of 0xd0 bytes. Record: u32 id at +0, u32 map id at +4, s32 game type at +0xc.
+- 0x0dec97a4, the map table (through native 13): s32 number of entries at +0, pointer at +8 to entries of 0x98
+  bytes. Entry: u32 map id at +0, pointer at +0x70 to the name text of the map's own level (may be null or empty).
+
+### 3.8 Net player fields (`p`)
+
+| Offset | Type | Meaning |
 |---|---|---|
-| Embodied | not left alone (row 3), `u3h_screen_player(base, p)` not null | 6.4.2 |
-| Bodiless | not left alone (row 3), `u3h_screen_player(base, p)` null | 6.4.3 |
-| Left alone | the u8 `p`+0x60 non-zero, or `u3h_np_has_effect(s, p, 0xc054e78b)` non-zero | nothing besides the HUD request (6.4.4): no word, no counter, no fade, no camera |
+| 0x10 | handle (3.4: pointer at 0x10, id at 0x18) | the player's character |
+| 0x60 | u8 | non-zero: the respawn handling is off for this player |
+| 0x61 | u8 | non-zero: no spawn, screen shown |
+| 0x1e8 | s32 | screen number |
+| 0x21c | s32 | team; 1 = the hunters' side in co-op |
+| 0x39c | s32 | net time of the last death (the time the respawn delay counts from) |
+| 0x3a0 | s32 | net time of the last spawn |
+| 0x3a8 | s32 | net time of the last spawn request answered by the host; 0 = never |
+| 0x3b4 | u32 | id of the spawner to spawn at |
+| 0x3b8 | u8 | non-zero: the spawner need not exist (the locator is asked without the test of 4.5) |
+| 0x420 | u8 | non-zero: a respawn request is pending |
+| 0x424 | u32 | spawn point index within the spawner |
+| 0x5f9 | u8 | joined late (G35) |
+| 0x5fa | u8 | has spawned in this round (G35) |
+| 0x7c0 | s32 | step of the spawn sequence: 0, 1, 2 |
+| 0x848 | s32 | net time at which the out-of-bounds kill is due; ≤ 0 = none |
 
-In every bodiless or embodied frame: RA[11] = T, RA[10] = DL, and `u3h_camera_tick(base, s, p, idx)` is called once,
-after every other effect of the call (required order: the camera step reads the fields this function writes and may
-send fades of its own, which must arrive after this function's fade so they decide the frame).
+### 3.9 State object (`s`) and extension state
 
-#### 6.4.2 Embodied frame
-
-RA[2 + idx] = 0x200 OR ST. C = the character `u3h_screen_player(base, p)` gave for the kind test.
-
-**Life tracking.** I = the u32 at image 0x1bb9508 + 0x10 x SN. When LW[2 + idx] differs from I, the end state is
-LW[idx] = T and LW[2 + idx] = I. Age = T - LW[idx] (as it stands after that) as a 32-bit signed difference.
-
-**Kill time K** (s32 `p`+0x848):
-
-| RB[0] bit 2 | Age | K before | Grid call | K afterwards |
-|---|---|---|---|---|
-| clear | any | any | `u3h_vis_oob_tick(base, s, p, C, T, t)` once; t = 1 when RB[0] bit 5 is set and Age > 6000, else 0 | what the grid call left |
-| set | <= 4500 | any | none | 0 |
-| set | > 4500 | > 0 | none | unchanged |
-| set | > 4500 | <= 0 | none | T + 1500 (32-bit wrap) |
-
-**Kill.** Attempted when `u3h_np_alive(s, p)`, asked after the grid call, is non-zero and 0 < K <= T
-(K as the row above left it; plain signed comparisons, no wrap). Not attempted: no effect, K stays. Attempted: Hl = the pointer at
-C + 0x598, then:
-
-| Hl | Entry 0x118 of Hl gives Dm | Effects |
+| Address | Type | Meaning |
 |---|---|---|
-| object | record | XK + 1 unless RB[0] bit 2 is set; RB[10] + 1; the calls entry 0x78 of Hl, entry 0x118 of Hl, entry 0x530 of C, with u64 0x0000000011a89844 stored at Dm + 0x14 (damage cause id for leaving the play area, upper four bytes zero) between the second and the third |
-| object | null | the calls entry 0x78 of Hl and entry 0x118 of Hl |
-| null | - | none |
+| `s` + 656 | pointer to function | script symbol lookup (used through `u3x_sym_table`) |
+| `s` + 768 + 8·k | pointer to function | native k |
+| `s` + 0x20c0 | u32 | switch word: bit 0 (1) = no HUD alive request; bit 5 (0x20) = failed levels still count as pending |
+| `s` + 0x2098 | u32 | counter of HUD alive requests |
+| `s` + 0x3d40 | u32 rs[0..] | rs[0]: its LOW BYTE is the "spawn now" flag the builder's stub in the spawn function reads (only that byte is written); rs[2 + idx] trace word; rs[4] spawns made; rs[5] bodies removed; rs[6] last spawn result; rs[7] level requests; rs[8] pending levels (raw); rs[9] locator refusals seen by the tick; rs[10] last delay pattern; rs[11] last now |
+| `s` + 0x3d78 | u32 rs2[0..] | rs2[0] switches: bit 1 (2) = no fades, bit 2 (4) = debug: force the out-of-bounds kill, bit 5 (0x20) = ask G41 for its test mode; rs2[3] fades sent; rs2[4] last fade; rs2[5] pending levels (raw); rs2[6] pending levels ignored; rs2[7] locator refusals; rs2[8] last spawn result; rs2[9] spawns made; rs2[10] out-of-bounds kills |
+| `s` + 0x3dc0 | u32 life[0..3] | life[idx] = net time at which the current life of local player idx was first seen; life[2 + idx] = the character handle id of that life |
+| `u3h_ext()` + 0x4450 | u32 ec[0..] | ec[0] bit 1 (2) = the Elimination late-join rule is off; ec[17] = rule evaluations |
+| `u3h_ext()` + 0x2094 | u32 | counter of real out-of-bounds kills |
 
-and in all three rows K = 0 afterwards. Required order of the calls: entry 0x78, entry 0x118, the store at Dm + 0x14,
-entry 0x530 (the damage record is reset, handed out, filled with the cause, then the character dies of that cause);
-the two counters at any time. The grid call comes before the attempt decision: a kill time the grid sets in this
-frame is used in this frame.
+Times: 300 ticks = 1 s. 1500 = 5 s, 4500 = 15 s, 6000 = 20 s, 150 = 0.5 s.
 
-**State send.** One call `u3x_replication(base, s, p, C2)`, C2 = `u3h_screen_player(base, p)` asked after the kill
-(it may be null when the kill took the character away). Required order: after the kill, so the state sent this frame
-already carries the death.
+## 4. Behaviour
 
-**Alive or dead.** A = `u3h_np_alive(s, p)` asked after the state send.
-- A non-zero: Fade(0).
-- A zero: the body is removed when Since > `u3h_f_ticks(DL, 1)` (signed 64-bit compare; Since = T - D as a 32-bit
-  signed difference widened to 64 bits) and DL is a positive finite pattern (not +0, bits 23..30 not all 1, bit 31
-  clear; denormals count as positive). Removal: when Resolve(`p`+0x10) gives an object, native 57 (that object) and
-  RA[5] + 1; nothing when it does not resolve. No fade in this case.
+### 4.1 `u3x_f_ticks(f, half)` (part A, pure)
 
-Required order: the removal comes after the state send (the state of this frame is sent for a body that still
-exists).
+`f` is a float pattern (seconds): S = bit 31, E = bits 23..30, M = bits 0..22. T = `half` · 150. All arithmetic in
+signed 64 bits.
 
-#### 6.4.3 Bodiless frame
+1. E = 0 and M = 0 (either zero): result −T.
+2. The magnitude Q, in units of 1/65536 tick. With A = (M + 2^23) · 300 and k = E − 134:
+   - k > 30: Q = 2^46 (a cap; infinities and NaN land here);
+   - 0 ≤ k ≤ 30: Q = A · 2^k;
+   - k < 0: Q = A divided by 2^(−k), rounded down (0 once −k is 33 or more: do not shift by 64 or more).
+   The hidden bit is added also when E = 0 (denormals); their Q is 0 anyway.
+3. V = (−Q when S is set, else Q) − T · 65536.
+4. Result = V / 65536 with the fraction cut off TOWARD ZERO (for negative V: minus the rounded-down quotient of
+   −V).
 
-RA[2 + idx] = 0x100 OR ST.
+Callers pass `half` = 0, 1 or 2. Examples: (0x40a00000 = 5.0, 0) → 1500; (5.0, 1) → 1350; (0x3f000000 = 0.5, 2) →
+−150; (0xbf800000 = −1.0, 0) → −300; (0x3c23d70a ≈ 0.01, 0) → 2; (0x3c23d70a, 1) → −147 (not −148);
+(0x7f800000, 0) → 2^30; (0x52000000 = 2^37, 0) → 300 · 2^37; (0x52800000 = 2^38, 0) → 2^30.
 
-| Case | Condition | Outcome |
-|---|---|---|
-| Spawn sequence | all three: (a) R >= 1, or else H is false and not (late joining with R = 0); (b) R >= D (signed); (c) the u8 `p`+0x61 is 0 | below |
-| Late cover | not H, R = 0, and `u3h_net_late_joining(base)` non-zero | Fade(`u3x_late_join_fade(base, s, p)`), that function called once |
-| Held | the conditions of neither row above hold | Fade(0) |
+### 4.2 `u3x_dc_type_object(base, key)` (part A, reads only)
 
-Spawn sequence: one call `u3h_spawn_locator(base, s, p, L, SP, PI)` with L a 64-byte block, all zero before the
-call. When it returns 0: RA[9] + 1, nothing else (no fade). When it returns non-zero, by ST:
+With the table of 3.5: null when the bucket array pointer is null or N ≤ 0. Otherwise walk the chain of the key's
+bucket from its first node; at the FIRST node whose key equals `key`: null when that node's address equals the
+array entry with index N, else the node's object pointer. Null when the chain ends without such a node.
 
-| ST | Outcome |
-|---|---|
-| any value other than 0, 1, 2 | nothing |
-| 2 | the spawn (below) |
-| 1 | `p`+0x7c0 becomes 2 when the u8 `p`+0x5f9 is 0 and the game type (`u3h_netgame_type`) is 0xb, and then `u3h_spawn_levels_ready` is NOT called; in every other case one call `u3h_spawn_levels_ready(base, s, SP)`, and `p`+0x7c0 becomes 2 when it returns non-zero, else stays 1. Also Fade(1). |
-| 0 | `p`+0x7c0 = 1; Fade(1); one call `u3h_spawn_region_request(base, s, p, SP)` |
+### 4.3 The tag search (private, part A)
 
-The spawn. The call native 53 (`p`, SP, 1) is made once; let V = the low byte of its result. Required:
-- Fade(0) is sent before native 53 runs (both act on the same screen; the game's spawn must find the black already
-  lifted, not have it lifted behind it).
-- While native 53 runs: the u8 `p`+0x420 = 0 and the spawn-gate byte = 1 (the spawn function must see no outstanding
-  request, and the builder's inserted code in it must see the gate open).
-- After the call (end state; native 53 itself rewrites some of these fields):
+Given entries D, a count and a tag id: the lowest index i such that the tag id of entry i is not below the wanted
+one (unsigned), or the count when there is none. It is the standard lower-bound halving search (as C++
+`std::lower_bound`: with n entries left from index L, probe index L + n/2; when its id is below the wanted one
+continue with the n − n/2 − 1 entries after it, else with the n/2 entries before it), so that the same entries are
+read as before even on a table that is not sorted. A count of 0 reads nothing and gives 0.
 
-| Field | End value |
-|---|---|
-| spawn-gate byte | 0 (the other bytes of RA[0] unchanged) |
-| `p`+0x39c s32 | D |
-| `p`+0x3a0 s32 | the net clock as it reads after native 53 returned |
-| `p`+0x3a8 s32 | R |
-| `p`+0x420 u8 | 0 |
-| `p`+0x7c0 s32 | 0 |
-| RA[4], RB[9] | + 1 each |
-| RA[6], RB[8] | V |
+### 4.4 `u3x_default_spawner_exists(base, s)` (part A)
 
-In steps 0 and 1 the order among the fade, the area request or levels question, and the store to `p`+0x7c0 is free.
+Tells whether the match's level has a usable spawner marked as default. In this order:
 
-#### 6.4.4 HUD request (every call, left-alone frames included)
+1. `u3h_mp_code_is(base, 0x72fb00, ...)` is 0: result 1 ("cannot tell: assume yes"), nothing else.
+2. Call 0x72fb00(manager). Null, or a null spawner list pointer (3.6): result 0.
+3. Read the list's count and array pointer. The first four bytes at `s` − 0xfce0 are not 48 8B 46 68: result 1.
+4. For index i = 0, 1, ... while the array pointer is not null, i is below the count (s32) and below 4096: take
+   spawner pointer i. It is skipped when null, or when the filter stub (3.3), called with (manager, spawner),
+   returns a zero byte, or when its tag table pointer or the table's entry pointer D is null. Otherwise search
+   tag 0x5bfae217 (4.3, with the table's count); when the index found is below the count and that entry's tag id
+   is 0x5bfae217, look at its value pointer: result 1 when the value pointer is not null, the value's type (u16)
+   is 1, the pointer at value + 8 is not null and the u32 it leads to is not 0. Only the first entry of that tag
+   is looked at.
+5. Result 0.
 
-When all of these hold at the start of the call: 0 <= SN <= 1; the code check of 0x11b7d60 passes;
-`u3h_np_alive(s, p)` non-zero; SW bit 0 clear. Then 0x11b7d60(`base` + 0x1805fa0 + 0x270 x SN, 0x100000) and HC + 1. Otherwise
-neither. The alive answer used is the one before any spawn, kill or removal of this call (a player spawned in this
-frame gets his HUD request in the next frame).
+The filter is called once per non-null spawner until the result is known; nothing is written.
 
-## 7. Exactness and tolerance
+### 4.5 `u3x_spawn_locator(base, s, p, loc, spawner, index)` (part A)
 
-No float arithmetic: DL is stored and handed on as a bit pattern, the fade values are integers, the kill time and all
-times are 32-bit integer ticks with 32-bit wrap where stated. Every value in this spec is exact.
+1. When the u8 at `p` + 0x3b8 is 0: call native 58 (streamer, `spawner`). When it returns null: call
+   `u3x_default_spawner_exists(base, s)`; when that is 0: rs2[7] += 1 and the result is 0 (native 54 is not
+   called). (Native 58 is not called when the byte is set; the default test is not made when the spawner exists.)
+2. Otherwise call native 54 (`p`, `loc`, `spawner`, `index`); result 1 when its result byte is non-zero, else 0.
 
-## 8. Edge cases
+### 4.6 `u3x_spawn_fade(base, s, p, on)` (part A)
 
-| Input | Outcome |
-|---|---|
-| `u3x_spawn_levels_ready`: C = 0 | 1; RA[8] = RB[5] = RB[6] = 0 |
-| C = 2, both failed, SW bit 5 clear | 1 (Wt = 0), RB[6] = 2, whatever the spawner |
-| C = 2, both failed, SW bit 5 set, spawner unknown | 0, RB[6] = 0 |
-| a wanted name that is empty, and a needed-level entry with a null value | they match (both ids 0): 1 |
-| needed-level entry of type 1 | id 0; matches only an empty or null candidate |
-| C >= 2^31 | treated as unsigned: RA[8] = RB[5] = C, Wt = C - X, min(Wt, 32) candidates |
-| `u3x_spawn_region_request`: locator refused | no native 60/61, RA[7] unchanged |
-| no net game being played | Q +0x14 = 0, no native 61 |
-| first map entry with the map id has an empty name, a later one has a name | no native 61 |
-| level of the map in state 0xc (failed) | native 61 is called |
-| `u3x_default_spawner_exists`: spawner array null but filter entry missing | 1 |
-| spawner array null, filter entry present | 0 |
-| count 5000, the only default spawner at array index 4095 / 4096 | 1 / 0 |
-| `u3x_respawn_tick`: SN = 2 or -1 | no HUD request (the life id read at 0x1bb9508 + 0x10 x SN is not judged for such screens) |
-| native 53 returns 0x12345600 | V = 0: RA[6] = RB[8] = 0, RA[4] and RB[9] still + 1 |
-| ST = 7 (or any value above 2 or negative), locator gives non-zero | no fade, no field change; RA[2 + idx] = 0x100 OR 7 |
-| kill due, not alive after the grid call | no attempt; K keeps its value |
-| kill due, health pointer null | no table call, no counter; K = 0 |
-| DL = 0, -1.0 (0xbf800000), +inf (0x7f800000), NaN (0x7fc00000) | the body is never removed |
-| DL = 0x00000001 (denormal), Since = -1 | removed (-1 > -150) |
+Sends the fade level of `p`'s screen to the net game process, which draws the black fade.
 
-## 9. Examples
+1. Nothing when rs2[0] has bit 1. Nothing when `u3h_mp_code_is(base, 0x1197380, ...)` is 0 (asked only when the
+   bit is clear).
+2. Level = 0x3f800000 when `on` is non-zero or the s32 at manager + 0x320 is above 0, else 0.
+3. Process = the object of the handle at image 0x1b3ee38 (3.4), or null (the event is sent all the same).
+4. Screen = s32 at `p` + 0x1e8.
+5. Four argument records of three u64 each (24 bytes; keep them consecutive in one block): record 1 = {level
+   pattern (upper half 0), 0, address of image 0x17006d0}; record 2 = {screen sign-extended to 64 bits, 0, address
+   of image 0x1700670}; records 3 and 4 all zero. A result block of 64 zero bytes, 16-aligned.
+6. Call 0x1197380(result block, null, u32 0xa1a13050, process, record 1, record 2, record 3, record 4): the
+   records are passed by address (the last two addresses go on the stack).
+7. rs2[3] += 1; rs2[4] = (screen as u32, shifted left 31) OR (level shifted right 1).
 
-Recording stand-ins take the place of the game's functions. Only effects are listed;
-queries are left out (their count and order are free).
+### 4.7 `u3x_spawn_region_request(base, s, p, spawner)` (part A)
 
-### 9.1 `u3x_spawn_levels_ready` (F gives distinct ids; level states: f = 0xc, other = not failed)
+Asks the streamer for the levels around the spawn point and for the map's own level.
 
-| Wanted list (C) | SW bit 5 | Spawner, needed levels | Result | RA[8] / RB[5] / RB[6] |
-|---|---|---|---|---|
-| empty (0) | 0 | none | 1 | 0 / 0 / 0 |
-| x, y (2), not failed | 0 | none | 0 | 2 / 2 / 0 |
-| x(f), y(f) (2) | 0 | none | 1 | 2 / 2 / 2 |
-| x(f), y(f) (2) | 1 | none | 0 | 2 / 2 / 0 |
-| x, lvl_a (2) | 0 | entries: 0x10 (type 1), 0x38a0841f type 0xd = id(lvl_b), 0x38a0841f type 5 = "lvl_a", 0x40000000 | 1 | 2 / 2 / 0 |
-| lvl_b (1) | 0 | same | 1 | 1 / 1 / 0 |
-| lvl_c (1) | 0 | same | 0 | 1 / 1 / 0 |
-| "" (1) | 0 | 0x38a0841f with null value | 1 | 1 / 1 / 0 |
-| null (1) | 0 | 0x38a0841f type 5 with "" | 1 | 1 / 1 / 0 |
-| lvl_b (1) | 0 | 0x38a0841f type 1 only | 0 | 1 / 1 / 0 |
-| lvl_a (1) | 0 | tag table count 0 | 0 | 1 / 1 / 0 |
-| lvl_a(f), zz (2) | 0 | 0x38a0841f type 5 "lvl_a" | 0 | 2 / 2 / 1 |
-| a(f), b, c(f) (3) | 0 | 0x38a0841f type 5 "lvl_a" | 0 | 3 / 3 / 2 |
-| 34 reported; slots n0..n31, slot 0 = lvl_a(f) | 0 | 0x38a0841f type 5 "lvl_a" | 0 (candidates n1..n31, then original slot 31 = n31) | 34 / 34 / 1 |
-| 34 reported; slots n0..n31, slot 31 = lvl_a(f) | 0 | same | 1 (candidates n0..n30, then original slot 31 = lvl_a) | 34 / 34 / 1 |
-| 33 reported; slots 5 = n5(f) and 31 = lvl_a(f) | 0 | same | 0 (candidates: 30 survivors, then original slot 30 = n30) | 33 / 33 / 2 |
+1. G = `u3x_netgame_cur(base, s)` (may be null; asked first, in every case).
+2. A 64-byte, 16-aligned locator, all zero; `u3x_spawn_locator(base, s, p, locator, spawner, 0)` (index 0, not
+   the player's index). Result 0: return.
+3. Copy the locator's first 16 bytes to a 16-aligned position block.
+4. O = `u3x_dc_type_object(base, 0x6e51b48f)`; I = native 62 (O, 0x9f2aeafb, 0xd3b86d60), called also when O is
+   null.
+5. Request block, 0x20 bytes, 16-aligned, zero except: pointer to the position block at +0; u64 I at +8; u32
+   0x2743c4b0 at +0x10; u32 at +0x14 = the u32 at G + 0 (0 when G is null); u8 at +0x19 = the u8 at streamer +
+   0x8a10. Call native 60 (streamer, request block). rs[7] += 1.
+6. Return when G is null. M = native 13 (0x0dec97a4); return when null. Go through the map table's entries (3.7)
+   in order (none when the entry pointer is null or the count is ≤ 0) to the FIRST one whose map id equals the
+   u32 at G + 4; none: return. For that entry: return when its level name pointer is null or the name is empty;
+   L = native 42 (streamer, `u3h_crc_sid(name)`); return when L is not null and the u32 at L + 0x30 is 8;
+   otherwise call native 61 (streamer, name).
 
-### 9.2 `u3x_spawn_region_request` (locator fills L's first 16 bytes with a0 a1 ... af; streamer byte 0x5a; native 62 gives 0x1122334455667788)
+### 4.8 `u3x_spawn_levels_ready(base, s, spawner)` (part A)
 
-| Case | Effects | Q bytes +0x08..+0x1f |
-|---|---|---|
-| locator refused | locator call only | - |
-| no net game being played | native 60; RA[7] = 1 | 88 77 66 55 44 33 22 11, b0 c4 43 27 00 00 00 00, 00 5a 00 00 00 00 00 00 |
-| net game id 0x1234, map 7; first map-7 entry "mp_level_a", level unknown | native 60, then native 61 ("mp_level_a"); RA[7] = 1 | 88 77 66 55 44 33 22 11, b0 c4 43 27 34 12 00 00, 00 5a 00 00 00 00 00 00 |
-| same, level loaded (state 8) | native 60 only | same as above |
-| same, level failed (state 0xc) | native 60, native 61 | same as above |
-| same, first map-7 entry has "" (second has "mp_level_b") | native 60 only | same as above |
-| net game map 9, not in the table | native 60 only | same as above |
+Tells whether the spawn may go ahead: no level is pending, or a pending one is a level the spawner names.
 
-The 16 bytes behind Q's pointer: a0 a1 a2 ... af in all area requests.
+1. A list block (3.2, native 59) of 264 zero bytes; call native 59 (streamer, block). C = its count. rs[8] = C;
+   rs2[5] = C.
+2. Drop failed levels. For j = 0 .. min(C, 32) − 1 in order: name j; when it is not null and not empty, L =
+   native 42 (streamer, `u3h_crc_sid(name)`), else no call and L = null. The name is DROPPED when L is not null,
+   the u32 at L + 0x30 is 0xc and the switch word (`s` + 0x20c0) has bit 5 clear; otherwise it is kept. Kept names
+   are moved to the front of the same array in their order (slots behind them keep what they held). C' = number
+   kept, plus C − 32 when C is above 32. rs2[6] = number dropped.
+3. P = native 58 (streamer, `spawner`). When P is null or C' is 0: result = 1 when C' is 0, else 0.
+4. Result 0 when P's tag table pointer is null, or the table's entry pointer is null, or its count is 0.
+5. F = the string id function (pointer read from image 0x1702720 at this point). "Id of a text" = 0 for a null or
+   empty text without a call, else F(0, text, 1). First = the tag search (4.3) for 0x38a0841f.
+6. For k = 0 .. min(C', 32) − 1 in order: W = id of the text in slot k of the array (one call per k when the
+   text is not empty, made before the entries are looked at; with C above 32 the slots past the kept names still
+   hold the earlier pointers and are used as they are). Then for each entry from index First on, while the index
+   is below the count and the entry's tag id is 0x38a0841f: V = its value pointer; N = 0; when V is not null and
+   its type (s16) is 5: N = id of the text the pointer at V + 4 is; when V is not null and its type is 0xd: N =
+   the u32 the pointer at V + 4 leads to (not tested for null). Result 1 at the first entry with N = W (also
+   when both are 0).
+7. Result 0.
 
-### 9.3 `u3x_default_spawner_exists` (one spawner in the list unless stated; filter present and answering 1)
+### 4.9 `u3x_netgame_cur(base, s)` (part A)
 
-| Case | Result |
-|---|---|
-| tags 0x10, 0x5bfae217 (type 1 -> 1), 0x70000000 | 1 |
-| two entries 0x5bfae217: first type 1 -> 0, second type 1 -> 1 | 0 |
-| 0x5bfae217 type 2 -> 1 | 0 |
-| 0x5bfae217 type 1, pointer null | 0 |
-| only tag 0x5bfae218 / tag count 0 / no tag table | 0 |
-| default spawner, filter answers 0 | 0 |
-| code check fails | 1 (no game call) |
-| level null / list null | 0 |
-| filter entry bytes wrong | 1 |
-| list count 0 / -3 / only entry null | 0 |
-| three spawners: type-2 tag, no tag table, default | 1 |
+The record of the net game the match uses: T = `u3x_sym_table(s, 0x3b9a067d)` (the lookup is made first, in every
+case); i = the s16 at manager + 0x661c. Null when T is null, i < 0, i ≥ the s32 at T + 0, or the record pointer
+at T + 8 is null; else that pointer + 0xd0 · i.
 
-### 9.4 `u3x_respawn_tick` (T = 100000, D = 90000, R = 95000, TM = 0, SN = 1, SP = 0x51, PI = 3, ST = 0, idx = 1, DL = 5.0 unless stated)
+### 4.10 `u3x_late_join_fade(base, s, p)` (part B)
 
-| Case | Effects as recorded (only the orders 6.4 requires are binding; camera always last) | End state |
-|---|---|---|
-| effect 0xc054e78b present, alive | HUD(base+0x1806210, 0x100000) | HC + 1; nothing else, RA[10], RA[11] untouched |
-| +0x60 set, not alive | none | nothing written |
-| bodiless, late joining, R = 0, not co-op; `u3x_late_join_fade` gives 1 | Fade(1); camera | RA[3] = 0x100, RA[10] = 0x40a00000, RA[11] = 100000 |
-| bodiless, late joining, R = 0, co-op, TM = 1 | Fade(0); camera | |
-| bodiless, R = 80000 < D | Fade(0); camera | |
-| bodiless, +0x61 set | Fade(0); camera | |
-| bodiless, R = 0, D = 0, co-op TM = 1, not late | Fade(0); camera | |
-| bodiless, R = 0, D = 0, not co-op, not late | locator(0x51, 3); area request(0x51); Fade(1); camera | `p`+0x7c0 = 1 |
-| bodiless, locator refuses | locator; camera | RA[9] = 1 |
-| ST = 1, type 0xb, +0x5f9 = 0 | locator; Fade(1); camera (no levels question) | `p`+0x7c0 = 2, RA[3] = 0x101 |
-| ST = 1, type 0xb, +0x5f9 = 1, levels answer 0 | locator; Fade(1); levels(0x51); camera | `p`+0x7c0 = 1 |
-| ST = 1, type 3, levels answer 1 | locator; Fade(1); levels(0x51); camera | `p`+0x7c0 = 2 |
-| ST = 2, `p`+0x420 = 1; native 53 sets +0x39c = 0x7777, +0x3a8 = 0x8888, +0x420 = 9, advances the clock by 3, returns 0x101 | locator; Fade(0); native 53 (`p`, 0x51, 1) seen with gate byte 1, RA[0] = 0xabcd1201, +0x420 = 0; camera | +0x39c = 90000, +0x3a0 = 100003, +0x3a8 = 95000, +0x420 = 0, +0x7c0 = 0, RA[0] = 0xabcd1200, RA[3] = 0x102, RA[4] = 1, RA[6] = 1, RB[8] = 1, RB[9] = 1 |
-| embodied, alive, life id 0x4242 new (LW[3] was 0) | HUD; grid(T, test 0); replication(character); Fade(0); camera | LW[1] = 100000, LW[3] = 0x4242, RA[3] = 0x200, HC + 1 |
-| same life, Age 6001, RB[0] = 0x20 | HUD; grid(test 1); replication; Fade(0); camera | |
-| same life, Age 6000, RB[0] = 0x20 | HUD; grid(test 0); replication; Fade(0); camera | |
-| RB[0] = 4, Age 4501, K = 0 | HUD; replication; Fade(0); camera (no grid call) | K = 101500 |
-| RB[0] = 4, Age 4500, K = 555 | HUD; replication; Fade(0); camera | K = 0 |
-| RB[0] = 4, K = 100000 | HUD; entry 0x78; entry 0x118; entry 0x530 (Dm+0x14 holds 0x11a89844 when it runs); replication; Fade(0); camera | K = 0, RB[10] = 1, XK = 0 |
-| grid sets K = 99990 | HUD; grid; 0x78; 0x118; 0x530; replication; Fade(0); camera | K = 0, RB[10] = 1, XK = 1 |
-| grid sets K = 100001 | HUD; grid; replication; Fade(0); camera | K = 100001 |
-| K due, entry 0x118 gives null | HUD; grid; 0x78; 0x118; replication; Fade(0); camera | K = 0, RB[10] = 0 |
-| K due, health pointer null | HUD; grid; replication; Fade(0); camera | K = 0 |
-| K due, not alive (dead, Since = 10000, DL = 5.0, body handle not set) | grid; replication; camera | K unchanged (99000), RA[5] = 0 |
-| kill, the screen character is gone after entry 0x530 | ...; 0x530; replication(null); Fade(0); camera | |
-| kill, `u3h_np_alive` answers 0 after entry 0x530; DL = 1.0, Since = 10000, body handle valid | ...; 0x530; replication; native 57(body); camera | RA[5] = 1 (no Fade(0)) |
-| alive until the replication call, dead after it (DL = 1.0, Since = 10000) | HUD; grid; replication; native 57; camera | RA[5] = 1 |
-| dead until the replication call, alive after it | grid; replication; Fade(0); camera | |
-| idx = 0, new life id 0x5151 | HUD; grid; replication; Fade(0); camera(idx 0) | RA[2] = 0x200, LW[0] = 100000, LW[2] = 0x5151 |
+The fade for a player who joined a running match and has not been given a spawn: black, except in Elimination
+(game type 10), where a player who already spawned in this round sees the game again 5 s after the round's start.
 
-Body removal (embodied, not alive, R = 0 unless stated, body handle valid):
+1. ec[0] has bit 1: result 1 (nothing else).
+2. `u3h_netgame_type(base, s)` is not 10: result 1. The u8 at `p` + 0x5fa is 0: result 1.
+3. The pointer at image 0x17c3580 is null: result 1.
+4. D = (s32 at that object + 0xc) − (s32 at manager + 0x66e8), as a 32-bit difference. ec[17] += 1. Result 0 when
+   D ≥ 1500, else 1.
 
-| D | R | DL | Since | Removed |
-|---|---|---|---|---|
-| 98650 | 0 | 5.0 | 1350 | no |
-| 98649 | 0 | 5.0 | 1351 | yes |
-| 98649 | 200000 | 5.0 | 1351 | yes |
-| 98799 | 200000 | 5.0 | 1201 | no |
-| -900000 | 0 | 0 / -1.0 / +inf / NaN | 1000000 | no |
-| 99999 | 0 | 0x00000001 | 1 | yes |
-| 100001 | 0 | 0x00000001 | -1 | yes |
-| 0 | 95000 | 1.0 | 100000, handle id stale | no native 57, RA[5] unchanged |
+### 4.11 `u3x_respawn_tick(base, s, p, idx)` (part B)
 
-## 10. Kept functions
+Runs once per frame for local net player `p` (local index `idx`). Steps in this order; "fade(v)" =
+`u3h_spawn_fade(base, s, p, v)`; "camera" = `u3h_camera_tick(base, s, p, idx)`.
 
-These functions of the group stayed as they were (`../reimpl2/G40/part_a.cpp`, `part_b.cpp`). Section 4 says what they
-answer; the details:
+**1. HUD alive request.** When the switch word (`s` + 0x20c0) has bit 0 clear, and then `u3h_np_alive(s, p)` is
+non-zero, and then the 12 bytes at image 0x11b7d60 are the expected ones (3.2): with n = s32 at `p` + 0x1e8, when
+0 ≤ n < 2: call 0x11b7d60(image 0x1805fa0 + 0x270 · n, 0x100000) and add 1 to the u32 at `s` + 0x2098. (Each
+test is made only when the one before it held.)
 
-- **`u3x_f_ticks(f, half)`** (`u3h_f_ticks`): seconds as a float pattern to net ticks (300 a second) minus `half` half
-  seconds, cut toward zero, in whole-number arithmetic. Both zeros give minus the half seconds; 2^38 seconds and more,
-  infinities and NaN count as 2^30 ticks. (5.0, 0) gives 1500, (0.5, 2) gives -150, (-1.0, 0) gives -300, (0.01, 0)
-  gives 2, (0.01, 1) gives -147.
-- **`u3x_dc_type_object(base, key)`**: the game keeps its type objects in a hash table (image 0x1b3ee70; +0x00 the
-  buckets, +0x3c how many; a node has its successor at +0, the key at +0x10, the object at +0x18). The bucket is the
-  FNV-1a hash of the four key bytes, low byte first, modulo the count; the entry after the last bucket is the end mark.
-  Null for an unknown key, an empty table or a pointer that cannot be one.
-- **`u3x_spawn_locator(base, s, p, loc, spawner, index)`**: 1 when the game (native 54) wrote the locator of the spawn
-  point. Unless u8 `p`+0x3b8 is set, the spawner (native 58) or a default one (6.3) must exist first; when neither
-  does, the answer is 0, the game is not asked and RB[7] counts it.
-- **`u3x_spawn_fade(base, s, p, on)`** (`u3h_spawn_fade`): sends the game's event 0xa1a13050 to the net game process
-  (the object of the handle at image 0x1b3ee38) with two values: how dark the screen is (1.0 when `on` is set or the
-  s32 at manager + 0x320 is above 0, else 0.0) and the screen, s32 `p`+0x1e8. RB[3] counts the calls, RB[4] shows the
-  last one. Nothing is sent when RB[0] has bit 1 (2) or the game function 0x1197380 is not the known one.
-- **`u3x_netgame_cur(base, s)`**: the entry of the net game table (script symbol 0x3b9a067d: s32 count at +0, entries of
-  0xd0 bytes behind the pointer at +8) with the number in s16 manager + 0x661c; null when there is none.
-- **`u3x_late_join_fade(base, s, p)`**: 1 (black), except in Elimination (type 10): a player who already spawned in this
-  round (u8 `p`+0x5fa) sees the match again 5 s (1500 ticks) after the round's start. Of the helper's words at
-  `u3h_ext()` + 0x4450, word 17 counts the uses of that exception and bit 1 (2) of word 0 switches it off.
-- **`u3x_net_late_joining(base)`** (`u3h_net_late_joining`): 1 while this machine is a guest in a match room and the late
-  join's step (s32 at image 0x1b69530) is above 3, else 0.
-- **`u3x_net_coop_mode(base, s)`** (`u3h_net_coop_mode`): 1 when a match runs (u8 at image 0x17d5c61) and its type is a
-  co-op one, else 0.
+**2. Early ends.** Return (no camera) when `u3h_np_has_effect(s, p, 0xc054e78b)` is non-zero. Then return (no
+camera) when the u8 at `p` + 0x60 is non-zero.
+
+**3. Values for this frame.** now = s32 at image 0x17b4ca4; delay = `u3h_respawn_delay(s, p)`; rs[10] = delay;
+rs[11] = now. Read once and keep for the whole call: death = s32 at `p` + 0x39c, request = s32 at `p` + 0x3a8,
+team = s32 at `p` + 0x21c.
+
+**4. No character** (`u3h_screen_player(base, p)` is null). rs[2 + idx] = 0x100 OR the u32 at `p` + 0x7c0. Then
+exactly one of (a), (b), (c), then camera, then return:
+
+(a) Late join. When `u3h_net_late_joining(base)` is non-zero, and request is 0, and (asked only then)
+`u3h_net_coop_mode(base, s)` is 0 or team is not 1: fade(`u3x_late_join_fade(base, s, p)`).
+
+(b) Not to spawn yet. Otherwise, when request < death; or the u8 at `p` + 0x61 is non-zero; or request < 1 and
+(asked only then, after the two tests before it failed) `u3h_net_coop_mode(base, s)` is non-zero and team is 1:
+fade(0).
+
+(c) The spawn sequence. Otherwise: spawner = u32 at `p` + 0x3b4; a 64-byte, 16-aligned locator, all zero;
+`u3h_spawn_locator(base, s, p, locator, spawner, u32 at p + 0x424)`. Result 0: rs[9] += 1 and nothing more.
+Otherwise by the step (s32 at `p` + 0x7c0):
+- step 0: `u3h_spawn_region_request(base, s, p, spawner)`; fade(1); step = 1.
+- step 1: fade(1); then the step becomes 2 when (`u3h_netgame_type(base, s)` is 0xb and the u8 at `p` + 0x5f9 is
+  0) or else, asked only when that does not hold, `u3h_spawn_levels_ready(base, s, spawner)` is non-zero.
+- step 2: fade(0); u8 at `p` + 0x420 = 0; the low byte of rs[0] = 1; R = native 53 (`p`, spawner, 1), its result
+  byte; the low byte of rs[0] = 0; then write back s32 `p` + 0x39c = death and s32 `p` + 0x3a8 = request (the
+  values of step 3: the spawn function overwrites both); u8 at `p` + 0x420 = 0; step = 0; s32 at `p` + 0x3a0 =
+  the net clock read again (image 0x17b4ca4); rs[4] += 1; rs[6] = R; rs2[8] = R; rs2[9] += 1.
+- any other step value: nothing.
+
+**5. Character present.** rs[2 + idx] = 0x200 OR the u32 at `p` + 0x7c0.
+
+**6. Out-of-bounds kill.** C = `u3h_screen_player(base, p)` (asked again). I = the u32 at image 0x1bb9508 +
+0x10 · (s32 at `p` + 0x1e8). K = the s32 at `p` + 0x848 (read and written in place below).
+- New life: when C is not null and life[2 + idx] is not I: life[2 + idx] = I; life[idx] = now.
+- Age = now − life[idx] as s32.
+- When rs2[0] has bit 2 (debug): when C is not null and Age > 4500: K = now + 1500 if K ≤ 0 (else unchanged);
+  otherwise K = 0.
+- Else, when C is not null: `u3h_vis_oob_tick(base, s, p, C, now, t)` with t = 1 when rs2[0] has bit 5 and Age
+  > 6000, else 0 (result unused; G41 maintains K).
+- The kill: when C is not null and K > 0 and K ≤ now and `u3h_np_alive(s, p)` is non-zero: H = the pointer at
+  C + 0x598. When H is not null: call slot 0x78 of H; D = the pointer returned by slot 0x118 of H; when D is not
+  null: store the u64 value 0x11a89844 at D + 0x14 (eight bytes: the damage type id and four zero bytes), call
+  slot 0x530 of C, rs2[10] += 1, and, when rs2[0] has bit 2 clear, add 1 to the u32 at `u3h_ext()` + 0x2094.
+  Then K = 0 (whether or not H or D was null).
+
+**7. State sends.** `u3x_replication(base, s, p, u3h_screen_player(base, p))` (the character asked a third time).
+
+**8. Dead with a character.** When `u3h_np_alive(s, p)` is 0: Since = now − death (32-bit difference). The body
+is removed when all hold: delay is a positive finite pattern (bit 31 clear, the low 31 bits not all 0, bits
+23..30 not all 1); and (death < request, or `u3h_f_ticks(delay, 2)` < Since); and `u3h_f_ticks(delay, 1)` <
+Since (64-bit comparisons). To remove it: O = the object of the handle at `p` + 0x10 (3.4); when O is not null:
+native 57 (O) and rs[5] += 1. Then camera, return. (How many times the pure `u3h_f_ticks` is asked is free.)
+
+**9. Alive.** fade(0); camera.
+
+### 4.12 `u3x_net_late_joining(base)` (part B, reads only)
+
+0 when the match session (image 0x17d6420) has no room (u64 at +0x18 is 0) or this machine leads it (u32 at
++0x12e4 equals u32 at +0x12e8). Otherwise 1 when the s32 at image 0x1b69530 is above 3, else 0.
+
+### 4.13 `u3x_net_coop_mode(base, s)` (part B)
+
+0 when the u8 at image 0x17d5c61 is 0 (nothing else is asked). Otherwise
+`u3x_type_is_coop(base, u3x_netgame_type(base, s))`.
+
+## 5. Tables
+
+No table of game values belongs to this group (none of INVENTORY section C). Two near-tables, both resolved:
+
+- The co-op game type set (the old `u3x_net_coop_mode` held it as a literal 15-bit mask): not copied; G38's
+  `u3x_type_is_coop` reads the game's own mask from the image (G38 3.9 b).
+- FNV-1a's two constants (3.5): a public algorithm.
+
+The single ids of section 3 and 4 (tags, event id, effect id, damage type id, symbol ids, request words) are
+interoperability constants, not tables.
+
+## 6. Test scenarios
+
+Testable off-line with a fake image, a fake state object whose natives are call-recording stand-ins, and
+recording stand-ins for the functions of 2.2 (compare memory, results, order and arguments of every call):
+
+**Part A**
+1. `u3x_f_ticks` (pure): the examples of 4.1; every E from 0 to 255 with M = 0, 1, 0x7fffff, both signs, `half`
+   0, 1, 2; random patterns.
+2. `u3x_dc_type_object`: null array; N = 0 and N < 0; key in the first / a later node; key absent; the matching
+   node being the end node (array entry N); two nodes with the same key (first wins).
+3. Tag search: counts 0, 1, 2, 7, 8; wanted id below all, above all, present once, present three times in a row,
+   absent between two; an unsorted table (same entries read).
+4. `u3x_default_spawner_exists`: code check fails (1, no game call); null level; null list; filter bytes wrong
+   (1); null array with a positive count (0); count above 4096 (only 4096 looked at); spawners null / refused by
+   the filter / without tag table / with null entry pointer; tag absent; tag present with value null, type 2,
+   type 1 with null pointer, type 1 leading to 0, type 1 leading to non-zero (1).
+5. `u3x_spawn_locator`: byte at +0x3b8 set (only native 54); spawner found; not found and default exists; not
+   found and none (rs2[7], result 0, no native 54); native 54 returning 0 / 1 / 0x100 (low byte 0 → 0).
+6. `u3x_spawn_fade`: rs2[0] bit 1; code check fails; `on` 0 with countdown 0 / 5 / −1; `on` 1; process handle
+   valid / null slot / id 0 / id mismatch; screen 0 and 1 (rs2[4] bit 31); the eight arguments and the contents of
+   the four records and of the result block at the call.
+7. `u3x_spawn_region_request`: locator refused (only the net game lookup and the locator calls); null net game
+   (request word 0, no map step); null type object; map table null / empty / without the map / name null / name
+   empty / level loaded (state 8) / level unknown / level in another state (native 61); request block bytes.
+8. `u3x_spawn_levels_ready`: count 0 (1, with and without spawner); pending levels and no spawner (0); levels in
+   state 0xc with the switch bit clear (dropped; all dropped → 1) and set (kept); null and empty names; count 33
+   and 40 with drops (stale slots, C'); spawner without tags / with count 0; tag values of type 5 (match, no
+   match, empty text), type 0xd, another type, null value with an empty pending name (1); several entries of the
+   tag; the calls of the string id function in order.
+9. `u3x_netgame_cur`: null table; index −1, 0, count − 1, count; null record pointer.
+
+**Part B**
+10. `u3x_late_join_fade`: ec[0] bit 1; type 9 / 10 / 11; byte +0x5fa 0 / 1; null clock; D = 1499, 1500, negative,
+    wrapped; ec[17].
+11. `u3x_respawn_tick`, step 1: switch bit 0 set (no alive call); not alive; wrong code bytes; screen −1, 0, 1, 2.
+12. Step 2: effect present; byte +0x60 set (neither reaches the camera).
+13. No character: (a) with late joining and request 0, co-op off / co-op on with team 0 / team 1 (falls to (b):
+    request < 1, co-op, team 1 → fade 0); (b) request < death; byte +0x61; (c) locator refused (rs[9]); step 0;
+    step 1 with type 0xb and late flag 0 (no levels-ready call), type 0xb with late flag 1, other type, ready 0 /
+    1; step 2 (order of the writes around native 53, a stand-in that changes +0x39c, +0x3a8 and +0x420 and reads
+    the low byte of rs[0]; upper bytes of rs[0] unchanged; +0x3a0 from a clock changed by the stand-in); step 3
+    (nothing). Camera once in every case.
+14. Character present: new life / same life; debug bit with Age 4500 / 4501 and K 0, positive, negative; grid
+    path with the test flag at Age 6000 / 6001 with and without bit 5; kill due with K = now, K = now + 1, K = 0;
+    not alive at the kill; H null; D null; counters with and without the debug bit; the eight bytes at D + 0x14.
+15. Dead with a character: delay patterns 0, negative, infinity, NaN, 5.0; death < request with Since on both
+    sides of delay − 0.5 s; death ≥ request with Since on both sides of delay − 1 s; handle valid / stale; rs[5].
+16. Alive: fade(0), camera.
+17. `u3x_net_late_joining`: the four combinations and status 3 / 4. `u3x_net_coop_mode`: byte 0 (no lookup);
+    byte 1 with a stand-in for `u3x_type_is_coop`.
+
+Needs the live game: that a local player really spawns (and not twice) at match start, after a death, after a
+late join and as a co-op hunter; the fade going black and clearing; levels around a far spawn point loading
+before the spawn; the body disappearing after the delay; the out-of-bounds kill; Elimination late join after 5 s.
+
+## 7. Must stay as it is
+
+- The builder's stubs: the "spawn now" byte (low byte of rs[0]) is read by the stub inside the game's spawn
+  function, and the filter stub at `s` − 0xfce0; their addresses and the 1-then-0 writing around native 53 are
+  fixed.
+- The C wrappers and `u3h_` exports of section 1, and `net_local_players_tick` (the helper's own glue).
+- The existing one-liners this group uses or is used by (`u3x_netgame_type`, `u3x_np_has_effect`, `u3x_np_alive`,
+  `u3x_screen_player`, `u3x_respawn_delay_bits`, `u3x_handle_obj_valid`, `u3x_handle_obj`, `u3x_f_positive`,
+  `u3x_net_now`, `u3x_loc_now`): single reads / one game call each; not delivered again.
+- The counters and trace words of 3.9 (the test rigs and the boot log read them).
+
+## 8. Oddities to keep (the new code must do the same)
+
+1. `u3x_f_ticks`: the cap of 2^46 for k > 30 is BELOW the uncapped values of large delays with k ≤ 30 (every
+   delay above 2^30 ticks, about 3.58 million seconds, and below 2^38 s gives more than the cap's 2^30 ticks), so
+   the result is not monotonic: delays of 2^38 s and more, infinity and NaN give 2^30 (with the sign applied).
+   −0.0 gives −T.
+2. `u3x_spawn_levels_ready`: with more than 32 pending levels the slots behind the kept names are compared again
+   (stale pointers), and the levels past the 32nd count as pending without being looked at; an empty pending name
+   "matches" a tag entry whose value is null or of another type (both ids 0); a value of type 0xd with a null
+   pointer at +8 is read without a test.
+3. `u3x_default_spawner_exists`: the answer is 1 when the game function or the filter stub is not recognised, but
+   0 when the level or list is missing; the filter-stub bytes are tested only after the level call.
+4. `u3x_spawn_region_request` asks the locator of spawn point 0, not of the player's spawn index, and calls
+   native 62 with a null type object.
+5. `u3x_spawn_fade` sends the event with a null process when the handle is stale, and still counts it.
+6. `u3x_respawn_tick`: the character of the screen is asked three times; the "positive delay" test is written
+   out instead of asking `u3x_f_positive`; the kill writes eight bytes at D + 0x14; K is cleared when the kill
+   was due even if nothing could be killed; the screen number is range-checked only for the HUD request, not for
+   the handle id read of step 6; in step 4 (a) / (b) the co-op test can run twice in one call; the two early
+   ends skip the camera half while every other path runs it.
+7. `u3x_late_join_fade` counts ec[17] only when it reaches the time comparison.
+
+## 9. Open questions
+
+1. `u3x_net_coop_mode` through `u3x_type_is_coop` (G38) depends on the coordinator keeping that shared function;
+   G38 notes that the mask's place in the image was checked in the image file, not in the running game. If the
+   coordinator prefers, the type set of G30 3.11 as a rule gives the same answers.
+2. The meaning of the net player bytes +0x60, +0x61 and +0x3b8 is taken from the code's use only (PS3 1.19 never
+   sets the first one); nothing depends on the names.
+3. Whether the tester records `u3h_f_ticks` / `u3h_np_alive` calls: the number of `u3h_f_ticks` calls in 4.11
+   step 8 is declared free (pure function); all other call counts are fixed as written.
+4. Declared free (not observable in any reachable case): the number of `u3h_ext()` calls (a plain accessor; the
+   old `u3x_late_join_fade` asks it once at its start, the kill of 4.11 step 6 once when it counts); and the
+   behaviour of the tag tables of 3.6 with 2^28 or more entries (the old code formed entry offsets in 32 bits).
+5. The co-op mask: the old `u3x_net_coop_mode` accepted game types 4 to 18 by a literal 15-bit set; the tester
+   must confirm that the u32 the G38 function reads from the image (G38 4.1) gives the same answer for every type.
+
+## Clarifications
+
+Facts confirmed by the tester's differential test against v7.212 (2026-11-14). Where a point corrects the text
+above, this section holds.
+
+1. **Tag values of type 5 (3.6, 4.8 step 6) - correction.** The 8-byte pointer at value + 8 does not point at the
+   text: it leads to an 8-byte TEXT POINTER (the stored value, as it leads to the stored u32 for types 1 and 0xd),
+   and the level name is the text that second pointer points at. N of such an entry = the id of that text: 0
+   without a call when the text pointer is null or the text is empty, else one call of the string id function
+   with that text. The pointer at value + 8 itself is not tested for null (as for type 0xd).
+2. **Pending level count (4.8).** It is unsigned in every step. With a count of 2^31 or more the first 32 names
+   are looked at, C' = kept + C - 32 (32-bit unsigned), rs[8] and rs2[5] hold the raw count, and min(C', 32) slots
+   are compared.
+3. **Switch word bit 5 in 4.8 step 2.** v7.212 reads the switch word for each pending level it finds in state
+   0xc, after that level's native 42 call. Reading it once after native 59 gives the same result in every case in
+   which no native 42 / checksum call writes the helper's switch word (the game's functions do not).
+4. **4.4, null array pointer against the filter-stub bytes.** The order is: code check; level call; null level or
+   null list gives 0; then the four filter-stub bytes (wrong: 1); only then the array pointer (null: no spawner is
+   looked at, 0). A null array pointer together with wrong stub bytes gives 1.
+5. **4.7 step 6, map table.** The search ends at the first entry whose map id matches, whatever that entry leads
+   to (null or empty name: nothing; level loaded: nothing; else native 61). Later entries with the same map id are
+   never looked at.
+6. **4.11 step 6, read points.** rs2[0] is read at each use: for the debug bit and bit 5 before the grid test (no
+   call in between), and again, after the three function table calls of the kill, for the real-kill counter (a
+   debug bit that changed during those calls decides). K is read from the net player after the grid test call: a
+   kill time G41 sets in this frame is used in this frame. Age uses life[idx] as it is after the new-life step.
+7. **4.11 step 4 (c), read points.** The spawner id and the spawn point index are read before the locator call
+   (the id read there is the one passed to natives and to the part A exports in every step); the step is read
+   after the locator call. death, request and team are the values of step 3 everywhere.
+8. **4.11 step 8, `u3h_f_ticks` calls.** None when the delay is not a positive finite pattern. With death <
+   request: one call (half 1). Otherwise half 2 first, and half 1 only when the half-2 comparison held. The new
+   code makes the same calls in the same order.
+9. **4.11 step 4, co-op test and team.** In (a) and in (b) `u3h_net_coop_mode` is asked before the team is
+   compared (it is asked also when the team is not 1); in (b) only after request < death and the +0x61 byte both
+   failed and request < 1 held.
+10. **4.11 step 1, guard bytes.** v7.212 does not call `u3h_mp_code_is` for 0x11b7d60: it compares the 12 bytes
+    itself, after `u3h_np_alive` answered non-zero. Each of the 12 bytes counts.
+11. **4.13, co-op mask.** The u32 at image 0x721100 of the PS4 image file (file offset 0x725100) is 0x000072b1,
+    the old literal set; G38's rule with it gives the old answer for all 2^32 game type values.
+12. **4.1.** Old and new `u3x_f_ticks` are equal for all 2^32 patterns with half 0, 1 and 2. A zero exponent with
+    a non-zero mantissa (denormal) gives -T like zero does (Q is 0).
+13. **Results.** `u3x_default_spawner_exists`, `u3x_spawn_locator`, `u3x_spawn_levels_ready`,
+    `u3x_late_join_fade`, `u3x_net_late_joining` and `u3x_net_coop_mode` return exactly 1 or 0; the natives' and
+    the filter stub's u8 results are used by their low byte only (garbage above it is ignored).

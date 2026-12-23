@@ -72,8 +72,8 @@ Functions of the C part and of other groups that the new code calls (declare the
 | `u3h_ext` | `uint8_t *u3h_ext(void)` | ExtState address (CONVENTIONS.h; `ext_eb()`) |
 | `u3h_cin_state` | `uint8_t *u3h_cin_state(uintptr_t base)` | the film state (writer), = image 0x17c3ba8 |
 | `u3h_cin_path` | `char *u3h_cin_path(char *out, int size, const char *dir, const char *name)` | `dir`, `/`, `name` into `out`, cut after size - 1 characters, NUL-terminated |
-| `u3h_cin_scan` | `void u3h_cin_scan(uintptr_t base, void *s, uint8_t *st)` | rebuilds the local film list from the directory (G05 6.10) |
-| `u3h_cin_flags` | `void u3h_cin_flags(uint8_t *st)` | recomputes the Cinema button flags (G05 6.6) |
+| `u3h_cin_scan` | `void u3h_cin_scan(uintptr_t base, void *s, uint8_t *st)` | rebuilds the local film list from the directory (G05 4.5) |
+| `u3h_cin_flags` | `void u3h_cin_flags(uint8_t *st)` | recomputes the Cinema button flags (G05 4.6) |
 | `u3h_rp_assert` | `void u3h_rp_assert(uintptr_t base)` | the game's replay-stream assert (calls the game's assert handler, then traps; does not return in practice) |
 | `u3x_bits_get` | `uint32_t u3x_bits_get(const uint32_t *words, uint32_t pos, uint32_t n)` | n (0..32) bits at bit `pos` of a 32-bit-word stream, most significant first; n = 0 gives 0 (own glue, stays) |
 | `u3x_bits_put` | `void u3x_bits_put(uint32_t *words, uint32_t pos, uint32_t value, uint32_t n)` | writes the low n bits of value there; clears the rest of the word(s) it ends in (own glue, stays) |
@@ -83,10 +83,10 @@ Functions of the C part and of other groups that the new code calls (declare the
 
 ## 3. Game facts
 
-**Film list entry** (0x1e90 bytes, G05 5.4): +0x000 date text, +0x100 file name, +0x200 flag byte; +0x201..+0x207
+**Film list entry** (0x1e90 bytes, G05 3.5): +0x000 date text, +0x100 file name, +0x200 flag byte; +0x201..+0x207
 are not part of the entry (they stay with the slot); +0x208 s64 time (seconds since 1970); +0x218 film header.
 
-**Film state** (= writer, image 0x17c3ba8; G05 5.3): +0xa0 u32 header version, +0xb9 film directory text, +0x140
+**Film state** (= writer, image 0x17c3ba8; G05 3.4): +0xa0 u32 header version, +0xb9 film directory text, +0x140
 the header area (0x1c78 bytes), +0x1e48 s32 selected local film, +0x1e50 pointer to list A. Further fields used:
 +0x31c u32 flags (bit 0 = restricted tab set), +0x1e68 s32 camera mode (0, 1, 2), render default block +0x1e94..
 +0x1f13 (0x80 bytes) with its kept copy at +0x1f14..+0x1f93, and +0x1f94..+0x1fab (see A6).
@@ -97,9 +97,9 @@ flag, h+8 u32 net game index, h+0x20 s64 time, h+0x28 the 24-byte custom rules b
 **Game data read by A4:** net object image 0x17d5c58 (s32 +0x10 and s32 +0x14: either non-zero = network game;
 s32 +0x40 non-zero = matchmade game); u16 at image 0x17d167c (= net game manager 0x17cb060 + 0x661c) = net game
 index; 24 bytes at image 0x17d1a98 (= 0x17cb060 + 0x6a38) = custom rules block. ExtState + 0x4060 (eb[4..5]): 8-byte
-pointer to the C library `time` function (`int64_t f(int64_t *)`, called with null; may be null).
+pointer to the C library `time` function (`int64_t f(int64_t *)`, called with null; may be null), as in G18 3.1.
 
-**Kernel unlink:** the pointer at ExtState + 0x3220 (G05 5.1 and 4.1): `int f(const char *path)`, result ignored here.
+**Kernel unlink:** the pointer at ExtState + 0x3220 (G05 3.1/3.3): `int f(const char *path)`, result ignored here.
 
 **Playback clock** (A5): +0 u8 stopped flag (0 = running), +4 u32 rate (float bits), +8 u32 game base time, +0xc
 s32 current time, +0x14 u32 step (float bits), +0x28 s32 second copy of the time; the other fields named in A5 are
@@ -111,7 +111,7 @@ zeroed. Constants: 1.0 = 0x3f800000; the step 1/60 s = 0x3c888889 (0.016666668),
 **Bookmark** (0x30 bytes, film_helpers 3): stream {+0 words, +8 position, +0xc capacity, +0x10 u32 length}, +0x18
 s32 time, +0x1c u32 read-stream position, +0x20 pointer to its own buffer, +0x28 u64 writer stamp.
 
-**Bound frame** (0x60 bytes, G42 5.5): +0 and +4 u32 marker 0x7fcccccc, +8 pointer to a handle slot, +0x10
+**Bound frame** (0x60 bytes, film_maths 3.1): +0 and +4 u32 marker 0x7fcccccc, +8 pointer to a handle slot, +0x10
 u32 body id, +0x20 parent position (4 floats), +0x30 parent rotation (x, y, z, w), +0x40 local position, +0x50
 local rotation. A rigid body: +0x00..+0x1f its location (position, rotation), +0x50 u32 id, +0x54 u16 slot index.
 The handle table base: pointer at image 0x16e2f30 (handle slots are 8 bytes each).

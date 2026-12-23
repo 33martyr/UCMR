@@ -49,14 +49,14 @@ net update, also main thread).
 |---|---|---|
 | late join, time | `int u3x_round_mostly_over(int32_t limit, int32_t elapsed)` | as G35 2.2 |
 | late join, score | `int u3x_match_nearly_decided(int32_t lead_wins, int32_t rounds, int32_t round)` | as G35 2.2 |
-| weapon bar answer | `int u3x_comp_weapon_answer(uint32_t query, uint32_t weapon, int locked, int32_t *answer)` | as G23 section 3 |
+| weapon bar answer | `int u3x_comp_weapon_answer(uint32_t query, uint32_t weapon, int locked, int32_t *answer)` | as G23 2.2 |
 | LAN address book | `void u3x_lan_address(uint32_t *count, uint8_t *records, const char *name, uint32_t ip)` | C `lnb_cm_lanaddr` passes (CM + 0x488c, CM + 0x4890, name, ip), CM = image 0x17f31b0 |
 | net player id | `uint32_t u3x_net_player_id(const uint8_t *np)` | as G12 2.2 |
 | tracker id | `uint32_t u3x_rp_trk_id(const uint8_t *tr)` | same value as `u3x_net_player_id`; may simply call it |
 | tag test | `int u3x_has_tag(const uint8_t *bucket_head, const uint8_t *tags, uint32_t id)` | as G46 2.2 |
 | score member | `int u3x_score_member(const uint8_t *S, uint32_t id)` | as G44 2.2 |
 | weapon → number | `uint32_t u3x_weapon_stat_number(const uint32_t *fixed, const uint32_t *extra, uint32_t weapon)` | as G46 2.2 |
-| number → weapon | `uint32_t u3x_weapon_for_stat(const uint32_t *fixed, const uint32_t *extra, uint32_t number)` | as G45 section 3 |
+| number → weapon | `uint32_t u3x_weapon_for_stat(const uint32_t *fixed, const uint32_t *extra, uint32_t number)` | as G45 2.2 |
 | entry by address | `uint8_t *u3x_entry_by_address(uint8_t *entries, uint32_t ip, uint32_t port)` | as G11 2.2 |
 | entry by id | `uint8_t *u3x_entry_by_id(uintptr_t base, int32_t id)` | as G12 2.2 |
 | connection state | `int32_t u3x_connection_state(uintptr_t base, int32_t id)` | as G14 2.2 |
@@ -91,7 +91,7 @@ net update, also main thread).
 | `u3h_bc_state` | `volatile uint32_t *u3h_bc_state(int which)` | address of a C diagnostic word: 0 = "where", 1 = "reads" |
 | `u3x_loc_now` | `int32_t u3x_loc_now(uintptr_t base)` | s32 at image 0x17b4ba4 (local clock, 300 ticks per second) |
 | `u3x_np_has_effect` | `int u3x_np_has_effect(void *s, uint8_t *p, uint32_t h)` | G40: one native 56 call; non-zero when `p` has effect `h` |
-| `u3x_handle_obj_valid` | `int u3x_handle_obj_valid(uint8_t *h)` | G40 5.5: a game handle still names its object |
+| `u3x_handle_obj_valid` | `int u3x_handle_obj_valid(uint8_t *h)` | G40 3.4: a game handle still names its object |
 | `u3x_respawn_tick` | `void u3x_respawn_tick(uintptr_t base, void *s, uint8_t *p, int idx)` | G40: the respawn state machine of one local player |
 | `u3x_net_player_in_game` | `int u3x_net_player_in_game(const uint8_t *np)` | u8 +0xe1 non-zero and u8 +0x5e4 zero |
 | `GtStream` | `struct GtStream { uint32_t *words; uint32_t pos, max, x, pad; }` | G12 3.8 |
@@ -347,10 +347,10 @@ becomes `u3x_hunter_index`, `alive` becomes `u3x_np_alive`, `n25_tick` delivers 
 1. Are the 20 asset names of 3.9 acceptable in the new source (they are names, from which every table value is
    computed by the game's own id rule), or should they come from a file the import writes?
 2. Weapon panel origin: two pairs of floats (PS4's shipped origin, which is what the field holds before the patch,
-   and PS3 1.19's origin, PS3-only data with no rule). **Settled:** PS4's pair stays in the C part (it is what the
-   function looks for); the import reads the PS3 pair from the player's own PS3 hud-settings into
-   `u3-ps3-values.bin` (record kind 5), and `u3h_e01_origin(1)` answers it from there. Without the file or the record
-   it answers PS4's pair: the panel stays where PS4 has it.
+   and PS3 1.19's origin, PS3-only data with no rule). Options: (a) the owner rules them interop constants (like
+   ids) and they are given to the implementer; (b) the import reads PS3's hud-settings and writes the pair to a file
+   the helper reads; (c) the tester supplies them as the expected values. Until decided, `u3x_e01_hud` cannot be
+   finished.
 
 ## Clarifications
 
