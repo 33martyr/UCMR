@@ -16,3 +16,6 @@
 [submodule "gow3_pc/gpu/third_party/xbyak"]
 	path = gow3_pc/gpu/third_party/xbyak
 	url = https://github.com/herumi/xbyak.git
+[submodule "tools/orbis"]
+	path = tools/orbis
+	url = https://github.com/Antti/orbis

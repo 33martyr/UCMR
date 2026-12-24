@@ -298,6 +298,7 @@ launcher_core() {   # the launcher's native code: its core and the game starter 
         done
     fi
     cp tools/game_files_102.json.gz "$out/tools/"
+    bash tools/fetch_orbis.sh windows "$out/tools/orbis" "$lic/orbis"   # unpacks the player's own dump packages (x64 on Arm too)
     cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"
 }
 
@@ -464,7 +465,7 @@ nothing_from_games() {
     fi
 }
 
-# the arm64 package: what this build made is arm64; only the game runtime's folder, FFmpeg, GNU objdump and u2_online.dll
+# the arm64 package: what this build made is arm64; only the game runtime's folder, orbis, FFmpeg, GNU objdump and u2_online.dll
 # (Uncharted 2's online library, which the x86-64 game runtime loads) are x86-64. u3_online.dll, which the launcher and
 # the importers load, is arm64.
 processors() {
@@ -472,7 +473,7 @@ processors() {
     while IFS= read -r -d '' f; do
         machine=$(llvm-objdump -f "$f" | awk -F': ' '/^architecture/ {print $2}')
         case ${f#"$out"/} in
-            gow3_pc/*|u3mp/bin/binutils/*|u3mp/bin/ffmpeg.exe|u3mp/bin/*.dll|u3mp/patcher/online/u2_online.dll)
+            gow3_pc/*|tools/orbis/*|u3mp/bin/binutils/*|u3mp/bin/ffmpeg.exe|u3mp/bin/*.dll|u3mp/patcher/online/u2_online.dll)
                 [[ $machine == x86_64 ]] || bad+="${f#"$out"/} ($machine, must be x86-64)"$'\n' ;;
             *) [[ $machine == aarch64 ]] || bad+="${f#"$out"/} ($machine)"$'\n' ;;
         esac

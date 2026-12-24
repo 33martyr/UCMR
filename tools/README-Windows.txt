@@ -19,7 +19,7 @@ Getting started
 3. The first time you press Play, point the launcher at your game folder (CUSA02344); it is
    remembered from then on.
    The 1.02 game update is recommended (stability and visual fixes). Either install it from its
-   .pkg (Advanced -> GAME UPDATE), or extract it beside the game folder with "-patch" added to the
+   .pkg (Install from PKG, step 1 of a Multiplayer tab), or extract it beside the game folder with "-patch" added to the
    name (for example CUSA02344-patch, with or without a uroot folder inside). Advanced shows
    which update version is in use.
 4. Choose a game card and a preset, then press PLAY.

@@ -5041,7 +5041,226 @@ void ps3pkg_start(const std::string &game, const std::string &elf, const std::st
     r.run.step = "Starting ...";
 }
 
+// --- the player's own PS4 packages
+
+// "Install from PKG" of SETUP (the game) and of the Multiplayer tabs' update step (update 1.02): orbis (tools/orbis, the
+// PS4 PKG tool; tools/fetch_orbis.sh puts it into the package) unpacks a package made from the player's own dump
+// into a folder the player picks, and the launcher then uses that folder as if it had been chosen by hand, with the same
+// checks. A package as the store ships it is locked to the console: orbis lists none of its files, and the player is
+// told so before anything is written. The files go to "<folder>.part" until all are there, so a stopped install is
+// never taken for a finished one; the same package and place again continue it (orbis --resume checks what is there).
+struct PkgInstall {
+    bool busy = false;             // from the chosen file to the last message
+    bool update = false;           // update 1.02, else the game
+    ProcessHandle proc = nullptr;
+    std::string log, part, target;
+    double total = 0;              // the size of the package's files
+    bool measuring = false;
+} pkg_install;
+
+struct PkgFacts {                  // what orbis says of a package
+    bool readable = false, files = false, programs = false;   // programs: Uncharted 2's and 3's, only this game has both
+    std::string name, title, version, category;
+    double bytes = 0;
+};
+
+std::string orbis_program() { return join(join(join(g.root, "tools"), "orbis"), port::program_name("orbis.exe")); }
+
+// orbis's JSON answer; its warnings come through the same pipe, before or after it
+bool orbis_json(const std::vector<std::string> &args, Value &out) {
+    const std::string text = run(args, 300000).second;
+    const size_t from = text.find('{'), to = text.rfind('}');
+    return from != std::string::npos && to != std::string::npos && to > from && json::parse(text.substr(from, to - from + 1), out);
+}
+
+PkgFacts pkg_facts(const std::string &orbis, const std::string &pkg) {
+    PkgFacts f;
+    Value info, list;
+    if (!orbis_json({orbis, "info", pkg, "--json"}, info)) return f;
+    const Value *app = info.get("application");
+    if (!app) return f;
+    f.readable = true;
+    f.name = text(*app, "title");
+    f.title = text(*app, "title_id");
+    f.version = text(*app, "app_version");
+    f.category = text(*app, "category");
+    if (!orbis_json({orbis, "list", pkg, "--json"}, list)) return f;
+    bool u2 = false, u3 = false;
+    if (const Value *items = list.get("items"))
+        for (auto &item : items->items) {
+            if (text(item, "source") != "filesystem" || text(item, "kind") != "file") continue;
+            f.files = true;
+            const std::string path = text(item, "path");
+            u2 = u2 || path == "big2-ps4_Shipping.elf";
+            u3 = u3 || path == "big3-ps4_Shipping.elf";
+            if (const Value *size = item.get("size")) f.bytes += size->kind == Value::Int ? (double)size->i : size->f;
+        }
+    f.programs = u2 && u3;
+    return f;
+}
+
+double folder_bytes(const std::string &folder) {
+    double bytes = 0;
+    std::error_code ec;
+    std::filesystem::recursive_directory_iterator it(port::path_utf8(folder), std::filesystem::directory_options::skip_permission_denied, ec), end;
+    for (; !ec && it != end; it.increment(ec)) {
+        std::error_code one;
+        if (it->is_regular_file(one)) {
+            const auto size = it->file_size(one);
+            if (!one) bytes += (double)size;
+        }
+    }
+    return bytes;
+}
+
+std::string in_gb(double bytes) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%.1f GB", bytes / 1e9);
+    return b;
+}
+
+void pkg_install_line(const std::string &text) { (pkg_install.update ? g.progress_update : g.progress_game_dir) = text; }
+void pkg_install_end(const char *kind, const std::string &message) {
+    pkg_install_line("");
+    pkg_install.busy = false;
+    tell(kind, message);
+}
+
+// why this package can't be the game, or update 1.02 of the game in use; "" when it can
+std::string pkg_refused(const PkgFacts &f, bool update) {
+    if (!f.readable) return "This file can't be read as a PS4 package. It may be damaged or not completely copied.";
+    if (!f.files)
+        return "This package can't be unpacked on a PC: it is locked to the console, as the PlayStation Store ships it.\n\n"
+               "Use a dump of your own copy from your PS4 or PS5 instead: a package made from the dump (a fake package, "
+               "FPKG), or the dumped folder itself.";
+    const std::string what = (f.name.empty() ? std::string("another title") : f.name) + " (" + f.title + ")";
+    const bool patch = f.category == "gp";
+    if (!update) {
+        if (patch) return "This package is an update (" + what + ", version " + f.version + "), not the game. Install the "
+                          "game first; update 1.02 has its own button: step 1 on a Multiplayer tab.";
+        if (!f.programs) return "This package is " + what + ", not Uncharted: The Nathan Drake Collection.";
+        return "";
+    }
+    const std::string game = sfo_text(game_dir(), "TITLE_ID");
+    if (!game.empty() && f.title != game)
+        return "This package is " + what + ", but your game is " + game + ": use the update of the same region.";
+    if (!patch) return "This package is the game itself, not its update. Pick the package of update 1.02.";
+    if (f.version != "01.02") return "This update is version " + f.version + "; the port needs update 1.02.";
+    return "";
+}
+
+// all files are there: the folder gets its name and is used like a chosen one
+void pkg_install_finish() {
+    PkgInstall &p = pkg_install;
+    std::error_code ec;
+    std::filesystem::rename(port::path_utf8(p.part), port::path_utf8(p.target), ec);
+    if (ec) return pkg_install_end("error", "The files are unpacked, but the folder could not be renamed from " + p.part + " to " +
+                                                p.target + ". Rename it yourself, then choose it here.");
+    if (!is_game_dir(p.target))
+        return pkg_install_end("error", "The package is unpacked to " + p.target + ", but eboot.bin and sce_sys/param.sfo are not "
+                                        "in it, so it can't be used.");
+    if (!p.update) {
+        change_config("game_dir", Value::text(p.target));
+        if (g.wine) {
+            const std::string here = sys("unix_path", p.target);
+            change_config("game_dir_unix", here.empty() ? Value::null() : Value::text(here));
+        }
+        return pkg_install_end("info", "The game is unpacked to:\n" + p.target + "\n\nIts files are being checked now. The "
+                                       "package is not needed any more.");
+    }
+    Value list = array();
+    list.items = {Value::text(p.target), Value::text(game_dir())};
+    const std::string args = json::dump(list, false);
+    const port::arg_string root = port::arg(g.root);
+    const auto r = text_call([&](char *o, int cap) { return un_game_update("check_folder", root.c_str(), args.c_str(), o, cap); });
+    if (r.first != 0) return pkg_install_end("error", "The package is unpacked to " + p.target + ", but it doesn't work as the update:\n" + r.second);
+    change_config("update_dir", Value::text(r.second));
+    pkg_install_end("info", "Update 1.02 is unpacked and will be used from now on:\n" + r.second);
+}
+
+// each second while orbis runs
+void pkg_install_poll() {
+    PkgInstall &p = pkg_install;
+    if (!p.proc) return;
+    if (process_running(p.proc)) {
+        if (p.measuring) return;
+        p.measuring = true;
+        auto bytes = std::make_shared<double>(0);
+        background([bytes, part = p.part]() { *bytes = folder_bytes(part); }, [bytes]() {
+            pkg_install.measuring = false;
+            if (pkg_install.proc)
+                pkg_install_line("Unpacking the package: " + in_gb(std::min(*bytes, pkg_install.total)) + " of " + in_gb(pkg_install.total) +
+                                 ". Keep the launcher open.");
+        });
+        return;
+    }
+    const int code = exit_code_of(p.proc);
+    close_process(p.proc);
+    p.proc = nullptr;
+    // 3: orbis left out entries it has no key for (never the game's own files, pkg_facts); the checks after this look at
+    // every file
+    if (code == 0 || code == 3) return pkg_install_finish();
+    pkg_install_end("error", "The package could not be unpacked completely. The reason is at the end of " + p.log + ".\n\nWhat was "
+                             "unpacked is in " + p.part + ": pick the same package and place again to continue, or delete that "
+                             "folder to start over.");
+}
+
+void pkg_install_unpack(const std::string &pkg, const PkgFacts &f, const std::string &folder) {
+    PkgInstall &p = pkg_install;
+    p.target = join(folder, f.title + (p.update ? "-update" : ""));
+    p.part = p.target + ".part";
+    p.total = f.bytes;
+    if (exists(p.target))
+        return pkg_install_end("warning", "There is already a folder " + p.target + ".\n\nPick another place, or use that folder with " +
+                                              (p.update ? "Choose update folder." : "Change game folder."));
+    std::error_code ec;
+    const auto space = std::filesystem::space(port::path_utf8(folder), ec);
+    const double need = f.bytes - folder_bytes(p.part) + 1e9;   // 1 GB to spare
+    if (!ec && (double)space.available < need)
+        return pkg_install_end("warning", "There is not enough free space in " + folder + ": " + in_gb(need) + " are needed, " +
+                                              in_gb((double)space.available) + " are free.");
+    std::string error;
+    p.log = join(g.data, "pkg-install.log");
+    p.proc = spawn_logged({orbis_program(), "extract", pkg, "-o", p.part, "--resume"}, folder, p.log, false, error);
+    if (!p.proc) return pkg_install_end("error", "The package tool doesn't start: " + error);
+    pkg_install_line("Unpacking the package ...");
+}
+
+void pkg_install_start(bool update) {
+    PkgInstall &p = pkg_install;
+    if (p.busy) return tell("info", "A package is being unpacked already: wait until it has finished.");
+    if (g.playing) return tell("warning", "Please close the game first.");
+    if (update && !is_game_dir(game_dir())) return tell("warning", "Set the game folder first (SETUP).");
+    if (!is_file(orbis_program())) return tell("info", "The package tool (orbis) is not in this launcher package.");
+    Value types = array();
+    types.items = {pair("PS4 package", "*.pkg"), pair("All files", "*")};
+    ask_path("open", update ? "Pick the package of your own update 1.02 dump" : "Pick the package of your own game dump", "", types,
+             [update](const Value &a) {
+        const std::string pkg = as_path(text(&a));
+        if (text(&a).empty() || pkg_install.busy) return;
+        pkg_install.busy = true;
+        pkg_install.update = update;
+        pkg_install_line("Reading the package ...");
+        auto facts = std::make_shared<PkgFacts>();
+        background([facts, pkg, orbis = orbis_program()]() { *facts = pkg_facts(orbis, pkg); }, [facts, pkg, update]() {
+            const std::string why = pkg_refused(*facts, update);
+            if (!why.empty()) return pkg_install_end("error", why);
+            ask_path("directory", "Pick where to unpack it (" + in_gb(facts->bytes) + "): the folder " + facts->title +
+                                      (update ? "-update" : "") + " is made there", parent_of(update ? game_dir() : pkg), array(),
+                     [facts, pkg](const Value &where) {
+                if (text(&where).empty()) {
+                    pkg_install_line("");
+                    pkg_install.busy = false;
+                    return;
+                }
+                pkg_install_unpack(pkg, *facts, as_path(text(&where)));
+            });
+        });
+    });
+}
+
 void pkg_poll_all() {
+    pkg_install_poll();
     pkg_poll(ps4pkg_run, "@PS4PKG ", " (build the update package from it with your PKG tool)", [](bool) {});
     for (const char *game : {"u2", "u3"}) {
         Ps3PkgRun &r = ps3pkg_of(game);
@@ -5075,6 +5294,7 @@ Value pkg_model() {
 // ps3pkg_<game>_out_choose / _clear
 bool pkg_call(const std::string &name, const Value &v) {
     if (name == "ps4pkg") return ps4pkg_make(), true;
+    if (name == "install_game_pkg" || name == "install_update_pkg") return pkg_install_start(name == "install_update_pkg"), true;
     if (name.compare(0, 7, "ps4pkg_") == 0) {
         const size_t cut = name.rfind('_');
         const std::string key = name.substr(7, cut - 7), what = name.substr(cut + 1);
@@ -5097,6 +5317,7 @@ bool pkg_call(const std::string &name, const Value &v) {
 // the request files go with the launcher
 void pkg_close() {
     for (Ps3PkgRun *r : {&ps3pkg_u2, &ps3pkg_u3}) ps3pkg_forget_request(*r);
+    if (pkg_install.proc) kill_tree(process_id(pkg_install.proc));   // the same package and place again continue it
 }
 
 void close_launcher() {

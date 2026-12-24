@@ -211,6 +211,12 @@ int main(int argc, char **argv) {
         check(pg->find("\"PS4 update 1.02\"") != std::string::npos && pg->find("\"Update 1.02\"") == std::string::npos &&
                   pg->find("\"Game folder\"") != std::string::npos && pg->find("\"Game disc\"") == std::string::npos,
               pg == &u2_page ? "un_page multiplayer: setup step names" : "un_page u3mp: setup step names");
+    // Install from PKG: a button of SETUP's game step and of both Multiplayer tabs' update step
+    const std::string setup_page = text([&](char *o, int c) { return page("setup", state.c_str(), o, c); }, status);
+    check(setup_page.find("native:tools:install_game_pkg") != std::string::npos, "un_page setup: Install from PKG");
+    for (const std::string *pg : {&u2_page, &u3_page})
+        check(pg->find("native:tools:install_update_pkg") != std::string::npos,
+              pg == &u2_page ? "un_page multiplayer: Install from PKG" : "un_page u3mp: Install from PKG");
     // the PS3 package maker asks on the page only where the package goes: what it is made from comes from the
     // multiplayer import, or from MAKE's own questions
     for (const std::string *pg : {&u2_page, &u3_page}) {
