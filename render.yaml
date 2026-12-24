@@ -1,0 +1,12 @@
+# The website's relay on Render's free plan (web/README.md).
+services:
+  - type: web
+    name: ucmr-relay
+    runtime: docker
+    plan: free
+    region: frankfurt
+    rootDir: web
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /
+    autoDeployTrigger: "off"

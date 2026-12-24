@@ -3,104 +3,193 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Setup guide for the Uncharted Collection PC port and Uncharted 2/3 multiplayer import.">
-  <title>Setup Guide | UCMR</title>
+  <title>UCMR: Uncharted 2 and 3 multiplayer on PC</title>
+  <meta name="description" content="Play Uncharted 2 and 3 multiplayer on Windows, Linux and macOS, together with PS3 players. Downloads, setup guide and RPCN accounts.">
+  <meta name="theme-color" content="#131313">
+  <meta property="og:title" content="UCMR: Uncharted 2 and 3 multiplayer on PC">
+  <meta property="og:description" content="Play Uncharted 2 and 3 multiplayer on Windows, Linux and macOS, together with PS3 players. Downloads, setup guide and RPCN accounts.">
+  <meta property="og:image" content="https://uc-resurrected.github.io/UCMR/share.jpg">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/png" href="favicon.png">
   <link rel="apple-touch-icon" href="favicon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..900&display=swap">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <header class="masthead">
-    <div class="masthead__veil"></div>
-    <div class="masthead__content shell">
-      <p class="eyebrow">Unofficial PC port · Setup guide</p>
-      <h1>UNCHARTED</h1>
-      <p class="collection">THE NATHAN DRAKE COLLECTION</p>
-      <div class="title-rule"></div>
-      <p class="guide-kicker">COLLECTION + MULTIPLAYER IMPORT</p>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="shell top__in">
+      <a class="brand" href="#main">UCMR</a>
+      <button class="menu-button" type="button" aria-expanded="false" aria-controls="menu">Menu</button>
+      <nav class="menu" id="menu" aria-label="Main">
+        <a href="#download">Download</a>
+        <a href="#crossplay">Crossplay</a>
+        <a href="#guide">Setup guide</a>
+        <a href="account.html">RPCN account</a>
+        <a href="https://discord.com/invite/T545xWcpSw">Discord</a>
+      </nav>
     </div>
   </header>
 
-  <main>
-    <section class="readiness shell" id="readiness-top" aria-label="Setup progress">
-      <div><span class="readiness__label">YOUR ROUTE TO MULTIPLAYER</span><strong data-readiness-copy>Start with the Collection setup</strong></div>
-      <ol class="milestones" aria-label="Progress steps">
-        <li data-step="game"><span>1</span> Collection</li>
-        <li data-step="data"><span>2</span> Update</li>
-        <li data-step="eboot"><span>3</span> PS3 files</li>
-        <li data-step="import"><span>4</span> Import</li>
-        <li data-step="account"><span>5</span> Play / RPCN</li>
-      </ol>
-    </section>
-
-    <section class="shell intro-grid">
-      <div>
-        <p class="section-tag">THE NATHAN DRAKE COLLECTION</p>
-        <h2>Bring your own games. Then play.</h2>
+  <main id="main">
+    <section class="hero">
+      <div class="hero__text">
+        <h1>Uncharted multiplayer is back, on PC</h1>
+        <p>UCMR runs The Nathan Drake Collection on your PC and brings back the multiplayer of Uncharted 2 and Uncharted 3, in the same matches as PS3 players.</p>
+        <div class="hero__actions">
+          <a class="button" id="download-yours" href="#download">Download UCMR</a>
+          <a class="button button--line" href="#guide">Read the setup guide</a>
+        </div>
+        <p class="hero__note">Free and open source. You need your own copies of the games. Multiplayer is in beta.</p>
       </div>
-      <p class="lede">Set up the Collection, add your own PS3 and PS4 files, then import Uncharted 2 or Uncharted 3 multiplayer on your PC. No game files are included.</p>
+      <div class="hero__art"><img src="hero.jpg" width="900" height="1267" alt="" fetchpriority="high"></div>
     </section>
 
-    <section class="shell guide-layout">
-      <aside class="side-note">
-        <div class="side-note__mark">MP</div>
-        <h3>Before you begin</h3>
-        <p>Windows 10/11 64-bit, a Vulkan 1.3 GPU with current drivers, 16 GB RAM recommended, and a 4-core CPU or better.</p>
-        <p>For multiplayer you need your own PS4 Collection and your own PS3 Uncharted 3. We support BCES01670, BCUS99086, BCES01692 and BCAS25014. The same import and RPCN setup applies to both Uncharted 2 and Uncharted 3.</p>
-        <p class="muted">The guide does not provide game files, keys, server addresses or account credentials.</p>
-      </aside>
+    <section class="section shell" id="download">
+      <h2>Download</h2>
+      <p class="lede">Every link is the latest release. The launcher updates itself afterwards and keeps your saves and settings.</p>
+      <ul class="downloads">
+          <li data-system="windows">
+            <h3>Windows</h3>
+            <p>Windows 10 or 11, 64-bit. On Arm: Windows 11 24H2 or newer (preview, untested).</p>
+            <div class="downloads__links">
+              <a class="button button--line button--small" href="https://github.com/UC-Resurrected/UCMR/releases/latest/download/UCMR_windows_x64.zip" aria-label="Windows for x64">x64</a>
+              <a class="button button--line button--small" href="https://github.com/UC-Resurrected/UCMR/releases/latest/download/UCMR_windows_arm64.zip" aria-label="Windows for arm64">arm64</a>
+            </div>
+          </li>
+          <li data-system="linux">
+            <h3>Linux</h3>
+            <p>glibc 2.35 or newer, such as Ubuntu 22.04 or Debian 12. On Arm: glibc 2.39 or newer with FEX-Emu or box64 (preview, untested).</p>
+            <div class="downloads__links">
+              <a class="button button--line button--small" href="https://github.com/UC-Resurrected/UCMR/releases/latest/download/UCMR_linux_x64.tar.gz" aria-label="Linux for x64">x64</a>
+              <a class="button button--line button--small" href="https://github.com/UC-Resurrected/UCMR/releases/latest/download/UCMR_linux_arm64.tar.gz" aria-label="Linux for arm64">arm64</a>
+            </div>
+          </li>
+          <li data-system="macos">
+            <h3>macOS</h3>
+            <p>Apple silicon (arm64): macOS 15 or newer with Rosetta 2. Intel (x64): macOS 13.3 or newer. Both are previews; Intel is untested.</p>
+            <div class="downloads__links">
+              <a class="button button--line button--small" href="https://github.com/UC-Resurrected/UCMR/releases/latest/download/UCMR_macos_x64.dmg" aria-label="macOS for x64">x64</a>
+              <a class="button button--line button--small" href="https://github.com/UC-Resurrected/UCMR/releases/latest/download/UCMR_macos_arm64.dmg" aria-label="macOS for arm64">arm64</a>
+            </div>
+          </li>
+      </ul>
+      <dl class="facts">
+        <div><dt>Processor</dt><dd>Any x64 processor with AVX (2011 or newer). Four cores can hold 60 FPS.</dd></div>
+        <div><dt>Graphics</dt><dd>NVIDIA, AMD or Intel with Vulkan 1.3 and a current driver. On a Mac, any with Metal.</dd></div>
+        <div><dt>Memory and storage</dt><dd>16 GB of RAM recommended, and about 10 GB free for the multiplayer files.</dd></div>
+      </dl>
+    </section>
 
-      <div class="steps">
-        <article class="step" id="game">
-          <div class="step__number">01</div>
-          <div class="step__body"><p class="section-tag">DOWNLOAD + FIRST START</p><h3>Install the launcher</h3><p>Download <a href="https://github.com/UC-Resurrected/UCMR/releases/latest/download/UCMR_windows_x64.zip">UCMR_windows.zip</a> and extract it into a normal folder you own, for example <code>D:\Games\Uncharted</code>, not <code>Program Files</code>. Double-click <strong>Uncharted Launcher.exe</strong>. If SmartScreen warns you, choose <strong>More info → Run anyway</strong>.</p><p>You will see <strong>Drake's Fortune</strong>, <strong>Among Thieves</strong> and <strong>Drake's Deception</strong> at the top. Newer versions show an <strong>UPDATE</strong> button next to PLAY; saves and settings are kept.</p><label class="complete"><input type="checkbox" data-completes="game"><span>The launcher starts and shows the three games</span></label></div>
-        </article>
-
-        <article class="step" id="data">
-          <div class="step__number">02</div>
-          <div class="step__body"><p class="section-tag">PS4 COLLECTION</p><h3>Add your game and update 1.02</h3><p>Click a game, press <strong>PLAY</strong>, and pick your own Collection folder: the one with <code>eboot.bin</code> and <code>sce_sys</code>, often called <code>uroot</code>. To switch folders later, use <strong>SETUP → step 1 → Change game folder</strong>.</p><p>PS4 copies known to work: <strong>CUSA02320</strong>, <strong>CUSA02826</strong>, <strong>CUSA02343</strong> and <strong>CUSA02344</strong>. They do not have to be v1.0. Update <strong>1.02</strong> is needed for multiplayer; if your copy is v1.0, add the update separately. Add it through <strong>SETUP → step 2 → Choose update folder</strong>, or place an extracted update beside the game folder with <code>-patch</code> added to its name.</p><div class="path"><span>Good to know</span><code>QUICK SETUP</code> sets a preset; <code>DISPLAY</code>, <code>PERFORMANCE</code> and <code>CONTROLS</code> fine-tune it. First launch compiles shaders and may stutter. <code>Insert</code> or <code>R3 + L2</code> opens the in-game menu. <strong>SETUP → step 1 → Check game files</strong> verifies your dump.</div><label class="complete"><input type="checkbox" data-completes="data"><span>PS4 Collection and update 1.02 are ready</span></label></div>
-        </article>
-
-        <article class="step" id="eboot">
-          <div class="step__number">03</div>
-          <div class="step__body"><p class="section-tag">PS3 SOURCES</p><h3>Choose your Uncharted 3 copy</h3><p>In <strong>step 2 (PS3 Game)</strong>, choose your own PS3 game folder (<code>PS3_GAME/USRDIR</code> or an extracted ISO), or install a package of your copy with its RAP licence. In <strong>step 3 (DLC files)</strong>, optionally add the DLC map packs you own: RPCS3's <code>dev_hdd0/game</code> folder, or a DLC package with its RAP licence.</p><p>You do not need to prepare anything yourself. At import, the launcher uses what your game folder already holds, downloads only the missing free update <strong>1.19</strong> from Sony's PS3 update server, and prepares your copy's EBOOT on your PC, with RPCS3's public key files. A store copy is used only with its own RAP licence.</p><div class="path"><span>Fastest path</span><code>Uncharted 3 BCES01670</code> and <code>Uncharted 2 NPUA80698</code> are the known working PS3 versions that get multiplayer running fastest.</div><label class="complete"><input type="checkbox" data-completes="eboot"><span>PS3 game folder (and DLC, if any) chosen</span></label></div>
-        </article>
-
-        <article class="step" id="import">
-          <div class="step__number">04</div>
-          <div class="step__body"><p class="section-tag">IMPORT</p><h3>Convert the multiplayer files</h3><p>Select <strong>Drake's Deception → MULTIPLAYER</strong> and open <strong>step 4 (Import)</strong>. Optionally use <strong>Change folder</strong> to put the multiplayer files on another drive; the update and the prepared EBOOT go into <code>U3 Data</code> beside them. Then press <strong>IMPORT</strong>.</p><div class="callout"><span class="callout__bar"></span><p>Conversion takes about <strong>12–15 minutes</strong>, depending on hardware. You can close the launcher; the import keeps going. Progress shows on the tab, and <strong>Open import log</strong> shows the details.</p></div><p>Allow about <strong>10 GB</strong> for the multiplayer files. Another <strong>10 GB</strong> helps future updates, which are built next to your current files so you can keep playing.</p><label class="complete"><input type="checkbox" data-completes="import"><span>The import finished successfully</span></label></div>
-        </article>
-
-        <article class="step" id="account">
-          <div class="step__number">05</div>
-          <div class="step__body"><p class="section-tag">PLAY + RPCN ONLINE</p><h3>Sign in to RPCN, then launch</h3><p>RPCN sign-in is required before you launch either game. Open the <strong>MULTIPLAYER</strong> tab for <strong>Uncharted 2</strong> or <strong>Uncharted 3</strong> and sign in there. If you already set up an RPCN account in RPCS3, use <strong>Import from RPCS3</strong>; otherwise create one in RPCS3 under <strong>Configuration → RPCN</strong> first.</p><p>The import, DNS and RPCN steps are the same for both games. Use the <a href="https://discord.gg/D9En2Qnqn3">Uncharted 2 Discord</a> or <a href="https://discord.gg/Ne2Pgqdv7d">Uncharted 3 Discord</a> for that game's community DNS.</p><div class="server-card"><span class="server-card__dot" aria-hidden="true"></span><div><span class="server-card__label">READY CHECK</span><strong>RPCN signed in under MULTIPLAYER before PLAY</strong></div></div><p>Turn on <strong>Start Uncharted 3 with multiplayer</strong> and select <strong>Drake's Deception → PLAY</strong>. On the title screen, <strong>Right</strong> is Multiplayer and <strong>Right Right</strong> is Co-op; for <strong>LAN Party</strong>, press <strong>Cross</strong> on your profile.</p><div class="server-card"><span class="server-card__dot" aria-hidden="true"></span><div><span class="server-card__label">KEEP IT UPDATED</span><strong>UPDATE refreshes multiplayer files in the background; no re-import needed</strong></div></div><p>If something goes wrong, post <strong>import.log</strong> from <strong>MULTIPLAYER → Open import log</strong> together with your GPU and Windows version.</p><label class="complete"><input type="checkbox" data-completes="account"><span>RPCN is signed in and multiplayer launches</span></label></div>
-        </article>
+    <section class="section shell" id="crossplay">
+      <div class="cross">
+        <div>
+          <h2>PC and PS3, in the same match</h2>
+          <p class="lede">Everyone signs in to RPCN, a free community replacement for PlayStation Network. One account works on PC, on PS3 and in RPCS3.</p>
+        </div>
+        <div class="cross__sides">
+          <div>
+            <h3>On PC</h3>
+            <p>Windows, Linux and macOS players need nothing extra. Follow the setup guide, then sign in.</p>
+          </div>
+          <div>
+            <h3>On a PS3 or in RPCS3</h3>
+            <p>In the launcher's <strong>MULTIPLAYER</strong> tab, open <strong>Crossplay</strong> and press <strong>MAKE</strong> to build a package from your own PS3 copy. Install it on a console with PS3HEN or custom firmware, or in RPCS3. In the game's main menu, press <strong>R2</strong> to sign in.</p>
+            <p>A real PS3 and the PC version have played Uncharted 3 together. The Uncharted 2 package is still being tested on a console.</p>
+          </div>
+        </div>
+      </div>
+      <div class="shots">
+        <figure><img src="uncharted-2.jpg" width="1003" height="556" loading="lazy" alt="Uncharted 2 main menu with a Multiplayer entry"><figcaption>Uncharted 2: Among Thieves</figcaption></figure>
+        <figure><img src="uncharted-3.jpg" width="1003" height="556" loading="lazy" alt="Uncharted 3 title menu with Campaign, Multiplayer and Co-op"><figcaption>Uncharted 3: Drake's Deception</figcaption></figure>
       </div>
     </section>
 
-    <section class="gallery shell" aria-label="Multiplayer preview">
-      <img src="UCMR_gallery.png" alt="Uncharted 2 and Uncharted 3 multiplayer menus">
-      <div class="gallery__caption"><p class="section-tag">READY TO PLAY</p><h2>Launch into multiplayer</h2><p>Once all five checks are complete, start Uncharted 3 with multiplayer and select Play. During play, use Insert or R3 + L2 to open the in-game menu.</p></div>
+    <section class="section shell" id="guide">
+      <h2>Setup guide</h2>
+      <p class="lede">Five steps from download to your first match. Tick them off as you go; this browser remembers where you stopped.</p>
+      <div class="guide">
+        <nav class="route" aria-label="Guide steps">
+          <ol>
+            <li data-step="game"><a href="#game">Install the launcher</a></li>
+            <li data-step="data"><a href="#data">Add the PS4 game</a></li>
+            <li data-step="eboot"><a href="#eboot">Add the PS3 game</a></li>
+            <li data-step="import"><a href="#import">Run the import</a></li>
+            <li data-step="account"><a href="#account">Sign in and play</a></li>
+          </ol>
+          <p class="route__say" data-progress aria-live="polite">0 of 5 done</p>
+        </nav>
+        <div class="steps">
+          <article class="step" id="game">
+            <h3>1. Install the launcher</h3>
+            <p><a href="#download">Download UCMR</a> for your system, then start it:</p>
+            <ul>
+            <li><strong>Windows:</strong> extract the ZIP into a folder of your own, such as <code>D:\Games\UCMR</code>, not into Program Files. Run <code>UCMR_Launcher.exe</code>. If SmartScreen warns you, choose <strong>More info</strong>, then <strong>Run anyway</strong>.</li>
+            <li><strong>Linux:</strong> extract the archive and run <code>UCMR_Launcher</code>.</li>
+            <li><strong>macOS:</strong> drag UCMR to Applications. If macOS blocks it, open <strong>System Settings</strong>, then <strong>Privacy &amp; Security</strong>, and click <strong>Open Anyway</strong>.</li>
+            </ul>
+            <label class="tick"><input type="checkbox" data-completes="game"><span>The launcher opens and shows the three games</span></label>
+          </article>
+          <article class="step" id="data">
+            <h3>2. Add the PS4 game</h3>
+            <p>Pick a game, press <strong>PLAY</strong> and choose the folder of your own dumped Nathan Drake Collection: the one with <code>eboot.bin</code> and <code>sce_sys</code>. You can change it later in <strong>SETUP</strong> with <strong>Change game folder</strong>.</p>
+            <p>Multiplayer also needs update <strong>1.02</strong>. Open the <strong>MULTIPLAYER</strong> tab and use <strong>Choose update folder</strong> in its first step.</p>
+            <p>The first start compiles shaders, so expect longer loading and some stutter.</p>
+            <label class="tick"><input type="checkbox" data-completes="data"><span>The game starts and update 1.02 is added</span></label>
+          </article>
+          <article class="step" id="eboot">
+            <h3>3. Add the PS3 game</h3>
+            <p>The multiplayer comes from your own PS3 copy, from any region. In the <strong>MULTIPLAYER</strong> tab of the game you want to play, choose one of these:</p>
+            <ul>
+            <li>your PS3 game folder (a disc dump or your store copy)</li>
+            <li>a package of your copy with its RAP licence</li>
+            </ul>
+            <p>If you own map packs, add them in the <strong>DLC files</strong> step: RPCS3's <code>dev_hdd0/game</code> folder, or a DLC package with its RAP licence.</p>
+            <p>The launcher downloads the game's free update from Sony's update server if yours is missing, and prepares everything else by itself.</p>
+            <label class="tick"><input type="checkbox" data-completes="eboot"><span>My PS3 game folder is chosen</span></label>
+          </article>
+          <article class="step" id="import">
+            <h3>4. Run the import</h3>
+            <p>Press <strong>IMPORT</strong>. It takes about 5 minutes on a fast drive, longer on a hard disk. If you close the launcher, the import resumes later.</p>
+            <p>To keep the multiplayer files on another drive, use <strong>Change folder</strong> before you start.</p>
+            <p>If something fails, <strong>Open import log</strong> shows which step it was. Post that log on <a href="https://discord.com/invite/T545xWcpSw">Discord</a> with your graphics card and system version.</p>
+            <label class="tick"><input type="checkbox" data-completes="import"><span>The import has finished</span></label>
+          </article>
+          <article class="step" id="account">
+            <h3>5. Sign in and play</h3>
+            <p>Online play needs a free RPCN account. <a href="account.html">Create one here</a>, or in the launcher's <strong>MULTIPLAYER</strong> tab. If you already use RPCS3, press <strong>Import from RPCS3</strong>.</p>
+            <p>In the same tab, fill in the <strong>Community DNS</strong> of the game. You find it on the <a href="https://discord.gg/D9En2Qnqn3">Uncharted 2 Discord</a> and the <a href="https://discord.gg/Ne2Pgqdv7d">Uncharted 3 Discord</a>.</p>
+            <p>Press <strong>CONNECT</strong>, then <strong>PLAY</strong>, and choose Multiplayer in the game's menu. While you play, <code>Insert</code> or <code>L2 + R3</code> opens the settings.</p>
+            <label class="tick"><input type="checkbox" data-completes="account"><span>I am signed in and multiplayer starts</span></label>
+          </article>
+        </div>
+      </div>
+      <div class="next"><a href="#game"><span data-next>Next: Install the launcher</span><span data-progress>0 of 5 done</span></a></div>
+    </section>
+
+    <section class="join">
+      <div class="shell join__in">
+        <div>
+          <h2>No RPCN account yet?</h2>
+          <p>It is free, and the same account works on PC, on PS3 and in RPCS3.</p>
+        </div>
+        <a class="button" href="account.html">Create an RPCN account</a>
+      </div>
     </section>
   </main>
 
-  <div class="readiness readiness--floating shell" id="readiness-floating" aria-hidden="true">
-    <div><span class="readiness__label">YOUR ROUTE TO MULTIPLAYER</span><strong data-readiness-copy>Start with the Collection setup</strong></div>
-    <ol class="milestones" aria-label="Progress steps">
-      <li data-step="game"><span>1</span> Collection</li>
-      <li data-step="data"><span>2</span> Update</li>
-      <li data-step="eboot"><span>3</span> PS3 files</li>
-      <li data-step="import"><span>4</span> Import</li>
-      <li data-step="account"><span>5</span> Play / RPCN</li>
-    </ol>
-  </div>
-
-  <canvas id="confetti" aria-hidden="true"></canvas>
-
-  <footer><div class="shell"><span class="footer__brand"><span>UCMR</span><a href="https://github.com/UC-Resurrected/UCMR" aria-label="UCMR source on GitHub" title="Source on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 .2a8 8 0 0 0-2.53 15.6c.4.07.55-.17.55-.38v-1.33c-2.23.49-2.7-1.07-2.7-1.07-.36-.93-.89-1.18-.89-1.18-.73-.5.05-.49.05-.49.8.06 1.23.82 1.23.82.71 1.22 1.87.87 2.33.67.07-.52.28-.87.5-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.19c0 .21.15.46.55.38A8 8 0 0 0 8 .2Z"/></svg><span>Source</span></a></span><span>Unofficial PC port · Collection + multiplayer setup guide</span></div></footer>
+  <footer>
+    <div class="shell">
+      <p>UCMR is an unofficial fan project. It includes no game files and is not endorsed by Sony, Naughty Dog, RPCN or RPCS3.</p>
+      <nav aria-label="More">
+        <a href="https://github.com/UC-Resurrected/UCMR">Source on GitHub</a>
+        <a href="https://github.com/UC-Resurrected/UCMR/releases">All releases</a>
+        <a href="https://discord.com/invite/T545xWcpSw">Discord</a>
+      </nav>
+    </div>
+  </footer>
   <script src="script.js"></script>
 </body>
 </html>

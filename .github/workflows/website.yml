@@ -1,0 +1,51 @@
+name: Website
+
+# The account page's C++ (web/): the test goes the whole way from the page's code through the relay to a test server.
+on:
+  pull_request:
+    paths: ['.github/workflows/website.yml', 'web/**', 'render.yaml', 'u3mp/helper-source/u3_bearssl.*']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/website.yml', 'web/**', 'u3mp/helper-source/u3_bearssl.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: ${{ matrix.os == 'windows-latest' && 'msys2 {0}' || 'bash' }}
+    steps:
+      - uses: actions/checkout@v6
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          install: mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-lld mingw-w64-clang-x86_64-openssl
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld libssl-dev
+      - name: Test
+        run: |
+          if [[ $(uname -s) == Darwin ]]; then
+              ssl=$(brew --prefix openssl@3)
+              export OPENSSL_FLAGS="-I$ssl/include -L$ssl/lib"
+          fi
+          bash web/build.sh test
+      - name: The relay as the free host runs it (render.yaml)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          docker build -q -t relay web
+          docker run -d --rm --name relay -p 10000:10000 relay
+          curl -sS --retry 10 --retry-delay 1 --retry-all-errors http://127.0.0.1:10000/ | grep running
+          docker stop -t 1 relay
+      - name: WebAssembly
+        if: runner.os != 'macOS'   # Apple's clang has no WebAssembly
+        run: bash web/build.sh wasm
