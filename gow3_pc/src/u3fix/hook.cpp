@@ -236,6 +236,7 @@ extern "C" int u3fix_install(unsigned char *image, uint64_t size) {
     applied += u3fix::install_phase_rate(image, size) ? 1 : 0;
     applied += u3fix::install_aim_assist(image, size) ? 1 : 0;
     applied += u3fix::install_aim_screen(image, size, "Uncharted 3", false) ? 1 : 0;
+    applied += u3fix::install_aim_sensitivity(image, size) ? 1 : 0;   // Uncharted 2 as well
     applied += u3fix::install_level_defs(image, size) ? 1 : 0;
     applied += u3fix::install_module_size(image, size) ? 1 : 0;
     return applied;

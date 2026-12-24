@@ -373,6 +373,11 @@ off; press L1 / R1: the board changes (Next, callback `0x64e120`: Kills -> Money
 `0x64e0f0`: the other way). (b) Multiplayer, Find Match and Custom Game pages: the Store / Rewards entry shows R1.
 (c) Keyboard / Xbox pad: the two pictures carry the bound key / Xbox labels. (d) Change the controller option in the
 game's options and come back: the pictures stay L1 / R1 (one `menus: help bar shoulder icons` log).
+Results page (owner report 2026-12-24). Position: the PS4 layout `0x5a2670` moves a page higher than 430 units up by what
+it has over 430; PS3 `0x408928` only centres it. scoreboard.cpp (`center_page`) takes the push back through the draw
+offset for the pages it draws. Winner glow: the table control asks its list for `0xe8e8f07c` (`0x58cadf`, glow
+`0x5b6170`); PS3 `0x3fbb98` has a glow there too, on PS4 it shows as a see-through octagon, and the owner wants none:
+menudraw.cpp (`install_no_winner_glow`).
 Leaderboard outline (owner report 2026-11-27: a thick white frame around the table; PS3 has none). The table control
 (kind 10, draw `0x58c7a0`) asks its list for property `0xffce262d` (virtual +0x60) and, while the answer is 0, draws
 an opaque white 20-unit outline around the table and its title tab (`0x58cc72..0x58d181`, polygon `0x5b5de0`). The

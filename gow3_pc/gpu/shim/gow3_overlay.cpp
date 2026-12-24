@@ -1143,8 +1143,7 @@ void ControlsTab() {
     if (BeginRows("##camera")) {
         changed |= PercentRow("Controller camera and aim speed", s.stick_speed, 50, 300,
                               "How fast the right stick turns the camera (Uncharted 2 and 3; not yet in every camera). For "
-                              "aiming use the game's own Options > Controls > Aiming > Sensitivity (Uncharted 2: up "
-                              "to five times its old maximum).");
+                              "aiming use the game's own Options > Controls > Aiming > Sensitivity.");
         changed |= PercentRow("Left stick dead zone", s.dead_zone_left, 0, 90,
                               "Stick movement up to this part of its travel counts as none (against drift). 0%: every "
                               "movement counts. The games keep their own small dead zone on top: see anti-dead zone.");

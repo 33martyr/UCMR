@@ -67,6 +67,8 @@ bool install_aim_assist(unsigned char *image, uint64_t size);
 // games, or always (Uncharted 2 multiplayer, where it also has no aim assist with the mouse and keyboard); game names
 // the game in the log (aim_screen.cpp)
 bool install_aim_screen(unsigned char *image, uint64_t size, const char *game, bool always);
+// Uncharted 2 and 3: the aim sensitivity slider has the game's own range, as on PS3 (aim_sensitivity.cpp)
+bool install_aim_sensitivity(unsigned char *image, uint64_t size);
 // the level sync takes the server level registry's changes into the running game's level table (level_defs.cpp)
 bool install_level_defs(unsigned char *image, uint64_t size);
 // the bytes install_level_defs checks, each address with its bytes, then the four numbers it reads with their 1.02
