@@ -297,6 +297,7 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     Shader::Optimization::LowerBufferFormatToRaw(program);
     WallEmblemPass(program, runtime_info);   // gow3: wall emblems
     Shader::Optimization::EffectLoopClampPass(program);
+    Shader::Optimization::GlowInputPass(program);   // gow3: no black discs from the glow
     Shader::Optimization::SharedMemorySimplifyPass(program, profile);
     Shader::Optimization::SharedMemoryToStoragePass(program, runtime_info, profile);
     Shader::Optimization::UniformBarrierPass(program, runtime_info, profile);   // gow3: Intel barriers
