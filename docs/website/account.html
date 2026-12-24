@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Create an RPCN account | UCMR</title>
+  <meta name="description" content="Create a free RPCN account on any RPCN server, for Uncharted 2 and 3 multiplayer on PC, PS3 and RPCS3.">
+  <meta name="theme-color" content="#131313">
+  <meta property="og:title" content="Create an RPCN account | UCMR">
+  <meta property="og:description" content="Create a free RPCN account on any RPCN server, for Uncharted 2 and 3 multiplayer on PC, PS3 and RPCS3.">
+  <meta property="og:image" content="https://uc-resurrected.github.io/UCMR/share.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' wss: ws://localhost:*; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'none'; base-uri 'none'">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="apple-touch-icon" href="favicon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..900&display=swap">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="shell top__in">
+      <a class="brand" href="index.html">UCMR</a>
+      <button class="menu-button" type="button" aria-expanded="false" aria-controls="menu">Menu</button>
+      <nav class="menu" id="menu" aria-label="Main">
+        <a href="index.html#download">Download</a>
+        <a href="index.html#crossplay">Crossplay</a>
+        <a href="index.html#guide">Setup guide</a>
+        <a href="account.html" aria-current="page">RPCN account</a>
+        <a href="https://discord.com/invite/T545xWcpSw">Discord</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell account" id="main">
+    <div>
+      <h1>Create an RPCN account</h1>
+      <p class="lede">RPCN is the free community service that replaces PlayStation Network. One account signs you in on PC, on PS3 and in RPCS3.</p>
+    </div>
+
+    <section class="panel" aria-label="Account form">
+      <div id="offline" hidden>
+        <h2>Create it in the launcher</h2>
+        <p class="lede">Sign-up on this page is not available right now. In UCMR, open the <strong>MULTIPLAYER</strong> tab, choose the RPCN server and press <strong>CREATE ACCOUNT</strong>.</p>
+      </div>
+      <form id="form" novalidate hidden>
+        <fieldset id="fields">
+          <legend class="skip">Account details</legend>
+          <div class="field">
+            <span class="label" id="server-label">RPCN server</span>
+            <div class="choice" role="radiogroup" aria-labelledby="server-label">
+              <label><input type="radio" name="where" value="official" checked>Official RPCN</label>
+              <label><input type="radio" name="where" value="other">Another server</label>
+            </div>
+          </div>
+          <div class="field" data-for="server" id="other-server" hidden>
+            <label for="server">Server address</label>
+            <div class="with-button">
+              <input id="server" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="rpcn.example.com" aria-describedby="server-hint server-error">
+              <button class="button button--line button--small" type="button" id="check">Check</button>
+            </div>
+            <p class="hint" id="server-hint">A host name or IPv4 address. Add :port if it is not 31313.</p>
+            <p class="error" id="server-error"></p>
+          </div>
+          <div class="field" data-for="name">
+            <label for="name">Username</label>
+            <input id="name" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="16" aria-describedby="name-hint name-error">
+            <p class="hint" id="name-hint">3 to 16 letters, digits, - or _. This is your name in the game.</p>
+            <p class="error" id="name-error"></p>
+          </div>
+          <div class="pair">
+            <div class="field" data-for="password">
+              <label for="password">Password</label>
+              <input id="password" type="password" autocomplete="new-password" aria-describedby="password-hint password-error">
+              <p class="hint" id="password-hint">6 to 64 characters.</p>
+              <p class="error" id="password-error"></p>
+            </div>
+            <div class="field" data-for="confirm">
+              <label for="confirm">Password again</label>
+              <input id="confirm" type="password" autocomplete="new-password" aria-describedby="confirm-error">
+              <p class="error" id="confirm-error"></p>
+            </div>
+          </div>
+          <div class="field" data-for="email">
+            <label for="email">Email</label>
+            <input id="email" type="email" autocomplete="email" aria-describedby="email-hint email-error">
+            <p class="hint" id="email-hint">The server sends your sign-in token here.</p>
+            <p class="error" id="email-error"></p>
+          </div>
+        </fieldset>
+        <p class="says" id="says" role="status"></p>
+        <button class="button" id="create" type="submit">Create account</button>
+        <button class="button button--line button--small" id="resend" type="button">Email my token again</button>
+        <p class="hint">To get a lost token again, fill in the server, username and password only.</p>
+      </form>
+      <div class="done" id="done" tabindex="-1" hidden>
+        <h2 id="done-title">Account created</h2>
+        <dl>
+          <dt>Server</dt><dd id="done-server"></dd>
+          <dt>Username</dt><dd id="done-name"></dd>
+        </dl>
+        <ol>
+          <li><span>Open the email from the RPCN server and copy the token. Check your spam folder too.</span></li>
+          <li><span>In UCMR, open the <strong>MULTIPLAYER</strong> tab. <span id="done-add">Add the server above with <strong>Add server</strong> and choose it.</span> Type your username, password and token.</span></li>
+          <li><span>Press <strong>CONNECT</strong>, then <strong>PLAY</strong>.</span></li>
+        </ol>
+        <div class="done__actions">
+          <a class="button" href="index.html#guide">Setup guide</a>
+          <button class="button button--line" type="button" id="again">Create another</button>
+        </div>
+      </div>
+      <noscript><p>This form needs JavaScript. You can also create the account in the UCMR launcher.</p></noscript>
+    </section>
+
+    <section class="notes" aria-label="Good to know">
+      <div><h2>Accounts belong to one server</h2><p>Players meet only when they use the same RPCN server. If your community runs its own, choose Another server and type its address.</p></div>
+      <div id="private"><h2>Your password stays private</h2><p>Your browser encrypts the connection all the way to the RPCN server. Our relay only passes the encrypted data on, and nothing you type is stored.</p></div>
+      <div><h2>Use a new password</h2><p>RPCN servers are run by volunteers, and their certificates cannot be checked. Do not reuse a password from another site.</p></div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="shell">
+      <p>UCMR is an unofficial fan project. It includes no game files and is not endorsed by Sony, Naughty Dog, RPCN or RPCS3.</p>
+      <nav aria-label="More">
+        <a href="https://github.com/UC-Resurrected/UCMR">Source on GitHub</a>
+        <a href="https://github.com/UC-Resurrected/UCMR/releases">All releases</a>
+        <a href="https://discord.com/invite/T545xWcpSw">Discord</a>
+      </nav>
+    </div>
+  </footer>
+  <script src="script.js"></script>
+  <script src="account.js"></script>
+</body>
+</html>
