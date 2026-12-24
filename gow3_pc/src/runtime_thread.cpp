@@ -199,8 +199,13 @@ GuestThread *runtime_thread_current(void) {
 }
 /* The calling thread's guest TCB, or null on a thread without one (no new record is made). */
 uint64_t *runtime_thread_guest_tcb(void) { return current ? current->tcb : NULL; }
-/* Fourth TCB word is the active fiber context, shared by all fibers of a thread. */
-void **runtime_thread_fiber_slot(void) {
+/* Fourth TCB word is the active fiber context, shared by all fibers of a thread.
+ * Never inlined: a fiber can go on on another thread, in the middle of a function that asks for the slot before and
+ * after the switch (gow3_fiber.cpp). Inlined there, the address of `current` was worked out once and the second
+ * question read the record of the thread the fiber had left (Uncharted 3 stopped at the start in a build with a
+ * recorded profile). The empty statement keeps the compiler from treating two calls as one. */
+__attribute__((noinline)) void **runtime_thread_fiber_slot(void) {
+    __asm__ volatile("":::"memory");
     GuestThread *t=runtime_thread_current();
     return (void **)&t->tcb[3];
 }
