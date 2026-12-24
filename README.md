@@ -88,7 +88,7 @@ Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000
 > **PC players (Windows, Linux, macOS) and PS3 players now play in the same matches**, over community RPCN servers.
 
 - **On PC:** the multiplayer import below is all you need.
-- **On a PS3 or in RPCS3:** open the **MULTIPLAYER** tab's **Crossplay** section and press **MAKE** under *PS3 package maker*. The launcher builds a package from your own PS3 copy that signs in to RPCN instead of PlayStation Network. Install it on your console (PS3HEN or custom firmware) or in RPCS3, press **R2** in the game's main menu to open the RPCN page, and sign in with your RPCN account.
+- **On a PS3 or in RPCS3:** open the **MULTIPLAYER** tab's **Crossplay** section and choose your game ID under *Your PS3 release* (for example BCES-00509, printed on the disc and its case) and press **MAKE** under *PS3 package maker*. The launcher downloads that release's update from Sony and builds a package from it that signs in to RPCN instead of PlayStation Network; no copy of the game is needed on the PC. The list holds the disc, Game of the Year and free-to-play releases; one marked *own copy* (the Uncharted 2 Game of the Year releases, for example) has no update on Sony's server, so its package is made from your own PS3 copy. Install it on your console (PS3HEN or custom firmware) or in RPCS3, press **R2** in the game's main menu to open the RPCN page, and sign in with your RPCN account.
 - **Status:** an Uncharted 3 match between a real PS3 and the PC version has been played. Uncharted 2's PS3 package is still being tested on a console.
 
 **Install:** 

@@ -23,6 +23,8 @@
 #include "stick_zones.h"
 #include "cheat_lock.h"   // the cheat password (Cheats page)
 #include "port.h"
+#include "ps3titles.h"    // the games' PS3 title ids
+#include "ps3updates.h"   // the releases with an update on Sony's server (the PS3 package maker's list)
 
 #include <algorithm>
 #include <cctype>
@@ -33,6 +35,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 extern "C" UN_API int un_monitor_refresh_hz(void);   // display.cpp
@@ -2806,17 +2809,59 @@ void pkg_status(const std::string &p, const std::string &key, const Value &m, st
     if (!status.empty()) rows.push_back(label(p + "line:" + key + "_status", status, DIM, CARD, 9));
 }
 
-// The PS3 package maker of one game: MAKE, then a fold-out with the folder the package goes to. It is made from the
-// player's own PS3 copy, the one the multiplayer import uses; with none known MAKE asks for the copy, and the launcher
-// gets the rest by itself, as the import does (core.cpp ps3pkg_make). The PS3 player's RPCN account, RPCN server and
-// community DNS are set in the game itself (its R2 RPCN menu), not here.
+// what a release is, where it is not the plain disc release (for its line in the list below)
+const std::pair<const char *, const char *> PS3_EDITIONS[] = {
+    {"BCUS99086", "Game of the Year"}, {"BCES01670", "Game of the Year"}, {"BCES01692", "Game of the Year"},
+    {"BCAS25014", "Game of the Year"}, {"NPUA80858", "Free to Play"}, {"NPEA00422", "Free to Play"},
+    {"BCUS98257", "Game of the Year"}, {"BCAS20142", "Game of the Year"}, {"NPUA80698", "Game of the Year"},
+    {"BCUS90641", "Game of the Year"},
+    {"BCJS70021", "the Best"}, {"BCJS75003", "the Best"},
+};
+// The releases of a game in the PS3 package maker's list, named by the game ID on the disc, its region and edition:
+// first "not chosen" (the player's own copy), then those with an update on Sony's server (ps3updates.h: their package
+// is made without a copy of the game), then the others, which are made from the player's own copy like "not chosen".
+Options ps3pkg_releases(const std::string &game) {
+    Options o = {{"", "Not chosen: my own copy"}};
+    const std::vector<std::string> ids = ps3titles::package_ids(game == "u3"), sony = ps3updates::releases(ids);
+    for (int own = 0; own < 2; ++own)
+        for (const std::string &id : ids) {
+            if (id.size() != 9 || id == "NPUA70051") continue;   // a folder name of the import's list, the beta: no release
+            if ((std::find(sony.begin(), sony.end(), id) == sony.end()) != (own == 1)) continue;
+            const char region = id[2];
+            std::string name = id.substr(0, 4) + "-" + id.substr(4) + "  " +
+                               (region == 'U' ? "America" : region == 'E' ? "Europe" : region == 'J' ? "Japan"
+                                : region == 'K' ? "Korea" : "Asia");
+            for (const auto &e : PS3_EDITIONS)
+                if (id == e.first) name += std::string(", ") + e.second;
+            o.push_back({id, name + (own ? " (own copy)" : "")});
+        }
+    return o;
+}
+
+// The PS3 package maker of one game: MAKE, the player's release ("Your PS3 release"), then a fold-out with the folder
+// the package goes to. With a release chosen the package is made from that release's update, which the launcher
+// downloads from Sony. Not chosen, it is made from the player's own PS3 copy, the one the multiplayer import uses; with
+// none known MAKE asks for the copy. The launcher gets the rest by itself, as the import does (core.cpp ps3pkg_make).
+// The PS3 player's RPCN account, RPCN server and community DNS are set in the game itself (its R2 RPCN menu), not here.
 void ps3pkg_rows(const State &state, const std::string &p, const std::string &game, std::vector<Value> &rows) {
     const std::string title = game == "u2" ? "Uncharted 2" : "Uncharted 3";
     rows.push_back(row(p + "row:crossplay_ps3", "PS3 package maker",
                        "Makes an update package of " + title + " for a PS3 (or RPCS3) that plays online through RPCN, so "
-                       "PS3 players can play with you. It is made from your own PS3 copy: the one your multiplayer import "
-                       "uses, or the one MAKE asks for. The launcher gets the rest by itself.",
+                       "PS3 players can play with you. Choose your release below and press MAKE: the launcher downloads "
+                       "that release's update from Sony and makes the package from it, with no copy of the game. Without "
+                       "a release chosen it is made from your own PS3 copy: the one your multiplayer import uses, or the "
+                       "one MAKE asks for.",
                        button(p + "crossplay:ps3_" + game, "MAKE", "primary")));
+    const Options releases = ps3pkg_releases(game);
+    std::string release = config_set(state, "ps3pkg_" + game + "_title");
+    if (!has_option(releases, release)) release.clear();
+    rows.push_back(row(p + "row:ps3pkg:" + game + ":title", "Your PS3 release",
+                       // one sentence: the page shows a hint's first sentence only (short_hint)
+                       "The game ID on your " + title + " disc and its case, or the game's folder name in RPCS3 (for example " +
+                           releases[1].second.substr(0, 10) + "): the launcher downloads that release's update from Sony and "
+                           "makes the package from it, and a release marked \"own copy\" has no update there, so its package "
+                           "is made from your own PS3 copy.",
+                       dropdown(p + "ps3pkg:" + game + ":title", Value::text(release), releases)));
     const Value &m = pkg_of(state, "ps3_" + game);
     const std::string key = "ps3pkg:" + game + ":out", chosen = config_set(state, "ps3pkg_" + game + "_out");
     std::vector<Value> inputs;
@@ -2859,7 +2904,14 @@ Value crossplay_section(const State &state, const std::string &p, const std::str
 // The makers' buttons and text boxes on a Multiplayer tab (crossplay_section) -> core.cpp pkg_call: "crossplay:ps4" ->
 // "ps4pkg", "ps4pkg:<input>:choose" -> "ps4pkg_<input>_choose", "crossplay:ps3_<game>" -> "ps3pkg_<game>",
 // "ps3pkg:<game>:out:choose" -> "ps3pkg_<game>_out_choose".
-bool act_pkg(const std::string &key, const std::string &kind, const Value &, Changes &changes) {
+bool act_pkg(const std::string &key, const std::string &kind, const Value &value, Changes &changes) {
+    // "Your PS3 release" ("ps3pkg:<game>:title"): launcher.json "ps3pkg_<game>_title", one of the list's title ids
+    if (kind == "dropdown" && key.size() == 15 && key.compare(0, 7, "ps3pkg:") == 0 && key.compare(9, 6, ":title") == 0) {
+        const std::string game = key.substr(7, 2), v = text_of(value);
+        if ((game != "u2" && game != "u3") || !has_option(ps3pkg_releases(game), v)) return false;
+        changes.config.set("ps3pkg_" + game + "_title", Value::text(v));
+        return true;
+    }
     auto call = [&changes](std::string name) {
         for (auto &c : name) if (c == ':') c = '_';
         changes.call = Value::object();

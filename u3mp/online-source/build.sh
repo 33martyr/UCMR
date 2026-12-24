@@ -62,6 +62,9 @@ if [[ $(uname -s) == Linux || $(uname -s) == Darwin ]]; then
         noticket=($(printf '%s\n' "${u3objs[@]}" | grep -v fetch_data_u2))
         "${LX[@]}" -Ibuild -I. -o build/ticket_check_test test/ticket_check_test.cpp "${noticket[@]}" build/bearssl.o -lz -lpthread
         build/ticket_check_test
+        # the seal keys of the player's EBOOT.elf: at the known offsets, or found in another build (a file made there)
+        "${LX[@]}" -Ibuild -I. -o build/seal_keys_test test/seal_keys_test.cpp "${noticket[@]}" build/bearssl.o -lz -lpthread
+        build/seal_keys_test
     fi
     if [[ $(uname -s) == Darwin ]]; then strip -x build/u3_online.dylib build/u2_online.dylib; shasum -a 256 build/u3_online.dylib build/u2_online.dylib
     else sha256sum build/u3_online.so build/u2_online.so; fi
@@ -120,6 +123,9 @@ if [[ "${1:-}" == --test ]]; then
     noticket=($(printf '%s\n' "${u3objs[@]}" | grep -v fetch_data_u2))
     "${CXX[@]}" -Ibuild -I. -o build/ticket_check_test.exe test/ticket_check_test.cpp "${noticket[@]}" build/bearssl.o -static -lws2_32 -lbcrypt -lcrypt32 -lshell32 -lz
     build/ticket_check_test.exe
+    # the seal keys of the player's EBOOT.elf: at the known offsets, or found in another build (a file made there)
+    "${CXX[@]}" -Ibuild -I. -o build/seal_keys_test.exe test/seal_keys_test.cpp "${noticket[@]}" build/bearssl.o -static -lws2_32 -lbcrypt -lcrypt32 -lshell32 -lz
+    build/seal_keys_test.exe
 fi
 if [[ "${1:-}" == --install ]]; then
     dest=../patcher/online
