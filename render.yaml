@@ -1,11 +1,11 @@
-# The website's relay on Render's free plan (web/README.md).
+# The website's relay on Render's free plan (docs/website/web/README.md).
 services:
   - type: web
     name: ucmr-relay
     runtime: docker
     plan: free
     region: frankfurt
-    rootDir: web
+    rootDir: docs/website/web
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /
