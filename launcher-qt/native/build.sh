@@ -86,7 +86,9 @@ FLAGS=(-O2 -DNDEBUG "${EXACT[@]}" -fno-ident -ffunction-sections -fdata-sections
 bearssl "${CXX[@]}" -O2 -DNDEBUG -fno-ident -ffunction-sections -fdata-sections
 compile_all "${CXX[@]}" "${FLAGS[@]}"
 wait "$BEARSSL"
-winres build/uncharted_native.res.o uncharted_native.dll "UCMR launcher core"
+# a version of its own, not the release's: so the core stays the same file, scanned once, until its source changes
+# (tools/clean_core.sh)
+WINRES_VERSION=1.0.0 winres build/uncharted_native.res.o uncharted_native.dll "UCMR launcher core"
 "${CXX[@]}" -shared -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp -Wl,--out-implib,build/libuncharted_native.dll.a \
     -o uncharted_native.dll \
     "${OBJECTS[@]}" build/bearssl.o build/uncharted_native.res.o \
