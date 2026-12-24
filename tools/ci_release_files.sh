@@ -10,7 +10,7 @@
 # Every file gets a signature, ECDSA P-256 over its SHA-256, which a launcher checks before it installs an update
 # (launcher-qt/native/update_keys.h). While the release is a draft they are files, <file>.sig; the job that publishes
 # puts them all into the release's description, in a comment GitHub does not show, and removes the files (publish), except
-# the x64 Windows package's: the launcher core that package ships (tools/clean_core.sh) finds updates by it.
+# the x64 Windows package's: the launchers of 0.86.088 to 0.86.103 there have the core of 0.86.087, which finds updates by it.
 # UCMR_UPDATE_KEY is the signing key, the secret of the repository's release environment (the private key's PEM as one base64 line). Without it, or when a signature does
 # not check out with the launcher's key (tools/update_signing/public_primary.pem), nothing is uploaded and the release
 # stays a draft: a release is never published unsigned.
@@ -70,7 +70,7 @@ publish() {
     gh release edit "$TAG" --draft=false --latest
     echo "$TAG is published with all its files"
     for name in $expected; do
-        [[ $name == UCMR_windows_x64.zip ]] && continue   # tools/clean_core.sh's launcher core finds updates by it
+        [[ $name == UCMR_windows_x64.zip ]] && continue   # the core in Windows launchers up to 0.86.103 finds updates by it
         # the files a launcher installs
         [[ $old == 0 && $name =~ \.(zip|tar\.gz|AppImage)$ ]] && continue
         gh release delete-asset "$TAG" "$name.sig" --yes || echo "::warning::$name.sig stays on the release"

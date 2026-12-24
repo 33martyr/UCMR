@@ -1,36 +1,24 @@
 #!/usr/bin/env bash
-# clean_core.sh <file>: fetches the launcher core (uncharted_native.dll, x64) that antivirus programs accept.
-# Windows only. Microsoft Defender's machine learning takes some builds of this unsigned library for a trojan (Wacatac,
-# 0.86.088), others with nearly the same source not, and its verdict on a new build cannot be known before players have
-# it. A blocked core means a launcher that neither starts nor updates itself. So a release ships the core of an earlier
-# release that was found clean, the very same file, as long as the core's source here is the one the values below name.
-# It is taken from that public release (keep it there) and checked against both checksums.
+# clean_core.sh <uncharted_native.dll>: checks that a build's launcher core (x64 Windows) is the file that antivirus
+# programs were seen to accept.
+# Microsoft Defender's machine learning takes some builds of this unsigned library for a trojan (Wacatac, 0.86.088),
+# others with nearly the same source not, and a blocked core means a launcher that neither starts nor updates itself.
+# The build is reproducible: the same source and tools give the same file, on any of GitHub's machines. So the file can be
+# scanned before a release, and a release ships that file only.
 #
-# When launcher-qt/native changes, a release stops here until somebody decides:
-#   - the change does not have to ship yet: set `source` to the new `git rev-parse HEAD:launcher-qt/native`;
-#   - the change ships: remove this script, its two steps in build-windows.yml and CLEAN_CORE in package_windows.sh, or
-#     name a newer release whose core is known to be clean.
+# When launcher-qt/native (or the compiler) changes, a release stops here. Then:
+#   - take launcher/native/uncharted_native.dll from the package of main's Build Windows run (its artifact
+#     windows-x64-package) and have it scanned on virustotal.com;
+#   - when it is clean, Microsoft's line above all, put its SHA-256 below. When it is not, change the core until it is.
 set -euo pipefail
 
-release=v0.86.087
-package=2f86c18fccc76b8a6e9719cdf1a5bd7b0354809fb6875235deb7ecfc8bf71382   # UCMR_windows_x64.zip
-core=1428e53c2896011079cd92012b9a8b2488c9e7d51f1ec15de14d868f68581989      # launcher/native/uncharted_native.dll in it
-source=2de7229389d5a21c52def677eb3d333987595b20                            # git rev-parse HEAD:launcher-qt/native
+scanned=580bf769f1a1bcfb390be5abc2eab4291672d25acc9fcab276fd59a411921798   # 24 December 2026: 0 of 70 engines
 
-out=$1
-here=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")/.." rev-parse HEAD:launcher-qt/native)
-if [[ $here != "$source" ]]; then
-    what="launcher-qt/native has changed, and the Windows package would ship the core of $release without that change (tools/clean_core.sh says what to do)"
+built=$(sha256sum < "$1" | cut -d ' ' -f 1)
+if [[ $built != "$scanned" ]]; then
+    what="this build's launcher core ($built) is not the one that was scanned (tools/clean_core.sh says what to do)"
     if [[ ${IS_RELEASE:-} == true ]]; then echo "::error title=Launcher core::$what"; exit 1; fi
     echo "::warning title=Launcher core::$what"
+    exit 0
 fi
-
-zip=$(mktemp)
-trap 'rm -f "$zip"' EXIT
-curl -fsSL --retry 5 --retry-all-errors -o "$zip" \
-    "https://github.com/UC-Resurrected/UCMR/releases/download/$release/UCMR_windows_x64.zip"
-echo "$package *$zip" | sha256sum -c --quiet - || { echo "::error title=Launcher core::the package of $release is not the known one"; exit 1; }
-# Windows' own tar reads zip files
-"$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xOf "$(cygpath -w "$zip")" UCMR_windows/launcher/native/uncharted_native.dll > "$out"
-echo "$core *$out" | sha256sum -c --quiet - || { echo "::error title=Launcher core::the core of $release is not the known one"; exit 1; }
-echo "launcher core of $release: $out"
+echo "launcher core: the scanned one ($scanned)"
