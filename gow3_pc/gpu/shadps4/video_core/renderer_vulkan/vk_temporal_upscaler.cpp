@@ -834,36 +834,50 @@ void TemporalUpscaler::RecordTaa(vk::CommandBuffer cmdbuf, vk::ImageView color,
     taa_next = 1 - taa_next;
 }
 
-void TemporalUpscaler::ExtraSharpen(vk::CommandBuffer cmdbuf, vk::Image target, bool ldr, u32 w,
-                                    u32 h) {
+float TemporalUpscaler::ExtraSharpness() {
     const auto& settings = Gow3Settings::Get();
-    const float extra = std::clamp(settings.sharpness.load(), 0.0f, 2.0f) - 1.0f;
-    if (!settings.sharpen || extra <= 0.0f) {
-        return;
-    }
-    const auto device = instance.GetDevice();
-    if (extra_sharpen_width != w || extra_sharpen_height != h) {
-        // Retired command buffers may still read the old copy. `cmdbuf` stays open.
+    return settings.sharpen ? std::clamp(settings.sharpness.load(), 0.0f, 2.0f) - 1.0f : 0.0f;
+}
+
+vk::Image TemporalUpscaler::ExtraSharpenInput(bool ldr, u32 w, u32 h) {
+    // The 8-bit UI image needs no more than its own format; the HDR output is copied into 32 bits.
+    const vk::Format format =
+        ldr ? vk::Format::eR8G8B8A8Unorm : vk::Format::eR32G32B32A32Sfloat;
+    if (extra_sharpen_width != w || extra_sharpen_height != h || extra_sharpen_format != format) {
+        const auto device = instance.GetDevice();
+        // Retired command buffers may still read the old image. The open one stays open.
         scheduler.WaitSubmitted();
         extra_sharpen_view.reset();
         extra_sharpen_image = VideoCore::UniqueImage(device, instance.GetAllocator());
         extra_sharpen_image.Create(vk::ImageCreateInfo{
             .imageType = vk::ImageType::e2D,
-            .format = vk::Format::eR32G32B32A32Sfloat,
+            .format = format,
             .extent = {w, h, 1},
             .mipLevels = 1, .arrayLayers = 1, .samples = vk::SampleCountFlagBits::e1,
             .tiling = vk::ImageTiling::eOptimal,
-            .usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst,
+            .usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled |
+                     vk::ImageUsageFlagBits::eTransferDst,
             .initialLayout = vk::ImageLayout::eUndefined,
         });
         extra_sharpen_view = Check(device.createImageViewUnique({
             .image = vk::Image(extra_sharpen_image), .viewType = vk::ImageViewType::e2D,
-            .format = vk::Format::eR32G32B32A32Sfloat,
+            .format = format,
             .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
         }));
         extra_sharpen_width = w;
         extra_sharpen_height = h;
+        extra_sharpen_format = format;
     }
+    return vk::Image(extra_sharpen_image);
+}
+
+void TemporalUpscaler::ExtraSharpen(vk::CommandBuffer cmdbuf, vk::Image target, bool ldr, u32 w,
+                                    u32 h, float extra) {
+    if (extra <= 0.0f) {
+        return;
+    }
+    const auto device = instance.GetDevice();
+    const vk::Image input = ExtraSharpenInput(ldr, w, h);
     vk::ImageView target_view = *output_view;
     if (ldr) {
         if (!ui_storage_view) {
@@ -888,24 +902,35 @@ void TemporalUpscaler::ExtraSharpen(vk::CommandBuffer cmdbuf, vk::Image target, 
     };
     constexpr auto all = vk::PipelineStageFlagBits2::eAllCommands;
     constexpr auto rw = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite;
-    image_barrier(target, vk::ImageLayout::eGeneral, all, rw, vk::PipelineStageFlagBits2::eBlit,
-                  vk::AccessFlagBits2::eTransferRead);
-    image_barrier(vk::Image(extra_sharpen_image), vk::ImageLayout::eUndefined, all, rw,
-                  vk::PipelineStageFlagBits2::eBlit, vk::AccessFlagBits2::eTransferWrite);
-    const vk::ImageBlit region{
-        .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
-        .srcOffsets = std::array{vk::Offset3D{}, vk::Offset3D{s32(w), s32(h), 1}},
-        .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
-        .dstOffsets = std::array{vk::Offset3D{}, vk::Offset3D{s32(w), s32(h), 1}},
-    };
-    cmdbuf.blitImage(target, vk::ImageLayout::eGeneral, vk::Image(extra_sharpen_image),
-                     vk::ImageLayout::eGeneral, region, vk::Filter::eNearest);
-    image_barrier(vk::Image(extra_sharpen_image), vk::ImageLayout::eGeneral,
-                  vk::PipelineStageFlagBits2::eBlit, vk::AccessFlagBits2::eTransferWrite,
-                  vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderStorageRead);
-    image_barrier(target, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eBlit,
-                  vk::AccessFlagBits2::eTransferRead, vk::PipelineStageFlagBits2::eComputeShader,
-                  vk::AccessFlagBits2::eShaderStorageWrite);
+    if (ldr) { // FSR 3 has written its picture into the input
+        image_barrier(input, vk::ImageLayout::eGeneral, all, rw,
+                      vk::PipelineStageFlagBits2::eComputeShader,
+                      vk::AccessFlagBits2::eShaderStorageRead);
+        image_barrier(target, vk::ImageLayout::eGeneral, all, rw,
+                      vk::PipelineStageFlagBits2::eComputeShader,
+                      vk::AccessFlagBits2::eShaderStorageWrite);
+    } else {
+        image_barrier(target, vk::ImageLayout::eGeneral, all, rw,
+                      vk::PipelineStageFlagBits2::eBlit, vk::AccessFlagBits2::eTransferRead);
+        image_barrier(input, vk::ImageLayout::eUndefined, all, rw,
+                      vk::PipelineStageFlagBits2::eBlit, vk::AccessFlagBits2::eTransferWrite);
+        const vk::ImageBlit region{
+            .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+            .srcOffsets = std::array{vk::Offset3D{}, vk::Offset3D{s32(w), s32(h), 1}},
+            .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+            .dstOffsets = std::array{vk::Offset3D{}, vk::Offset3D{s32(w), s32(h), 1}},
+        };
+        cmdbuf.blitImage(target, vk::ImageLayout::eGeneral, input, vk::ImageLayout::eGeneral,
+                         region, vk::Filter::eNearest);
+        image_barrier(input, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eBlit,
+                      vk::AccessFlagBits2::eTransferWrite,
+                      vk::PipelineStageFlagBits2::eComputeShader,
+                      vk::AccessFlagBits2::eShaderStorageRead);
+        image_barrier(target, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eBlit,
+                      vk::AccessFlagBits2::eTransferRead,
+                      vk::PipelineStageFlagBits2::eComputeShader,
+                      vk::AccessFlagBits2::eShaderStorageWrite);
+    }
     const std::array<vk::DescriptorImageInfo, 2> infos{{
         {.imageView = *extra_sharpen_view, .imageLayout = vk::ImageLayout::eGeneral},
         {.imageView = target_view, .imageLayout = vk::ImageLayout::eGeneral}}};
@@ -1279,7 +1304,7 @@ void TemporalUpscaler::Run() {
         reset = false;
         dispatched_last_frame = true;
         if (Gow3Settings::Get().upscaler != Gow3Settings::UpscalerTaa) {
-            ExtraSharpen(cmdbuf, vk::Image(output_image), false, ow, oh);
+            ExtraSharpen(cmdbuf, vk::Image(output_image), false, ow, oh, ExtraSharpness());
         }
         // gow3: GOW3_DUMP_TRIGGER also dumps native anti-aliasing (Uncharted): its input, motion
         // vectors, result and depth, before the result replaces the scene color.
@@ -1539,6 +1564,7 @@ void TemporalUpscaler::EnsureUiResources(u32 w, u32 h, vk::Format color, vk::For
 }
 
 void TemporalUpscaler::PrepareUiDepth(VideoCore::ImageId depth_id) {
+    ui_depth_pending = false;
     scheduler.EndRendering();
     const auto aspect = vk::ImageAspectFlagBits::eDepth |
         (ui_depth_format == vk::Format::eD32SfloatS8Uint ? vk::ImageAspectFlagBits::eStencil
@@ -1690,7 +1716,7 @@ void TemporalUpscaler::RunScaled() {
     }
     const vk::Format color_read_format = UnormAlias(color.info.pixel_format);
     EnsureUiResources(ow, oh, color_read_format, depth.info.pixel_format);
-    PrepareUiDepth(camera_motion.Depth());
+    ui_depth_pending = true; // RedirectDepth fills it for the first draw that uses it
     const auto depth_format = depth.info.pixel_format;
     // Views kept across frames: FSR 4 registers images by view in a registry of eight.
     vk::Image depth_image = depth.GetImage(), color_image = color.GetImage();
@@ -1784,7 +1810,7 @@ void TemporalUpscaler::RunScaled() {
         }
         if (ok4) {
             if (Gow3Settings::Get().upscaler != Gow3Settings::UpscalerTaa) {
-                ExtraSharpen(cmdbuf, vk::Image(output_image), false, ow, oh);
+                ExtraSharpen(cmdbuf, vk::Image(output_image), false, ow, oh, ExtraSharpness());
             }
             // The blit below fills ui_image from blit_src. After TAA, which stops at the
             // render size, FSR 1 does the scaling first when it is switched on and the output
@@ -1885,9 +1911,20 @@ void TemporalUpscaler::RunScaled() {
                                   vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled,
                                   vk::ImageAspectFlagBits::eColor,
                                   FFX_VK_PORTABLE_RESOURCE_STATE_GENERIC_READ);
-    info.output = Describe(vk::Image(ui_image), vk::Format::eR8G8B8A8Unorm, ow, oh,
-                           vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled |
-                               vk::ImageUsageFlagBits::eColorAttachment,
+    // With sharpening beyond AMD's maximum, FSR's picture goes straight to that pass, which
+    // writes the UI image.
+    vk::Image fsr_output = vk::Image(ui_image);
+    vk::ImageUsageFlags fsr_output_usage = vk::ImageUsageFlagBits::eStorage |
+                                           vk::ImageUsageFlagBits::eSampled |
+                                           vk::ImageUsageFlagBits::eColorAttachment;
+    const float extra_sharpness = ExtraSharpness();
+    if (extra_sharpness > 0.0f) {
+        fsr_output = ExtraSharpenInput(true, ow, oh);
+        fsr_output_usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled;
+        barrier(fsr_output, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eUndefined, all,
+                vk::AccessFlagBits2::eNone, vk::ImageLayout::eGeneral, all, rw);
+    }
+    info.output = Describe(fsr_output, vk::Format::eR8G8B8A8Unorm, ow, oh, fsr_output_usage,
                            vk::ImageAspectFlagBits::eColor,
                            FFX_VK_PORTABLE_RESOURCE_STATE_UNORDERED_ACCESS);
     info.exposure.structSize = sizeof(info.exposure);
@@ -1930,7 +1967,7 @@ void TemporalUpscaler::RunScaled() {
         ok = true;
         reset = false;
         dispatched_last_frame = true;
-        ExtraSharpen(cmdbuf, vk::Image(ui_image), true, ow, oh);
+        ExtraSharpen(cmdbuf, vk::Image(ui_image), true, ow, oh, extra_sharpness);
         // GOW3_DUMP_TRIGGER in velocity mode, for checking motion vectors: dump the inputs,
         // the scene stencil, and the motion both with the characters' own vectors and with
         // camera motion only (the velocity pass is recorded again without them).
@@ -2342,6 +2379,9 @@ bool TemporalUpscaler::RedirectDepth(VideoCore::ImageId depth, Target& target,
     if (!(ui_phase || (ui_display_depth && display_redirect && color_redirected)) ||
         depth != ui_depth) {
         return false;
+    }
+    if (ui_depth_pending) {
+        PrepareUiDepth(depth);
     }
     target = {*ui_depth_view, vk::ImageLayout::eGeneral, ui_width, ui_height, true};
     return true;
