@@ -260,6 +260,7 @@ launcher_core() {   # the launcher's native code: its core and the game starter
     fi
     cp launcher-qt/native/apply_update "$out/tools/"   # for launchers up to 0.10.188 (apply_update.cpp)
     cp tools/game_files_102.json.gz "$out/tools/"
+    bash tools/fetch_orbis.sh "macos-$arch" "$out/tools/orbis" "$lic/orbis"   # unpacks the player's own dump packages
     cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"
 }
 

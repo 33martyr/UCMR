@@ -1080,8 +1080,9 @@ long long config_num(const State &state, const std::string &key, long long fallb
 
 // SETUP's game and update steps: TOOLS actions (their ids stay "native:tools:<action>", so act_tools runs them)
 struct SetupButton { const char *action, *label; };
-const SetupButton SETUP_GAME[] = {{"choose_game_dir", "Change game folder"}, {"check_game_files", "Check game files"}};
-const SetupButton SETUP_UPDATE[] = {{"choose_update_folder", "Choose update folder"}};
+const SetupButton SETUP_GAME[] = {{"choose_game_dir", "Change game folder"}, {"install_game_pkg", "Install from PKG"},
+                                  {"check_game_files", "Check game files"}};
+const SetupButton SETUP_UPDATE[] = {{"choose_update_folder", "Choose update folder"}, {"install_update_pkg", "Install from PKG"}};
 template <size_t N> Value setup_buttons(const std::string &key, const SetupButton (&list)[N]) {
     Value line = array();
     for (auto &b : list)
@@ -1100,7 +1101,7 @@ std::vector<Value> update_rows(const State &state, const std::string &p) {
     rows.push_back(row(p + "row:update", "Your update 1.02 folder (when needed)",
                        "Choose your own extracted update 1.02 folder, only if your game folder does not hold update 1.02 "
                        "already (the port's fixes need it; installed into the dump, it is found by itself). Its "
-                       "version, region and files are checked.",
+                       "version, region and files are checked. If your update dump is a package (.pkg), Install from PKG unpacks it.",
                        box(p + "buttons:update", "h", std::move(line))));
     if (const Value *t = state.tools.get("update"))
         if (!text_of(*t).empty()) rows.push_back(label(p + "line:update", text_of(*t), DIM, CARD, 9));
@@ -1150,7 +1151,7 @@ Value page_setup(const State &state) {
                             "Choose your own dump of Uncharted: The Nathan Drake Collection from your PS4 or PS5: the "
                             "folder that holds eboot.bin and sce_sys. The launcher checks its title and every game file "
                             "against the retail listing, so a dump that is short a file is caught now, not in "
-                            "chapter 8.",
+                            "chapter 8. Is your dump a package (.pkg)? Install from PKG unpacks it into a folder and uses that.",
                             setup_buttons("game", SETUP_GAME)));
         if (const Value *t = state.tools.get("game_dir"))
             if (!text_of(*t).empty()) items.push_back(label(p + "line:game_dir", text_of(*t), DIM, CARD, 9));

@@ -56,7 +56,7 @@ The games' x86-64 code runs directly on your PC, with a runtime for PS4 system l
 | **Windows on Arm** | Windows (arm64) | Windows 11 24H2 or newer | Preview, untested |
 | **Linux on Arm** | Linux (arm64) | glibc 2.39 or newer, with [FEX-Emu](https://fex-emu.com/) or [box64](https://github.com/ptitSeb/box64) | Preview, untested |
 
-- **Game:** Your own dumped PS4 Collection; update **1.02** recommended.
+- **Game:** Your own dumped PS4 Collection, as a folder or as a package (`.pkg`) made from the dump; update **1.02** recommended.
 - **CPU (x64 PCs):** Any with AVX (Intel Core 2nd generation or AMD FX, 2011 or newer). Recommended: Intel Core 4th generation (Haswell) or newer, or any AMD Ryzen; older ones run a little slower.
 - **Graphics:** NVIDIA, AMD or Intel GPU with Vulkan 1.3 and a current driver. On a Mac: any with Metal, nothing to install.
 - **RAM:** About 6 GB free; 16 GB installed recommended.
@@ -71,7 +71,7 @@ Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000
 **Install:**
 
 1. Download the UCMR Launcher from **[releases](../../releases/)** and extract it.
-2. Open **UCMR_Launcher** and select your dumped game folder.
+2. Open **UCMR_Launcher** and select your dumped game folder. If your dump is a package (`.pkg`), press **Install from PKG** instead: the launcher unpacks it and uses that folder. Update 1.02 has the same button, in step 1 of a Multiplayer tab.
 3. Choose a game and preset, then press **PLAY**. First launch compiles shaders, so loading and stutter are expected.
 
 - **In-game menu:** `Insert` or `R3 + L2` (configurable in the launcher settings). **Settings** are saved separately for each game; **saves and logs** are in `analysis` beside the launcher.
@@ -110,6 +110,7 @@ Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000
 - **Local processing, for interoperability only:** To let your own PS3 copy work together with your own PS4 copy, the launcher reads that copy's executable and packages on your PC, as RPCS3 does. No keys are part of this project: they are read from RPCS3's public key files, downloaded from RPCS3's repository and checked by SHA-256. The files it makes stay on your PC and are never uploaded or shared.
 - **Restoration code:** Multiplayer code was written from scratch to reproduce PS3 behaviour. Apart from short instruction patterns used to locate and verify patches, it contains no code from either game.
 - **No bundled game keys or secrets:** Online-profile values are read locally from your own PS3 executable and placed only in your locally built game image. They never leave your PC.
+- **PS4 packages:** **Install from PKG** opens only packages made from a dump (fake packages, FPKG). It is done by [orbis](https://github.com/Antti/orbis), a separate program with its own published key for such packages. A package as the PlayStation Store ships it stays locked to the console, and nothing here gets around that.
 - **Online service:** Community RPCN servers, with no connection to PlayStation Network, which no longer hosts these games' multiplayer.
 - **No affiliation:** Not endorsed or supported by Sony Interactive Entertainment, Naughty Dog, Bluepoint Games or their affiliates. *Uncharted* belongs to Sony Interactive Entertainment LLC; PlayStation, PS3, PS4 and PlayStation logos are trademarks of Sony Interactive Entertainment Inc. Game content and other trademarks belong to their owners and are used only for identification.
 - **Free and open source:** No donations, sales or ads. GPL v2 or later source is included for everything covered by that license. Provided “as is”, without warranty. See the license details below for separate packaged components.
@@ -138,6 +139,7 @@ Comment on an issue and wait for a reply before starting. Submit one small fix p
 - [**Eska**](https://github.com/eskatore): macOS build fixes, and the Mac performance work: testing, GPU traces and the analysis that found the cause of the low frame rate on Apple silicon.
 - [**BilalReloaded**](https://github.com/bc160201983) and [**FelipePrado0**](https://github.com/FelipePrado0): the [original runtime](https://github.com/FelipePrado0/gow3_pc) and the [shadPS4](https://github.com/shadps4-emu/shadPS4) video core. Both have already been rewritten in new C++ code.
 - **Online:** [RPCN](https://github.com/RipleyTom/rpcn) by RipleyTom and [RPCS3](https://github.com/RPCS3/rpcs3); this project is independent and not endorsed by either.
+- **PS4 package install:** [orbis](https://github.com/Antti/orbis) (Apache 2.0 or MIT), an independent reimplementation of the PS4 package format in Rust, written by [videobitva](https://github.com/videobitva/orbis) and maintained by [Antti](https://github.com/Antti), unpacks the game and update 1.02 from your own dump packages. Thanks to both; orbis is independent of this project.
 - **PS3 install:** the launcher's PS3 package install, RAP licences, EBOOT reading and DLC licence check follow [RPCS3](https://github.com/RPCS3/rpcs3) (GPL v2), and its keys come from RPCS3's own key files, downloaded from RPCS3's repository. Thanks to the RPCS3 team; this project is independent and not endorsed by RPCS3.
 - **Anti-aliasing:** camera motion follows [SuperMedo's Uncharted port](https://github.com/Supermedo/uncharted_pc) (GPL v2).
 - **DLSS / DLAA:** NVIDIA DLSS SDK 310.9.16; bridge adapted from [IFreemz](https://github.com/IFreemz/shadPS4-Bloodborne-DLSS-FSR) (MIT). NVIDIA, RTX and DLSS are NVIDIA trademarks.
