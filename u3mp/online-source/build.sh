@@ -48,6 +48,8 @@ if [[ $(uname -s) == Linux || $(uname -s) == Darwin ]]; then
         LT=("${LX[@]}" -include "$pub/linux_compat.h" -I"$pub/u2mp" -I.)   # the runtime's copies of the headers first
         "${LT[@]}" -o build/relay_signout_test test/relay_signout_test.cpp "$pub/u2mp/online_link.cpp" -lpthread -ldl
         build/relay_signout_test "$PWD/build/u3_online.$EXT" "$PWD/build/u2_online.$EXT"
+        "${LT[@]}" -o build/room_port_test test/room_port_test.cpp "$pub/u2mp/online_link.cpp" -lpthread -ldl
+        build/room_port_test "$PWD/build/u2_online.$EXT"
         "${LX[@]}" -I. -o build/handoff_test test/handoff_test.cpp -ldl
         build/handoff_test "$PWD/build/u3_online.$EXT" login
         build/handoff_test "$PWD/build/u3_online.$EXT" nologin
@@ -102,6 +104,9 @@ if [[ "${1:-}" == --test ]]; then
     # runtime's client (online_link.cpp of the launcher repository) loads the real u2_online.dll
     "${CXX[@]}" -I"$pub" -o build/relay_signout_test.exe test/relay_signout_test.cpp "$pub/online_link.cpp" -static -lws2_32
     build/relay_signout_test.exe "$(pwd -W)/build/u3_online.dll" "$(pwd -W)/build/u2_online.dll"
+    # u2_online takes UDP 3658 with the first room, not for the menu's Friends list (no server needed)
+    "${CXX[@]}" -I"$pub" -o build/room_port_test.exe test/room_port_test.cpp "$pub/online_link.cpp" -static -lws2_32
+    build/room_port_test.exe "$(pwd -W)/build/u2_online.dll"
     # Uncharted 3 on a server that is not the official one: the relay and the login (no server needed)
     "${CXX[@]}" -o build/handoff_test.exe test/handoff_test.cpp -static -lcrypt32
     build/handoff_test.exe "$(pwd -W)/build/u3_online.dll" login
