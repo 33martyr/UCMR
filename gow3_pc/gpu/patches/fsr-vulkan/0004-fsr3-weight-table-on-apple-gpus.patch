@@ -1,0 +1,23 @@
+From: gow3
+Subject: [PATCH] FFX 1.1.4: FSR 3 reads the history filter's weights from its table on Apple GPUs
+
+---
+diff --git a/upstream/ffx-1.1.4/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp b/upstream/ffx-1.1.4/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp
+--- a/upstream/ffx-1.1.4/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp
++++ b/upstream/ffx-1.1.4/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp
+@@ -423,6 +423,15 @@
+     {
+         canForceWave64 = false;
+     }
++    // gow3: AMD reads the weights of the history filter from a table on its own GPUs and computes them, with several
++    // sines per pixel, everywhere else. On Apple GPUs the table is faster too. GOW3_FSR_LUT=0/1 chooses on any GPU.
++#if defined(__APPLE__)
++    useLut = true;
++#endif
++    if (const char* lut = getenv("GOW3_FSR_LUT"))
++    {
++        useLut = lut[0] == '1';
++    }
+ 
+     // Work out what permutation to load.
+     uint32_t contextFlags = context->contextDescription.flags;
