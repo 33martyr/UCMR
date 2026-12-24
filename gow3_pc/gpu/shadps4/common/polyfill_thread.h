@@ -358,8 +358,12 @@ void CondvarWait(Condvar& cv, std::unique_lock<Lock>& lk, std::stop_token token,
 // (Apple's): waits until pred() holds or a stop is requested, then answers pred(), as the C++20 member does
 template <typename Condvar, typename Lock, typename Pred>
 bool CondvarWaitStoppable(Condvar& cv, std::unique_lock<Lock>& lk, std::stop_token token, Pred pred) {
-    CondvarWait(cv, lk, token, pred);
-    return pred();
+    // Like the member, it does not ask again once pred() held: a condition that also reads what other threads change
+    // without the lock can be false by then. The draw preparation's workers took that for the end and left, all of
+    // them within moments of the start (vk_draw_prep.cpp), in every macOS build made with a library without stop tokens.
+    bool met = false;
+    CondvarWait(cv, lk, token, [&] { return met = pred(); });
+    return met || pred();
 }
 
 template <typename Rep, typename Period>
