@@ -47,6 +47,10 @@ bool MultiwaveLdsBarriers(u64 pgm_hash);
 /// (effect_loop_clamp_pass.cpp); EffectLoopClamp tells whether a shader gets it (cache names).
 void EffectLoopClampPass(IR::Program& program);
 bool EffectLoopClamp(u64 pgm_hash);
+/// gow3 24 Dec 2026: the glow reads scene colors that are infinite or not a number as black
+/// (glow_input_pass.cpp); GlowInput tells whether a shader gets it (cache names).
+void GlowInputPass(IR::Program& program);
+bool GlowInput(u64 pgm_hash);
 /// gow3 28 Nov 2026: compute shaders' LDS accesses follow the PS4's bounds rule (reads past the
 /// allocation give 0, writes there are dropped; lds_bounds_pass.cpp). LdsBounds tells whether a
 /// compute shader gets it (cache names).

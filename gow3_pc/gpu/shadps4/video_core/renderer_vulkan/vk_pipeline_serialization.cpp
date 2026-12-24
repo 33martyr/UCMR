@@ -56,12 +56,13 @@ static constexpr u32 PipelineKeyVersion = 5u; // gow3: Info layout (ImageResourc
 /// "_lb1", so compute binaries cached before it compile once more; graphics shaders keep theirs.
 static std::string ShaderBinaryName(u64 pgm_hash, size_t perm_idx, bool compute) {
     // gow3 5 Nov 2026: split workgroups (Shader::WorkgroupSplit) have their own names too.
-    return fmt::format("{:#018x}_{}{}{}{}{}{}", pgm_hash, perm_idx,
+    return fmt::format("{:#018x}_{}{}{}{}{}{}{}", pgm_hash, perm_idx,
                        Shader::Optimization::MultiwaveLdsBarriers(pgm_hash) ? "_lds4" : "",
                        Shader::Optimization::EffectLoopClamp(pgm_hash) ? "_lc1" : "",
                        Shader::WorkgroupSplitListed(pgm_hash) ? "_ws256" : "",
                        compute && Shader::Optimization::LdsBounds(pgm_hash) ? "_lb1" : "",
-                       compute && Shader::Optimization::UniformBarriers(pgm_hash) ? "_ub1" : "");
+                       compute && Shader::Optimization::UniformBarriers(pgm_hash) ? "_ub1" : "",
+                       Shader::Optimization::GlowInput(pgm_hash) ? "_gi1" : "");
 }
 } // namespace Serialization
 
