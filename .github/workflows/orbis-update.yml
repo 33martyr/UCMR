@@ -1,0 +1,106 @@
+name: Orbis update
+
+# Once a day: is there a newer release of orbis (tools/orbis, the program behind the launcher's "Install from PKG")? Then
+# it is checked and proposed as a pull request, with the Windows, Linux and macOS builds started on it. Nobody but a
+# maintainer merges it: orbis is another project's program and runs on every player's PC. Each version is proposed once;
+# to have one proposed again, delete its branch orbis-<version> and run this by hand.
+
+on:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orbis-update
+
+jobs:
+  # runs the new orbis, so it can only read
+  check:
+    if: github.repository == 'UC-Resurrected/UCMR'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.new.outputs.version }}
+      state: ${{ steps.new.outputs.state }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Newer release?
+        id: new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          have=$(sed -n 's/^version=//p' tools/fetch_orbis.sh)
+          new=$(gh api repos/Antti/orbis/releases/latest --jq .tag_name)
+          new=${new#v}
+          [[ $new =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::orbis's latest release has an unexpected name"; exit 1; }
+          if [[ $(printf '%s\n' "$have" "$new" | sort -V | tail -n 1) == "$have" ]]; then
+            echo "orbis $have is the newest release"
+            exit 0
+          fi
+          if [[ -n $(git ls-remote origin "refs/heads/orbis-$new") ]]; then
+            echo "orbis $new was proposed already (branch orbis-$new)"
+            exit 0
+          fi
+          bash tools/update_orbis.sh "$new"
+          echo "version=$new" >> "$GITHUB_OUTPUT"
+          echo "state=$(git rev-parse :tools/orbis) $(git hash-object tools/fetch_orbis.sh)" >> "$GITHUB_OUTPUT"
+      - name: Does it still do what the launcher needs?
+        if: steps.new.outputs.version != ''
+        env:
+          VERSION: ${{ steps.new.outputs.version }}
+        run: |
+          bash tools/fetch_orbis.sh linux-x64 "$RUNNER_TEMP/orbis" "$RUNNER_TEMP/licenses"
+          clang++ -std=c++20 -O1 -Ilauncher-qt/native tools/orbis_check.cpp -o "$RUNNER_TEMP/orbis_check"
+          "$RUNNER_TEMP/orbis_check" "$RUNNER_TEMP/orbis/orbis" "$VERSION" "$RUNNER_TEMP/check"
+
+  # writes to the repository, so it never runs orbis
+  propose:
+    needs: check
+    if: needs.check.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write        # pushes the branch orbis-<version>
+      pull-requests: write   # opens its pull request
+      actions: write         # starts the builds: a pull request opened with this token starts none by itself
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+          CHECKED: ${{ needs.check.outputs.state }}
+        run: |
+          old=$(sed -n 's/^version=//p' tools/fetch_orbis.sh)
+          bash tools/update_orbis.sh "$VERSION"
+          if [[ "$(git rev-parse :tools/orbis) $(git hash-object tools/fetch_orbis.sh)" != "$CHECKED" ]]; then
+            echo "::error::orbis $VERSION changed since it was checked"
+            exit 1
+          fi
+          branch=orbis-$VERSION
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -q -c "$branch"
+          git add tools/fetch_orbis.sh
+          git commit -q -m "orbis $VERSION (was $old)"
+          git push -q origin "HEAD:refs/heads/$branch"
+          {
+            echo "A new release of [orbis](https://github.com/Antti/orbis), the program behind the launcher's **Install from PKG**."
+            echo
+            echo "- Release notes: https://github.com/Antti/orbis/releases/tag/v$VERSION"
+            echo "- All changes: https://github.com/Antti/orbis/compare/v$old...v$VERSION"
+            echo
+            echo "Checked: its commands and JSON answers still are what the launcher reads (\`tools/orbis_check.cpp\`)."
+            echo "Not checked: unpacking a real dump package; try one with this version before merging."
+            echo
+            echo "The Windows, Linux and macOS builds were started on this branch. Merge only when they are green."
+          } > "$RUNNER_TEMP/body.md"
+          if ! gh pr create --base main --head "$branch" --title "orbis $VERSION (was $old)" --body-file "$RUNNER_TEMP/body.md"; then
+            git push -q origin --delete "$branch"   # so that tomorrow's run tries again
+            echo "::error::The pull request for orbis $VERSION could not be opened"
+            exit 1
+          fi
+          for build in build-windows build-linux build-macos; do gh workflow run "$build.yml" --ref "$branch"; done
