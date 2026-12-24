@@ -15,6 +15,11 @@ on:
   pull_request:
     paths-ignore: [tools/VERSION, '*.md', 'docs/**', render.yaml, .github/workflows/deploy.yml, .github/workflows/website.yml]
   workflow_dispatch:
+    inputs:
+      recording:
+        description: 'The runtime that records a profile while it is played (gow3_pc/profile/README.md)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write   # publishing a tag's release
@@ -41,6 +46,8 @@ jobs:
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_COMPILERCHECK: content
       CCACHE_MAXSIZE: 2G
+      # never for a release's tag
+      GOW3_PGO: ${{ inputs.recording && !startsWith(github.ref, 'refs/tags/') && 'generate' || '' }}
     steps:
       # The sources keep their LF line endings (the runtime's patches are applied with git apply), and long paths
       # are allowed: some FidelityFX shader paths pass 260 characters inside the long checkout folder.
@@ -166,6 +173,25 @@ jobs:
           gow3_pc/build.sh
           ! llvm-objdump -p gow3_pc/out/gow3-probe.exe | grep -i 'DLL Name: libZy' ||
             { echo "::error::gow3-probe.exe still loads a Zydis DLL"; exit 1; }
+
+      # the recording runtime and this compiler's llvm-profdata, which merges what it records
+      - name: Collect the recording runtime
+        if: env.GOW3_PGO == 'generate'
+        run: |
+          mkdir -p dist/recording
+          llvm-strip --strip-debug -o dist/recording/gow3-probe.exe gow3_pc/out/gow3-probe.exe
+          tool=$(command -v llvm-profdata)
+          cp "$tool" dist/recording/
+          ldd "$tool" | awk '$3 ~ /clang64/ { print $3 }' | xargs -I{} cp {} dist/recording/
+
+      - name: Upload the recording runtime
+        if: env.GOW3_PGO == 'generate'
+        uses: actions/upload-artifact@v4
+        with:
+          name: recording-runtime
+          path: dist/recording
+          if-no-files-found: error
+          retention-days: 7
 
       # AMD's FSR 4 DLLs (FSR SDK 2.4) and DLAA (the DLSS SDK's files, the bridge built with the runner's MSVC):
       # optional, the package then offers TAA and FSR 3.1 only.
