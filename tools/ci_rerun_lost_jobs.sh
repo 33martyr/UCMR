@@ -4,14 +4,15 @@
 # acquired by Runner of type hosted even after multiple attempts", which leaves an otherwise green pull request red.
 # A job that only failed because it waited for such a job (tools/ci_wait_job.sh) counts with it. A run is re-run only
 # when every failed or cancelled job is one of these, it is the newest run of its workflow for its branch (a re-run of
-# an older one would cancel the newer one through the concurrency group), and it is below its eighth attempt.
+# an older one would cancel the newer one through the concurrency group; GitHub sometimes answers with no run at all,
+# which counts as no newer one), and it is below its eighth attempt.
 # Needs GH_TOKEN (actions: write, checks: read), RUN_ID, RUN_ATTEMPT, WORKFLOW_ID, RUN_BRANCH, RUN_EVENT.
 set -euo pipefail
 repo=repos/$GITHUB_REPOSITORY
 (( RUN_ATTEMPT < 8 )) || { echo "attempt $RUN_ATTEMPT: not re-run again"; exit 0; }
 newest=$(gh api "$repo/actions/workflows/$WORKFLOW_ID/runs?branch=$RUN_BRANCH&event=$RUN_EVENT&per_page=1" \
     --jq '.workflow_runs[0].id')
-[[ $newest == "$RUN_ID" ]] || { echo "run $newest is newer: not re-run"; exit 0; }
+[[ -z $newest || $newest == "$RUN_ID" ]] || { echo "run $newest is newer: not re-run"; exit 0; }
 lost=() waited=() other=0
 while read -r id name; do
     [[ -n $id ]] || continue

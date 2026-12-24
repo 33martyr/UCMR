@@ -791,7 +791,6 @@ private:
             text = name;
             my_name = name;
         }
-        udp_open();
         state = U2O_READY;
         while (!stop) {
             pump_outgoing();
@@ -825,10 +824,18 @@ private:
     void pump_outgoing() {
         for (;;) {
             Out o;
+            uint16_t c = 0;
             {
                 std::lock_guard<std::mutex> l(m);
                 if (outgoing.empty()) return;
-                const uint16_t c = outgoing.front().cmd;
+                c = outgoing.front().cmd;
+            }
+            // The UDP socket opens with the first room. The menu's Friends list uses this link in Uncharted 1 and 3 too
+            // and never has a room: there UDP 3658 stays free for Uncharted 3's own link, and the RPCN server gets this
+            // account's address from that link only.
+            if ((c == C_CREATE_ROOM || c == C_JOIN_ROOM) && udp == INVALID_SOCKET) udp_open();
+            {
+                std::lock_guard<std::mutex> l(m);
                 if ((c == C_CREATE_ROOM || c == C_JOIN_ROOM) && !pong_seen && rpcn_udp_ok) {
                     // RPCN copies our signaling address into the room at create / join time (later pings
                     // do not update it): wait for the first pong, up to 2 s.
@@ -1368,22 +1375,26 @@ private:
 
     // ---- UDP ----
     void udp_open() {
-        udp = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        if (udp == INVALID_SOCKET) return;
+        const SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (s == INVALID_SOCKET) return;
         BOOL excl = TRUE;
-        setsockopt(udp, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&excl, sizeof excl);
+        setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&excl, sizeof excl);
         sockaddr_in a{};
         a.sin_family = AF_INET;
         a.sin_addr.s_addr = htonl(INADDR_ANY);
         a.sin_port = htons(NP_PORT);
-        if (bind(udp, reinterpret_cast<sockaddr *>(&a), sizeof a) != 0) {
+        if (bind(s, reinterpret_cast<sockaddr *>(&a), sizeof a) != 0) {
             a.sin_port = 0;   // 3658 taken (RPCS3 on this PC?): any port; players behind the same router then need IPv4 public paths
-            if (bind(udp, reinterpret_cast<sockaddr *>(&a), sizeof a) != 0) { closesocket(udp); udp = INVALID_SOCKET; return; }
+            if (bind(s, reinterpret_cast<sockaddr *>(&a), sizeof a) != 0) { closesocket(s); return; }
         }
         u_long nb = 1;
-        ioctlsocket(udp, FIONBIO, &nb);
+        ioctlsocket(s, FIONBIO, &nb);
         DWORD no_reset = FALSE, ret = 0;   // ICMP port unreachable must not break recvfrom
-        WSAIoctl(udp, _WSAIOW(IOC_VENDOR, 12), &no_reset, sizeof no_reset, nullptr, 0, &ret, nullptr, nullptr);
+        WSAIoctl(s, _WSAIOW(IOC_VENDOR, 12), &no_reset, sizeof no_reset, nullptr, 0, &ret, nullptr, nullptr);
+        {
+            std::lock_guard<std::mutex> l(pm);   // the game's thread sends on it
+            udp = s;
+        }
         // the RPCN host's UDP address server (same host as RPCN; UNCHARTED_U2MP_RPCN_HOST overrides for tests)
         const char *host = std::getenv("UNCHARTED_U2MP_RPCN_HOST");
         addrinfo hints{}, *res = nullptr;
