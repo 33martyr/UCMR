@@ -34,6 +34,10 @@ if (GOW3_LTO)
         message(WARNING "LTO unavailable: ${gow3_ipo_error}")
     endif()
 endif()
+if (NOT GOW3_PGO STREQUAL "off" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # a file's own functions are kept under the file's name without its folder, so a profile fits every checkout
+    add_compile_options("SHELL:-mllvm -static-func-full-module-prefix=false")
+endif()
 if (GOW3_PGO STREQUAL "generate")
     # Atomic counters: the GPU, recording, preparation and copy threads run the same code.
     add_compile_options(-fprofile-generate=${GOW3_PGO_DIR} -fprofile-update=atomic)
