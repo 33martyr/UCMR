@@ -16,6 +16,7 @@
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
+#include "video_core/renderer_vulkan/vk_unfinished_frames.h"
 #include "video_core/texture_cache/texture_cache.h"
 
 namespace Frontend {
@@ -38,6 +39,7 @@ struct Frame {
     vk::Semaphore ready_semaphore;
     u64 ready_tick;
     bool is_hdr{false};
+    bool unfinished{false}; ///< gow3: not to be shown (UnfinishedFrames)
     u8 id{};
 
 };
@@ -112,6 +114,8 @@ public:
     /// gow3: a black frame with the loading screen (Gow3Overlay::SetLoading) only.
     void PresentLoadingFrame();
     Frame* PrepareLastFrame();
+    /// gow3: whether the frame being prepared is not to be shown (UnfinishedFrames).
+    bool HoldUnfinishedFrame();
 
     /// gow3: preparing a frame waited over 1 ms for a free presentation frame (count).
     u32 LongFrameWaits() const {
@@ -155,6 +159,8 @@ private:
     std::queue<Frame*> free_queue;
     Frame* last_submit_frame;
     Frame* drawn_early = nullptr; ///< in the window's next image already (DrawEarly), not shown yet
+    UnfinishedFrames unfinished_frames;
+    u64 last_draws{}, last_draws_without_shaders{}; ///< at the frame before (HoldUnfinishedFrame)
     std::mutex free_mutex;
     std::condition_variable free_cv;
     std::atomic<u32> long_frame_waits{0};

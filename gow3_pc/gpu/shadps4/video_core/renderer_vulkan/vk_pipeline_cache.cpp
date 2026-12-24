@@ -1424,6 +1424,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     if (!RefreshGraphicsKey(sel)) {
         if (sel.compilation_pending) {
             ++g_gow3_pending_draws;
+            Gow3Stats::draws_without_shaders.fetch_add(1, std::memory_order_relaxed);
         }
         return nullptr;
     }
@@ -1465,6 +1466,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
             }
         }
         ++g_gow3_pending_draws;
+        Gow3Stats::draws_without_shaders.fetch_add(1, std::memory_order_relaxed);
         return nullptr;
     }
     if (sync_compile) {

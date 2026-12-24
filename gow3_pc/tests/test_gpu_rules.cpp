@@ -7,6 +7,7 @@
 #include "video_core/renderer_vulkan/vk_low_vram.h"
 #include "video_core/renderer_vulkan/vk_memory_rules.h"
 #include "video_core/renderer_vulkan/vk_staging_rules.h"
+#include "video_core/renderer_vulkan/vk_unfinished_frames.h"
 #include "video_core/texture_cache/depth_plane_rules.h"
 #include "video_core/texture_cache/gc_age_rules.h"
 
@@ -14,6 +15,42 @@ namespace {
 
 constexpr uint64_t MiB = uint64_t{1} << 20;
 constexpr uint64_t KiB = uint64_t{1} << 10;
+
+void TestUnfinishedFrames() {
+    using Vulkan::UnfinishedFrames;
+    { // a new scene: held until nothing is missing
+        UnfinishedFrames f;
+        assert(!f.Hold(0, 900, 0, 0));
+        assert(f.Hold(700, 900, 1, 16));
+        assert(f.Hold(200, 900, 2, 500));
+        assert(f.Hold(3, 900, 3, 900)); // the last few objects count too
+        assert(!f.Hold(0, 900, 4, 916));
+        assert(f.HeldFrames() == 3 && f.StartMs() == 16);
+    }
+    { // one new object in a running scene, a menu, a film: never held
+        UnfinishedFrames f;
+        assert(!f.Hold(40, 900, 0, 0));
+        assert(!f.Hold(15, 15, 0, 16));
+        assert(!f.Hold(0, 0, 0, 32));
+    }
+    { // a shader that cannot be built: shown after NoProgressMs, and not held again
+        UnfinishedFrames f;
+        assert(f.Hold(300, 900, 7, 0));
+        assert(f.Hold(300, 900, 7, UnfinishedFrames::NoProgressMs - 1));
+        assert(!f.Hold(300, 900, 7, UnfinishedFrames::NoProgressMs));
+        assert(!f.Hold(300, 900, 7, UnfinishedFrames::NoProgressMs + 16));
+        assert(!f.Hold(10, 900, 7, 5000)); // mostly complete: the next new scene is held again
+        assert(f.Hold(300, 900, 7, 5016));
+    }
+    { // shaders are finished, but no object is complete yet: held on, never longer than MaxHoldMs
+        UnfinishedFrames f;
+        uint64_t now = 0, built = 0;
+        while (f.Hold(800, 900, ++built, now)) {
+            now += 100;
+        }
+        assert(now == UnfinishedFrames::MaxHoldMs);
+    }
+}
 
 void TestGrownDepthClearMask() {
     using VideoCore::GrownDepthClearMask;
@@ -361,6 +398,7 @@ void TestArenaGiveBack() {
 }  // namespace
 
 int main() {
+    TestUnfinishedFrames();
     TestGrownDepthClearMask();
     TestStencilPlaneCopy();
     TestDmaWindowBases();
