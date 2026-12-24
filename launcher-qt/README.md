@@ -47,7 +47,8 @@ in C++, so it renders exactly as the earlier QML window did.
 
 - `src/theme.h`: every colour, radius, size and font.
 - `src/window.cpp`: the window layout (picture, game cards, tabs, page, PLAY bar), the message box and the CONTROLS
-  binding capture.
+  binding capture. A page with sections of its own (Multiplayer: Import, Account, Crossplay, Storage) lists them in a
+  second side bar left of it (`showPage`); `native/pages.cpp` (`mp_layout`) says which there are and which one is open.
 - `src/page.cpp`: how a page's sections are placed (two columns from 900 px wide), a section card, one setting row,
   the foldable groups, and which control draws which element (`NodeView`).
 - `src/controls.cpp`: the controls (`pillButton`, `toggleSwitch`, `choiceBar`, `dropdownBox`, `chipButton`,

@@ -304,6 +304,8 @@ public:
         m_list->setContentHeight(contentHeight);
         m_popup->setHeight(std::min<qreal>(320, contentHeight + 12));
         auto width = [this, col] {
+            if (!m_popup)   // closed, its items deleted a moment later: the box can still change its width before that
+                return;
             m_popup->setWidth(m_box->width());
             m_list->setSize(QSizeF(m_popup->width() - 12, m_popup->height() - 12));
             m_list->setContentWidth(m_list->width());

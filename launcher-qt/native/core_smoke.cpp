@@ -200,30 +200,40 @@ int main(int argc, char **argv) {
     auto play_env = (int (*)(const char *, const un_path_char *, char *, int))port::symbol(lib, "un_play_env");
     check(page && page_act && play_env, "voice exports");
     if (failed) return failed;
-    const std::string state = "{\"config\": {\"u2mp_voice\": \"ptt\"}, \"ini\": {}}";
-    const std::string u2_page = text([&](char *o, int c) { return page("multiplayer", state.c_str(), o, c); }, status);
-    check(status == 0 && u2_page.find("native:multiplayer:voice") != std::string::npos &&
-              u2_page.find("native:multiplayer:field:voice_key") != std::string::npos,
-          "un_page multiplayer: Voice chat rows");
-    // the setup steps' names: both games' first step is the PS4 update, the second their game folder
-    const std::string u3_page = text([&](char *o, int c) { return page("u3mp", state.c_str(), o, c); }, status);
-    for (const std::string *pg : {&u2_page, &u3_page})
-        check(pg->find("\"PS4 update 1.02\"") != std::string::npos && pg->find("\"Update 1.02\"") == std::string::npos &&
-                  pg->find("\"Game folder\"") != std::string::npos && pg->find("\"Game disc\"") == std::string::npos,
-              pg == &u2_page ? "un_page multiplayer: setup step names" : "un_page u3mp: setup step names");
+    const std::string state = "{\"config\": {\"game\": \"u2\", \"u2mp_voice\": \"ptt\"}, \"ini\": {}}";
+    const std::string audio = text([&](char *o, int c) { return page("audio", state.c_str(), o, c); }, status);
+    check(status == 0 && audio.find("native:multiplayer:voice") != std::string::npos &&
+              audio.find("native:multiplayer:field:voice_key") != std::string::npos,
+          "un_page audio: Voice chat rows");
     // Install from PKG: a button of SETUP's game step and of both Multiplayer tabs' update step
     const std::string setup_page = text([&](char *o, int c) { return page("setup", state.c_str(), o, c); }, status);
     check(setup_page.find("native:tools:install_game_pkg") != std::string::npos, "un_page setup: Install from PKG");
-    for (const std::string *pg : {&u2_page, &u3_page})
-        check(pg->find("native:tools:install_update_pkg") != std::string::npos,
-              pg == &u2_page ? "un_page multiplayer: Install from PKG" : "un_page u3mp: Install from PKG");
-    // the PS3 package maker asks on the page only where the package goes: what it is made from comes from the
+    // a Multiplayer tab lists its sections and holds the open one only (launcher.json mp_section): the setup steps while
+    // multiplayer is not set up, else the account; the setup steps' names: both games' first step is the PS4 update, the
+    // second their PS3 game; the PS3 package maker asks only where the package goes: what it is made from comes from the
     // multiplayer import, or from MAKE's own questions
-    for (const std::string *pg : {&u2_page, &u3_page}) {
-        const std::string g = pg == &u2_page ? "u2" : "u3";
-        check(pg->find("row:ps3pkg:" + g + ":out\"") != std::string::npos && pg->find("ps3pkg:" + g + ":elf") == std::string::npos &&
-                  pg->find("ps3pkg:" + g + ":update") == std::string::npos && pg->find("\"PS3 package: where it goes\"") != std::string::npos,
-              pg == &u2_page ? "un_page multiplayer: PS3 package maker rows" : "un_page u3mp: PS3 package maker rows");
+    for (const std::string g : {"u2", "u3"}) {
+        const std::string tab = g == "u2" ? "multiplayer" : "u3mp", what = "un_page " + tab + ": ";
+        auto open = [&](const std::string &config) {
+            return text([&](char *o, int c) { return page(tab.c_str(), ("{\"config\": {" + config + "}, \"ini\": {}}").c_str(), o, c); }, status);
+        };
+        auto holds = [](const std::string &pg, const std::string &part) { return pg.find(part) != std::string::npos; };
+        const std::string setup = open(""), done = open("\"mp_setup\": \"done\""), crossplay = open("\"mp_section\": \"crossplay\""),
+                          storage = open("\"mp_section\": \"storage\"");
+        check(holds(setup, "\"PS4 update 1.02\"") && holds(setup, "\"PS3 Game\""), (what + "setup step names").c_str());
+        check(holds(setup, "native:tools:install_update_pkg"), (what + "Install from PKG").c_str());
+        check(holds(crossplay, "row:ps3pkg:" + g + ":out\"") && !holds(crossplay, "ps3pkg:" + g + ":elf") &&
+                  !holds(crossplay, "ps3pkg:" + g + ":update") && holds(crossplay, "\"PS3 package: where it goes\""),
+              (what + "PS3 package maker rows").c_str());
+        check(holds(storage, "row:keep_ps3") && !holds(storage, "row:ps3pkg:") && !holds(storage, "\"PS4 update 1.02\"") &&
+                  !holds(setup, "row:keep_ps3") && !holds(crossplay, "row:keep_ps3"), (what + "one section at a time").c_str());
+        check(holds(setup, "box:import") && holds(done, "box:account"), (what + "the section it opens at").c_str());
+        const std::string r = text([&](char *o, int c) {
+            return page_act(tab.c_str(), ("native:" + tab + ":section:storage").c_str(), "button", "null", state.c_str(), o, c); }, status);
+        json::Value v;
+        const bool saved = status == 0 && json::parse(r, v) && v.get("config") && v.get("config")->get("mp_section") &&
+                           v.get("config")->get("mp_section")->s == "storage";
+        check(saved, ("un_page_act " + tab + " section").c_str(), saved ? "" : r);
     }
     for (const char *game : {"multiplayer", "u3mp"}) {
         const std::string id = std::string("native:") + game + ":voice";

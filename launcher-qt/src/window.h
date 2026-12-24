@@ -89,6 +89,7 @@ private:
     void chrome();
     void buildCards(const QVariantList &games);
     void buildTabs(const QVariantList &tabs);
+    void showPage();
     void buildSidebar();
     void setSidebarFolded(bool folded);   // the side bar's menu button: icons only, or icons with names
     qreal sidebarWidth() const;
@@ -130,6 +131,9 @@ private:
     MessageDialog *m_dialog;
     QShortcut *m_padEscape;
     QVariantList m_games, m_tabs;
+    QVariantMap m_sections;                 // the shown page's own sections (Multiplayer), empty: none
+    QQuickRectangle *m_sectionCard = nullptr;   // their list, a second side bar left of the page
+    QQuickColumn *m_sectionList = nullptr;
     bool m_closing = false;
 };
 

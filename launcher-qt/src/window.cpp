@@ -607,6 +607,17 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
     buildSidebar();
     buildTitleButtons();
 
+    m_sectionCard = rect(m_layout, theme::card);   // the shown page's own sections (showPage)
+    m_sectionCard->setRadius(theme::radiusCard);
+    border(m_sectionCard, theme::cardLine);
+    m_sectionCard->setZ(1);   // over the page's empty left edge, which draws the window background
+    m_sectionCard->setWidth(theme::sectionsWidth);
+    m_sectionList = column(m_sectionCard, 4);
+    m_sectionList->setPosition(QPointF(8, 8));
+    m_sectionList->setProperty("navZone", 3);
+    m_sectionList->setProperty("navColumn", true);
+    connect(m_sectionList, &QQuickItem::implicitHeightChanged, m_sectionCard,
+            [this] { m_sectionCard->setHeight(m_sectionList->implicitHeight() + 16); });
     m_page = new PageView(m_layout, m_background, backgroundTint);
     buildFooter();
     buildGrips();
@@ -654,7 +665,7 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
     connect(this, &QWindow::heightChanged, this, resized);
     contentItem()->setSize(QSizeF(width(), height()));
     connect(backend, &Backend::chromeChanged, this, &LauncherWindow::chrome);
-    connect(backend, &Backend::pageChanged, this, [this] { m_page->setPage(m_backend->page(), m_backend->tab()); });
+    connect(backend, &Backend::pageChanged, this, &LauncherWindow::showPage);
     connect(backend, &Backend::messageRequested, this,
             [this](int dialog, const QString &kind, const QString &title, const QString &message, const QString &detail) {
                 m_dialog->ask(dialog, kind, title, message, detail);
@@ -663,7 +674,7 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
     navigator->setup(m_layout, m_dialog);   // controller and keyboard navigation (navigator.cpp)
     layout();
     chrome();
-    m_page->setPage(backend->page(), backend->tab());
+    showPage();
 }
 
 // A window that is still shown when the program ends (an exit that does not go through Backend::finished, which hides
@@ -677,8 +688,9 @@ LauncherWindow::~LauncherWindow()
 }
 
 // The window: the side bar on the left (full height), and right of it the header art (168) with the selected game
-// and the game cards, the page (the rest) and the floating PLAY bar with a gap under it. The title buttons sit in the
-// top right corner; thin grips along the edges resize the window (none while it is maximized).
+// and the game cards, the page (the rest; a page's own sections, when it has some, are listed on its left) and the
+// floating PLAY bar with a gap under it. The title buttons sit in the top right corner; thin grips along the edges
+// resize the window (none while it is maximized).
 void LauncherWindow::layout()
 {
     const qreal w = contentItem()->width(), h = contentItem()->height(), s = sidebarWidth();
@@ -688,8 +700,14 @@ void LauncherWindow::layout()
     m_hero->setSize(QSizeF(w - s, 168));
     const qreal pageTop = 176;
     const qreal pageHeight = std::max<qreal>(0, h - pageTop - 10 - 76 - 16);
-    m_page->setPosition(QPointF(s, pageTop));
-    m_page->setSize(QSizeF(w - s, pageHeight));
+    // the page's own sections, when it has some: the same gap to the side bar as to the page's cards (which start one
+    // gutter into the page)
+    constexpr qreal gap = 16;
+    const qreal beside = m_sections.isEmpty() ? 0 : gap + theme::sectionsWidth + gap - theme::gutter;
+    m_sectionCard->setVisible(!m_sections.isEmpty());
+    m_sectionCard->setPosition(QPointF(s + gap, pageTop));
+    m_page->setPosition(QPointF(s + beside, pageTop));
+    m_page->setSize(QSizeF(w - s - beside, pageHeight));
     m_footer->setPosition(QPointF(s + theme::gutter, pageTop + pageHeight + 10));
     m_footer->setSize(QSizeF(w - s - 2 * theme::gutter, 76));
     m_titleButtons->setPosition(QPointF(w - 3 * 40 - 2 * 4 - 10, 8));   // three 40 px buttons, 4 apart
@@ -984,6 +1002,24 @@ static void paintTabIcon(QPainter *p, const QString &name, const QColor &c)
         p->drawArc(QRectF(2, 11, 11, 10), 0, 180 * 16);
         p->drawEllipse(QPointF(14, 7.5), 2.3, 2.3);
         p->drawArc(QRectF(11.5, 11.5, 7.5, 8), 20 * 16, 140 * 16);
+    } else if (name == "import") {   // an arrow into a tray
+        p->drawLine(QPointF(10, 2.5), QPointF(10, 12));
+        p->drawPolyline(QPolygonF({{6.2, 8.4}, {10, 12.2}, {13.8, 8.4}}));
+        p->drawPolyline(QPolygonF({{2.5, 12.5}, {2.5, 17}, {17.5, 17}, {17.5, 12.5}}));
+    } else if (name == "account") {   // one player
+        p->drawEllipse(QPointF(10, 6.5), 3.4, 3.4);
+        p->drawArc(QRectF(3.5, 11.8, 13, 12), 10 * 16, 160 * 16);
+    } else if (name == "crossplay") {   // two arrows, one each way
+        p->drawLine(QPointF(3, 6.5), QPointF(16.5, 6.5));
+        p->drawPolyline(QPolygonF({{13.2, 3.2}, {16.5, 6.5}, {13.2, 9.8}}));
+        p->drawLine(QPointF(3.5, 13.5), QPointF(17, 13.5));
+        p->drawPolyline(QPolygonF({{6.8, 10.2}, {3.5, 13.5}, {6.8, 16.8}}));
+    } else if (name == "storage") {   // a stack of disks
+        p->drawEllipse(QRectF(3, 2.5, 14, 5));
+        p->drawLine(QPointF(3, 5), QPointF(3, 15));
+        p->drawLine(QPointF(17, 5), QPointF(17, 15));
+        p->drawArc(QRectF(3, 7.5, 14, 5), 180 * 16, 180 * 16);
+        p->drawArc(QRectF(3, 12.5, 14, 5), 180 * 16, 180 * 16);
     } else if (name == "discord") {   // a speech bubble
         p->drawPolygon(QPolygonF({{3.5, 3.5}, {16.5, 3.5}, {17.5, 4.5}, {17.5, 13}, {16.5, 14}, {9, 14}, {5, 17.5},
                                   {5.5, 14}, {3.5, 14}, {2.5, 13}, {2.5, 4.5}}));
@@ -1004,89 +1040,124 @@ static void paintTabIcon(QPainter *p, const QString &name, const QColor &c)
     }
 }
 
-// One entry per tab, its icon on the left. The shown one is gold on a gold-tinted plate with a gold bar at its left edge; a locked one
-// (until the setup is done) is dim with a small lock and does nothing.
+// One entry of a side bar: its icon on the left (paintTabIcon), alone and centred while the bar is folded, then its
+// name. The shown one is gold on a gold-tinted plate with a gold bar at its left edge; a locked one (until the setup is
+// done) is dim with a small lock and does nothing. open: what a click or A / Enter does.
+static void sidebarEntry(QQuickItem *list, qreal width, const QString &name, const QString &title, const QString &navId,
+                         bool selected, bool locked, bool folded, const std::function<void()> &open)
+{
+    // RELEASE NOTES sits over LAUNCHER at the bottom, in the accent colour: a gold name on a faint gold plate (shown:
+    // the same as any shown tab, with the gold bar and a stronger plate). DISCORD sits over it the same way in
+    // Discord's blue.
+    const bool discord = name == "discord", accent = name == "release_notes" || discord;
+    auto *plate = rect(list);
+    plate->setSize(QSizeF(width, 42));
+    plate->setRadius(10);
+    auto *bar = rect(plate, discord ? theme::discord : theme::gold);   // the shown entry's mark
+    bar->setSize(QSizeF(3, 20));
+    bar->setRadius(1.5);
+    bar->setPosition(QPointF(folded ? 4 : 9, 11));   // inset from the plate's edge
+    bar->setVisible(selected);
+    auto color = std::make_shared<QColor>(theme::muted);
+    auto *icon = new PaintedItem(plate, [name, color](QPainter *p, qreal, qreal) { paintTabIcon(p, name, *color); });
+    icon->setSize(QSizeF(20, 20));
+    icon->setX(folded ? (width - 20) / 2 : 22);
+    vcenter(icon, plate);
+    auto *label = text(plate, title, theme::muted, theme::fontRowTitle, sansSemi);
+    left(label, plate, QQuickAnchors::LeftAnchor, 52);
+    vcenter(label, plate);
+    label->setVisible(!folded);
+    if (locked && !folded) {   // a small padlock at the right end
+        auto *lock = new PaintedItem(plate, [](QPainter *p, qreal w, qreal h) {
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setPen(QPen(theme::dim, 1.4));
+            p->setBrush(Qt::NoBrush);
+            p->drawArc(QRectF(w / 2 - 3.5, 1, 7, 8), 0, 180 * 16);
+            p->drawLine(QPointF(w / 2 - 3.5, 5), QPointF(w / 2 - 3.5, 7));
+            p->drawLine(QPointF(w / 2 + 3.5, 5), QPointF(w / 2 + 3.5, 7));
+            p->setBrush(theme::dim);
+            p->setPen(Qt::NoPen);
+            p->drawRoundedRect(QRectF(w / 2 - 5, 7, 10, h - 8), 1.5, 1.5);
+        });
+        lock->setSize(QSizeF(12, 15));
+        right(lock, plate, QQuickAnchors::RightAnchor, 14);
+        vcenter(lock, plate);
+    }
+    auto *m = mouseArea(plate, true, locked ? Qt::ArrowCursor : Qt::PointingHandCursor);
+    auto look = [plate, label, icon, color, m, selected, locked, accent, discord](bool animated) {
+        const bool hover = m->hovered() && !locked;
+        // hover: a dark plate (the owner preferred it to grey), fading from and to clear black so no grey shows
+        if (discord) {   // a blue name on a faint blue plate
+            animate(plate, "color", QColor(selected ? "#405865f2" : hover ? "#335865f2" : "#245865f2"), 120,
+                    QEasingCurve::Linear, animated);
+            label->setColor(hover && !selected ? theme::discordHi : theme::discordText);
+            *color = label->color();
+            icon->update();
+            return;
+        }
+        const QColor rest = accent ? QColor(hover ? "#1fe8b23e" : "#12e8b23e") : QColor(hover ? "#80000000" : "#00000000");
+        animate(plate, "color", selected ? QColor("#26e8b23e") : rest, 120, QEasingCurve::Linear, animated);
+        label->setColor(locked ? theme::dim
+                        : selected || accent ? (hover && !selected ? theme::goldHi : theme::gold)
+                                             : (hover ? theme::text : theme::muted));
+        *color = label->color();
+        icon->update();
+    };
+    look(false);
+    QObject::connect(m, &QQuickMouseArea::hoveredChanged, plate, [look] { look(true); });
+    if (!locked) {
+        QObject::connect(m, &QQuickMouseArea::clicked, plate, open);
+        navTarget(plate, navId, open);
+        focusRing(plate, 2, 12);
+    }
+}
+
+static void clearEntries(QQuickItem *list)
+{
+    for (QQuickItem *child : list->childItems()) {
+        child->setParentItem(nullptr);
+        child->deleteLater();
+    }
+}
+
 void LauncherWindow::buildTabs(const QVariantList &tabs)
 {
-    for (QQuickItem *r : {static_cast<QQuickItem *>(m_navColumn), static_cast<QQuickItem *>(m_navBottom)})
-        for (QQuickItem *child : r->childItems()) {
-            child->setParentItem(nullptr);
-            child->deleteLater();
-        }
+    clearEntries(m_navColumn);
+    clearEntries(m_navBottom);
     for (const QVariant &v : tabs) {
         const QVariantMap tab = v.toMap();
         const QString name = tab.value("name").toString();
-        const bool selected = truthy(tab.value("selected")), locked = truthy(tab.value("locked"));
         const QVariant shown = tab.value("visible");
         if (shown.isValid() && !shown.isNull() && !truthy(shown))
             continue;
-        // RELEASE NOTES sits over LAUNCHER at the bottom, in the accent colour: a gold name on a faint gold plate (shown:
-        // the same as any shown tab, with the gold bar and a stronger plate). DISCORD sits over it the same way in
-        // Discord's blue.
-        const bool discord = name == "discord", accent = name == "release_notes" || discord;
-        QQuickColumn *list = name == "launcher" || accent ? m_navBottom : m_navColumn;
-        auto *plate = rect(list);
-        plate->setSize(QSizeF(sidebarWidth() - 24, 42));
-        plate->setRadius(10);
-        auto *bar = rect(plate, discord ? theme::discord : theme::gold);   // the shown tab's mark
-        bar->setSize(QSizeF(3, 20));
-        bar->setRadius(1.5);
-        bar->setPosition(QPointF(m_folded ? 4 : 9, 11));   // inset from the plate's edge
-        bar->setVisible(selected);
-        // the icon: alone and centred while the side bar is folded, else left of the name
-        auto color = std::make_shared<QColor>(theme::muted);
-        auto *icon = new PaintedItem(plate, [name, color](QPainter *p, qreal, qreal) { paintTabIcon(p, name, *color); });
-        icon->setSize(QSizeF(20, 20));
-        icon->setX(m_folded ? (sidebarWidth() - 24 - 20) / 2 : 22);
-        vcenter(icon, plate);
-        auto *label = text(plate, titleCase(tab.value("label").toString()), theme::muted, theme::fontRowTitle, sansSemi);
-        left(label, plate, QQuickAnchors::LeftAnchor, 52);
-        vcenter(label, plate);
-        label->setVisible(!m_folded);
-        if (locked && !m_folded) {   // a small padlock at the right end
-            auto *lock = new PaintedItem(plate, [](QPainter *p, qreal w, qreal h) {
-                p->setRenderHint(QPainter::Antialiasing);
-                p->setPen(QPen(theme::dim, 1.4));
-                p->setBrush(Qt::NoBrush);
-                p->drawArc(QRectF(w / 2 - 3.5, 1, 7, 8), 0, 180 * 16);
-                p->drawLine(QPointF(w / 2 - 3.5, 5), QPointF(w / 2 - 3.5, 7));
-                p->drawLine(QPointF(w / 2 + 3.5, 5), QPointF(w / 2 + 3.5, 7));
-                p->setBrush(theme::dim);
-                p->setPen(Qt::NoPen);
-                p->drawRoundedRect(QRectF(w / 2 - 5, 7, 10, h - 8), 1.5, 1.5);
-            });
-            lock->setSize(QSizeF(12, 15));
-            right(lock, plate, QQuickAnchors::RightAnchor, 14);
-            vcenter(lock, plate);
-        }
-        auto *m = mouseArea(plate, true, locked ? Qt::ArrowCursor : Qt::PointingHandCursor);
-        auto look = [plate, label, icon, color, m, selected, locked, accent, discord](bool animated) {
-            const bool hover = m->hovered() && !locked;
-            // hover: a dark plate (the owner preferred it to grey), fading from and to clear black so no grey shows
-            if (discord) {   // a blue name on a faint blue plate
-                animate(plate, "color", QColor(selected ? "#405865f2" : hover ? "#335865f2" : "#245865f2"), 120,
-                        QEasingCurve::Linear, animated);
-                label->setColor(hover && !selected ? theme::discordHi : theme::discordText);
-                *color = label->color();
-                icon->update();
-                return;
-            }
-            const QColor rest = accent ? QColor(hover ? "#1fe8b23e" : "#12e8b23e") : QColor(hover ? "#80000000" : "#00000000");
-            animate(plate, "color", selected ? QColor("#26e8b23e") : rest, 120, QEasingCurve::Linear, animated);
-            label->setColor(locked ? theme::dim
-                            : selected || accent ? (hover && !selected ? theme::goldHi : theme::gold)
-                                                 : (hover ? theme::text : theme::muted));
-            *color = label->color();
-            icon->update();
-        };
-        look(false);
-        connect(m, &QQuickMouseArea::hoveredChanged, plate, [look] { look(true); });
-        if (!locked) {
-            connect(m, &QQuickMouseArea::clicked, plate, [this, name] { m_backend->showTab(name); });
-            navTarget(plate, "tab:" + name, [this, name] { m_backend->showTab(name); });
-            focusRing(plate, 2, 12);
-        }
+        const bool atBottom = name == "launcher" || name == "release_notes" || name == "discord";
+        sidebarEntry(atBottom ? m_navBottom : m_navColumn, sidebarWidth() - 24, name, titleCase(tab.value("label").toString()),
+                     "tab:" + name, truthy(tab.value("selected")), truthy(tab.value("locked")), m_folded,
+                     [this, name] { m_backend->showTab(name); });
     }
+}
+
+// The shown tab's page. A page with sections of its own (Multiplayer: Import, Account, ...) starts with their list
+// ("sections", pages.cpp mp_layout): it becomes a second side bar left of the page, which holds the open one. Each
+// section keeps its own scroll position.
+void LauncherWindow::showPage()
+{
+    QVariantList page = m_backend->page();
+    QVariantMap sections;
+    if (!page.isEmpty() && page.first().toMap().value("t").toString() == "sections")
+        sections = page.takeFirst().toMap();
+    if (sections != m_sections) {
+        m_sections = sections;
+        clearEntries(m_sectionList);
+        for (const QVariant &v : sections.value("items").toList()) {
+            const QVariantMap s = v.toMap();
+            const QString id = s.value("id").toString();
+            sidebarEntry(m_sectionList, theme::sectionsWidth - 16, s.value("icon").toString(), s.value("title").toString(), id,
+                         truthy(s.value("selected")), false, false, [this, id] { m_backend->act(id, "button"); });
+        }
+        layout();
+    }
+    m_page->setPage(page, m_backend->tab() + ":" + sections.value("open").toString());
 }
 
 // Minimize, maximize (restore when maximized) and close, top right: rounded squares like the cards; close turns red.
