@@ -40,6 +40,7 @@
 #include <limits>
 #include <memory>
 #include <span>
+#include <utility>
 #include <sstream>
 #include <system_error>
 #include <vector>
@@ -49,6 +50,8 @@
 #endif
 
 namespace Vulkan {
+
+extern std::atomic<u64> g_gow3_async_ns; ///< grows with every shader or pipeline built in the background
 void DumpGpuCheckpoints(const Instance& instance); // vk_scheduler.cpp
 void DumpDeviceFault(const Instance& instance);
 
@@ -646,6 +649,36 @@ void Presenter::ComposeSplit(vk::CommandBuffer cmdbuf, Frame& frame, s32 screen)
     cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &done});
 }
 
+bool Presenter::HoldUnfinishedFrame() {
+    // GOW3_HOLD_UNFINISHED=0 shows every frame, as before.
+    static const bool wanted = [] {
+        const char* env = std::getenv("GOW3_HOLD_UNFINISHED");
+        return !(env && env[0] == '0');
+    }();
+    const u64 draws = Gow3Stats::draws.load(std::memory_order_relaxed);
+    const u64 missing = Gow3Stats::draws_without_shaders.load(std::memory_order_relaxed);
+    const u64 frame_draws = draws - std::exchange(last_draws, draws);
+    const u64 frame_missing = missing - std::exchange(last_draws_without_shaders, missing);
+    if (!wanted) {
+        return false;
+    }
+    const u64 now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now().time_since_epoch())
+                           .count();
+    const bool was_holding = unfinished_frames.Holding();
+    const bool hold = unfinished_frames.Hold(
+        frame_missing, frame_draws, g_gow3_async_ns.load(std::memory_order_relaxed), now_ms);
+    if (was_holding && !hold) {
+        std::printf("New scene: %llu frames (%llu ms) not shown while their shaders were built; "
+                    "%llu of %llu draws still missing\n",
+                    static_cast<unsigned long long>(unfinished_frames.HeldFrames()),
+                    static_cast<unsigned long long>(now_ms - unfinished_frames.StartMs()),
+                    static_cast<unsigned long long>(frame_missing),
+                    static_cast<unsigned long long>(frame_draws));
+    }
+    return hold;
+}
+
 Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& attribute,
                                VAddr cpu_address, s32 split_screen) {
     // gow3: GOW3_FRAME_DUMP_TRIGGER=<file>: when the file exists it is removed and this frame's
@@ -656,8 +689,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // gow3 20 Oct 2026 (idle CPU): the file is looked for at most every 250 ms. A remove() per
     // frame (a failed file open in the kernel) was 0.6% of the GPU thread with diagnostics on.
     static auto next_dump_check = std::chrono::steady_clock::time_point{};
+    const bool unfinished = HoldUnfinishedFrame();
     bool frame_dump = false;
-    if (frame_dump_trigger) {
+    if (frame_dump_trigger && !unfinished) { // the dump is of a frame that is shown
         const auto now = std::chrono::steady_clock::now();
         if (now >= next_dump_check) {
             next_dump_check = now + std::chrono::milliseconds(250);
@@ -675,6 +709,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     }
 
     Frame* frame = GetRenderFrame();
+    frame->unfinished = unfinished;
 
     const auto frame_subresources = vk::ImageSubresourceRange{
         .aspectMask = vk::ImageAspectFlagBits::eColor,
@@ -1293,6 +1328,11 @@ bool Presenter::Draw(Frame* frame, bool is_game_frame) {
     if (save_picture.in_flight == frame->present_done) {
         save_picture.in_flight = nullptr;
     }
+    // gow3: most of a new scene is still missing: the picture before it stays up.
+    if (frame->unfinished) {
+        return false;
+    }
+
     // gow3: a minimized window has no pixels on Windows (0x0); keep the swapchain and skip
     // presenting until the window is restored.
     if (window.GetWidth() == 0 || window.GetHeight() == 0) {
@@ -1520,6 +1560,7 @@ Frame* Presenter::GetRenderFrame() {
         frame = free_queue.front();
         free_queue.pop();
     }
+    frame->unfinished = false;
 
     const vk::Device device = instance.GetDevice();
     vk::Result result{};

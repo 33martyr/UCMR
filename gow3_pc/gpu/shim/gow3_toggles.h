@@ -379,6 +379,8 @@ inline std::atomic<std::uint64_t> draws{0}, dispatches{0}, submissions{0};
 /// (Rasterizer::DrawWithoutEffect), quad lists drawn as triangle lists (vk_quad_list.h), and draws
 /// recorded with tessellation stages (quad and rectangle lists drawn as patches, and the game's own
 /// patches): on MoltenVK each of those splits its render pass. Running totals for "Perf frames".
+/// Draws left out because their shaders were still being built in the background.
+inline std::atomic<std::uint64_t> draws_without_shaders{0};
 inline std::atomic<std::uint64_t> draws_without_effect{0}, quad_lists_as_triangles{0}, tessellated_draws{0};
 /// Frames the GPU command thread has started (display pass), for per-frame diagnostics.
 inline std::atomic<std::uint64_t> gpu_frames{0};
