@@ -8,16 +8,20 @@ and the release stays a draft. A release without signatures is never offered to 
 
 **Where they are:** in the release's description, as its last line, a comment the release page does not show:
 `<!-- [](ucmr-signatures <file>=<Base64> ...) -->`. While the release is a draft they are files, `<file>.sig`; the job
-that publishes it moves them. The x64 Windows package keeps its `.sig` file as well, in every release: the Windows
-launchers up to 0.86.103 have the launcher core of 0.86.087, which finds updates only by that file. Do not remove it.
+that publishes it moves them.
 
 **Editing the notes of a published release: keep that line.** Without it launchers are no longer offered the release.
 (`gh release edit --notes` replaces the whole description; read it first and add the line again.)
 
-**The bridge** (Linux, macOS, Windows on Arm): the launcher of 0.86.087 looks for `.sig` files
+**The bridge:** the launcher of 0.86.087 looks for `.sig` files
 only and skips releases without them. So the first release with hidden signatures also keeps the `.sig` files of the packages a launcher installs: 0.86.087 updates to it, and from
 there to the newest one. Keep those files. The script makes another bridge by itself when none is left among the 100
 releases a launcher looks through. `test_publish.sh` tests all this in the Linux build.
+
+On x64 Windows every launcher up to 0.86.103 has the launcher core of 0.86.087, and the releases made before the
+script stopped keeping it have that package's `.sig` file. Those from 0.86.105 on are the bridges there: keep
+`UCMR_windows_x64.zip.sig` on them. They are newer than the other systems' bridge, so the script's next bridge
+(which keeps every package's file) comes before they leave the 100 releases.
 
 | File | What it is |
 |---|---|
