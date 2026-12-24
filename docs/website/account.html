@@ -19,29 +19,29 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..900&display=swap">
   <link rel="stylesheet" href="styles.css">
 </head>
-<body>
+<body class="desert">
   <a class="skip" href="#main">Skip to content</a>
   <header class="top">
-    <div class="shell top__in">
+    <div class="top__in">
       <a class="brand" href="index.html">UCMR</a>
       <button class="menu-button" type="button" aria-expanded="false" aria-controls="menu">Menu</button>
       <nav class="menu" id="menu" aria-label="Main">
-        <a href="index.html#download">Download</a>
-        <a href="index.html#crossplay">Crossplay</a>
-        <a href="index.html#guide">Setup guide</a>
+        <a href="download.html">Download</a>
+        <a href="crossplay.html">Crossplay</a>
+        <a href="guide.html">Setup guide</a>
         <a href="account.html" aria-current="page">RPCN account</a>
         <a href="https://discord.com/invite/T545xWcpSw">Discord</a>
       </nav>
     </div>
   </header>
 
-  <main class="shell account" id="main">
+  <main class="page shell account" id="main">
     <div>
       <h1>Create an RPCN account</h1>
       <p class="lede">RPCN is the free community service that replaces PlayStation Network. One account signs you in on PC, on PS3 and in RPCS3.</p>
     </div>
 
-    <section class="panel" aria-label="Account form">
+    <section class="panel glass" aria-label="Account form">
       <div id="offline" hidden>
         <h2>Create it in the launcher</h2>
         <p class="lede">Sign-up on this page is not available right now. In UCMR, open the <strong>MULTIPLAYER</strong> tab, choose the RPCN server and press <strong>CREATE ACCOUNT</strong>.</p>
@@ -108,7 +108,7 @@
           <li><span>Press <strong>CONNECT</strong>, then <strong>PLAY</strong>.</span></li>
         </ol>
         <div class="done__actions">
-          <a class="button" href="index.html#guide">Setup guide</a>
+          <a class="button" href="guide.html">Setup guide</a>
           <button class="button button--line" type="button" id="again">Create another</button>
         </div>
       </div>
@@ -128,7 +128,6 @@
       <nav aria-label="More">
         <a href="https://github.com/UC-Resurrected/UCMR">Source on GitHub</a>
         <a href="https://github.com/UC-Resurrected/UCMR/releases">All releases</a>
-        <a href="https://discord.com/invite/T545xWcpSw">Discord</a>
       </nav>
     </div>
   </footer>
