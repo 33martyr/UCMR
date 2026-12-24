@@ -545,6 +545,25 @@ void install_variation_open(int &installed) {
     ++installed;
 }
 
+// ---- team tables: no glow around the winners -----------------------------------------------------------------
+// The table control asks its list for the property 0xe8e8f07c; the results' lists answer 1 for the winning team, and
+// the control draws a glow in the team's colour around that table (0x58cadf..0x58cc45, 0x5b6170). PS3 has it as
+// well (0x3fbb98); here it shows as a see-through octagon behind the box, and the owner wants none (24 Dec 2026).
+// The jump that skips it when the answer is 0 is taken always.
+constexpr uint64_t kGlowTest = 0x58cada;   // call [rax+0x60]; test eax,eax; je 0x58cc45
+
+void install_no_winner_glow(int &installed) {
+    static const unsigned char want[] = {0xff, 0x50, 0x60, 0x85, 0xc0, 0x0f, 0x84, 0x60, 0x01, 0x00, 0x00};
+    static const unsigned char always[] = {0xe9, 0x61, 0x01, 0x00, 0x00, 0x90};   // jmp to the same place; nop
+    if (!image.matches(kGlowTest, want, sizeof want)) {
+        log("menu draw: table glow test 0x%llx differs, the winners' table keeps its glow", (unsigned long long)kGlowTest);
+        return;
+    }
+    std::memcpy(image.base + kGlowTest + 5, always, sizeof always);
+    log("menu draw: no glow around the winners' table");
+    ++installed;
+}
+
 // ---- leaderboard list: no white outline -----------------------------------------------------------------------
 // The table control (kind 10, draw 0x58c7a0) asks its list object for named properties (virtual +0x60: row, id).
 // While the answer to 0xffce262d is 0 it draws an opaque white 20-unit outline around the table and its title tab
@@ -680,6 +699,7 @@ void install_menudraw(int &installed) {
     install_carousel_open(installed);
     install_dropdown_rows(installed);
     install_variation_open(installed);
+    install_no_winner_glow(installed);
     install_leaderboard_outline(installed);
     install_leaderboard_title(installed);
     install_friends_row_pitch(installed);
