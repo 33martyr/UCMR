@@ -9,11 +9,13 @@
 // object's first bytes. Nothing changes for waits that end. Found by its bytes.
 #include "u3fix.h"
 #include "u3fix_hook.h"
+#include "caller_walk.h"
 #include "../../gpu/shim/gow3_toggles.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 
@@ -33,16 +35,34 @@ bool in_image(uint64_t a) {
     return a >= base && a < base + g_size;
 }
 
-bool readable(const void *p, size_t n) {
+// whether n bytes at p can be read, and which addresses the same answer covers
+bool readable(const void *p, size_t n, ReadableSpan &span) {
 #ifdef _WIN32
     MEMORY_BASIC_INFORMATION info;
     if (!p || !VirtualQuery(p, &info, sizeof info) || info.State != MEM_COMMIT) return false;
     if (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
-    const uintptr_t end = reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize;
-    return reinterpret_cast<uintptr_t>(p) + n <= end;
+    span.lo = reinterpret_cast<uintptr_t>(info.BaseAddress);
+    span.hi = span.lo + info.RegionSize;
+    return reinterpret_cast<uintptr_t>(p) + n <= span.hi;
 #else
+    span.lo = 0;
+    span.hi = UINTPTR_MAX;
     return p != nullptr && n > 0;
 #endif
+}
+
+bool readable(const void *p, size_t n) {
+    ReadableSpan span;
+    return readable(p, n, span);
+}
+
+// one more return address on the text
+void add_caller(char *chain, size_t size, size_t &used, uint64_t ret) {
+    if (in_image(ret))
+        used += std::snprintf(chain + used, size - used, " guest %#llx",
+                              static_cast<unsigned long long>(ret - reinterpret_cast<uint64_t>(g_image)));
+    else
+        used += std::snprintf(chain + used, size - used, " %#llx", static_cast<unsigned long long>(ret));
 }
 
 // the guest return addresses up the frame chain, as text
@@ -50,12 +70,7 @@ void describe(char *chain, size_t size, const uint64_t *f) {
     size_t used = 0;
     chain[0] = 0;
     for (int i = 0; i < 8 && readable(f, 16) && used < size; i++) {
-        const uint64_t ret = f[1];
-        if (in_image(ret))
-            used += std::snprintf(chain + used, size - used, " guest %#llx",
-                                  static_cast<unsigned long long>(ret - reinterpret_cast<uint64_t>(g_image)));
-        else
-            used += std::snprintf(chain + used, size - used, " %#llx", static_cast<unsigned long long>(ret));
+        add_caller(chain, size, used, f[1]);
         const uint64_t *next = reinterpret_cast<const uint64_t *>(f[0]);
         if (next <= f) break;
         f = next;
@@ -160,6 +175,9 @@ struct JobWait {
     int gone = 0;        // that life ended: 1 given back short of the target, 2 its give-back not kept
     std::chrono::steady_clock::time_point since;
     bool reported = false;
+    bool raw = false;   // the callers are kept as addresses, not yet as text (Gow3Ab::job_wait_direct)
+    unsigned raw_count = 0;
+    uint64_t raw_callers[8] = {};
     char chain[256] = {};
 };
 JobWait g_job_waits[128];
@@ -179,6 +197,18 @@ bool reached(const unsigned char *counter, int64_t target, int mode, int64_t &va
     if (!readable(counter + 0x20, 8)) return true;
     std::memcpy(&value, counter + 0x20, 8);
     return mode == 1 ? value <= target : value == target;
+}
+
+// the record's callers as text, made when a report first needs it (waits locked)
+const char *callers_text(JobWait &w) {
+    if (w.raw) {
+        size_t used = 0;
+        w.chain[0] = 0;
+        for (unsigned i = 0; i < w.raw_count && used < sizeof w.chain; i++)
+            add_caller(w.chain, sizeof w.chain, used, w.raw_callers[i]);
+        w.raw = false;
+    }
+    return w.chain;
 }
 
 uint32_t life_of(const unsigned char *counter) {
@@ -215,7 +245,7 @@ bool life_ended(JobWait &w, bool at_checker) {
                     n, static_cast<const void *>(w.counter), w.life, w.mode == 1 ? "at most" : "exactly",
                     static_cast<long long>(w.target), waited, back.ms_ago, static_cast<unsigned long long>(back.who),
                     static_cast<long long>(back.value), static_cast<unsigned long long>(back.unfinished),
-                    life_of(w.counter), w.chain, queues, story);
+                    life_of(w.counter), callers_text(w), queues, story);
         std::fflush(stdout);
     }
     return false;
@@ -223,10 +253,25 @@ bool life_ended(JobWait &w, bool at_checker) {
 
 // The wait is recorded; the stub always goes on to the job system's wait (a counter below 0 is settled by the checker,
 // stuck_counter.cpp, once no job counted on it is left). Returns 1 only to skip that wait, which nothing asks for now.
+// gow3 22 Dec 2026: the job workers come here thousands of times a second, and up to nine VirtualQuery system calls
+// and the callers' text, most of it under the records' lock, took 2-3 % of every worker. Now the counter is read
+// directly (the engine's loop, the caller, read the same word just before), the callers are walked before the lock with
+// a query or none and kept as addresses, and their text is made when a report needs it. GOW3_JOB_WAIT_DIRECT=0: as before.
 __attribute__((sysv_abi)) int job_counter_wait(const unsigned char *counter, int64_t target, int mode,
                                                const uint64_t *frame) {
     int64_t value = 0;
-    if (reached(counter, target, mode, value)) return 0;
+    uint64_t callers[8] = {};
+    unsigned caller_count = 0;
+    const bool direct = Gow3Ab::job_wait_direct.load(std::memory_order_relaxed);
+    if (direct) {
+        value = __atomic_load_n(reinterpret_cast<const int64_t *>(counter + 0x20), __ATOMIC_ACQUIRE);
+        if (mode == 1 ? value <= target : value == target) return 0;
+        caller_count = walk_callers(frame, callers, 8, [](const uint64_t *f, ReadableSpan &span) {
+            return readable(f, 16, span);
+        });
+    } else if (reached(counter, target, mode, value)) {
+        return 0;
+    }
     const uint32_t life = g_by_life ? life_of(counter) : 0;
     lock_waits();
     JobWait *slot = nullptr, *ended = nullptr;
@@ -246,7 +291,13 @@ __attribute__((sysv_abi)) int job_counter_wait(const unsigned char *counter, int
         slot->gone = 0;
         slot->since = std::chrono::steady_clock::now();
         slot->reported = false;
-        describe(slot->chain, sizeof slot->chain, frame);
+        slot->raw = direct;
+        if (direct) {
+            slot->raw_count = caller_count;
+            std::memcpy(slot->raw_callers, callers, sizeof callers);
+        } else {
+            describe(slot->chain, sizeof slot->chain, frame);
+        }
     }
     unlock_waits();
     return 0;
@@ -266,7 +317,8 @@ void check_job_waits() {
             if (g_by_life && !w.gone && life_of(w.counter) != w.life && life_ended(w, true)) continue;
             // a wait that can never end is settled (stuck_counter.cpp), after the report below
             consider_stuck_wait(w.counter, w.target, w.mode, value,
-                                std::chrono::duration_cast<std::chrono::milliseconds>(now - w.since).count(), w.chain);
+                                std::chrono::duration_cast<std::chrono::milliseconds>(now - w.since).count(),
+                                callers_text(w));
             if (w.reported || now - w.since < std::chrono::seconds(3)) continue;
             w.reported = true;
             char queues[128], story[1200];
@@ -282,7 +334,7 @@ void check_job_waits() {
             std::printf("Uncharted 3: job waiting over 3 s: counter %p value %lld, waiting for %s %lld%s; callers%s; "
                         "jobs queued per priority: %s; history: %s\n",
                         static_cast<const void *>(w.counter), static_cast<long long>(value),
-                        w.mode == 1 ? "at most" : "exactly", static_cast<long long>(w.target), life, w.chain, queues,
+                        w.mode == 1 ? "at most" : "exactly", static_cast<long long>(w.target), life, callers_text(w), queues,
                         story);
             std::fflush(stdout);
         }
@@ -317,6 +369,8 @@ constexpr unsigned kLength = 10;   // mov edi + call
 bool install_counter_wait_log(unsigned char *image, uint64_t size) {
     const uint64_t at = find_unique(image, size, kSite, sizeof(kSite));
     if (at == kNotFound) return false;
+    // the waits that sleep at once (cond_sleepers.h): their gain is known for the job workers of this game only
+    if (!std::getenv("GOW3_COND_LIST")) Gow3Ab::cond_list = true;
     unsigned char *stub = stub_page_near(image, size);
     if (!stub) return false;
     g_image = image;

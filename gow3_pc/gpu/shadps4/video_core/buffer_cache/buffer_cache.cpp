@@ -32,6 +32,7 @@
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_memory_rules.h"
+#include "video_core/renderer_vulkan/vk_ring_reuse.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/texture_cache.h"
@@ -1988,6 +1989,25 @@ void BufferCache::LandGuarded(PendingReadback& readback, size_t piece, VAddr lo,
     const u8* data = readback.mapped + readback.offsets[piece] + (lo - address);
     const u8* before = readback.before.data() + readback.offsets[piece] + (lo - address);
     const u64 n = hi - lo;
+    // gow3 22 Dec 2026: the guest bytes are nearly always as they were when the readback was queued
+    // (Uncharted 3: no line kept in 112 windows of 5 s). One comparison in guest memory itself, the
+    // view TryReadBacking copies from, shows it without that copy and the test line by line (the
+    // two were 3% of the draw recording thread). Then no line has changed, `before` is what the
+    // guest holds, and the whole run lands. A byte that differs takes the path below, which decides
+    // on a copy of its own. The game may write here meanwhile: BytesEqual reads every byte once, so
+    // one value of each decides, as with the copy. (A library's memcmp may read a byte that differs
+    // once more and then call the run equal without having looked at the rest.)
+    // GOW3_LANDING_IN_PLACE=0: off.
+    if (Gow3Ab::landing_in_place.load(std::memory_order_relaxed)) {
+        const u8* now = memory->CopySource(lo, n);
+        if (now && Vulkan::BytesEqual(now, before, n)) {
+            Gow3Ab::Count(Gow3Ab::landings_in_place);
+            WriteBackGpuData(lo, data, n, &readback.rewritten);
+            UpdateLaterSnapshots(lo, hi, before);
+            return;
+        }
+        Gow3Ab::Count(Gow3Ab::landings_by_line);
+    }
     // The guest bytes now, through the backing view (the page may still be read-protected for
     // this readback). A local buffer: a fault in here may land readbacks again. With
     // GOW3_READBACK_POOL a buffer kept by this thread (the outermost landing only; nested ones,
@@ -2142,6 +2162,8 @@ void BufferCache::DownloadRangesAsync(std::span<const std::pair<VAddr, u64>> ran
         readback.span_lo = std::min(readback.span_lo, address);
         readback.span_hi = std::max(readback.span_hi, address + size);
     }
+    readback.in_order = readback.pieces;
+    PutInOrder(readback.in_order);
     // Readback guard: the guest bytes now, to tell the game's later writes from older data.
     // A snapshot memory can't be had for (#47: a laptop out of memory) is skipped: that readback
     // lands unguarded, as before 0.3.0, instead of the game stopping.
@@ -2674,6 +2696,41 @@ void BufferCache::SweepTracking() {
     }
 }
 
+void BufferCache::GpuRangesSubtractAll(std::span<const AddressRange> ranges) {
+    if (ranges.empty()) {
+        return;
+    }
+    // gow3 22 Dec 2026: about 23,000 ranges land in a second of Uncharted 3 multiplayer, and
+    // GpuRangesSubtract looks at all 512 cached adds for each of them (1.6% of the draw recording
+    // thread). One pass finds the same entries.
+    {
+        // Before the set loses the first range: a cached add has to be whole in the set. None is
+        // cached until the last range is out, since nobody else changes the set while a readback
+        // lands (CompleteReadbacks also walks it without the lock).
+        std::unique_lock lock{gpu_ranges_mutex};
+        ClearOverlapping(gpu_add_cache, ranges);
+        if (Gow3Ab::CheckNow()) {
+            const AddressRange range = ranges[ranges.size() / 2];
+            Gow3Ab::Checked(InOrder(ranges) &&
+                            std::ranges::none_of(gpu_add_cache, [&](const auto& entry) {
+                                return entry.size && entry.address < range.first + range.second &&
+                                       range.first < entry.address + entry.size;
+                            }));
+        }
+    }
+    // The GPU command thread looks ranges up under the shared lock: a few at a time, so that it
+    // never waits for a whole readback.
+    constexpr size_t RangesPerLock = 8;
+    for (size_t i = 0; i < ranges.size();) {
+        std::unique_lock lock{gpu_ranges_mutex};
+        for (const size_t end = std::min(i + RangesPerLock, ranges.size()); i < end; ++i) {
+            const auto [address, size] = ranges[i];
+            gpu_modified_ranges.Subtract(address, size);
+            gpu_spans.Drop(address, address + size);
+        }
+    }
+}
+
 void BufferCache::CompleteReadbacks(bool wait, u64 wait_until, std::source_location caller) {
     // Pages of a readback are read-protected once its submission is out: a read fault waits
     // for submitted work only (never for the command buffer this thread is still recording).
@@ -2760,10 +2817,21 @@ void BufferCache::CompleteReadbacks(bool wait, u64 wait_until, std::source_locat
                 WriteBackGpuData(lo, data + (lo - address), hi - lo, &readback.rewritten);
             });
         }
-        for (const auto& [address, size] : readback.pieces) {
-            readback.rewritten.ForEachNotInRange(address, size, [&](VAddr lo, size_t gap) {
-                GpuRangesSubtract(lo, gap);
-            });
+        if (Gow3Ab::landing_one_pass.load(std::memory_order_relaxed)) {
+            // The bytes of the pieces, each once and in address order.
+            boost::container::small_vector<AddressRange, 64> landed_ranges;
+            for (const auto& [address, size] : readback.in_order) {
+                readback.rewritten.ForEachNotInRange(address, size, [&](VAddr lo, size_t gap) {
+                    landed_ranges.emplace_back(lo, gap);
+                });
+            }
+            GpuRangesSubtractAll(landed_ranges);
+        } else {
+            for (const auto& [address, size] : readback.pieces) {
+                readback.rewritten.ForEachNotInRange(address, size, [&](VAddr lo, size_t gap) {
+                    GpuRangesSubtract(lo, gap);
+                });
+            }
         }
         {
             const auto now = std::chrono::steady_clock::now();
@@ -3752,7 +3820,22 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
     const auto* arena = GetArena(first_block, last_block);
     EnsureResident(arena, first_block, last_block);
     const u64 uploaded_before = Gow3Stats::buffer_upload_bytes.load(std::memory_order_relaxed);
-    SynchronizeMemory(arena, device_addr, size, is_written, is_texel_buffer);
+    // gow3 22 Dec 2026: a written range whose pages all hold GPU data and no CPU write since has
+    // nothing to upload and nothing to mark (MemoryTracker::IsRegionGpuOnly).
+    // GOW3_WRITTEN_SYNC_SKIP=0: off. GOW3_AB_TEST=1 synchronizes every 8th one all the same; an
+    // upload is wrong then.
+    const bool settled = is_written && Gow3Ab::written_sync_skip.load(std::memory_order_relaxed) &&
+                         memory_tracker->IsRegionGpuOnly(device_addr, size);
+    if (is_written) {
+        Gow3Ab::Count(settled ? Gow3Ab::written_syncs_skipped : Gow3Ab::written_syncs);
+    }
+    if (!settled) {
+        SynchronizeMemory(arena, device_addr, size, is_written, is_texel_buffer);
+    } else if (Gow3Ab::CheckNow()) {
+        SynchronizeMemory(arena, device_addr, size, is_written, is_texel_buffer);
+        Gow3Ab::Checked(Gow3Stats::buffer_upload_bytes.load(std::memory_order_relaxed) ==
+                        uploaded_before);
+    }
     if (stats) {
         auto& region = Stats().regions[RegionKey(device_addr)];
         ++region.arena_count;

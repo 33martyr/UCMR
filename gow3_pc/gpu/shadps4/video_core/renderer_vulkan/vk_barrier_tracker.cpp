@@ -25,6 +25,43 @@ bool BarrierTracker::FindRange(const AddressRange& range, Access access_type) co
     return node_index;
 }
 
+bool BarrierTracker::FreeAround(const AddressRange& range, Access access_type, u64& lo,
+                                u64& hi) const {
+    const u32 root_index = ComputeRootIndex(range, access_type);
+    if (!(root_mask_valid & (1ULL << (root_index - 1)))) {
+        return true;
+    }
+    // The way FindNode goes down. The ranges next to `range` on both sides lie on it: the last one
+    // passed on the left and the last one passed on the right (no two start at the same place: they
+    // do not overlap and none is empty, Runtime::AccessBuffer). A tree holds the ranges of several
+    // resources; those of others bound nothing.
+    u32 node_index = root_index;
+    while (node_index) {
+        const auto& node = nodes[node_index];
+        if (node.address_range.Overlaps(range)) {
+            return false;
+        }
+        const bool before = node.address_range < range;
+        if (node.address_range.resource == range.resource) {
+            if (before) {
+                lo = std::max(lo, node.address_range.range_end + 1);
+            } else {
+                hi = std::min(hi, node.address_range.range_start - 1);
+            }
+        }
+        node_index = node.Child(before);
+    }
+    return true;
+}
+
+u64 BarrierTracker::MergeGap() {
+    static const u64 merge_gap = [] {
+        const char* env = std::getenv("GOW3_TRACKER_MERGE_GAP");
+        return env ? u64(std::strtoull(env, nullptr, 10)) : u64(64);
+    }();
+    return merge_gap;
+}
+
 void BarrierTracker::InsertRange(const AddressRange& range, Access access_type) {
     u32 root_index = ComputeRootIndex(range, access_type);
     // gow3 17 Oct 2026: a range starting at most merge_gap bytes after an existing one extends it
@@ -33,10 +70,7 @@ void BarrierTracker::InsertRange(const AddressRange& range, Access access_type) 
     // shader writes a record array per dispatch, 12 bytes after the previous one, ~1500 times a
     // frame, and without barriers between them the lookups took up to half of the GPU thread.
     // GOW3_TRACKER_MERGE_GAP=<bytes> (0: off).
-    static const u64 merge_gap = [] {
-        const char* env = std::getenv("GOW3_TRACKER_MERGE_GAP");
-        return env ? u64(std::strtoull(env, nullptr, 10)) : u64(64);
-    }();
+    const u64 merge_gap = MergeGap();
     if (merge_gap && range.range_start > 0 && (root_mask_valid & (1ULL << (root_index - 1)))) {
         const AddressRange left = {
             .resource = range.resource,

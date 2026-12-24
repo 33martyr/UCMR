@@ -14,6 +14,8 @@
 #include <time.h>
 #ifdef _WIN32
 #include <windows.h>
+#include "../gpu/shim/gow3_toggles.h"
+#include "cond_sleepers.h"
 #endif
 extern "C" {
 typedef struct { int type; } GuestAttr;
@@ -249,6 +251,10 @@ static int futex_cond_enabled(void) {
     if (value < 0) { const char *e = getenv("GOW3_FUTEX_COND"); value = !(e && e[0] == '0'); }
     return value;
 }
+/* gow3 22 Dec 2026: with GOW3_COND_LIST (on in Uncharted 3 only, see gow3_toggles.h) the threads sleep in a list on
+ * events of their own instead (cond_sleepers.h). A wake always serves both kinds of sleepers, so the switch may change
+ * at any moment. */
+static SleepEvent &own_event(void) { static thread_local SleepEvent event; return event; }
 /* 0 or ETIMEDOUT; the mutex is held again on return. end = CLOCK_REALTIME deadline or NULL. */
 static int futex_cond_wait(GuestCond *c, GuestMutex *m, const struct timespec *end) {
     int seen = __atomic_load_n(&c->seq, __ATOMIC_ACQUIRE);
@@ -260,9 +266,22 @@ static int futex_cond_wait(GuestCond *c, GuestMutex *m, const struct timespec *e
         if (left <= 0) return ETIMEDOUT;
         ms = (DWORD)((left + 999999) / 1000000);
     }
+    struct Sleeper me = {NULL, c, NULL};
+    bool late = false;          /* a wake came since the look at `seq` above: no sleep */
+    if (Gow3Ab::cond_list.load(std::memory_order_relaxed) && own_event().ready()) {
+        me.event = &own_event();
+        late = !sleepers_on(c).add(me, c->seq, seen);
+    }
     pthread_mutex_unlock(&m->native);
-    BOOL woke = WaitOnAddress((volatile VOID *)&c->seq, &seen, sizeof(seen), ms);
-    DWORD error = woke ? 0 : GetLastError();
+    BOOL woke;
+    DWORD error = ERROR_TIMEOUT;
+    if (me.event) {
+        /* time over, but not in the list any more: a wake has just taken this thread and sets its event next */
+        woke = late || me.event->wait(ms) || (!sleepers_on(c).remove(me) && me.event->wait(INFINITE));
+    } else {
+        woke = WaitOnAddress((volatile VOID *)&c->seq, &seen, sizeof(seen), ms);
+        if (!woke) error = GetLastError();
+    }
     pthread_mutex_lock(&m->native);
     if (!woke && error == ERROR_TIMEOUT && end) {
         struct timespec now;
@@ -272,7 +291,9 @@ static int futex_cond_wait(GuestCond *c, GuestMutex *m, const struct timespec *e
     return 0; /* woken, or early: a spurious wakeup */
 }
 static void futex_cond_wake(GuestCond *c, int all) {
-    __atomic_add_fetch(&c->seq, 1, __ATOMIC_SEQ_CST);
+    struct Sleeper *listed = sleepers_on(c).take(c, c->seq, all);
+    wake_sleepers(listed);
+    if (listed && !all) return;
     if (all) WakeByAddressAll((PVOID)&c->seq); else WakeByAddressSingle((PVOID)&c->seq);
 }
 #else

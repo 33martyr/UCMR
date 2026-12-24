@@ -100,6 +100,14 @@ public:
     /// Checks whether there is a pending access of a given type
     bool FindRange(const AddressRange& range, Access access_type) const;
 
+    /// gow3 22 Dec 2026: !FindRange(), and when nothing pending overlaps the range, [lo, hi] is
+    /// narrowed to the part around it that no pending access of the type touches.
+    bool FreeAround(const AddressRange& range, Access access_type, u64& lo, u64& hi) const;
+
+    /// gow3 17 Oct 2026: InsertRange also counts up to this many bytes before the range as accessed
+    /// (GOW3_TRACKER_MERGE_GAP).
+    static u64 MergeGap();
+
     /// Inserts address range for a given access type
     void InsertRange(const AddressRange& range, Access access_type);
 

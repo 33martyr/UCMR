@@ -246,6 +246,9 @@ private:
     bool MergeWarmStage(WarmStage& stage);
     void PumpWarmUp();
     void StopWarmUp();
+    /// gow3 22 Dec 2026: GPU thread, before every draw and dispatch: takes what the background
+    /// threads have finished (shaders, pipelines, the warm-up; for a dispatch also precompiles).
+    void AdoptFinishedBuilds(bool dispatch);
     bool AsyncCompilation() const;
     /// gow3: this draw's shaders and pipeline compile at once instead of being skipped while
     /// they compile in the background (draws into small color targets only).
@@ -299,6 +302,8 @@ private:
     std::vector<std::pair<ComputePipelineKey, std::unique_ptr<ComputePipeline>>> warmup_compute;
     /// gow3: StartBackgroundWarmUp state; owned here, deleted by StopWarmUp.
     BackgroundWarmup* background = nullptr;
+    /// gow3 22 Dec 2026: `background` is there and not finished: PumpWarmUp has work.
+    bool warming_up = false;
     tsl::robin_map<GraphicsPipelineKey, std::shared_ptr<AsyncGraphicsCompilation>> pending_graphics;
     /// gow3: background builds that failed (moved out of pending_graphics; never queued again).
     tsl::robin_map<GraphicsPipelineKey, std::shared_ptr<AsyncGraphicsCompilation>> failed_graphics;

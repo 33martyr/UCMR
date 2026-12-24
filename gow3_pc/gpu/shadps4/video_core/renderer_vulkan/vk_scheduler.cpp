@@ -73,6 +73,7 @@ Scheduler::Scheduler(const Instance& instance, bool threaded_recording)
         CreateBreadcrumbs();
     }
     if (threaded_recording && !(env && env[0] == '0')) {
+        in_pieces = Gow3Ab::recorder_pieces.load(std::memory_order_relaxed);
         record_chunk = AcquireChunk();
         recorder_thread = std::jthread(std::bind_front(&Scheduler::RecorderThread, this));
         recording_threaded = true;
@@ -95,6 +96,9 @@ Scheduler::~Scheduler() {
         recorder_thread.request_stop();
         recorder_cv.notify_all();
         recorder_thread.join();
+    }
+    while (RecordChunk* const chunk = returned_chunks.TakeNewest()) {
+        delete chunk;
     }
 #if TRACY_GPU_ENABLED
     std::free(profiler_scope);
@@ -432,8 +436,15 @@ void Scheduler::TraceDirectRecording(void* caller) {
 }
 
 std::unique_ptr<RecordChunk> Scheduler::AcquireChunk() {
+    if (in_pieces) {
+        // The one given back last: its lines are the likeliest to be in a cache still.
+        if (RecordChunk* const chunk = returned_chunks.TakeNewest()) {
+            return std::unique_ptr<RecordChunk>{chunk};
+        }
+    }
     std::scoped_lock lk{recorder_mutex};
     if (free_chunks.empty()) {
+        ++chunks_made;
         return std::make_unique<RecordChunk>();
     }
     auto chunk = std::move(free_chunks.back());
@@ -441,7 +452,20 @@ std::unique_ptr<RecordChunk> Scheduler::AcquireChunk() {
     return chunk;
 }
 
-void Scheduler::SignalAfterHostCopies(std::function<void()> signal) {
+void Scheduler::NoteDeferredSignal() {
+    guest_write_epoch.fetch_add(1, std::memory_order_relaxed);
+    Gow3Copy::FlushBatch();
+    deferred_signals_issued.fetch_add(1, std::memory_order_relaxed);
+}
+
+void Scheduler::SignalAfterCopyThreads(std::function<void()> signal) {
+    Gow3Copy::AfterCopies([signal = std::move(signal), done = deferred_signals_done] {
+        signal();
+        done->fetch_add(1, std::memory_order_release);
+    });
+}
+
+void Scheduler::SignalAfterHostCopiesShared(std::function<void()> signal) {
     guest_write_epoch.fetch_add(1, std::memory_order_relaxed);
     if (!IsRecordingDeferred()) {
         WaitHostCopies();
@@ -468,10 +492,15 @@ void Scheduler::WaitDeferredSignals() {
     }
     Gow3Stats::WaitTimer timer{Gow3Stats::host_copies_wait_ns};
     KickRecording(true);
-    while (deferred_signals_done->load(std::memory_order_acquire) < issued) {
+    const bool pause = Gow3Ab::pause_waits.load(std::memory_order_relaxed);
+    for (u32 turn = 1; deferred_signals_done->load(std::memory_order_acquire) < issued; ++turn) {
         // Helps the copy threads the signals wait for.
         Gow3Copy::WaitAsync();
-        std::this_thread::yield();
+        if (pause) {
+            Gow3Threads::PauseOrYield(turn);
+        } else {
+            std::this_thread::yield();
+        }
     }
 }
 
@@ -481,8 +510,14 @@ void Scheduler::WaitHostCopies() {
         Gow3Stats::WaitTimer timer{Gow3Stats::host_copies_wait_ns};
         Gow3Stats::host_copy_waits.fetch_add(1, std::memory_order_relaxed);
         KickRecording(true);
-        while (host_copies_done.load(std::memory_order_acquire) < host_copies_issued) {
-            std::this_thread::yield();
+        const bool pause = Gow3Ab::pause_waits.load(std::memory_order_relaxed);
+        for (u32 turn = 1; host_copies_done.load(std::memory_order_acquire) < host_copies_issued;
+             ++turn) {
+            if (pause) {
+                Gow3Threads::PauseOrYield(turn);
+            } else {
+                std::this_thread::yield();
+            }
         }
     }
     // gow3 20 Oct 2026 (idle CPU): nothing on the copy threads and nothing batched by this
@@ -530,7 +565,7 @@ void Scheduler::KickRecording(bool force) {
     // already could (a forced kick or a full batch). Gow3Ab::copy_handover
     // (GOW3_COPY_HANDOVER=0: off).
     bool early = false;
-    if (!force && full_chunks.empty() && record_chunk->Size() < 32 * 1024) {
+    if (!force && full_chunks.empty() && record_chunk->PendingSize() < 32 * 1024) {
         if (host_copies_issued == host_copies_handed ||
             !Gow3Ab::copy_handover.load(std::memory_order_relaxed)) {
             return;
@@ -544,6 +579,10 @@ void Scheduler::KickRecording(bool force) {
     if (early) {
         Gow3Ab::Count(Gow3Ab::copy_handovers);
     }
+    if (in_pieces) {
+        HandOverPieces();
+        return;
+    }
     bool wake;
     {
         std::scoped_lock lk{recorder_mutex};
@@ -553,16 +592,103 @@ void Scheduler::KickRecording(bool force) {
         if (!record_chunk->Empty()) {
             recorder_queue.push_back(std::move(record_chunk));
         }
-        wake = recorder_sleeping;
+        wake = recorder_sleep.Asleep();
         queued_chunks.store(recorder_queue.size(), std::memory_order_release);
     }
     full_chunks.clear();
     // A busy recorder picks the new chunks up by itself: waking it is a syscall per draw.
     if (wake) {
         recorder_cv.notify_one();
+        Gow3Ab::Count(Gow3Ab::recorder_wakes);
     }
     if (!record_chunk) {
         record_chunk = AcquireChunk();
+        record_chunk->PrefetchStart();
+    }
+}
+
+// gow3 22 Dec 2026: KickRecording without the queue's mutex. Uncharted 3 hands over ~2,000 times a
+// frame, each fence at once (the game may wait for it): 4.9% of this thread, most of it in the
+// mutex it shares with the recording thread, a third of that asleep in the system. The commands
+// also stay in the open chunk, cut off as a piece, instead of taking a chunk of 128 KiB per fence:
+// a new one is needed every 32 KiB. The recording thread gets the same commands in the same order,
+// as early as before.
+void Scheduler::HandOverPieces() {
+    const auto hand_over = [this](RecordChunk::Piece* piece) {
+        ++pieces_handed;
+        handed_pieces.Push(piece);
+        Gow3Ab::Count(Gow3Ab::pieces_handed);
+    };
+    // A chunk belongs to the recording thread from its last piece on, until it comes back.
+    for (auto& chunk : full_chunks) {
+        hand_over(chunk.release()->Finish());
+    }
+    full_chunks.clear();
+    if (!record_chunk->Empty()) {
+        if (record_chunk->Size() < RecordChunk::PiecesEnd) {
+            hand_over(record_chunk->Cut());
+        } else {
+            hand_over(record_chunk.release()->Finish());
+        }
+    }
+    // A busy recorder picks the pieces up by itself.
+    if (recorder_sleep.Wake(recorder_mutex, recorder_cv)) {
+        Gow3Ab::Count(Gow3Ab::recorder_wakes);
+    }
+    if (!record_chunk) {
+        record_chunk = AcquireChunk();
+    }
+}
+
+/// Recording thread: runs what was handed over in pieces; false when there was nothing.
+bool Scheduler::RunHandedPieces(u64& recorded) {
+    RecordChunk::Piece* piece = handed_pieces.TakeAll();
+    if (!piece) {
+        return false;
+    }
+    do {
+        // Read first: once its chunk is given back, the piece may be overwritten.
+        RecordChunk::Piece* const next = piece->next_handed;
+        // current_cmdbuf only changes after SyncRecording(), which waits for this thread.
+        if (RecordChunk* const chunk = RecordChunk::Run(*piece, current_cmdbuf)) {
+            returned_chunks.Push(chunk);
+        }
+        ++recorded;
+        piece = next;
+    } while (piece);
+    // After the last command: SyncRecording's caller goes on with the command buffer then.
+    pieces_recorded.store(recorded, std::memory_order_seq_cst);
+    sync_sleep.Wake(recorder_mutex, recorder_idle_cv);
+    return true;
+}
+
+/// Waits until the recording thread has run every piece handed over. In Uncharted 3 ~9 times a frame
+/// for ~17 us, so it looks for a while before it sleeps; GOW3_SYNC_SPIN_US: how long.
+void Scheduler::WaitForPieces() {
+    const auto done = [this] {
+        return pieces_recorded.load(std::memory_order_seq_cst) == pieces_handed;
+    };
+    static const auto spin_time =
+        Gow3Threads::SpinTimeFrom("GOW3_SYNC_SPIN_US", Gow3Threads::SpinTime(100, 20));
+    if (Gow3Ab::pause_waits.load(std::memory_order_relaxed) &&
+        Gow3Threads::PauseUntil(spin_time, done)) {
+        return;
+    }
+    std::unique_lock lk{recorder_mutex};
+    recorder_idle_cv.wait(lk, [&] { return sync_sleep.Look(done); });
+    sync_sleep.Awake();
+}
+
+/// Changes between pieces and whole chunks. Everything handed over has been recorded (the end of
+/// SyncRecording), so the two ways never hold work at the same time, which would lose the order.
+void Scheduler::SwitchHandover() {
+    in_pieces = !in_pieces;
+    record_chunk->Rewind();
+    if (!in_pieces) {
+        std::scoped_lock lk{recorder_mutex};
+        while (RecordChunk* const chunk = returned_chunks.TakeNewest()) {
+            free_chunks.emplace_back(chunk);
+        }
     }
 }
 
@@ -572,8 +698,15 @@ void Scheduler::SyncRecording() {
     }
     KickRecording(true);
     Gow3Stats::WaitTimer timer{Gow3Stats::sync_recording_ns};
-    std::unique_lock lk{recorder_mutex};
-    recorder_idle_cv.wait(lk, [this] { return recorder_queue.empty() && !recorder_busy; });
+    if (in_pieces) {
+        WaitForPieces();
+    } else {
+        std::unique_lock lk{recorder_mutex};
+        recorder_idle_cv.wait(lk, [this] { return recorder_queue.empty() && !recorder_busy; });
+    }
+    if (in_pieces != Gow3Ab::recorder_pieces.load(std::memory_order_relaxed)) {
+        SwitchHandover();
+    }
 }
 
 void Scheduler::RecorderThread(std::stop_token stoken) {
@@ -582,27 +715,46 @@ void Scheduler::RecorderThread(std::stop_token stoken) {
 #ifdef _WIN32
     Gow3Profiler::Start(GetCurrentThreadId(), "Vulkan recording thread");
 #endif
+    bool spun_for_nothing = false; ///< the last time it had to spin
+    u64 recorded = 0;              ///< pieces run
     while (true) {
         // Spin briefly before sleeping: the next chunk usually follows within microseconds,
         // and a sleeping recorder costs the GPU thread a wake-up syscall per kick. With few
         // hardware threads (Steam Deck: 8) the spin would take time from guest threads.
-        static const auto spin_time = Gow3Threads::SpinTime(200, 20);
-        const auto spin_until = std::chrono::steady_clock::now() + spin_time;
-        for (u32 spins = 1; queued_chunks.load(std::memory_order_acquire) == 0; ++spins) {
+        // gow3 22 Dec 2026: GOW3_RECORDER_SPIN_US overrides the time. GOW3_RECORDER_SPIN_IDLE_US:
+        // another one for the spin that follows one without work (the gaps are long at the moment);
+        // unset, both are the same.
+        static const auto spin_time =
+            Gow3Threads::SpinTimeFrom("GOW3_RECORDER_SPIN_US", Gow3Threads::SpinTime(200, 20));
+        static const auto idle_spin_time =
+            Gow3Threads::SpinTimeFrom("GOW3_RECORDER_SPIN_IDLE_US", spin_time);
+        const auto spin_until =
+            std::chrono::steady_clock::now() + (spun_for_nothing ? idle_spin_time : spin_time);
+        for (u32 spins = 1;
+             handed_pieces.Empty() && queued_chunks.load(std::memory_order_acquire) == 0; ++spins) {
             __builtin_ia32_pause();
             // The clock is read every 256 pauses, not per iteration.
-            if (!(spins & 255) &&
-                (stoken.stop_requested() || std::chrono::steady_clock::now() >= spin_until)) {
+            spun_for_nothing = !(spins & 255) && (stoken.stop_requested() ||
+                                                  std::chrono::steady_clock::now() >= spin_until);
+            if (spun_for_nothing) {
                 break;
             }
+        }
+        if (RunHandedPieces(recorded)) {
+            continue;
         }
         std::unique_ptr<RecordChunk> chunk;
         {
             std::unique_lock lk{recorder_mutex};
-            recorder_sleeping = true;
-            Common::CondvarWaitStoppable(recorder_cv, lk, stoken, [this] { return !recorder_queue.empty(); });
-            recorder_sleeping = false;
+            Common::CondvarWaitStoppable(recorder_cv, lk, stoken, [this] {
+                return recorder_sleep.Look(
+                    [this] { return !recorder_queue.empty() || !handed_pieces.Empty(); });
+            });
+            recorder_sleep.Awake();
             if (recorder_queue.empty()) {
+                if (!handed_pieces.Empty()) {
+                    continue;
+                }
                 return; // stop requested
             }
             chunk = std::move(recorder_queue.front());

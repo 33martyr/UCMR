@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <array>
+#include <bit>
 #include <bitset>
 
 #include "common/types.h"
@@ -116,19 +118,7 @@ struct StageSpecialization {
         u32 binding{};
         ForEachSharp(binding, buffers, info->buffers,
                      [](auto& spec, const auto& desc, AmdGpu::Buffer sharp) {
-                         spec.stride = sharp.GetStride();
-                         spec.is_formatted = desc.is_formatted;
-                         spec.swizzle_enable = sharp.swizzle_enable;
-                         if (spec.is_formatted) {
-                             spec.data_format = static_cast<u32>(sharp.GetDataFmt());
-                             spec.num_format = static_cast<u32>(sharp.GetNumberFmt());
-                             spec.dst_select = sharp.DstSelect();
-                             spec.num_conversion = sharp.GetNumberConversion();
-                         }
-                         if (spec.swizzle_enable) {
-                             spec.index_stride = sharp.index_stride;
-                             spec.element_size = sharp.element_size;
-                         }
+                         SetBuffer(spec, desc, sharp);
                      });
         ForEachSharp(binding, images, info->images,
                      [&](auto& spec, const auto& desc, AmdGpu::Image sharp) {
@@ -162,6 +152,62 @@ struct StageSpecialization {
             info->ReadTessConstantBuffer(tess_constants);
             runtime_info.InitFromTessConstants(tess_constants);
         }
+    }
+
+    /// One buffer's entry, for the constructor and MatchesTables. The base address and the number of
+    /// records are not in it.
+    static void SetBuffer(BufferSpecialization& spec, const BufferResource& desc,
+                          const AmdGpu::Buffer& sharp) {
+        spec.stride = sharp.GetStride();
+        spec.is_formatted = desc.is_formatted;
+        spec.swizzle_enable = sharp.swizzle_enable;
+        if (spec.is_formatted) {
+            spec.data_format = static_cast<u32>(sharp.GetDataFmt());
+            spec.num_format = static_cast<u32>(sharp.GetNumberFmt());
+            spec.dst_select = sharp.DstSelect();
+            spec.num_conversion = sharp.GetNumberConversion();
+        }
+        if (spec.swizzle_enable) {
+            spec.index_stride = sharp.index_stride;
+            spec.element_size = sharp.element_size;
+        }
+    }
+
+    /// gow3 22 Dec 2026: whether `*this == StageSpecialization(now, runtime, profile, start_)`, read
+    /// straight from the resource tables, for a compute shader that binds buffers only (nearly every
+    /// dispatch of these games): the second object was built for this one comparison. False also when
+    /// it cannot tell; the caller then builds the object as before.
+    [[nodiscard]] bool MatchesTables(const Info& now, const RuntimeInfo& runtime,
+                                     const Backend::Bindings& start_) const {
+        if (!Valid() || now.sw_stage != SwStage::Compute || now.has_fetch_shader ||
+            !now.images.empty() || !now.fmasks.empty() || !now.samplers.empty() ||
+            fetch_shader_data || !vs_attribs.empty() || !images.empty() || !fmasks.empty() ||
+            !samplers.empty() || buffers.size() != now.buffers.size() || start != start_ ||
+            runtime_info != runtime) {
+            return false;
+        }
+        const u32* const tables = now.FlatUserData().data();
+        for (size_t i = 0; i < buffers.size(); ++i) {
+            const auto& desc = now.buffers[i];
+            AmdGpu::Buffer sharp;
+            if (!desc.sharp_fetch.Fetch(tables, &sharp)) {
+                continue; // reads as null, and the comparison skips those
+            }
+            // OffsetByProgramBase only moves the base address, which is not in the entry.
+            if (desc.post_op == SharpFetchPostOp::BitwiseOrDw1WithImm) {
+                auto words = std::bit_cast<std::array<u32, 4>>(sharp);
+                words[1] |= desc.post_op_dw1_mask;
+                sharp = std::bit_cast<AmdGpu::Buffer>(words);
+            }
+            BufferSpecialization spec{};
+            SetBuffer(spec, desc, sharp);
+            // An equal entry matches whether the V# reads as null or not. Only a different one needs
+            // to know, and GetSharp's tests for null (guest memory look-ups among them) cost the most.
+            if (buffers[i] != spec && desc.GetSharp(now)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     void ForEachSharp(auto& spec_list, auto& desc_list, auto&& func) {

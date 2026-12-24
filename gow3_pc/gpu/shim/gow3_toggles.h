@@ -5,7 +5,9 @@
 #include <csetjmp>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <source_location>
 #ifdef _WIN32
 // gow3 (Windows): no signals. The loader's exception handler resumes the faulting thread
 // in gow3_longjmp (src/compat_win.cpp: no unwinding through the faulting frames).
@@ -141,6 +143,183 @@ inline std::atomic<bool> begin_test_in_place{[] {
     const char* env = std::getenv("GOW3_BEGIN_TEST_IN_PLACE");
     return !(env && env[0] == '0');
 }()};
+/// gow3 22 Dec 2026: recorded commands go to the Vulkan recording thread as pieces of a chunk and
+/// without a lock (vk_scheduler.cpp HandOverPieces), not as whole chunks through a locked queue. A
+/// change takes effect at the next SyncRecording (every submission). GOW3_RECORDER_PIECES=0: off.
+inline std::atomic<bool> recorder_pieces{[] {
+    const char* env = std::getenv("GOW3_RECORDER_PIECES");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: a fence is kept in the recorded commands and signalled by the Vulkan recording
+/// thread itself while no copy thread has work, without an allocation per fence (vk_scheduler.h
+/// SignalAfterHostCopies). GOW3_INLINE_SIGNALS=0: off.
+inline std::atomic<bool> inline_signals{[] {
+    const char* env = std::getenv("GOW3_INLINE_SIGNALS");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: where one of the runtime's threads waits a moment for the next, most turns of
+/// the loop pause instead of yielding, which is a system call (gow3_threads.h PauseOrYield; vk_scheduler.cpp,
+/// DrawPipe::Drain), and SyncRecording looks for a while before it sleeps. GOW3_PAUSE_WAITS=0: off.
+inline std::atomic<bool> pause_waits{[] {
+    const char* env = std::getenv("GOW3_PAUSE_WAITS");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: a fence does not look for images to copy back to the CPU when none was queued
+/// since the last look (TextureCache::TakeDownloadsQueued). GOW3_EMPTY_DOWNLOADS=0: off.
+inline std::atomic<bool> empty_downloads{[] {
+    const char* env = std::getenv("GOW3_EMPTY_DOWNLOADS");
+    return !(env && env[0] == '0');
+}()};
+/// How often, per statistics window (Count): pieces handed over and wake-ups of the Vulkan
+/// recording thread (both ways).
+inline std::atomic<std::uint64_t> pieces_handed{0}, recorder_wakes{0};
+/// The same for the fences that thread signalled itself or left to the copy threads. It counts
+/// them itself, so they fill a cache line: next to switches and counters of the draw recording
+/// thread, every count would take the line from that one, and only while `inline_signals` is on.
+struct alignas(64) RecorderCounts {
+    std::atomic<std::uint64_t> signals_at_once{0}, signals_after_copies{0};
+};
+inline RecorderCounts recorder_counts;
+/// gow3 22 Dec 2026 (draw recording thread): the viewports, the depth and stencil state and the
+/// primitive state of a draw are worked out only when a register or flag they depend on differs
+/// from the draw before (vk_rasterizer.cpp UpdateDynamicState). GOW3_DYNAMIC_STATE_MEMO=0: off.
+inline std::atomic<bool> dynamic_state_memo{[] {
+    const char* env = std::getenv("GOW3_DYNAMIC_STATE_MEMO");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: the open render pass and the last render targets are compared in place, without
+/// a call of the C library's memcmp (common/same_bytes.h). GOW3_COMPARE_IN_PLACE=0: off.
+inline std::atomic<bool> compare_in_place{[] {
+    const char* env = std::getenv("GOW3_COMPARE_IN_PLACE");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: an image of a remembered texture set that is readable already is bound without a
+/// transition call, and the sets use every slot of their table (vk_rasterizer.cpp
+/// BindTexturesFromSet). GOW3_TEXTURE_SET_TRIMS=0: off.
+inline std::atomic<bool> texture_set_trims{[] {
+    const char* env = std::getenv("GOW3_TEXTURE_SET_TRIMS");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: the cache lines a draw is about to use (its pipeline, its prepared sharps, the
+/// next command chunk) are asked for together and ahead (vk_rasterizer.cpp PrefetchDraw).
+/// GOW3_DRAW_PREFETCH=0: off.
+inline std::atomic<bool> draw_prefetch{[] {
+    const char* env = std::getenv("GOW3_DRAW_PREFETCH");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: per-draw diagnostics (vk_rasterizer.cpp LogDisplayModelDraw, NoteSceneViewport)
+/// do no work whose result is not used or is that of the draw before. GOW3_DRAW_TRIMS=0: off.
+inline std::atomic<bool> draw_trims{[] {
+    const char* env = std::getenv("GOW3_DRAW_TRIMS");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: the hazard test of a compute write remembers how far the free stretch around the
+/// range goes (Runtime::IsDispatchWriteHazard, vk_free_extents.h). GOW3_HAZARD_FREE_EXTENTS=0: off.
+inline std::atomic<bool> hazard_free_extents{[] {
+    const char* env = std::getenv("GOW3_HAZARD_FREE_EXTENTS");
+    return !(env && env[0] == '0');
+}()};
+/// How often these short cuts for the game's dispatches were taken, and how often not (counted and
+/// printed like the counters further down).
+inline std::atomic<std::uint64_t> free_extent_hits{0}, free_extent_misses{0}, written_syncs_skipped{0},
+    written_syncs{0};
+/// gow3 22 Dec 2026: a written buffer range whose pages all hold GPU data already, with no CPU write
+/// since, takes no region lock (BufferCache::ObtainBuffer, MemoryTracker::IsRegionGpuOnly).
+/// GOW3_WRITTEN_SYNC_SKIP=0: off.
+inline std::atomic<bool> written_sync_skip{[] {
+    const char* env = std::getenv("GOW3_WRITTEN_SYNC_SKIP");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: the interval a GPU write ended up in comes from the add to the set of GPU-written
+/// ranges, not from a second look-up (BufferCache::GpuRangesAdd). GOW3_RANGE_ADD_BOUNDS=0: off.
+inline std::atomic<bool> range_add_bounds{[] {
+    const char* env = std::getenv("GOW3_RANGE_ADD_BOUNDS");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: every 17th dispatch of the effect shaders reads its loop counts from guest memory,
+/// not every one; the report of a lost device reads those of the last 32 that are missing
+/// (vk_rasterizer.cpp NoteEffectDispatch). GOW3_EFFECT_NOTE_SAMPLED=0: off.
+inline std::atomic<bool> effect_note_sampled{[] {
+    const char* env = std::getenv("GOW3_EFFECT_NOTE_SAMPLED");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: a dispatch that writes no metadata surface is told from what the shader writes,
+/// before the V#s of what it reads (vk_rasterizer.cpp CannotClearMeta). GOW3_META_CLEAR_EARLY=0: off.
+inline std::atomic<bool> meta_clear_early{[] {
+    const char* env = std::getenv("GOW3_META_CLEAR_EARLY");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: the test for hot 1 MiB windows reads the clock only when it finds a window
+/// (BufferCache::IsCpuWriteHot). GOW3_HOT_WINDOW_LAZY_CLOCK=0: off.
+inline std::atomic<bool> hot_window_lazy_clock{[] {
+    const char* env = std::getenv("GOW3_HOT_WINDOW_LAZY_CLOCK");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: a dispatch whose resource tables describe the shader variant used last is
+/// recognized without building its specialization (shader_recompiler/specialization.h
+/// MatchesTables). GOW3_SPEC_IN_PLACE=0: off.
+inline std::atomic<bool> spec_in_place{[] {
+    const char* env = std::getenv("GOW3_SPEC_IN_PLACE");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: the resource tables of a stage are read again without library calls and
+/// look-ups around it (shader_recompiler/info.h RefreshFlatBuf, vk_rasterizer.cpp SrtPlanFor).
+/// GOW3_FLAT_REFRESH_FAST=0: off.
+inline std::atomic<bool> flat_refresh_fast{[] {
+    const char* env = std::getenv("GOW3_FLAT_REFRESH_FAST");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: the tests for queued commands (liverpool.cpp ProcessCommands, every packet) and
+/// for finished background builds (vk_pipeline_cache.cpp AdoptFinishedBuilds, every draw and
+/// dispatch) make no calls while there are none. GOW3_IDLE_CHECKS_IN_PLACE=0: off.
+inline std::atomic<bool> idle_checks_in_place{[] {
+    const char* env = std::getenv("GOW3_IDLE_CHECKS_IN_PLACE");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: a landed readback takes all its ranges out of the set of GPU-written ones with
+/// one pass over the cache of recent adds instead of one per range (BufferCache::GpuRangesSubtractAll).
+/// GOW3_LANDING_ONE_PASS=0: off.
+inline std::atomic<bool> landing_one_pass{[] {
+    const char* env = std::getenv("GOW3_LANDING_ONE_PASS");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: a landing compares guest memory with the readback's snapshot in place; the copy
+/// and the test line by line only follow when a byte differs (BufferCache::LandGuarded).
+/// GOW3_LANDING_IN_PLACE=0: off.
+inline std::atomic<bool> landing_in_place{[] {
+    const char* env = std::getenv("GOW3_LANDING_IN_PLACE");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026: a GPU write between the pieces of a pending readback is not recorded for it
+/// (BufferCache::PendingReadback::NoteRewrite). GOW3_REWRITE_FILTER=0: off.
+inline std::atomic<bool> rewrite_filter{[] {
+    const char* env = std::getenv("GOW3_REWRITE_FILTER");
+    return !(env && env[0] == '0');
+}()};
+/// How often they were taken in a statistics window, and how often the full path ran.
+inline std::atomic<std::uint64_t> landings_in_place{0}, landings_by_line{0}, rewrites_left_out{0},
+    rewrites_noted{0};
+/// gow3 22 Dec 2026: the noted GPU write a new one extends is mostly found without a scan of the
+/// list (vk_first_touching.h). GOW3_WRITE_NOTE_HINTS=0: off.
+inline std::atomic<bool> write_note_hints{[] {
+    const char* env = std::getenv("GOW3_WRITE_NOTE_HINTS");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026 (U3 co-op): the record of a job's wait (src/u3fix/counter_wait_log.cpp) is made
+/// with a system call or none instead of up to nine, and its text only when a report needs it.
+/// GOW3_JOB_WAIT_DIRECT=0: off.
+inline std::atomic<bool> job_wait_direct{[] {
+    const char* env = std::getenv("GOW3_JOB_WAIT_DIRECT");
+    return !(env && env[0] == '0');
+}()};
+/// gow3 22 Dec 2026 (U3 co-op): on Windows the threads that wait on the game's condition variables
+/// sleep at once, each on its own event, not after a try of about 6 us (src/cond_sleepers.h). Only
+/// Uncharted 3 turns it on (src/u3fix/counter_wait_log.cpp): the other games' waits may be shorter
+/// and are not measured yet. GOW3_COND_LIST=1: on in every game, =0: off in every game.
+inline std::atomic<bool> cond_list{[] {
+    const char* env = std::getenv("GOW3_COND_LIST");
+    return env && env[0] == '1';
+}()};
 /// GOW3_AB_TEST=1 also checks every 8th use of those short cuts against the full lookup.
 inline const bool testing = [] {
     const char* env = std::getenv("GOW3_AB_TEST");
@@ -151,9 +330,10 @@ inline std::atomic<std::uint64_t> checks{0}, wrong{0};
 inline bool CheckNow() {
     return testing && (checks.fetch_add(1, std::memory_order_relaxed) & 7) == 0;
 }
-inline void Checked(bool ok) {
-    if (!ok) {
-        wrong.fetch_add(1, std::memory_order_relaxed);
+/// The first 100 wrong ones are logged with their place.
+inline void Checked(bool ok, const std::source_location& at = std::source_location::current()) {
+    if (!ok && wrong.fetch_add(1, std::memory_order_relaxed) < 100) {
+        std::printf("  A/B test: wrong short cut at %s:%u\n", at.file_name(), unsigned(at.line()));
     }
 }
 /// Per statistics window (counted with GOW3_AB_TEST=1 only): how often each short cut was
@@ -161,7 +341,8 @@ inline void Checked(bool ok) {
 inline std::atomic<std::uint64_t> add_cache_hits{0}, span_hits{0}, span_misses{0}, page_hits{0},
     page_misses{0}, meta_outside{0}, meta_lookups{0}, sampler_memo_hits{0}, sampler_memo_misses{0},
     stream_reads_skipped{0}, tracked_binds{0}, descriptor_blocks{0}, copy_handovers{0},
-    begin_tests_in_place{0};
+    begin_tests_in_place{0}, dynamic_parts_kept{0}, dynamic_parts_set{0}, images_readable{0},
+    images_transited{0}, spec_hits{0}, spec_misses{0};
 inline void Count(std::atomic<std::uint64_t>& counter) {
     if (testing) {
         counter.fetch_add(1, std::memory_order_relaxed);
