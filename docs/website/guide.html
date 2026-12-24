@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Setup guide | UCMR</title>
+  <meta name="description" content="Set up Uncharted 2 and 3 multiplayer on PC in five steps, from the download to your first match.">
+  <meta name="theme-color" content="#131313">
+  <meta property="og:title" content="Setup guide | UCMR">
+  <meta property="og:description" content="Set up Uncharted 2 and 3 multiplayer on PC in five steps, from the download to your first match.">
+  <meta property="og:image" content="https://uc-resurrected.github.io/UCMR/share.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="apple-touch-icon" href="favicon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..900&display=swap">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="jungle">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="top__in">
+      <a class="brand" href="index.html">UCMR</a>
+      <button class="menu-button" type="button" aria-expanded="false" aria-controls="menu">Menu</button>
+      <nav class="menu" id="menu" aria-label="Main">
+        <a href="download.html">Download</a>
+        <a href="crossplay.html">Crossplay</a>
+        <a href="guide.html" aria-current="page">Setup guide</a>
+        <a href="account.html">RPCN account</a>
+        <a href="https://discord.com/invite/T545xWcpSw">Discord</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="page shell" id="main">
+    <h1>Setup guide</h1>
+    <p class="lede">Five steps from download to your first match. Tick them off as you go; this browser remembers where you stopped.</p>
+    <section class="panel glass guide" id="guide" aria-label="Steps">
+      <nav class="route" aria-label="Guide steps">
+        <ol>
+          <li data-step="game"><a href="#game"><span>Install the launcher</span></a></li>
+          <li data-step="data"><a href="#data"><span>Add the PS4 game</span></a></li>
+          <li data-step="eboot"><a href="#eboot"><span>Add the PS3 game</span></a></li>
+          <li data-step="import"><a href="#import"><span>Run the import</span></a></li>
+          <li data-step="account"><a href="#account"><span>Sign in and play</span></a></li>
+        </ol>
+        <p class="route__say" data-progress aria-live="polite">0 of 5 done</p>
+      </nav>
+      <div class="steps">
+        <article class="step" id="game">
+          <h2>1. Install the launcher</h2>
+          <p><a href="download.html">Download UCMR</a> for your system, then start it:</p>
+          <ul>
+          <li><strong>Windows:</strong> extract the ZIP into a folder of your own, such as <code>D:\Games\UCMR</code>, not into Program Files. Run <code>UCMR_Launcher.exe</code>. If SmartScreen warns you, choose <strong>More info</strong>, then <strong>Run anyway</strong>.</li>
+          <li><strong>Linux:</strong> extract the archive and run <code>UCMR_Launcher</code>.</li>
+          <li><strong>macOS:</strong> drag UCMR to Applications. If macOS blocks it, open <strong>System Settings</strong>, then <strong>Privacy &amp; Security</strong>, and click <strong>Open Anyway</strong>.</li>
+          </ul>
+          <label class="tick"><input type="checkbox" data-completes="game"><span>The launcher opens and shows the three games</span></label>
+        </article>
+        <article class="step" id="data">
+          <h2>2. Add the PS4 game</h2>
+          <p>Pick a game, press <strong>PLAY</strong> and choose the folder of your own dumped Nathan Drake Collection: the one with <code>eboot.bin</code> and <code>sce_sys</code>. You can change it later in <strong>SETUP</strong> with <strong>Change game folder</strong>.</p>
+          <p>Multiplayer also needs update <strong>1.02</strong>. Open the <strong>MULTIPLAYER</strong> tab and use <strong>Choose update folder</strong> in its first step.</p>
+          <p>The first start compiles shaders, so expect longer loading and some stutter.</p>
+          <label class="tick"><input type="checkbox" data-completes="data"><span>The game starts and update 1.02 is added</span></label>
+        </article>
+        <article class="step" id="eboot">
+          <h2>3. Add the PS3 game</h2>
+          <p>The multiplayer comes from your own PS3 copy, from any region. In the <strong>MULTIPLAYER</strong> tab of the game you want to play, choose one of these:</p>
+          <ul>
+          <li>your PS3 game folder (a disc dump or your store copy)</li>
+          <li>a package of your copy with its RAP licence</li>
+          </ul>
+          <p>If you own map packs, add them in the <strong>DLC files</strong> step: RPCS3's <code>dev_hdd0/game</code> folder, or a DLC package with its RAP licence.</p>
+          <p>The launcher downloads the game's free update from Sony's update server if yours is missing, and prepares everything else by itself.</p>
+          <label class="tick"><input type="checkbox" data-completes="eboot"><span>My PS3 game folder is chosen</span></label>
+        </article>
+        <article class="step" id="import">
+          <h2>4. Run the import</h2>
+          <p>Press <strong>IMPORT</strong>. It takes about 5 minutes on a fast drive, longer on a hard disk. If you close the launcher, the import resumes later.</p>
+          <p>To keep the multiplayer files on another drive, use <strong>Change folder</strong> before you start.</p>
+          <p>If something fails, <strong>Open import log</strong> shows which step it was. Post that log on <a href="https://discord.com/invite/T545xWcpSw">Discord</a> with your graphics card and system version.</p>
+          <label class="tick"><input type="checkbox" data-completes="import"><span>The import has finished</span></label>
+        </article>
+        <article class="step" id="account">
+          <h2>5. Sign in and play</h2>
+          <p>Online play needs a free RPCN account. <a href="account.html">Create one here</a>, or in the launcher's <strong>MULTIPLAYER</strong> tab. If you already use RPCS3, press <strong>Import from RPCS3</strong>.</p>
+          <p>In the same tab, fill in the <strong>Community DNS</strong> of the game. You find it on the <a href="https://discord.gg/D9En2Qnqn3">Uncharted 2 Discord</a> and the <a href="https://discord.gg/Ne2Pgqdv7d">Uncharted 3 Discord</a>.</p>
+          <p>Press <strong>CONNECT</strong>, then <strong>PLAY</strong>, and choose Multiplayer in the game's menu. While you play, <code>Insert</code> or <code>L2 + R3</code> opens the settings.</p>
+          <label class="tick"><input type="checkbox" data-completes="account"><span>I am signed in and multiplayer starts</span></label>
+        </article>
+      </div>
+      <div class="turn" hidden>
+        <a class="button button--line" id="back" href="#game">Back</a>
+        <a class="button" id="next" href="#data">Next</a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="shell">
+      <p>UCMR is an unofficial fan project. It includes no game files and is not endorsed by Sony, Naughty Dog, RPCN or RPCS3.</p>
+      <nav aria-label="More">
+        <a href="https://github.com/UC-Resurrected/UCMR">Source on GitHub</a>
+        <a href="https://github.com/UC-Resurrected/UCMR/releases">All releases</a>
+      </nav>
+    </div>
+  </footer>
+  <script src="script.js"></script>
+</body>
+</html>
