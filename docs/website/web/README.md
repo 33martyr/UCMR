@@ -18,7 +18,7 @@ browser: rpcn_client.cpp (WebAssembly) == TLS ==> relay.cpp (WebSocket to TCP) =
 ## Running the relay for free, without a server
 
 [Render](https://render.com) runs small programs for free and gives them an address with a certificate. The files for it
-are `render.yaml` (in the repository's root, where Render looks) and `web/Dockerfile`.
+are `render.yaml` (in the repository's root, where Render looks) and `Dockerfile` in this folder.
 
 1. Open <https://render.com/deploy?repo=https://github.com/UC-Resurrected/UCMR>, sign in and confirm. Render builds the
    relay from the main branch and shows its address, `https://ucmr-relay….onrender.com`. Opened in a browser, it answers
@@ -32,7 +32,7 @@ is opened and waits for it. A change of `relay.cpp` goes there with "Manual Depl
 
 ## Running it on a server of your own
 
-`bash web/build.sh relay` (needs clang) builds `web/build/ucmr-relay`. Start it with the system as
+`bash docs/website/web/build.sh relay` (needs clang) builds `docs/website/web/build/ucmr-relay`. Start it with the system as
 `ucmr-relay --visitor-header X-Forwarded-For`, and put a web server with a certificate in front, because browsers accept
 only encrypted WebSockets on an `https` page. With [Caddy](https://caddyserver.com), the whole `Caddyfile` is:
 
@@ -46,6 +46,6 @@ relay.example.com {
 
 ## Test
 
-`bash web/build.sh test` (needs OpenSSL) goes the whole way with a small RPCN server of its own, and checks the relay's
-limits. No real server is used. To try the page by hand, `web/build/account_test --serve 18042` runs that server, and
+`bash docs/website/web/build.sh test` (needs OpenSSL) goes the whole way with a small RPCN server of its own, and checks the relay's
+limits. No real server is used. To try the page by hand, `docs/website/web/build/account_test --serve 18042` runs that server, and
 `ucmr-relay --allow-private --origin http://localhost:<port>` lets a local copy of the page reach it.

@@ -6,12 +6,12 @@
 set -euo pipefail
 cd "$(dirname -- "${BASH_SOURCE[0]}")"
 mkdir -p build
-bearssl=../u3mp/helper-source
+bearssl=../../../u3mp/helper-source
 CXX=${CXX:-clang++}
 CC=${CC:-clang}
 # the helper's BearSSL, without the lines that place it inside the helper
 { printf '#include <stddef.h>\n#include <stdint.h>\n'; grep -vE '^#pragma (clang section|GCC visibility)' "$bearssl/u3_bearssl.inc"; } > build/bearssl.c
-exe=; libs=(); static=()
+exe=; libs=(-O2); static=(-O2)   # never empty: the bash of macOS stops at an empty list
 case $(uname -s) in
     MINGW*|MSYS*) exe=.exe; libs=(-lws2_32); static=(-static) ;;
     Linux) libs=(-pthread); static=(-static-libstdc++ -static-libgcc) ;;

@@ -1,12 +1,12 @@
 name: Website
 
-# The account page's C++ (web/): the test goes the whole way from the page's code through the relay to a test server.
+# The account page's C++ (docs/website/web/): the test goes the whole way from the page's code through the relay to a test server.
 on:
   pull_request:
-    paths: ['.github/workflows/website.yml', 'web/**', 'render.yaml', 'u3mp/helper-source/u3_bearssl.*']
+    paths: ['.github/workflows/website.yml', 'docs/website/web/**', 'render.yaml', 'u3mp/helper-source/u3_bearssl.*']
   push:
     branches: [main]
-    paths: ['.github/workflows/website.yml', 'web/**', 'u3mp/helper-source/u3_bearssl.*']
+    paths: ['.github/workflows/website.yml', 'docs/website/web/**', 'u3mp/helper-source/u3_bearssl.*']
   workflow_dispatch:
 
 permissions:
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
@@ -38,14 +38,14 @@ jobs:
               ssl=$(brew --prefix openssl@3)
               export OPENSSL_FLAGS="-I$ssl/include -L$ssl/lib"
           fi
-          bash web/build.sh test
+          bash docs/website/web/build.sh test
       - name: The relay as the free host runs it (render.yaml)
         if: matrix.os == 'ubuntu-latest'
         run: |
-          docker build -q -t relay web
+          docker build -q -t relay docs/website/web
           docker run -d --rm --name relay -p 10000:10000 relay
           curl -sS --retry 10 --retry-delay 1 --retry-all-errors http://127.0.0.1:10000/ | grep running
           docker stop -t 1 relay
       - name: WebAssembly
         if: runner.os != 'macOS'   # Apple's clang has no WebAssembly
-        run: bash web/build.sh wasm
+        run: bash docs/website/web/build.sh wasm

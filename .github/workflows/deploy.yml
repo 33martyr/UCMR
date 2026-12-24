@@ -7,7 +7,6 @@ on:
     paths:
       - ".github/workflows/deploy.yml"
       - "docs/website/**"
-      - "web/**"
   workflow_dispatch:
 
 permissions:
@@ -32,13 +31,14 @@ jobs:
           submodules: recursive
 
       # The account page's RPCN client (C++ as WebAssembly), and the address of the relay it connects through: the
-      # repository variable RPCN_RELAY (web/README.md). Without it the page points to the launcher instead.
+      # repository variable RPCN_RELAY (docs/website/web/README.md). Without it the page points to the launcher instead.
       - name: Build the account page
         env:
           RPCN_RELAY: ${{ vars.RPCN_RELAY }}
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq clang lld
-          bash web/build.sh wasm "$PWD/docs/website/rpcn.wasm"
+          bash docs/website/web/build.sh wasm "$PWD/docs/website/rpcn.wasm"
+          rm -r docs/website/web   # source code, not part of the site
           jq -n --arg relay "$RPCN_RELAY" '{relay: $relay}' > docs/website/relay.json
 
       - name: Setup Pages
