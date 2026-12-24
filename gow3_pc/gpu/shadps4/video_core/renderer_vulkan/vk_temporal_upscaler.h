@@ -79,7 +79,7 @@ public:
     /// draw's render state (Rasterizer::BeginRendering).
     [[nodiscard]] u64 RedirectState() const noexcept {
         return u64(ui_phase) | u64(display_redirect) << 1 | u64(done_this_frame) << 2 |
-               u64(ui_display_depth) << 3 |
+               u64(ui_display_depth) << 3 | u64(ui_depth_pending) << 4 |
                u64(ui_color.index) << 8 | u64(ui_depth.index) << 36;
     }
 
@@ -206,7 +206,12 @@ private:
     void RecordTaa(vk::CommandBuffer cmdbuf, vk::ImageView color, vk::ImageView depth);
     /// Sharpness above 1 for FSR 3/4 (their RCAS stops at 1): one more RCAS pass over the target
     /// (output_image, or the 8-bit UI image with ldr) in General layout after the upscaler.
-    void ExtraSharpen(vk::CommandBuffer cmdbuf, vk::Image target, bool ldr, u32 w, u32 h);
+    void ExtraSharpen(vk::CommandBuffer cmdbuf, vk::Image target, bool ldr, u32 w, u32 h,
+                      float extra);
+    /// How far the menu's sharpness goes beyond AMD's maximum; 0 or less: no ExtraSharpen.
+    static float ExtraSharpness();
+    /// The picture ExtraSharpen reads. `ldr`: FSR 3 writes it; else ExtraSharpen copies `target`.
+    vk::Image ExtraSharpenInput(bool ldr, u32 w, u32 h);
 
     const Instance& instance;
     Scheduler& scheduler;
@@ -246,6 +251,7 @@ private:
     bool ui_phase = false;         ///< from the upscale to the next display pass
     bool display_redirect = false; ///< the display pass of an upscaled frame
     bool ui_display_depth = false; ///< ui_depth refilled for draws after the composite
+    bool ui_depth_pending = false; ///< the scene depth is not in ui_depth_image yet
     bool ui_read_barrier = false;
     VideoCore::UniqueImage ui_image;
     VideoCore::UniqueImage ui_depth_image;
@@ -333,10 +339,11 @@ private:
     vk::UniquePipelineLayout taa_sharpen_pipeline_layout;
     vk::UniquePipeline taa_sharpen_pipeline;
     vk::UniquePipeline taa_sharpen_ldr_pipeline;
-    // ExtraSharpen: a copy of the upscaled frame (RCAS reads neighbours) and the target views.
+    // ExtraSharpen: the upscaled frame before it (RCAS reads neighbours) and the target views.
     VideoCore::UniqueImage extra_sharpen_image;
     vk::UniqueImageView extra_sharpen_view;
     u32 extra_sharpen_width = 0, extra_sharpen_height = 0;
+    vk::Format extra_sharpen_format = vk::Format::eUndefined;
     vk::UniqueImageView ui_storage_view;
 };
 
