@@ -59,10 +59,8 @@ QQuickRectangle *sectionCard(QQuickItem *parent, const QVariantMap &node)
     width();
     QObject::connect(card, &QQuickItem::widthChanged, body, width);
     const QString title = textOf(node, "title"), note = textOf(node, "note");
-    QQuickItem *headingItem = nullptr;
     if (!title.isEmpty()) {
         auto *heading = row(body, 10);
-        headingItem = heading;
         auto *mark = rect(heading, theme::gold);
         mark->setSize(QSizeF(4, 18));
         mark->setRadius(2);
@@ -77,57 +75,10 @@ QQuickRectangle *sectionCard(QQuickItem *parent, const QVariantMap &node)
     }
     if (!title.isEmpty())
         item(body)->setSize(QSizeF(1, 2));
-    // a box that folds away under its title ("fold"; "folded": closed until opened once, then remembered)
-    QQuickItem *holder = body;
-    if (has(node, "fold") && headingItem) {
-        auto *content = column(body, 8);
-        holder = content;
-        content->setWidth(body->width());
-        QObject::connect(body, &QQuickItem::widthChanged, content, [content, body] { content->setWidth(body->width()); });
-        auto open = std::make_shared<bool>(true);
-        {
-            QSettings remembered;
-            remembered.beginGroup(QStringLiteral("folded"));
-            *open = remembered.value(title, has(node, "folded") ? QStringLiteral("false") : QStringLiteral("true")).toString() != "false";
-        }
-        auto *button = rect(card, theme::field);
-        button->setSize(QSizeF(30, 30));
-        button->setRadius(15);
-        button->setPosition(QPointF(card->width() - 52, 14));
-        QObject::connect(card, &QQuickItem::widthChanged, button, [button, card] { button->setX(card->width() - 52); });
-        auto *chevron = new QQuickText(button);
-        chevron->setText(QStringLiteral("▾"));
-        chevron->setColor(theme::gold);
-        chevron->setFont(font(chevron->font(), 15));
-        centerIn(chevron, button);
-        auto *hit = item(card);   // the whole title line opens / closes
-        hit->setPosition(QPointF(0, 0));
-        hit->setHeight(56);
-        hit->setWidth(card->width());
-        QObject::connect(card, &QQuickItem::widthChanged, hit, [hit, card] { hit->setWidth(card->width()); });
-        auto *m = mouseArea(hit, true, Qt::PointingHandCursor);
-        auto apply = [content, chevron, open] {
-            content->setVisible(*open);
-            chevron->setRotation(*open ? 0 : -90);
-        };
-        apply();
-        auto toggle = [open, title, apply] {
-            *open = !*open;
-            QSettings remembered;
-            remembered.beginGroup(QStringLiteral("folded"));
-            remembered.setValue(title, *open ? QStringLiteral("true") : QStringLiteral("false"));
-            apply();
-        };
-        QObject::connect(m, &QQuickMouseArea::hoveredChanged, button,
-                         [button, m] { animate(button, "color", m->hovered() ? theme::fieldHi : theme::field, 120); });
-        QObject::connect(m, &QQuickMouseArea::clicked, card, toggle);
-        navTarget(hit, "fold:" + title, toggle);
-        focusRing(hit, -2, 12);
-    }
     for (const QVariant &v : node.value("items").toList()) {
-        auto *n = new NodeView(holder, v.toMap());
-        n->setWidth(holder->width());
-        QObject::connect(holder, &QQuickItem::widthChanged, n, [n, holder] { n->setWidth(holder->width()); });
+        auto *n = new NodeView(body, v.toMap());
+        n->setWidth(body->width());
+        QObject::connect(body, &QQuickItem::widthChanged, n, [n, body] { n->setWidth(body->width()); });
     }
     card->setImplicitHeight(body->implicitHeight() + 40);
     QObject::connect(body, &QQuickItem::implicitHeightChanged, card, [card, body] { card->setImplicitHeight(body->implicitHeight() + 40); });

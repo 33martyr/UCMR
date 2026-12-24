@@ -131,6 +131,15 @@ void tabSteps(Run &r, const QString &game, const QString &name, std::deque<std::
         out.push_back({i ? 100 : 400, [&r] { r.navigator->act("down"); }});
     out.push_back({600, [&r, base] { r.save(base + "-focus"); }});
     out.push_back({0, [&r] { click(r.window, QPointF(120, r.window->height() - 170)); }});   // the mouse: the outline goes
+    if (name == "u3mp" || name == "multiplayer")   // the tab's own sections, one picture each
+        for (const char *section : {"import", "account", "crossplay", "storage"}) {
+            const QString id = QStringLiteral("native:%1:section:%2").arg(name, QLatin1String(section));
+            out.push_back({0, [&r, name, id] {   // the clicks above can have opened another tab in a small window
+                r.backend->showTab(name);
+                r.backend->act(id, "button");
+            }});
+            out.push_back({900, [&r, base, section] { r.save(base + "-" + section); }});
+        }
 }
 
 } // namespace

@@ -5398,10 +5398,12 @@ void call(const std::string &name, const Value *value) {
                      "multiplayer) and runs a few steps; you can also do it later from the Multiplayer tab.",
             [](const Value &yes) {
                 change_config("mp_setup", Value::text(yes.truthy() ? "wanted" : "skipped"));
+                if (yes.truthy()) change_config("mp_section", Value::text("import"));   // the tab opens at the setup steps
                 show_tab(yes.truthy() ? (game_key() == "u2" ? "multiplayer" : "u3mp") : "overview", true);
             });
     } else if (name == "mp_start") {   // OVERVIEW's "Set up multiplayer"
         change_config("mp_setup", Value::text("wanted"));
+        change_config("mp_section", Value::text("import"));
         show_tab(game_key() == "u2" ? "multiplayer" : "u3mp", true);
     } else if (name == "mp_finish") {
         change_config("mp_setup", Value::text("done"));

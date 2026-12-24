@@ -1036,7 +1036,8 @@ void rail_page(std::vector<Value> &items, const std::string &p, const std::vecto
 // multiplayer account); while one of them is open (`other_title` not empty) no step is the current one.
 struct StepLine { std::string title, state, reason; };   // state: the step's check: ok | bad | none | now
 void stepper(std::vector<Value> &items, const std::string &p, const std::vector<StepLine> &steps, int now,
-             std::vector<Value> body, Value nav, std::vector<RailEntry> extra = {}, const std::string &other_title = "") {
+             std::vector<Value> body, Value nav, double right = 3.4, std::vector<RailEntry> extra = {},
+             const std::string &other_title = "") {
     const bool other = !other_title.empty();
     int reach = (int)steps.size() + 1;   // all good: none is the next one
     for (int i = 1; i <= (int)steps.size(); ++i)
@@ -1066,7 +1067,7 @@ void stepper(std::vector<Value> &items, const std::string &p, const std::vector<
     if (!other)
         for (auto &b : body)
             if (str_or(b.get("t"), "") == "row") b.set("title", Value::text(""));
-    rail_page(items, p, rail, title, std::move(body), std::move(nav));
+    rail_page(items, p, rail, title, std::move(body), std::move(nav), right);
 }
 
 // a number from launcher.json (the setups' step counters), else the fallback
@@ -3030,7 +3031,8 @@ Value mp_wizard(const State &state, const char *page, const std::string &game, c
         lines.push_back({steps[i].title, states[i], why});
     }
     std::vector<Value> items;
-    stepper(items, p, lines, now, std::move(body), std::move(nav));
+    // beside the tab's sections: a wider list of steps, so their names stay on one line
+    stepper(items, p, lines, now, std::move(body), std::move(nav), 2.3);
 
     Value list = array();
     for (auto &i : items) list.items.push_back(std::move(i));
@@ -3127,18 +3129,6 @@ std::vector<Value> keep_rows(const State &state, const std::string &p, const Val
     return rows;
 }
 
-// A Multiplayer tab: one box of parts that fold away under their title (the window remembers each open or closed):
-// the setup steps (open until multiplayer is set up), the RPCN account from the online library, then the settings
-// (storage, voice chat, crossplay; folded until opened).
-Value mp_part(const std::string &id, const std::string &title, std::vector<Value> items, bool folded) {
-    Value g = Value::object();
-    g.set("t", Value::text("group"));
-    g.set("id", Value::text(id));
-    g.set("title", Value::text(title));
-    if (folded) g.set("folded", Value::boolean(true));
-    g.set("items", with_separators(std::move(items)));
-    return g;
-}
 // The online library's part (one framed list: status lines, DNS and server rows, sign-in, create account, friends,
 // recent players) laid out as a dashboard: a strip of three status tiles (DNS, server, account) with their pickers,
 // then cards with a heading each: Community DNS | RPCN server, RPCN account | Friends, Recently played. Items go to a
@@ -3465,52 +3455,70 @@ std::vector<Value> rpcn_overview(const std::string &p, const Value &sec, const s
     return out;
 }
 
-Value mp_layout(const State &state, const std::string &p, const std::string &game, Value wizard,
-                std::vector<std::pair<std::string, std::vector<Value>>> settings, Value crossplay) {
-    const bool done = config_set(state, "mp_setup") == "done";
+// A Multiplayer tab's sections, the window's second side bar (window.cpp buildSections): the setup steps, the online
+// library's part (community DNS, RPCN server and account, friends), the console package makers and the disk space option.
+struct MpSection { const char *key, *title; };
+const MpSection MP_SECTIONS[] = {{"import", "Import"}, {"account", "Account"}, {"crossplay", "Crossplay"}, {"storage", "Storage"}};
+
+// the open one (launcher.json mp_section, for both games): until the player picks one, the import while multiplayer is
+// not set up, else the account
+std::string mp_section(const State &state) {
+    const std::string chosen = config_set(state, "mp_section");
+    for (auto &s : MP_SECTIONS)
+        if (chosen == s.key) return chosen;
+    return config_set(state, "mp_setup") == "done" ? "account" : "import";
+}
+
+// The page: the list of sections, then the open one, full width
+Value mp_layout(const State &state, const std::string &p, const std::string &game, Value wizard, std::vector<Value> storage,
+                Value crossplay) {
+    const std::string open = mp_section(state);
+    Value list = array();
+    for (auto &s : MP_SECTIONS) {
+        Value e = Value::object();
+        e.set("id", Value::text(p + "section:" + s.key));
+        e.set("icon", Value::text(s.key));
+        e.set("title", Value::text(s.title));
+        e.set("selected", Value::boolean(open == s.key));
+        list.items.push_back(std::move(e));
+    }
+    Value nav = Value::object();
+    nav.set("t", Value::text("sections"));
+    nav.set("open", Value::text(open));
+    nav.set("items", std::move(list));
     Value page = array();
-    // a box of its own, full width, that folds away under its title (page.cpp sectionCard "fold")
-    auto add = [&](const std::string &key, const std::string &title, std::vector<Value> items, bool folded) {
-        Value list = array();
-        for (auto &i : items) list.items.push_back(std::move(i));
-        Value sec = section(p + "box:" + key, title, std::move(list));
+    page.items.push_back(std::move(nav));
+
+    auto add = [&](const std::string &title, std::vector<Value> items) {
+        Value rows = array();
+        for (auto &i : items) rows.items.push_back(std::move(i));
+        Value sec = section(p + "box:" + open, title, std::move(rows));
         sec.set("column", Value::text("wide"));
-        sec.set("fold", Value::boolean(true));
-        if (folded) sec.set("folded", Value::boolean(true));
         page.items.push_back(std::move(sec));
     };
-    std::vector<Value> steps;
-    if (wizard.kind == Value::Array && !wizard.items.empty())
-        if (const Value *its = wizard.items[0].get("items"))
-            for (auto &i : its->items) steps.push_back(i);
-    add("setup", game + " setup steps", std::move(steps), done);
-    if (state.online_page.kind == Value::Array)
-        for (auto &sec : state.online_page.items)
-            add("online", str_or(sec.get("title"), "RPCN online play"), rpcn_dashboard(p, sec, false), false);
-    // the settings and crossplay together in one compact box: plain rows with one-line descriptions, a small heading
-    // per part
-    std::vector<Value> more;
-    auto part = [&](const std::string &name, std::vector<Value> rows) {
-        if (rows.empty()) return;
-        if (!more.empty()) more.push_back(separator());
-        more.push_back(label(p + "more_head:" + name, name, MUTED, CARD, 8));
-        for (auto &r : rows)
-            if (str_or(r.get("t"), "") != "sep") more.push_back(short_hint(std::move(r)));
-    };
-    for (auto &s : settings) {
-        std::string up = s.first;
-        for (auto &ch : up) ch = (char)std::toupper((unsigned char)ch);
-        part(up, std::move(s.second));
-    }
-    if (crossplay.is_object()) {
+    auto rows_of = [](const Value &sec) {   // a section's rows with one-line descriptions, without its separators
         std::vector<Value> rows;
-        if (const Value *its = crossplay.get("items"))
-            for (auto &i : its->items) rows.push_back(i);
-        part("CROSSPLAY", std::move(rows));
-    }
-    if (!more.empty()) {
-        const bool storage = !settings.empty();
-        add("more", storage ? "Storage and crossplay" : "Crossplay", std::move(more), true);
+        if (const Value *its = sec.get("items"))
+            for (auto &i : its->items)
+                if (str_or(i.get("t"), "") != "sep") rows.push_back(short_hint(i));
+        return rows;
+    };
+    if (open == "import") {
+        std::vector<Value> steps;
+        if (wizard.kind == Value::Array && !wizard.items.empty())
+            if (const Value *its = wizard.items[0].get("items")) steps = its->items;
+        add(game + " setup steps", std::move(steps));
+    } else if (open == "account") {
+        if (state.online_page.kind == Value::Array)
+            for (auto &sec : state.online_page.items)
+                add(str_or(sec.get("title"), "RPCN online play"), rpcn_dashboard(p, sec, false));
+        if (page.items.size() == 1)   // no online library yet
+            add("Account", {label(p + "no_online", "Account and friends come with Uncharted 3's multiplayer import.", DIM, CARD, 9)});
+    } else if (open == "crossplay") {
+        add("Crossplay", rows_of(crossplay));
+    } else {
+        for (auto &r : storage) r = short_hint(std::move(r));
+        add("Storage", std::move(storage));
     }
     return page;
 }
@@ -3643,7 +3651,7 @@ Value page_u3mp(const State &state) {
     for (auto &r : update_rows(state, p)) setup.push_back(std::move(r));
     Value wizard = mp_wizard(state, "u3mp", "Uncharted 3", mp, setup, u3_steps(), ready, running, status == "failed");
     (void)voice;   // on AUDIO now
-    return mp_layout(state, p, "Uncharted 3", std::move(wizard), {{"Storage", std::move(storage)}},
+    return mp_layout(state, p, "Uncharted 3", std::move(wizard), std::move(storage),
                      crossplay_section(state, p, "u3"));
 }
 
@@ -3721,7 +3729,7 @@ Value page_u2mp(const State &state) {
     Value wizard = mp_wizard(state, "multiplayer", "Uncharted 2", mp, setup, u2_steps(), imported, running, status == "failed");
     (void)voice;   // on AUDIO now
     std::vector<Value> storage = keep_rows(state, p, s, "u2mp_", "Uncharted 2", "the files the import reads");
-    return mp_layout(state, p, "Uncharted 2", std::move(wizard), {{"Storage", std::move(storage)}},
+    return mp_layout(state, p, "Uncharted 2", std::move(wizard), std::move(storage),
                      crossplay_section(state, p, "u2"));
 }
 
@@ -3732,6 +3740,14 @@ bool act_mp(const State &state, const char *page, const std::vector<std::string>
     if (id.compare(0, p.size(), p) != 0) return false;
     const std::string key = id.substr(p.size());
     const std::string prefix = page == std::string("u3mp") ? "u3mp_" : "u2mp_";
+    if (kind == "button" && key.compare(0, 8, "section:") == 0) {   // the tab's own side bar (mp_layout)
+        for (auto &s : MP_SECTIONS)
+            if (key.compare(8, std::string::npos, s.key) == 0) {
+                changes.config.set("mp_section", Value::text(s.key));
+                return true;
+            }
+        return false;
+    }
     if (act_pkg(key, kind, value, changes)) return true;   // the console package makers (crossplay_section)
     if (kind == "button" && act_mp_wizard(state, page, page == std::string("u3mp") ? u3_steps() : u2_steps(), key, changes))
         return true;
@@ -3966,7 +3982,8 @@ bool act_overview(const std::string &id, const std::string &kind, Changes &chang
     if (key.compare(0, 5, "play:") == 0) {
         changes.call.set("name", Value::text("play_game"));
         changes.call.set("value", Value::text(key.substr(5)));
-    } else if (key.compare(0, 5, "open:") == 0) {
+    } else if (key.compare(0, 5, "open:") == 0) {   // "Sign in", "+N more" friends: the Multiplayer tab's Account
+        changes.config.set("mp_section", Value::text("account"));
         changes.call.set("name", Value::text("show_tab"));
         changes.call.set("value", Value::text(key.substr(5)));
     } else if (key == "mp_start") {
