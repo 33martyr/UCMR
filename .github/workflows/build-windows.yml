@@ -173,6 +173,8 @@ jobs:
           gow3_pc/build.sh
           ! llvm-objdump -p gow3_pc/out/gow3-probe.exe | grep -i 'DLL Name: libZy' ||
             { echo "::error::gow3-probe.exe still loads a Zydis DLL"; exit 1; }
+          # the list of threads that sleep on the game's condition variables is for Windows only: no other job can test it
+          bash gow3_pc/tests/run_unit_tests.sh out/gpu guest-locks-test u3-caller-walk-test
 
       # the recording runtime and this compiler's llvm-profdata, which merges what it records
       - name: Collect the recording runtime

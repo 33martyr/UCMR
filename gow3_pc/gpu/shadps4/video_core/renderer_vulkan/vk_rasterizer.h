@@ -13,12 +13,14 @@
 #include <span>
 #include <vector>
 #include "common/recursive_lock.h"
+#include "common/same_bytes.h"
 #include "common/shared_first_mutex.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/page_manager.h"
 #include "video_core/renderer_vulkan/vk_bind_helper.h"
 #include "video_core/renderer_vulkan/vk_camera_motion.h"
 #include "video_core/renderer_vulkan/vk_constant_ring.h"
+#include "video_core/renderer_vulkan/vk_first_touching.h"
 #include "video_core/renderer_vulkan/vk_scene_resolution.h"
 #include "video_core/renderer_vulkan/vk_object_motion.h"
 #include "video_core/renderer_vulkan/vk_draw_pipe.h"
@@ -175,8 +177,9 @@ public:
     bool DrawPipeActive() const {
         return UseDrawPipe();
     }
-    void SignalAfterHostCopies(std::function<void()> signal) {
-        scheduler.SignalAfterHostCopies(std::move(signal));
+    template <typename Func>
+    void SignalAfterHostCopies(Func&& signal) {
+        scheduler.SignalAfterHostCopies(std::forward<Func>(signal));
     }
     /// The GPU command thread or the draw recording thread (fault handling runs inline there).
     bool IsGpuSideThread() const;
@@ -252,6 +255,10 @@ private:
     void EliminateFastClear();
 
     void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed) const;
+    /// gow3 22 Dec 2026: its first half, the state itself: worked out from the registers every
+    /// time, or only the parts whose inputs differ from those of the draw before.
+    void UpdateAllState(const GraphicsPipeline* pipeline, bool is_indexed) const;
+    void UpdateChangedState(const GraphicsPipeline* pipeline, bool is_indexed) const;
     void UpdateViewportScissorState() const;
     void UpdateDepthStencilState(u32 wall_emblem = 0) const;
     /// gow3: the squaring pipeline of a scaled MIN/MAX blend when this draw can use it.
@@ -351,6 +358,13 @@ private:
     /// Returns true when the stage's images were bound from the memo.
     bool BindTexturesFromSet(const Shader::Info& stage, const PreparedStage* prepared,
                              u32 first_image_idx, bool& barrier, TextureSet*& slot);
+    /// gow3 22 Dec 2026: the part of BindTextures for a stage whose images no remembered set binds.
+    /// Apart, so that the usual call does not make room for its lists on the stack.
+    [[gnu::noinline]] void BindTexturesFull(const Shader::Info& stage,
+                                            const PreparedStage* prepared,
+                                            Shader::Backend::Bindings& binding, u32& write_index,
+                                            bool& barrier, bool on_helper, u32 first_image_idx,
+                                            TextureSet* set_slot);
     /// The prepared sharps of `stage` in the current prepared draw, if they fit it.
     const PreparedStage* FindPreparedStage(const Shader::Info& stage) const;
     /// Whether the helper may bind textures for this pipeline at all (fixed descriptor layout,
@@ -431,6 +445,10 @@ private:
     };
     SceneViewports scene_viewports;
     std::vector<SceneViewports> seen_scene_viewports;
+    /// gow3 22 Dec 2026: the registers NoteSceneViewport last saw and its entry in scene_viewports
+    /// for them (~0: none).
+    Common::LastInputs<32> scene_viewport_inputs;
+    u32 scene_viewport_index = ~0u;
     void NoteSceneViewport();
     void ReportSceneViewports();
     std::array<float, 2> draw_jitter{};         ///< viewport offset of the current draw, pixels
@@ -640,10 +658,11 @@ private:
         std::vector<SrtCopy> copies;
     };
     std::unordered_map<const void*, SrtPlan> srt_plans;
-    /// gow3: recent walkers and their plans (SrtPlanFor).
+    /// gow3: recent walkers and their plans (FindSrtPlan).
     static constexpr u32 SrtPlanMemoSize = 32;
     std::array<std::pair<const void*, const SrtPlan*>, SrtPlanMemoSize> srt_plan_memo{};
     const SrtPlan& SrtPlanFor(const Shader::Info& info);
+    const SrtPlan& FindSrtPlan(const Shader::Info& info);
     /// Guest address of each plan table for this user data (0: unknown), without downloads.
     void ResolveSrtTables(const SrtPlan& plan, const Shader::Info& info, VAddr* address);
 public:
@@ -678,6 +697,11 @@ private:
     mutable u32 dynamic_vs_hash = 0;
     /// gow3 21 Oct 2026: its pixel shader (GOW3_DEPTH_PROBE_FILE shader filter).
     mutable u32 dynamic_ps_hash = 0;
+    /// gow3 22 Dec 2026: what each part of the dynamic state was last worked out from
+    /// (UpdateChangedState). Only the thread that records the draws uses them.
+    mutable Common::LastInputs<576> viewport_inputs;
+    mutable Common::LastInputs<128> depth_inputs;
+    mutable Common::LastInputs<128> primitive_inputs;
     static inline std::atomic<bool> shadow_clear_far{false};
     static inline std::atomic<bool> depth16_clear_one{false};
     static inline std::atomic<bool> depth_bias_off{false};
@@ -724,6 +748,7 @@ private:
         u64 position;
     };
     std::vector<PendingWrite> pending_writes;
+    FirstTouching pending_hints; ///< of pending_writes
     VAddr pending_min = ~VAddr{0}, pending_max = 0; ///< bounds of pending_writes
     u32 pending_checks = 0;
     /// gow3 21 Oct 2026 (GOW3_PIPE_WRITE_END): writes noted for the packet PostDraw is building

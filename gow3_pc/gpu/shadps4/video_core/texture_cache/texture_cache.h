@@ -135,6 +135,19 @@ public:
     /// gow3: guest ranges of tiny images copied into the buffer cache since the last call; the
     /// rasterizer reads them back with the next end-of-pipe fence.
     std::vector<std::pair<VAddr, u64>> TakeTinyReadbacks();
+    /// gow3 22 Dec 2026: false when no image was queued since the last call that returned true, so the
+    /// two functions above have nothing to do. Every fence asks (~1,700 a frame in Uncharted 3), and
+    /// they lock a mutex three times to find that out. Deferred readbacks retire finished copies there
+    /// too: always true.
+    bool TakeDownloadsQueued() {
+        return deferred_readbacks || (downloads_queued.load(std::memory_order_acquire) &&
+                                      downloads_queued.exchange(false, std::memory_order_acq_rel));
+    }
+    /// The same question answered from the queues themselves (Gow3Ab::Checked).
+    bool NothingToDownload() {
+        std::scoped_lock lock{download_images_mutex, tiny_mutex};
+        return download_images.empty() && tiny_downloads.empty() && tiny_ranges.empty();
+    }
     bool ResolveReadbacks(VAddr address, u64 size, bool assume_locks = true,
                           ReadbackSource source = ReadbackSource::Unknown);
     void CancelReadbacks(VAddr address, u64 size);
@@ -417,6 +430,10 @@ public:
     /// since (no live metadata there). The clear is kept for the depth image that comes back with
     /// the same HTILE address. True when the address was such an HTILE surface.
     bool ClearRetiredMeta(VAddr address);
+    /// gow3 22 Dec 2026: whether ClearRetiredMeta would find the address (GPU-side use, as that).
+    bool IsRetiredMeta(VAddr address) const {
+        return !retired_htiles.empty() && retired_htiles.contains(address);
+    }
 
     /// Updates the state of a slice of the specified metadata surface.
     bool TouchMeta(VAddr address, u32 slice, bool is_clear) {
@@ -577,6 +594,8 @@ private:
     tsl::robin_map<u64, Sampler> samplers;
     std::unordered_set<ImageId> download_images;
     std::unordered_set<ImageId> tiny_downloads; ///< gow3: under download_images_mutex
+    /// gow3 22 Dec 2026: set with every image added to one of the two (TakeDownloadsQueued).
+    std::atomic<bool> downloads_queued{false};
     std::vector<std::pair<VAddr, u64>> tiny_ranges; ///< gow3: under tiny_mutex (TakeTinyReadbacks)
     std::mutex tiny_mutex;
     u32 tiny_landed = 0; ///< gow3: 5 s statistics (under tiny_mutex)

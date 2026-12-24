@@ -63,7 +63,7 @@ struct ModelSet {
     }
 };
 
-void TestKeptSpans(u32 seed, u64 space, u64 max_size, u32 subtract_one_in) {
+void TestKeptSpans(u32 seed, u64 space, u64 max_size, u32 subtract_one_in, bool grow) {
     std::mt19937_64 rng{seed};
     ModelSet set{space};
     VideoCore::KeptSpans spans;
@@ -86,7 +86,11 @@ void TestKeptSpans(u32 seed, u64 space, u64 max_size, u32 subtract_one_in) {
         set.Add(address, size);
         const auto [lo, hi] = set.Containing(address);
         CHECK(lo <= address && address + size <= hi);
-        spans.Keep(lo, hi);
+        if (grow) {
+            spans.Grow(lo, hi);
+        } else {
+            spans.Keep(lo, hi);
+        }
     }
     CHECK(subtract_one_in < 50 || held > 1000); // the short cut is taken at all
 }
@@ -112,6 +116,22 @@ void TestKeptSpansEdges() {
     }
     CHECK(spans.Holds(31 * 1000, 500));
     CHECK(!spans.Holds(0, 500));
+    // Growing intervals take one entry each and leave the others alone.
+    VideoCore::KeptSpans growing;
+    for (u64 i = 1; i <= 5; ++i) {
+        growing.Grow(i * 100000, i * 100000 + 500);
+    }
+    for (u64 slice = 1; slice <= 100; ++slice) {
+        for (const u64 array : {1000000, 2000000, 3000000}) {
+            CHECK(!growing.Holds(array + (slice - 1) * 32, 32));
+            growing.Grow(array, array + slice * 32);
+            CHECK(growing.Holds(array + (slice - 1) * 32, 32) && growing.Holds(array, slice * 32));
+        }
+    }
+    for (u64 i = 1; i <= 5; ++i) {
+        CHECK(growing.Holds(i * 100000, 500));
+    }
+    CHECK(!growing.Holds(1000000, 101 * 32));
 }
 
 void TestPageNotes(u32 seed, u64 pages) {
@@ -185,9 +205,11 @@ void TestPageTicks(u32 seed, u64 pages) {
 
 int main() {
     TestKeptSpansEdges();
-    TestKeptSpans(1, 4096, 64, 50);    // dense: intervals join into a few large ones
-    TestKeptSpans(2, 1 << 16, 256, 8); // many subtracts
-    TestKeptSpans(3, 1 << 14, 2048, 3);
+    for (const bool grow : {false, true}) {
+        TestKeptSpans(1, 4096, 64, 50, grow);    // dense: intervals join into a few large ones
+        TestKeptSpans(2, 1 << 16, 256, 8, grow); // many subtracts
+        TestKeptSpans(3, 1 << 14, 2048, 3, grow);
+    }
     TestPageNotes(4, 64);
     TestPageNotes(5, 6000);
     TestPageTicks(6, 300);

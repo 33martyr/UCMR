@@ -240,6 +240,7 @@ void TextureCache::QueueTinyReadback(ImageId image_id, const Image& image) {
     }
     std::unique_lock lk{download_images_mutex};
     tiny_downloads.emplace(image_id);
+    downloads_queued.store(true, std::memory_order_release);
 }
 
 void TextureCache::CancelTinyReadbacks(VAddr, u64) {
@@ -1443,6 +1444,7 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc, Vi
             image.info.guest_address != 0) {
             std::unique_lock lk{download_images_mutex};
             download_images.emplace(image_id);
+            downloads_queued.store(true, std::memory_order_release);
         } else {
             QueueTinyReadback(image_id, image);
         }
@@ -1475,6 +1477,7 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
     if (readback_linear_images && (!image.info.props.is_tiled || image.info.size.width <= 8)) {
         std::unique_lock lk{download_images_mutex};
         download_images.emplace(image_id);
+        downloads_queued.store(true, std::memory_order_release);
     } else {
         QueueTinyReadback(image_id, image);
     }
