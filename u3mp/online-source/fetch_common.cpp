@@ -169,8 +169,27 @@ bool load_keys(const std::wstring &elf_path, const KeySpec &spec, Keys &k, std::
             return std::string();
         return v;
     };
-    const std::string bfk = key_at(spec.off_bf, spec.len_bf, spec.sha_bf);
+    // Another build of the same game holds the same key strings at other places (Uncharted 2: the disc release's
+    // update 1.09 beside Game of the Year 1.10, both read the same live data). So a key that is not at the spec's
+    // offset is looked for: every string of printable characters in the file, its last `len` characters against the
+    // key's hash. A file without the key gives the empty string, as before.
+    auto key_in_file = [&](size_t len, const char *want) -> std::string {
+        size_t start = 0;   // where the run of printable characters that holds e[i - 1] began
+        for (size_t i = 0; i < e.size(); i++) {
+            const unsigned char c = (unsigned char)e[i];
+            if (c >= 0x20 && c < 0x7f) continue;
+            if (c == 0 && i - start >= len) {
+                const std::string v = e.substr(i - len, len);
+                if (hex(bhash(BCRYPT_SHA256_ALGORITHM, nullptr, v.data(), v.size())).compare(0, 16, want) == 0) return v;
+            }
+            start = i + 1;
+        }
+        return std::string();
+    };
+    std::string bfk = key_at(spec.off_bf, spec.len_bf, spec.sha_bf);
     k.hmac = key_at(spec.off_hmac, spec.len_hmac, spec.sha_hmac);
+    if (bfk.empty()) bfk = key_in_file(spec.len_bf, spec.sha_bf);
+    if (k.hmac.empty()) k.hmac = key_in_file(spec.len_hmac, spec.sha_hmac);
     if (bfk.empty() || k.hmac.empty()) { err = spec.wrong_eboot; return false; }
     const char p0[] = "\x24\x3f\x6a\x88\x85\xa3\x08\xd3", s0[] = "\xd1\x31\x0b\xa6\x98\xdf\xb5\xac";
     const size_t p = e.find(std::string(p0, 8)), s = e.find(std::string(s0, 8));

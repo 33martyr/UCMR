@@ -3590,6 +3590,15 @@ std::set<std::string> &ps3pkg_patched() {
     static std::set<std::string> folders;
     return folders;
 }
+// The release the player chose for a game's PS3 package (the maker's "Your PS3 release", launcher.json
+// "ps3pkg_<game>_title"): a title id that has an update on Sony's server (ps3updates.h). The package is then made from
+// that update alone, which the launcher downloads: no copy of the game is needed. Empty: not chosen (or not such a
+// title), and the package is made from the player's own copy.
+std::string ps3pkg_release(const std::string &game) {
+    const std::string id = ps3titles::key(text(g.config, ("ps3pkg_" + game + "_title").c_str()));
+    const auto ids = ps3updates::releases(ps3titles::package_ids(game == "u3"));
+    return std::find(ids.begin(), ids.end(), id) != ids.end() ? id : "";
+}
 
 // What Import prepares for a game (ps3_prepare), worked out on the main thread from launcher.json: the game folders the
 // player chose and their title ids, the folders an install of the game may be in, the update still to download (the
@@ -3599,7 +3608,9 @@ std::set<std::string> &ps3pkg_patched() {
 // an update installed there, its package there (installed from there, not downloaded), a decrypted EBOOT there
 // (Uncharted 2 then needs no update at all: its import reads only the EBOOT). `package`: the plan of the PS3 package
 // maker (ps3pkg_make), which needs the installed update of the player's own title, so the update is planned also
-// when an EBOOT is there and another title's update is never planned.
+// when an EBOOT is there and another title's update is never planned. With a release chosen for the package
+// (ps3pkg_release) the plan is that title's alone: no game folder counts, its update is looked for in the maker's own
+// store (<data>/package, where it is installed) and in the import's, and the import's store is never written to.
 struct Ps3Plan {
     bool u3 = false;
     std::string data, games, chosen_elf, elf;   // elf: the EBOOT.elf there now (elf_found)
@@ -3631,6 +3642,14 @@ Ps3Plan ps3_plan(const std::string &game, bool package = false) {
         p.own = p.chosen;   // Uncharted 2's game folder counts whatever its title id
         p.sizes = {known_builds::U2_PS3_110_ELF, known_builds::U2_PS3_109_ELF};
     }
+    const std::string release = package ? ps3pkg_release(game) : "";
+    if (!release.empty()) {
+        look_in = {join(p.data, "package"), p.games};
+        p.games = look_in[0];
+        p.chosen.clear();
+        p.own.clear();
+        p.chosen_elf.clear();
+    }
     p.folders = p.chosen;
     p.folders.insert(p.folders.end(), look_in.begin(), look_in.end());
     // the RAP licences: in any PS3 folder the player chose for either import
@@ -3648,9 +3667,10 @@ Ps3Plan ps3_plan(const std::string &game, bool package = false) {
         if (std::find(ids.begin(), ids.end(), id) != ids.end() && std::find(titles.begin(), titles.end(), id) == titles.end())
             titles.push_back(id);
     }
+    if (!release.empty()) titles.assign(1, release);
     // the package maker: an install whose EBOOT.BIN is not the game's own (ps3pkg_patched) does not count as
     // installed, and its title is the player's, so Sony's update of that title is planned
-    if (package)
+    if (package && release.empty())
         for (const std::string &t : ps3pkg_patched()) {
             const std::string id = ps3titles::key(ps3::sfo_value(port::path_utf8(join(t, "PARAM.SFO")), "TITLE_ID"));
             const auto &ids = p.u3 ? ps3titles::u3_ids() : ps3titles::u2_ids();
@@ -4707,7 +4727,8 @@ std::string ps3pkg_chosen(const std::string &game, const char *input) { return t
 // <data>/game), so a player who imported presses MAKE and is asked nothing. Without a copy MAKE asks for it
 // (ps3pkg_ask_copy) and stores it where the import's setup does. The rest is automatic: the import's own preparation
 // (ps3_prepare) downloads the title's newest update from Sony when no install of it is there, and MAKE decrypts the
-// update's EBOOT when none fits.
+// update's EBOOT when none fits. With a release chosen (ps3pkg_release) no copy is needed or asked for: the package is
+// made from that title's update, downloaded from Sony into the maker's own store (ps3_plan).
 
 // an installed update, as the maker takes it (maker.cpp): a folder whose PARAM.SFO has a title id, an update version
 // (APP_VER "NN.NN") and CATEGORY GD (a disc game's installed update) or HG (a PSN game's folder). A disc's own
@@ -4798,9 +4819,15 @@ void ps3pkg_make(const std::string &game, bool given = false);
 // MAKE's question when no copy of the game is known: the player's own copy, as the import's setup takes it (a folder,
 // or a package with its RAP licence, installed by ps3_install), stored where that setup stores it. Then MAKE goes on.
 void ps3pkg_ask_copy(const std::string &game) {
-    const std::string title = ps3pkg_title(game);
-    ask("yesno", "The PS3 package is made from your own PS3 copy of " + title + ". The launcher gets the rest by itself: the "
-                 "game's newest update from Sony and its prepared EBOOT.\n\nIs your copy a folder (a disc dump, or the game "
+    const std::string title = ps3pkg_title(game), chosen = ps3titles::key(ps3pkg_chosen(game, "title"));
+    // a release chosen that Sony's server has no update for (the page marks it "own copy"), or none chosen
+    const std::string why = !chosen.empty() ? "Sony's server has no update for " + chosen + ", so the PS3 package is made from your own PS3 "
+                                              "copy of " + title + ". The launcher gets the rest by itself: its prepared EBOOT."
+                                            : "No release is chosen under \"Your PS3 release\", so the PS3 package is made from your own "
+                                              "PS3 copy of " + title + ". The launcher gets the rest by itself: the game's newest update "
+                                              "from Sony and its prepared EBOOT. (With your release chosen, no copy is needed: cancel "
+                                              "the next window and choose it.)";
+    ask("yesno", why + "\n\nIs your copy a folder (a disc dump, or the game "
                  "installed in RPCS3)?\n\nYes: you choose the folder.\nNo: you choose its package (.pkg) and RAP licence.",
         [game, title](const Value &folder) {
             if (folder.truthy())
@@ -4853,7 +4880,12 @@ void ps3pkg_none(const std::string &game) {
     Ps3PkgRun &r = ps3pkg_of(game);
     r.preparing = false;
     r.run.step.clear();
-    const std::string title = ps3pkg_title(game);
+    const std::string title = ps3pkg_title(game), release = ps3pkg_release(game);
+    if (!release.empty()) {   // a chosen release: its update comes from Sony, there is no copy to ask for
+        r.run.step = "Stopped: the update of " + release + " could not be prepared.";
+        return tell("error", "The PS3 package of " + title + " can't be made for " + release + ": its update could not be "
+                             "prepared. Press MAKE again, or choose another release under \"Your PS3 release\".");
+    }
     ask("yesno", "The PS3 package of " + title + " can't be made from your copy: no installed update of it was found (a folder "
                  "with PARAM.SFO and USRDIR/EBOOT.BIN), and Sony's server has none to download for it.\n\nChoose another copy of " +
                  title + "?",
@@ -4878,7 +4910,8 @@ void ps3pkg_make(const std::string &game, bool given) {
     const Ps3Plan plan = ps3_plan(game, true);
     bool copy = false;   // a game folder that is there (one that is gone counts as none)
     for (const std::string &f : plan.chosen) copy = copy || exists(f);
-    if (!copy && plan.todo.empty() && ps3pkg_inputs(game, plan).update.empty()) return given ? ps3pkg_none(game) : ps3pkg_ask_copy(game);
+    if (!copy && plan.todo.empty() && ps3pkg_inputs(game, plan).update.empty())
+        return given || !ps3pkg_release(game).empty() ? ps3pkg_none(game) : ps3pkg_ask_copy(game);
     const std::string out = ps3pkg_out(game);
     std::error_code ec;
     std::filesystem::create_directories(port::path_utf8(out), ec);

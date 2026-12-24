@@ -9,5 +9,6 @@
 // Returns the exit code: 0 all needed files, 1 some needed file failed, 2 bad arguments / EBOOT / DNS.
 int fetch_game_data(int argc, wchar_t **argv, fetchc::Sink sink, void *ctx);
 
-// the same for Uncharted 2: argv[0] is "--fetch-game-data-u2", argv[3] the decrypted PS3 GOTY (NPUA80698) EBOOT.elf
+// the same for Uncharted 2: argv[0] is "--fetch-game-data-u2", argv[3] the decrypted PS3 EBOOT.elf (Game of the Year
+// 1.10, NPUA80698, or the disc release's update 1.09)
 int fetch_game_data_u2(int argc, wchar_t **argv, fetchc::Sink sink, void *ctx);

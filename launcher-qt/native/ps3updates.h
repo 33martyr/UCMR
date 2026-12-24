@@ -7,6 +7,8 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace ps3updates {
 
@@ -49,6 +51,25 @@ inline constexpr Package PACKAGES[] = {
      "tppkg/np/BCUS98233/BCUS98233_T21/55bc1a694d05470b/UP9000-BCUS98233_00-UNCHARTED3PATC19-A0119-V0100-PE.pkg"},
     {"BCUS99086", "01.19", 558630080, "2d54ce542874752054629a28a65525dbe8008693",
      "tppkg/np/BCUS99086/BCUS99086_T10/a8a86a7874d97382/UP9000-BCUS99086_00-UNCHARTED3PATC19-A0119-V0100-PE.pkg"},
+    // Uncharted 3's free-to-play multiplayer (ps3titles.h package_only_ids): for the PS3 package maker only
+    {"NPEA00422", "01.19", 558631200, "7780024380079ec70f25985a11870c0956ecb3de",
+     "tppkg/np/NPEA00422/NPEA00422_T2/b7c0aeb320e44c5a/EP9000-NPEA00422_00-UNCHARTED3FREEMP-A0119-V0100-PE.pkg"},
+    {"NPUA80858", "01.19", 558630736, "4b3eba6fef480ad7aab0d70d063588de700f9cf7",
+     "tppkg/np/NPUA80858/NPUA80858_T2/3ca27f2a4c1012a5/UP9000-NPUA80858_00-UNCHARTED3FREEMP-A0119-V0100-PE.pkg"},
 };
+
+// The releases of a game (`ids`: its title ids, ps3titles.h) that have an update here, in the order of `ids`. The PS3
+// package maker offers them: a package for one of them is made from Sony's update alone, with no copy of the game
+// (core.cpp ps3pkg_release). The maker was run on the EBOOT of every one of them.
+inline std::vector<std::string> releases(const std::vector<std::string> &ids) {
+    std::vector<std::string> out;
+    for (const std::string &id : ids)
+        for (const Package &pkg : PACKAGES)
+            if (id == pkg.title) {
+                out.push_back(id);
+                break;
+            }
+    return out;
+}
 
 }  // namespace ps3updates
