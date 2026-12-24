@@ -24,7 +24,7 @@ if (( ${#tests[@]} == 0 )); then
         depth-stencil-state-test copy-region-test blend-rewrite-test aliasing-test async-fetch-snapshot-test png-decode-test
         upscaler-support-test orb-multiplier-test stat-multipliers-test perf-overlay-test perf-log-test toast-test graphics-settings-test
         cheat-hooks-test signatures-test readback-queue-test fence-parts-test ring-reuse-test sampler-memo-test gpu-write-notes-test range-set-test readback-sources-test shared-page-fault-test wait-diagnostics-test pipe-drain-wait-test pass-stats-test encoder-stats-test quad-list-test early-fragment-tests-test locks-test
-        page-state-test actor-hook-test cheat-hook-test fiber-test videodec2-test gpu-rules-test
+        page-state-test actor-hook-test cheat-hook-test fiber-test stoppable-wait-test videodec2-test gpu-rules-test
         # the renderer, linked with gow3gpu and its runtime stubs
         pipeline-binary-cache-test pipeline-binary-initialization-test motion-shader-test scene-resolution-test
         taa-shader-test camera-motion-test
