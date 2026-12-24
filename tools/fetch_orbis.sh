@@ -7,7 +7,8 @@
 #              package takes the x64 one (Windows runs it with its emulation, as the game runtime)
 #
 # It is the project's own release build of the version the submodule stands at, checked by SHA-256; a file that is
-# already in downloads/ is not downloaded again. A new version: move the submodule and change the version and sums here.
+# already in downloads/ is not downloaded again. The workflow orbis-update.yml proposes each new version by itself
+# (tools/update_orbis.sh changes the version and sums here and moves the submodule).
 set -euo pipefail
 version=0.6.0
 system=$1 programs=$2 licenses=$3
