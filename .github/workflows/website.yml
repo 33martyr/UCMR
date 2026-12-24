@@ -2,11 +2,13 @@ name: Website
 
 # The account page's C++ (docs/website/web/): the test goes the whole way from the page's code through the relay to a test server.
 on:
+  # A pull request that changes only the website starts no checks, so it can be merged at once; the test runs on main right
+  # after the merge. BearSSL belongs to the game's helper, so a change to it is still tested before.
   pull_request:
-    paths: ['.github/workflows/website.yml', 'docs/website/web/**', 'render.yaml', 'u3mp/helper-source/u3_bearssl.*']
+    paths: ['u3mp/helper-source/u3_bearssl.*']
   push:
     branches: [main]
-    paths: ['.github/workflows/website.yml', 'docs/website/web/**', 'u3mp/helper-source/u3_bearssl.*']
+    paths: ['.github/workflows/website.yml', 'docs/website/web/**', 'render.yaml', 'u3mp/helper-source/u3_bearssl.*']
   workflow_dispatch:
 
 permissions:
