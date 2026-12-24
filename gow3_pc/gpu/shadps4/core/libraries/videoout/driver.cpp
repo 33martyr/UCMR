@@ -173,6 +173,27 @@ void VideoOutDriver::SwapThread(std::stop_token token) {
     }
 }
 
+void VideoOutDriver::NoticeThread(std::stop_token token) {
+    Common::SetCurrentThreadName("gow3:FlipNotice");
+    Gow3Threads::MakeFrameThread();
+    while (true) {
+        HeldNotice notice;
+        {
+            std::unique_lock lock{notice_mutex};
+            if (!Common::CondvarWaitStoppable(notice_cv, lock, token, [this] { return !notices.empty(); })) {
+                return;
+            }
+            notice = notices.front();
+            notices.pop_front();
+        }
+        const std::chrono::nanoseconds left = notice.due - std::chrono::steady_clock::now();
+        if (left > std::chrono::nanoseconds::zero()) {
+            Common::AccurateSleep(left, nullptr, false);
+        }
+        NotifyFlip(notice.request);
+    }
+}
+
 VideoOutDriver::~VideoOutDriver() = default;
 
 int VideoOutDriver::Open(const ServiceThreadParams* params) {
@@ -920,8 +941,33 @@ void VideoOutDriver::Flip(const Request& req) {
         }
     }
 
-    // Update flip status.
+    // The buffer shown before is free with the flip itself, whenever the game is told about it.
     auto* port = req.port;
+    if (port->prev_index != -1) {
+        port->buffer_labels[port->prev_index] = 0;
+        port->SignalVoLabel();
+    }
+    port->prev_index = req.index;
+
+    const bool held = req.notice_hold >= std::chrono::nanoseconds::zero();
+    if (!held && !notice_thread.joinable()) {
+        NotifyFlip(req);
+        return;
+    }
+    // From the first held notice on, all go through the thread: they stay in order.
+    if (!notice_thread.joinable()) {
+        notice_thread = std::jthread([this](std::stop_token token) { NoticeThread(token); });
+    }
+    {
+        std::scoped_lock lock{notice_mutex};
+        notices.push_back({std::chrono::steady_clock::now() + (held ? req.notice_hold : std::chrono::nanoseconds::zero()), req});
+    }
+    notice_cv.notify_one();
+}
+
+void VideoOutDriver::NotifyFlip(const Request& req) {
+    auto* port = req.port;
+    // Update flip status.
     {
         std::unique_lock lock{port->port_mutex};
         auto& flip_status = port->flip_status;
@@ -947,14 +993,6 @@ void VideoOutDriver::Flip(const Request& req) {
                                         (req.flip_arg << 16)));
         }
     }
-
-    // Reset prev flip label
-    if (port->prev_index != -1) {
-        port->buffer_labels[port->prev_index] = 0;
-        port->SignalVoLabel();
-    }
-    // save to prev buf index
-    port->prev_index = req.index;
 }
 
 void VideoOutDriver::DrawBlankFrame() {
@@ -1310,6 +1348,45 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                         ? std::max(next_flip + frame_period, now + frame_period - frame_period / 4)
                         : std::max(next_flip + frame_period, now - frame_period);
     };
+    // gow3 24 Dec 2026 (input lag): with a frame limit the game hears of each flip later by the time
+    // its frames only wait for their slots (FlipNotice). GOW3_HOLD_FLIP_NOTICE=0: at once.
+    static const bool hold_notices = [] {
+        const char* env = std::getenv("GOW3_HOLD_FLIP_NOTICE");
+        return !(env && env[0] == '0');
+    }();
+    FlipNotice flip_notice;
+    // Notes when the GPU finished the frame at the head of the queue, waiting up to `until`.
+    const auto note_ready = [&](std::chrono::steady_clock::time_point until) {
+        Request* head;
+        {
+            std::scoped_lock lk{mutex};
+            head = requests.empty() ? nullptr : &requests.front(); // only this thread takes it out
+        }
+        if (!hold_notices || !head || !head->frame || !head->frame->ready_semaphore ||
+            head->ready_at != std::chrono::steady_clock::time_point{}) {
+            return;
+        }
+        const auto left = std::max(until - std::chrono::steady_clock::now(), std::chrono::steady_clock::duration::zero());
+        const vk::SemaphoreWaitInfo wait_info = {
+            .semaphoreCount = 1,
+            .pSemaphores = &head->frame->ready_semaphore,
+            .pValues = &head->frame->ready_tick,
+        };
+        if (presenter->GetInstance().GetDevice().waitSemaphores(wait_info, u64(std::chrono::nanoseconds(left).count())) ==
+            vk::Result::eSuccess) {
+            head->ready_at = std::chrono::steady_clock::now();
+        }
+    };
+    // The notice of a flip shown now, before advance_flip_slot. A frame whose end was not seen counts as late.
+    const auto set_notice = [&](Request& request, bool movie) {
+        if (!hold_notices || !frame_limit || movie) {
+            flip_notice.Reset();
+            return;
+        }
+        const bool seen = request.ready_at != std::chrono::steady_clock::time_point{};
+        request.notice_hold = flip_notice.Next(seen ? next_flip - request.ready_at : std::chrono::nanoseconds::zero(),
+                                               frame_period);
+    };
     // Waits for a presentation frame (GPU thread) and for a swapchain image (present thread,
     // Swapchain::AcquireNextImage): either one means frames are queued for the display.
     const auto queue_waits = [&] { return presenter->LongFrameWaits() + presenter->LongAcquireWaits(); };
@@ -1408,7 +1485,11 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         }
         const bool flip_slot = movie || !frame_limit || now >= next_flip;
         if (flip_slot && vblank_status.count % (main_port.flip_rate + 1) == 0) {
-            const auto request = receive_request();
+            note_ready(now);
+            auto request = receive_request();
+            if (request) {
+                set_notice(request, movie);
+            }
             if (request && frame_limit) {
                 advance_flip_slot(now);
             }
@@ -1462,6 +1543,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                     break; // next vblank
                 }
                 if (std::chrono::steady_clock::now() < next_flip) {
+                    note_ready(std::min(next_flip, tick_deadline));
                     draw_before_slot(std::min(next_flip, tick_deadline));
                     if (next_flip >= tick_deadline) {
                         break;
@@ -1469,8 +1551,10 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                     hr_wait(next_flip, false);
                 }
                 const auto now = std::chrono::steady_clock::now();
-                const auto request = receive_request();
+                note_ready(now);
+                auto request = receive_request();
                 if (request) {
+                    set_notice(request, false);
                     advance_flip_slot(now);
                     Flip(request);
                     FRAME_END;
@@ -1490,6 +1574,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                 }
             }
             if (std::chrono::steady_clock::now() < next_flip) {
+                note_ready(std::min(next_flip, tick_deadline));
                 draw_before_slot(std::min(next_flip, tick_deadline));
                 if (next_flip >= tick_deadline) {
                     break;
@@ -1497,8 +1582,10 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                 std::this_thread::sleep_until(next_flip);
             }
             const auto now = std::chrono::steady_clock::now();
-            const auto request = receive_request();
+            note_ready(now);
+            auto request = receive_request();
             if (request) {
+                set_notice(request, false);
                 advance_flip_slot(now);
                 Flip(request);
                 FRAME_END;

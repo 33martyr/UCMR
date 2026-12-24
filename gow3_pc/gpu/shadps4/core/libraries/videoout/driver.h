@@ -8,8 +8,10 @@
 
 #include "common/debug.h"
 #include "common/polyfill_thread.h"
+#include "core/libraries/videoout/flip_notice.h"
 #include "core/libraries/videoout/video_out.h"
 
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <queue>
@@ -104,6 +106,8 @@ private:
         s64 flip_arg;
         s32 index;
         bool eop;
+        std::chrono::steady_clock::time_point ready_at{}; ///< the GPU finished the frame (0 = not seen yet)
+        std::chrono::nanoseconds notice_hold{-1};         ///< see FlipNotice; below zero: told with the flip
         bool drawn = false; ///< in the window's next image already (Presenter::DrawEarly)
 
         operator bool() const noexcept {
@@ -112,6 +116,10 @@ private:
     };
 
     void Flip(const Request& req);
+    /// The game learns that the flip is done (flip status and events).
+    void NotifyFlip(const Request& req);
+    /// Tells the game about flips whose notice is held back (FlipNotice), in order.
+    void NoticeThread(std::stop_token token);
     void DrawBlankFrame(); // Video port out not open
     void DrawLastFrame();  // Used when there is no flip request
     void SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_arg, bool is_eop = false,
@@ -147,6 +155,14 @@ private:
     };
     WaitHandles waits;
     VideoOutPort main_port{};
+    struct HeldNotice {
+        std::chrono::steady_clock::time_point due;
+        Request request;
+    };
+    std::mutex notice_mutex;
+    std::condition_variable_any notice_cv;
+    std::deque<HeldNotice> notices;
+    std::jthread notice_thread; ///< started with the first held notice, by present_thread
     std::jthread present_thread;
     std::queue<Request> requests;
 };
