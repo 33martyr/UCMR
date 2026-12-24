@@ -93,6 +93,13 @@ jobs:
           grep FAIL port.log | while IFS= read -r l; do echo "::error::port_smoke: $l"; done
           ! grep -q FAIL port.log
 
+      - name: Check the PS3 disc image reader
+        run: |
+          clang++-15 -std=c++17 -O2 -Wall -Wextra -Ilauncher-qt/native launcher-qt/src/ps3iso.cpp launcher-qt/src/ps3iso_smoke.cpp -o ps3iso_smoke -pthread
+          ./ps3iso_smoke | tee ps3iso.log
+          grep FAIL ps3iso.log | while IFS= read -r l; do echo "::error::ps3iso_smoke: $l"; done
+          ! grep -q FAIL ps3iso.log
+
       - name: Keep the build
         uses: actions/upload-artifact@v4
         with:

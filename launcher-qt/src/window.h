@@ -52,12 +52,15 @@ class MessageDialog : public QObject, public NavDialog {
 public:
     MessageDialog(QQuickItem *overlay, Backend *backend, Navigator *navigator);
     void ask(int id, const QString &kind, const QString &title, const QString &message, const QString &detail);
+    void progress(const QString &text);   // new text for an open "progress" message; "": it closes, unanswered
     bool isOpen() const override { return m_popup; }
     QQuickItem *content() const override { return m_content; }
     void cancel() override;
 private:
     void open();
     void reply(const QVariant &value);
+    void close();
+    void next();
     void place();
     QQuickItem *m_overlay;
     Backend *m_backend;
@@ -67,6 +70,7 @@ private:
     Question m_now{};
     QPointer<QQuickItem> m_dim, m_popup;
     QQuickItem *m_content = nullptr;
+    QPointer<QQuickText> m_message;
 };
 
 class LauncherWindow : public QQuickWindow {

@@ -20,6 +20,10 @@ qt_add_executable(UCMRLauncher
     src/main.cpp
     src/backend.cpp
     src/backend.h
+    src/discimage.cpp
+    src/discimage.h
+    src/ps3iso.cpp
+    src/ps3iso.h
     src/navigator.cpp
     src/navigator.h
     src/effects.cpp
