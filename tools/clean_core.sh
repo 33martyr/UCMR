@@ -15,7 +15,7 @@ set -euo pipefail
 release=v0.86.087
 package=2f86c18fccc76b8a6e9719cdf1a5bd7b0354809fb6875235deb7ecfc8bf71382   # UCMR_windows_x64.zip
 core=1428e53c2896011079cd92012b9a8b2488c9e7d51f1ec15de14d868f68581989      # launcher/native/uncharted_native.dll in it
-source=1049a5d62f61902266a8f63103c4c5b083960aa0                            # git rev-parse HEAD:launcher-qt/native
+source=2de7229389d5a21c52def677eb3d333987595b20                            # git rev-parse HEAD:launcher-qt/native
 
 out=$1
 here=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")/.." rev-parse HEAD:launcher-qt/native)
