@@ -104,6 +104,7 @@ private:
         s64 flip_arg;
         s32 index;
         bool eop;
+        bool drawn = false; ///< in the window's next image already (Presenter::DrawEarly)
 
         operator bool() const noexcept {
             return frame != nullptr;

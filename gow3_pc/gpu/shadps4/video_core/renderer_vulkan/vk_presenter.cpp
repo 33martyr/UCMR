@@ -1286,28 +1286,17 @@ void Presenter::CollectSavePicture() {
     Gow3Thumbnail::Store(static_cast<const unsigned char*>(save_picture.readback_ptr));
 }
 
-void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {
+bool Presenter::Draw(Frame* frame, bool is_game_frame) {
     // gow3: pick up a finished save picture before any present_done fence can be reset. A copy
     // still tied to this frame's fence is abandoned, because that fence gets reset further down.
     CollectSavePicture();
     if (save_picture.in_flight == frame->present_done) {
         save_picture.in_flight = nullptr;
     }
-    // Free the frame for reuse
-    const auto free_frame = [&] {
-        if (!is_reusing_frame) {
-            last_submit_frame = frame;
-            std::scoped_lock fl{free_mutex};
-            free_queue.push(frame);
-            free_cv.notify_one();
-        }
-    };
-
     // gow3: a minimized window has no pixels on Windows (0x0); keep the swapchain and skip
     // presenting until the window is restored.
     if (window.GetWidth() == 0 || window.GetHeight() == 0) {
-        free_frame();
-        return;
+        return false;
     }
 
     // Recreate the swapchain if the window was resized.
@@ -1321,8 +1310,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         if (!swapchain.AcquireNextImage()) {
             // User resizes the window too fast and GPU can't keep up. Skip this frame.
             LOG_WARNING(Render_Vulkan, "Skipping frame!");
-            free_frame();
-            return;
+            return false;
         }
     }
 
@@ -1474,6 +1462,34 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     info.AddSignal(swapchain.GetPresentReadySemaphore());
     info.AddSignal(frame->present_done);
     scheduler.Flush(info);
+    return true;
+}
+
+void Presenter::DrawEarly(Frame* frame) {
+    if (!drawn_early && Draw(frame, true)) {
+        drawn_early = frame;
+    }
+}
+
+void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {
+    // Free the frame for reuse
+    const auto free_frame = [&] {
+        if (!is_reusing_frame) {
+            last_submit_frame = frame;
+            std::scoped_lock fl{free_mutex};
+            free_queue.push(frame);
+            free_cv.notify_one();
+        }
+    };
+    if (drawn_early && drawn_early != frame) {
+        // The last picture once more (the game is paused by the debugger): a newer one waits for its slot.
+        free_frame();
+        return;
+    }
+    if (!std::exchange(drawn_early, nullptr) && !Draw(frame, is_game_frame)) {
+        free_frame();
+        return;
+    }
 
     // Present to swapchain.
     {

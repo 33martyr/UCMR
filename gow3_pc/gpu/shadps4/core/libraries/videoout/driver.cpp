@@ -1271,6 +1271,39 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         return display_queue_fix && vblank_period != base_period;
     };
     u32 window_flips = 0;
+    // gow3 24 Dec 2026 (frame pacing): with a frame limit, a frame the GPU finished before its slot is drawn into
+    // the window's next image at once and only shown at the slot. Drawn at the slot, it had to wait for the work
+    // the GPU was already doing for the next frame, a different time for each. GOW3_DRAW_EARLY=0: at the slot.
+    static const bool draw_early = [] {
+        const char* env = std::getenv("GOW3_DRAW_EARLY");
+        return !(env && env[0] == '0');
+    }();
+    // Waits up to `until` for the next frame in the queue to be finished, and draws it then.
+    const auto draw_before_slot = [&](std::chrono::steady_clock::time_point until) {
+        Request* next;
+        {
+            std::scoped_lock lk{mutex};
+            next = requests.empty() ? nullptr : &requests.front(); // only this thread takes it out
+        }
+        if (!draw_early || !separate_swap || !next || next->drawn || !next->frame || !next->frame->ready_semaphore) {
+            return;
+        }
+        const std::chrono::nanoseconds left = until - std::chrono::steady_clock::now();
+        const vk::SemaphoreWaitInfo wait_info = {
+            .semaphoreCount = 1,
+            .pSemaphores = &next->frame->ready_semaphore,
+            .pValues = &next->frame->ready_tick,
+        };
+        const u64 timeout = u64(std::max(left, std::chrono::nanoseconds::zero()).count());
+        if (presenter->GetInstance().GetDevice().waitSemaphores(wait_info, timeout) != vk::Result::eSuccess) {
+            return;
+        }
+        next->drawn = true;
+        RunPresenter([this, frame = next->frame, hdr = next->port->is_hdr] {
+            presenter->SetHDR(hdr);
+            presenter->DrawEarly(frame);
+        });
+    };
     const auto advance_flip_slot = [&](std::chrono::steady_clock::time_point now) {
         ++window_flips;
         next_flip = following_display() && display_queue_fix == 2
@@ -1429,6 +1462,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                     break; // next vblank
                 }
                 if (std::chrono::steady_clock::now() < next_flip) {
+                    draw_before_slot(std::min(next_flip, tick_deadline));
                     if (next_flip >= tick_deadline) {
                         break;
                     }
@@ -1456,6 +1490,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                 }
             }
             if (std::chrono::steady_clock::now() < next_flip) {
+                draw_before_slot(std::min(next_flip, tick_deadline));
                 if (next_flip >= tick_deadline) {
                     break;
                 }

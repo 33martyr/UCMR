@@ -107,6 +107,8 @@ public:
     Frame* PrepareBlankFrame(bool present_thread);
 
     void Present(Frame* frame, bool is_reusing_frame = false, bool is_game_frame = true);
+    /// Draws a finished frame into the window's next image ahead of its Present, which then only shows it.
+    void DrawEarly(Frame* frame);
     /// gow3: a black frame with the loading screen (Gow3Overlay::SetLoading) only.
     void PresentLoadingFrame();
     Frame* PrepareLastFrame();
@@ -152,6 +154,7 @@ private:
     std::vector<Frame> present_frames;
     std::queue<Frame*> free_queue;
     Frame* last_submit_frame;
+    Frame* drawn_early = nullptr; ///< in the window's next image already (DrawEarly), not shown yet
     std::mutex free_mutex;
     std::condition_variable free_cv;
     std::atomic<u32> long_frame_waits{0};
@@ -171,6 +174,8 @@ private:
     } save_picture;
     bool CreateSavePictureTargets(vk::Format format);
     void CopySavePicture(vk::CommandBuffer cmdbuf, const Frame* frame);
+    /// Draws `frame` into the window's next image; false when there is none to draw into (minimized).
+    bool Draw(Frame* frame, bool is_game_frame);
     void CollectSavePicture();
     /// gow3: Uncharted 3 splitscreen (shim/gow3_split_view.h). The game draws the two players' views
     /// on alternate frames; `picture` holds the window's picture with both views, each in its own
