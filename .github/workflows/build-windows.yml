@@ -218,17 +218,14 @@ jobs:
         run: |
           bash tools/console_makers.sh
 
-      # the launcher core a release ships (tools/clean_core.sh says why); other builds only check that it can be had
-      - name: Launcher core for the release
-        run: |
-          core="$(cygpath -u "$RUNNER_TEMP")/clean_core.dll"
-          bash tools/clean_core.sh "$core"
-          echo "CLEAN_CORE=$core" >> "$GITHUB_ENV"
-
       - name: Package
         run: |
           export MSYS2_ROOT=$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')
           tools/package_windows.sh
+
+      # a release ships only a launcher core that was scanned before (tools/clean_core.sh says why); other builds warn
+      - name: Launcher core is the scanned one
+        run: bash tools/clean_core.sh dist/UCMR_windows/launcher/native/uncharted_native.dll
 
       # the importers' checks that need no game files, the same script as the Linux build (docs/WINDOWS-DEPENDENCIES.md §7.4)
       - name: Importer checks (no game files)
@@ -253,8 +250,6 @@ jobs:
             -o core_smoke.exe
           status=0
           ./core_smoke.exe --signature "$(cygpath -w "$PWD/launcher-qt/native/uncharted_native.dll")" > signature.log || status=$?
-          # and the core a release ships
-          ./core_smoke.exe --signature "$(cygpath -w "$CLEAN_CORE")" >> signature.log || status=$?
           # the check of the player's game folder (gamefiles.cpp)
           ./core_smoke.exe --dump "$(cygpath -w "$PWD/launcher-qt/native/uncharted_native.dll")" >> signature.log || status=$?
           cat signature.log
@@ -266,23 +261,14 @@ jobs:
       - name: Launcher window check
         run: |
           pkg=dist/UCMR_windows
-          core=$pkg/launcher/native/uncharted_native.dll
-          self_check() {
-            local status=0
-            timeout 120 "$pkg/UCMR_Launcher.exe" --self-check > self-check.log 2>&1 || status=$?
-            cat self-check.log
-            [[ $status == 0 ]] && grep -q 'self-check: window and launcher core ready' self-check.log ||
-              { echo "::error title=launcher::the self-check failed with $1 ($status)"; exit 1; }
-          }
-          self_check "the package's launcher core"
-          # the window and the game starter also work with the core a release ships (in a release, that is the package's)
-          cp "$core" own_core.dll
-          cp "$CLEAN_CORE" "$core"
-          self_check "the release's launcher core"
+          status=0
+          timeout 120 "$pkg/UCMR_Launcher.exe" --self-check > self-check.log 2>&1 || status=$?
+          cat self-check.log
+          [[ $status == 0 ]] && grep -q 'self-check: window and launcher core ready' self-check.log ||
+            { echo "::error title=launcher::the self-check failed ($status)"; exit 1; }
           "$pkg/launcher/native/game_starter.exe" --check-game-files none > starter.log 2>&1 || true
           grep -q 'Checking the game files' starter.log ||
-            { cat starter.log; echo "::error title=launcher::the game starter does not start with the release's launcher core"; exit 1; }
-          cp own_core.dll "$core"
+            { cat starter.log; echo "::error title=launcher::the game starter does not start with the launcher core"; exit 1; }
 
       # the arm64 build (windows-arm64 below) takes the game runtime, FFmpeg and objdump from this package
       - name: Keep the package for the arm64 build

@@ -17,7 +17,6 @@
 # Run from Git Bash or an MSYS2 CLANG64 shell after gow3_pc/build.sh and tools/build_ffmpeg.sh. Settings:
 #   MSYS2_ROOT              the MSYS2 folder (/c/msys64 by default)
 #   X64_PACKAGE             arm64 package only: the unpacked x64 package of the same commit (the game runtime's source)
-#   CLEAN_CORE              x64 release only: the launcher core to ship (tools/clean_core.sh) in place of this build's
 #   NVIDIA_DLSS_LICENSE     the DLSS SDK's license file, when the DLSS files were fetched (tools/fetch_aa_files.sh)
 set -euo pipefail
 source "$(dirname -- "$0")/maintainer_key.sh"   # official with the maintainer key, else a test build
@@ -283,11 +282,6 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
 launcher_core() {   # the launcher's native code: its core and the game starter (which also installs updates)
     CLANG64="$msys/$env" bash launcher-qt/native/build.sh
     cp launcher-qt/native/uncharted_native.dll launcher-qt/native/game_starter.exe "$out/launcher/native/"
-    # a release ships the core antivirus programs are known to accept (tools/clean_core.sh)
-    if [[ $arch == x64 && ${IS_RELEASE:-} == true ]]; then
-        need "${CLEAN_CORE:-}" "run tools/clean_core.sh and set CLEAN_CORE"
-        cp "$CLEAN_CORE" "$out/launcher/native/uncharted_native.dll"
-    fi
     if [[ $arch == arm64 ]]; then   # the Controls page's SDL3 (gamepads.cpp): the game runtime's is x86-64
         need "$msys/$env/bin/SDL3.dll" "install SDL3 in MSYS2's $env (its sdl3 package)"
         cp "$msys/$env/bin/SDL3.dll" "$out/launcher/native/"

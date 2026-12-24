@@ -3,7 +3,7 @@
 # v99.0.0, against a stand-in for GitHub: <web folder>/releases.json is the releases list, <web folder>/<tag>/ holds a
 # release's files, signed with the test key. <file>... are v99.0.0's real files; the others hold a line of text.
 # Checks: the first release keeps the .sig files a launcher of 0.86.087 needs (the bridge), the second only
-# the x64 Windows package's (tools/clean_core.sh), both
+# the x64 Windows package's (Windows launchers up to 0.86.103 need it), both
 # have every signature in the description. The update test of build-linux.yml then lets a launcher update from the list.
 set -euo pipefail
 web=$1 base=$2

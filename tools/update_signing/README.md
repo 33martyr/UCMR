@@ -8,8 +8,8 @@ and the release stays a draft. A release without signatures is never offered to 
 
 **Where they are:** in the release's description, as its last line, a comment the release page does not show:
 `<!-- [](ucmr-signatures <file>=<Base64> ...) -->`. While the release is a draft they are files, `<file>.sig`; the job
-that publishes it moves them. The x64 Windows package keeps its `.sig` file as well, in every release: the launcher core
-it ships (`tools/clean_core.sh`) is the one of 0.86.087, which finds updates only by that file. Do not remove it.
+that publishes it moves them. The x64 Windows package keeps its `.sig` file as well, in every release: the Windows
+launchers up to 0.86.103 have the launcher core of 0.86.087, which finds updates only by that file. Do not remove it.
 
 **Editing the notes of a published release: keep that line.** Without it launchers are no longer offered the release.
 (`gh release edit --notes` replaces the whole description; read it first and add the line again.)
