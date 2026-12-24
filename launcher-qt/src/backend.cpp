@@ -69,6 +69,12 @@ Backend::Backend(const QString &direct, QObject *parent) : QObject(parent), m_di
     m_navTimer.setInterval(30);   // the controllers for the window's navigation
     connect(&m_navTimer, &QTimer::timeout, this, &Backend::navPoll);
     m_navClock.start();
+    connect(&m_disc, &DiscImage::message, this, [this](const QString &kind, const QString &title, const QString &text) {
+        emit messageRequested(m_discDialog, kind, title, text, {});
+    });
+    connect(&m_disc, &DiscImage::progress, this, &Backend::messageProgress);
+    connect(&m_disc, &DiscImage::folderWanted, this, [this] { fileDialog(m_discDialog, m_discMessage); });
+    connect(&m_disc, &DiscImage::chosen, this, [this](const QString &folder) { answer(m_discDialog, folder); });
     start();
 }
 
@@ -196,6 +202,12 @@ void Backend::handle(const QVariantMap &message)
         m_starting.invalidate();
         const int dialog = message.value("dialog").toInt();
         const QString kind = message.value("kind").toString();
+        if (kind == "directory" && !m_disc.active()) {
+            m_discDialog = dialog;
+            m_discMessage = message;
+            if (m_disc.ask(message.value("title").toString()))
+                return;
+        }
         if (kind == "directory" || kind == "open" || kind == "save")
             fileDialog(dialog, message);
         else
@@ -537,6 +549,10 @@ void Backend::installUpdate()
 
 void Backend::answer(int dialog, const QVariant &value)
 {
+    if (m_disc.active() && dialog == m_discDialog) {
+        m_disc.answer(value);
+        return;
+    }
     send({{"op", "answer"}, {"dialog", dialog}, {"value", value}});
     requestModel(true);
 }

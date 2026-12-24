@@ -340,9 +340,21 @@ void MessageDialog::cancel()   // B / Escape: Cancel, No, or OK for a plain mess
     reply(question ? (kind == "yesnocancel" ? QVariant() : QVariant(false)) : QVariant(true));
 }
 
-void MessageDialog::reply(const QVariant &value)
+void MessageDialog::progress(const QString &text)
 {
-    if (m_popup) {   // closes
+    if (!m_popup || m_now.kind != "progress")
+        return;
+    if (!text.isEmpty()) {
+        m_message->setText(text);
+        return;
+    }
+    close();
+    next();
+}
+
+void MessageDialog::close()
+{
+    if (m_popup) {
         for (QQuickItem *i : {m_dim.data(), m_popup.data()}) {
             i->setParentItem(nullptr);
             i->deleteLater();
@@ -353,7 +365,17 @@ void MessageDialog::reply(const QVariant &value)
         if (QQuickWindow *w = m_overlay->window())
             w->contentItem()->setFocus(true);
     }
+}
+
+void MessageDialog::reply(const QVariant &value)
+{
+    close();
     m_backend->answer(m_now.id, value);
+    next();
+}
+
+void MessageDialog::next()
+{
     if (!m_queue.isEmpty()) {
         const Question q = m_queue.takeFirst();
         ask(q.id, q.kind, q.title, q.message, q.detail);
@@ -363,7 +385,7 @@ void MessageDialog::reply(const QVariant &value)
 void MessageDialog::open()
 {
     const QString kind = m_now.kind;
-    const bool question = kind != "info" && kind != "warning" && kind != "error";
+    const bool question = kind != "info" && kind != "warning" && kind != "error", progress = kind == "progress";
     auto *dim = new Blocker(m_overlay);
     fill(dim, m_overlay);
     auto *shade = rect(dim, QColor("#a0000000"));
@@ -383,7 +405,7 @@ void MessageDialog::open()
     auto *mark = rect(content, kind == "error" ? theme::red : theme::gold);
     mark->setSize(QSizeF(30, 30));
     mark->setRadius(15);
-    auto *markText = text(mark, kind == "error" ? "!" : (question ? "?" : "i"), theme::ink, 17, theme::serif, true);
+    auto *markText = text(mark, kind == "error" ? "!" : (question && !progress ? "?" : "i"), theme::ink, 17, theme::serif, true);
     centerIn(markText, mark);
     auto *title = text(content, m_now.title.isEmpty() ? QStringLiteral("Uncharted Launcher") : m_now.title, theme::text,
                        theme::fontSection, sansSemi);
@@ -394,6 +416,7 @@ void MessageDialog::open()
     auto *message = text(view->contentItem(), m_now.message + (m_now.detail.isEmpty() ? QString() : "\n\n" + m_now.detail),
                          theme::muted, theme::fontBody);
     message->setWrapMode(QQuickText::Wrap);
+    m_message = message;
     message->setLineHeight(1.15);
     auto *bar = new ScrollBar(view, view, 10, false);
     // the buttons
@@ -403,9 +426,14 @@ void MessageDialog::open()
                               "dialog:no", [this] { reply(false); });
     if (kind == "yesnocancel")
         buttons << pillButton(content, "Cancel", "secondary", false, "dialog:cancel", [this] { reply(QVariant()); });
-    auto *ok = pillButton(content, question ? (kind == "okcancel" ? "OK" : (kind == "retrycancel" ? "Retry" : "Yes")) : "OK",
-                          "primary", false, "dialog:ok", [this] { reply(true); });
-    buttons << ok;
+    if (kind == "disc")   // DiscImage: what the player's PS3 game is
+        buttons << pillButton(content, "Disc image (.iso)", "secondary", false, "dialog:iso", [this] { reply("iso"); });
+    QQuickRectangle *ok = progress ? buttons.first() : kind == "disc"
+        ? pillButton(content, "Folder", "primary", false, "dialog:folder", [this] { reply("folder"); })
+        : pillButton(content, question ? (kind == "okcancel" ? "OK" : (kind == "retrycancel" ? "Retry" : "Yes")) : "OK",
+                     "primary", false, "dialog:ok", [this] { reply(true); });
+    if (!progress)
+        buttons << ok;
 
     auto arrange = [this, popup, content, mark, title, view, message, bar, buttons] {
         const qreal w = std::min<qreal>(560, m_overlay->width() - 80), inner = w - 52;
@@ -631,6 +659,7 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
             [this](int dialog, const QString &kind, const QString &title, const QString &message, const QString &detail) {
                 m_dialog->ask(dialog, kind, title, message, detail);
             });
+    connect(backend, &Backend::messageProgress, this, [this](const QString &text) { m_dialog->progress(text); });
     navigator->setup(m_layout, m_dialog);   // controller and keyboard navigation (navigator.cpp)
     layout();
     chrome();

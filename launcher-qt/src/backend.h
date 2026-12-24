@@ -8,6 +8,8 @@
 #include <QTimer>
 #include <QVariant>
 
+#include "discimage.h"
+#include "discimage.h"
 #include "native.h"   // launcher-qt/native: un_path_char, the core's path type (wchar_t on Windows, char on Linux)
 
 class Backend : public QObject {
@@ -55,6 +57,7 @@ signals:
     void readyChanged();
     void messageRequested(int dialog, const QString &kind, const QString &title, const QString &message,
                           const QString &detail);
+    void messageProgress(const QString &text);   // new text for the open "progress" message; "": it closes
     void finished();
     // a controller press for the window's navigation (Navigator::act): up, down, left, right (repeating while
     // held), accept, back, secondary, tabPrev, tabNext, gamePrev, gameNext, play
@@ -127,4 +130,7 @@ private:
     bool m_ready = false;
     bool m_waiting = false;
     QString m_error;
+    DiscImage m_disc;             // a PS3 disc image where the core asks for a PS3 game's folder
+    int m_discDialog = 0;         // the core's question
+    QVariantMap m_discMessage;
 };
