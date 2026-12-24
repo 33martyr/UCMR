@@ -6,14 +6,14 @@ name: Build macOS
 
 on:
   # No builds for a change that touches only tools/VERSION (a release's version bump), the .md files in the root folder or
-  # docs/: nothing builds from those ('*.md' leaves out .md files in other folders). A release's tag starts these builds, with
+  # the website (docs/, render.yaml and its two workflows): nothing builds from those ('*.md' leaves out .md files in other folders). A release's tag starts these builds, with
   # every test, and nothing is published unless they pass (path filters do not apply to tags).
   push:
     branches: [main]
     tags: ['v*']   # a release: the macOS package is added to the release the Windows build makes (macos-package)
-    paths-ignore: [tools/VERSION, '*.md', 'docs/**']
+    paths-ignore: [tools/VERSION, '*.md', 'docs/**', render.yaml, .github/workflows/deploy.yml, .github/workflows/website.yml]
   pull_request:
-    paths-ignore: [tools/VERSION, '*.md', 'docs/**']
+    paths-ignore: [tools/VERSION, '*.md', 'docs/**', render.yaml, .github/workflows/deploy.yml, .github/workflows/website.yml]
   workflow_dispatch:
 
 permissions:
