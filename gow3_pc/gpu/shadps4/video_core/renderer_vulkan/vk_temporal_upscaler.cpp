@@ -2193,6 +2193,11 @@ void TemporalUpscaler::UpscaleIntoUi(VideoCore::ImageId source) {
         cmdbuf.blitImage(frame.GetImage(), Layout::eTransferSrcOptimal, ui_handle,
                          Layout::eGeneral, stretched, vk::Filter::eLinear);
     }
+    // The game's interface is drawn over the blitted frame next.
+    RecordBarrier(cmdbuf, ColorBarrier(ui_handle, Stage::eTransfer, Access::eTransferWrite, Layout::eGeneral,
+                                       Stage::eColorAttachmentOutput,
+                                       Access::eColorAttachmentRead | Access::eColorAttachmentWrite,
+                                       Layout::eGeneral));
     // A stretched frame breaks the temporal history.
     reset = true;
     done_this_frame = ui_phase = true;
