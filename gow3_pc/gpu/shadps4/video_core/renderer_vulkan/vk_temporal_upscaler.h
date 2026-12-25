@@ -126,6 +126,7 @@ public:
         vk::Image image;
         vk::Format format;
         u32 width, height;
+        vk::ImageLayout layout; ///< the layout it is in; the caller moves it to ShaderReadOnlyOptimal
     };
     bool DisplayOverride(VAddr address, Display& display);
 
@@ -278,6 +279,7 @@ private:
         vk::Format format{};
         u32 width = 0, height = 0;
         bool valid = false;
+        vk::ImageLayout layout = vk::ImageLayout::eUndefined; ///< General for draws, read-only once shown
     };
     std::mutex display_mutex;
     std::unordered_map<VAddr, DisplayImage> displays;
