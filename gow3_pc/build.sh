@@ -46,7 +46,8 @@ for patch in gpu/patches/fsr-vulkan/*.patch; do
 done
 # Profile-guided optimization (GOW3_PGO). generate: an instrumented, slower runtime that writes what the code did while
 # a game runs into pgo/ (clang: run-*.profraw, every 30 s; GCC: .gcda files). use: optimize with that profile. off:
-# without. Not set: use when pgo/ holds a profile, or on Windows with the project's own (profile/README.md), else off.
+# without. Not set: use when pgo/ holds a profile, or on Windows and macOS with the project's own (profile/README.md),
+# else off.
 # clang's run files are merged into pgo/default.profdata here (llvm-profdata of the same clang). The profile fits the
 # system and compiler that recorded it.
 pgo=${GOW3_PGO:-}
@@ -57,6 +58,8 @@ if [[ -z $pgo ]]; then
         pgo=use
     elif [[ -n $exe ]] && llvm-profdata show profile/windows-x64/default.profdata >/dev/null 2>&1; then
         pgo=use pgo_dir=$PWD/profile/windows-x64   # (an older clang than the one that recorded it can't read it)
+    elif [[ $(uname -s) == Darwin ]] && xcrun llvm-profdata show profile/macos-x64/default.profdata >/dev/null 2>&1; then
+        pgo=use pgo_dir=$PWD/profile/macos-x64
     fi
 fi
 if [[ -n $exe ]]; then pgo_dir=$(cygpath -m "$pgo_dir"); fi

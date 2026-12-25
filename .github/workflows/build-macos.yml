@@ -15,6 +15,11 @@ on:
   pull_request:
     paths-ignore: [tools/VERSION, '*.md', 'docs/**', render.yaml, .github/workflows/deploy.yml, .github/workflows/website.yml]
   workflow_dispatch:
+    inputs:
+      recording:
+        description: 'The runtime that records a profile while it is played (gow3_pc/profile/README.md)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -185,6 +190,8 @@ jobs:
     timeout-minutes: 150
     env:
       SDL3_VERSION: release-3.4.10
+      # never for a release's tag
+      GOW3_PGO: ${{ inputs.recording && !startsWith(github.ref, 'refs/tags/') && 'generate' || '' }}
     steps:
       - name: Check out (with submodules)
         uses: actions/checkout@v4
@@ -335,6 +342,23 @@ jobs:
           grep -c 'warning:' gow3_pc/out/gpu-build.log | xargs echo "compiler warnings:"
           ls -l gow3_pc/out
           ccache -s -v
+
+      # the recording runtime and this compiler's llvm-profdata, which merges what it records
+      - name: Collect the recording runtime
+        if: env.GOW3_PGO == 'generate'
+        run: |
+          mkdir -p dist/recording
+          strip -S -o dist/recording/gow3-probe gow3_pc/out/gow3-probe
+          cp "$(xcrun -f llvm-profdata)" dist/recording/
+
+      - name: Upload the recording runtime
+        if: env.GOW3_PGO == 'generate'
+        uses: actions/upload-artifact@v4
+        with:
+          name: recording-runtime-macos
+          path: dist/recording
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Start the runtime (no game)
         run: |
