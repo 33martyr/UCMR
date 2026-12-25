@@ -47,8 +47,8 @@ constexpr unsigned WaitSpins = 2048;
 class Pool {
 public:
     Pool() {
-        // Copies are on the critical path (fences wait for them): normal priority, a quarter
-        // of the hardware threads available to the process (Steam Deck 2).
+        // Copies are on the critical path (fences wait for them): the priority of the frame's
+        // threads, a quarter of the hardware threads available to the process (Steam Deck 2).
         unsigned count = std::clamp(Gow3Threads::Available() / 4, 1u, 4u);
         if (const char* env = std::getenv("GOW3_COPY_THREADS")) {
             count = static_cast<unsigned>(std::clamp(std::atoi(env), 0, 16));
@@ -309,6 +309,9 @@ private:
 
     void Loop(unsigned index) {
         Common::SetCurrentThreadName(("gow3:Copy" + std::to_string(index)).c_str());
+#ifndef __APPLE__ // not measured there
+        Gow3Threads::MakeFrameThread();
+#endif
         u64 seen = 0;
         std::unique_lock lk{mutex};
         while (true) {

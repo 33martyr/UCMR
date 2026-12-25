@@ -92,13 +92,20 @@ inline void MakeBackground() {
 #endif
 
 #ifndef __APPLE__
-/// The calling thread makes the frame. gow3 22 Dec 2026: off by default (not measured on Windows and Linux yet).
-/// GOW3_FRAME_THREAD_PRIORITY=1 puts it one step above the game's threads, 2 two steps (Linux: nice -5 and -10, which the
-/// system refuses without CAP_SYS_NICE or a matching RLIMIT_NICE: the thread then stays as it is).
+/// The calling thread makes the frame: when there are more busy threads than cores, it gets one first. Otherwise the game's
+/// job workers and other programs hold up the few threads each frame waits for.
+/// GOW3_FRAME_THREAD_PRIORITY=1 puts it one step above the game's threads, 2 two steps, 0 leaves it with them. Default: 1 on
+/// Windows; 0 on Linux, where it is not measured yet (nice -5 and -10, which the system refuses without CAP_SYS_NICE or a
+/// matching RLIMIT_NICE: the thread then stays as it is).
 inline void MakeFrameThread() {
     static const int level = [] {
         const char* env = std::getenv("GOW3_FRAME_THREAD_PRIORITY");
-        return env ? std::clamp(std::atoi(env), 0, 2) : 0;
+#ifdef _WIN32
+        constexpr int standard = 1;
+#else
+        constexpr int standard = 0;
+#endif
+        return env ? std::clamp(std::atoi(env), 0, 2) : standard;
     }();
     if (level == 0) {
         return;
