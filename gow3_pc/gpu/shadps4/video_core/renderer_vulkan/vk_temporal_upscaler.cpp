@@ -2054,11 +2054,12 @@ bool TemporalUpscaler::RedirectColor(VideoCore::ImageId color,
     const auto to_attachment = ColorBarrier(
         vk::Image(display.image), vk::PipelineStageFlagBits2::eAllCommands,
         composite_frames ? Access::eMemoryWrite : Access::eNone,
-        composite_frames ? vk::ImageLayout::eGeneral : vk::ImageLayout::eUndefined,
+        composite_frames ? display.layout : vk::ImageLayout::eUndefined,
         vk::PipelineStageFlagBits2::eColorAttachmentOutput,
         Access::eColorAttachmentRead | Access::eColorAttachmentWrite, vk::ImageLayout::eGeneral);
     scheduler.Record(
         [to_attachment](vk::CommandBuffer cmd) { RecordBarrier(cmd, to_attachment); });
+    display.layout = vk::ImageLayout::eGeneral;
     display.valid = true; // the presenter shows it in place of the guest buffer
     const vk::ImageView host_view =
         Mirror(vk::Image(display.image), display.views, view_info.format, {});
@@ -2094,6 +2095,7 @@ TemporalUpscaler::DisplayImage& TemporalUpscaler::OutputDisplay(VAddr address,
                      vk::ImageUsageFlagBits::eTransferDst, // OnComposite copies into it
             .initialLayout = vk::ImageLayout::eUndefined,
         });
+        display.layout = vk::ImageLayout::eUndefined;
         display.views.clear();
     }
     return display; // callers decide whether it is shown (valid)
@@ -2273,6 +2275,7 @@ bool TemporalUpscaler::OnComposite(u64 pixel_shader, VideoCore::ImageId target_i
                                        Access::eColorAttachmentRead |
                                            Access::eColorAttachmentWrite,
                                        Layout::eGeneral));
+    display.layout = Layout::eGeneral;
     display.valid = true;
     composite_done = true; // RedirectColor keeps this frame's remaining UI on the host buffer
     return true;
@@ -2459,7 +2462,8 @@ bool TemporalUpscaler::DisplayOverride(VAddr address, Display& display) {
     if (it == displays.end() || !it->second.valid) {
         return false;
     }
-    display = {vk::Image(it->second.image), it->second.format, it->second.width, it->second.height};
+    display = {vk::Image(it->second.image), it->second.format, it->second.width, it->second.height,
+               std::exchange(it->second.layout, vk::ImageLayout::eShaderReadOnlyOptimal)};
     // Diagnostic capture of the actual completed display buffer, including native UI.
     // GOW3_PRESENT_DUMP_COUNT=N: the trigger dumps N consecutive frames (temporal stability).
     static const char* dump = std::getenv("GOW3_PRESENT_DUMP_TRIGGER");
