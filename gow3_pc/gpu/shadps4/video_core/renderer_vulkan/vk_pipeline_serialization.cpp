@@ -41,7 +41,7 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 11u; // MUBUF ADDR64 loads (gow3)
+static constexpr u32 ShaderBinaryVersion = 12u; // gow3: the PS4's rules for NaN
 static constexpr u32 ShaderMetaVersion = 13u; // gow3: the hash of the binary it was written with
 /// gow3 21 Oct 2026: metas of earlier builds (no binary hash) still load when their binary was
 /// written together with them (DataBase::WrittenTogether).
