@@ -1990,44 +1990,6 @@ Value page_launcher(const State &state) {
     return page;
 }
 
-// ------------------------------------------------------------------------------------------------ discord
-
-// DISCORD: an invitation to the community server; Join opens the invite in the browser (core.cpp: discord_join)
-Value page_discord() {
-    const std::string p = "native:discord:";
-    const char *const BLUE = "#8c95ff";   // the sidebar entry's blue, light enough for text on the cards
-    Value items = array();
-    Value head = label(p + "head", "Come play with us", BLUE, CARD, 12);
-    head.set("bold", Value::boolean(true));
-    items.items.push_back(std::move(head));
-    items.items.push_back(label(p + "intro",
-                                "UCMR has a big community of players on Discord. It is where matches come together, where "
-                                "you find people to play Uncharted 2 and Uncharted 3 multiplayer with, and where we beta "
-                                "test new versions every day.",
-                                "#f2efe8", CARD, 10));
-    items.items.push_back(label(p + "points",
-                                "\xe2\x80\xa2  Find players and join matches, every day.\n"
-                                "\xe2\x80\xa2  Daily beta testing: try the newest launcher, map and multiplayer fixes first, "
-                                "and help shape the next release.\n"
-                                "\xe2\x80\xa2  Help with the setup and the imports from players who have done it.\n"
-                                "\xe2\x80\xa2  Report a bug straight to the people who fix it.",
-                                "#f2efe8", CARD, 9));
-    items.items.push_back(row(p + "row:join", "Join the UCMR server", "discord.com/invite/T545xWcpSw",
-                              button(p + "join", "Join Discord", "primary")));
-    Value s = section(p + "invite", "Discord", std::move(items));
-    s.set("column", Value::text("wide"));
-    Value page = array();
-    page.items.push_back(std::move(s));
-    return page;
-}
-
-bool act_discord(const std::string &id, const std::string &kind, Changes &changes) {
-    if (kind != "button" || id != "native:discord:join") return false;
-    changes.call = Value::object();
-    changes.call.set("name", Value::text("discord_join"));
-    return true;
-}
-
 // ------------------------------------------------------------------------------------------------ release notes
 
 // A release's notes (GitHub Markdown, lines wrapped by hand) as plain blocks: {heading?, text}. A heading line ("## Fixes")
@@ -4280,7 +4242,6 @@ UN_API int un_page(const char *name, const char *state_json, char *out, int cap)
     if (n == "tools") return give(json::dump(page_tools(state), false), out, cap);
     if (n == "launcher") return give(json::dump(page_launcher(state), false), out, cap);
     if (n == "release_notes") return give(json::dump(page_release_notes(state), false), out, cap);
-    if (n == "discord") return give(json::dump(page_discord(), false), out, cap);
     if (n == "trophies") return give(json::dump(page_trophies(state), false), out, cap);
     if (n == "controls") return give(json::dump(page_controls(state), false), out, cap);
     if (n == "u3mp") return give(json::dump(page_u3mp(state), false), out, cap);
@@ -4312,7 +4273,6 @@ UN_API int un_page_act(const char *name, const char *id, const char *kind, const
     else if (n == "tools") act_tools(i, k, changes);
     else if (n == "launcher") act_launcher(i, k, value, changes);
     else if (n == "release_notes") act_release_notes(i, k, changes);
-    else if (n == "discord") act_discord(i, k, changes);
     else if (n == "trophies") act_trophies(state, i, k, value, changes);
     else if (n == "controls") act_controls(state, i, k, value, changes);
     else if (n == "u3mp") act_mp(state, "u3mp", U3MP_BUTTONS, i, k, value, changes);

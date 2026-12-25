@@ -3149,12 +3149,10 @@ void finished_game(long long code, bool known) {
 
 bool setup_complete();
 // until SETUP's steps are done only SETUP and LAUNCHER open (the side bar shows the others locked)
-// the UCMR community server (the DISCORD tab's Join button)
-const char *const DISCORD_INVITE = "https://discord.com/invite/T545xWcpSw";
 
 // TROPHIES only reads the trophy files, so it opens before the setup as well
 bool tab_locked(const std::string &name) {
-    return name != "setup" && name != "launcher" && name != "release_notes" && name != "discord" && name != "trophies" &&
+    return name != "setup" && name != "launcher" && name != "release_notes" && name != "trophies" &&
            !setup_complete();
 }
 
@@ -3183,7 +3181,7 @@ void select_game(std::string key, bool save) {
 
 const char *const TABS[][2] = {{"overview", "OVERVIEW"}, {"setup", "SETUP"}, {"graphics", "VIDEO"}, {"audio", "AUDIO"}, {"controls", "CONTROLS"}, {"game", "GAME"},
                                {"cheats", "CHEATS"}, {"experimental", "EXPERIMENTAL"}, {"tools", "TOOLS"}, {"trophies", "TROPHIES"},
-                               {"u3mp", "MULTIPLAYER"}, {"multiplayer", "MULTIPLAYER"}, {"discord", "DISCORD"}, {"release_notes", "RELEASE NOTES"},
+                               {"u3mp", "MULTIPLAYER"}, {"multiplayer", "MULTIPLAYER"}, {"release_notes", "RELEASE NOTES"},
                                {"launcher", "LAUNCHER"}};
 
 Value chrome() {
@@ -5372,7 +5370,6 @@ void call(const std::string &name, const Value *value) {
         which.set("profile", Value::text(profile.empty() ? "1" : profile));
         action(name, which);
     }
-    else if (name == "discord_join") port::open_path(port::path_utf8(DISCORD_INVITE));
     else if (name == "settings_export") settings_export();
     else if (name == "settings_import") settings_import();
     else if (name == "check_updates") { Value f = Value::object(); f.set("manual", Value::boolean(true)); update_op("check", f); }
