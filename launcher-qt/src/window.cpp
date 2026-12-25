@@ -1020,12 +1020,6 @@ static void paintTabIcon(QPainter *p, const QString &name, const QColor &c)
         p->drawLine(QPointF(17, 5), QPointF(17, 15));
         p->drawArc(QRectF(3, 7.5, 14, 5), 180 * 16, 180 * 16);
         p->drawArc(QRectF(3, 12.5, 14, 5), 180 * 16, 180 * 16);
-    } else if (name == "discord") {   // a speech bubble
-        p->drawPolygon(QPolygonF({{3.5, 3.5}, {16.5, 3.5}, {17.5, 4.5}, {17.5, 13}, {16.5, 14}, {9, 14}, {5, 17.5},
-                                  {5.5, 14}, {3.5, 14}, {2.5, 13}, {2.5, 4.5}}));
-        dot(7, 8.8, 1.1);
-        dot(10, 8.8, 1.1);
-        dot(13, 8.8, 1.1);
     } else if (name == "release_notes") {   // a page with lines
         p->drawPolygon(QPolygonF({{4, 2.5}, {12.5, 2.5}, {16, 6}, {16, 17.5}, {4, 17.5}}));
         for (qreal y : {8.0, 11.0, 14.0}) p->drawLine(QPointF(7, y), QPointF(13, y));
@@ -1047,13 +1041,12 @@ static void sidebarEntry(QQuickItem *list, qreal width, const QString &name, con
                          bool selected, bool locked, bool folded, const std::function<void()> &open)
 {
     // RELEASE NOTES sits over LAUNCHER at the bottom, in the accent colour: a gold name on a faint gold plate (shown:
-    // the same as any shown tab, with the gold bar and a stronger plate). DISCORD sits over it the same way in
-    // Discord's blue.
-    const bool discord = name == "discord", accent = name == "release_notes" || discord;
+    // the same as any shown tab, with the gold bar and a stronger plate).
+    const bool accent = name == "release_notes";
     auto *plate = rect(list);
     plate->setSize(QSizeF(width, 42));
     plate->setRadius(10);
-    auto *bar = rect(plate, discord ? theme::discord : theme::gold);   // the shown entry's mark
+    auto *bar = rect(plate, theme::gold);   // the shown entry's mark
     bar->setSize(QSizeF(3, 20));
     bar->setRadius(1.5);
     bar->setPosition(QPointF(folded ? 4 : 9, 11));   // inset from the plate's edge
@@ -1084,17 +1077,9 @@ static void sidebarEntry(QQuickItem *list, qreal width, const QString &name, con
         vcenter(lock, plate);
     }
     auto *m = mouseArea(plate, true, locked ? Qt::ArrowCursor : Qt::PointingHandCursor);
-    auto look = [plate, label, icon, color, m, selected, locked, accent, discord](bool animated) {
+    auto look = [plate, label, icon, color, m, selected, locked, accent](bool animated) {
         const bool hover = m->hovered() && !locked;
         // hover: a dark plate (the owner preferred it to grey), fading from and to clear black so no grey shows
-        if (discord) {   // a blue name on a faint blue plate
-            animate(plate, "color", QColor(selected ? "#405865f2" : hover ? "#335865f2" : "#245865f2"), 120,
-                    QEasingCurve::Linear, animated);
-            label->setColor(hover && !selected ? theme::discordHi : theme::discordText);
-            *color = label->color();
-            icon->update();
-            return;
-        }
         const QColor rest = accent ? QColor(hover ? "#1fe8b23e" : "#12e8b23e") : QColor(hover ? "#80000000" : "#00000000");
         animate(plate, "color", selected ? QColor("#26e8b23e") : rest, 120, QEasingCurve::Linear, animated);
         label->setColor(locked ? theme::dim
@@ -1130,7 +1115,7 @@ void LauncherWindow::buildTabs(const QVariantList &tabs)
         const QVariant shown = tab.value("visible");
         if (shown.isValid() && !shown.isNull() && !truthy(shown))
             continue;
-        const bool atBottom = name == "launcher" || name == "release_notes" || name == "discord";
+        const bool atBottom = name == "launcher" || name == "release_notes";
         sidebarEntry(atBottom ? m_navBottom : m_navColumn, sidebarWidth() - 24, name, titleCase(tab.value("label").toString()),
                      "tab:" + name, truthy(tab.value("selected")), truthy(tab.value("locked")), m_folded,
                      [this, name] { m_backend->showTab(name); });
