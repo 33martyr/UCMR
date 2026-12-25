@@ -677,6 +677,15 @@ static bool IsReadOnlyLayout(vk::ImageLayout layout) {
 void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::AccessFlags2 dst_mask,
                         vk::PipelineStageFlags2 dst_stage,
                         std::optional<SubresourceRange> subres_range) {
+    // gow3 25 Dec 2026: a read in one of these layouts records no barrier when the image is in it already, so the
+    // barrier that brings it there covers every kind of reader: all shaders, and the depth test for a depth image.
+    if (IsReadOnlyLayout(dst_layout)) {
+        dst_stage |= vk::PipelineStageFlagBits2::eAllCommands;
+        dst_mask |= vk::AccessFlagBits2::eShaderRead;
+        if (dst_layout != vk::ImageLayout::eShaderReadOnlyOptimal) {
+            dst_mask |= vk::AccessFlagBits2::eDepthStencilAttachmentRead;
+        }
+    }
     auto& last_state = backing->state;
     auto& subresource_states = backing->subresource_states;
 
