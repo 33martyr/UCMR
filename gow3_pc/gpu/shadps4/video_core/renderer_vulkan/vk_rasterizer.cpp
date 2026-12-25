@@ -89,13 +89,14 @@ bool DepthFeedbackGeneral() {
     }();
     return enabled;
 }
-// gow3 (GOW3_DEPTH_READ_SHARED, see RenderPassMergeEnabled): a depth image that a draw samples
+// gow3 (GOW3_DEPTH_READ_SHARED, 0 turns it off): a depth image that a draw samples
 // through a depth-aspect view while it is the same draw's depth/stencil attachment with depth
 // writes off and the stencil test on stays in DepthReadOnlyStencilAttachmentOptimal for both
 // uses, with one access mask. Vulkan allows sampling the depth aspect in that layout; only the
 // stencil aspect is written. Consecutive such draws (Uncharted 3's deferred lights) then need no
 // barrier between them, so they stay in one render pass, and the descriptor names the layout the
-// image is in.
+// image is in. On every driver since 25 Dec 2026: without it the image left the layout its
+// descriptor names before the draw, and no wait covered the shader's read.
 constexpr vk::PipelineStageFlags2 DepthReadSharedStages =
     vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests |
     vk::PipelineStageFlagBits2::eAllGraphics;
@@ -103,7 +104,10 @@ constexpr vk::AccessFlags2 DepthReadSharedAccess = vk::AccessFlagBits2::eShaderR
                                                    vk::AccessFlagBits2::eDepthStencilAttachmentRead |
                                                    vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
 bool DepthReadShared() {
-    static const bool enabled = RenderPassMergeEnabled("GOW3_DEPTH_READ_SHARED");
+    static const bool enabled = [] {
+        const char* env = std::getenv("GOW3_DEPTH_READ_SHARED");
+        return !env || env[0] != '0';
+    }();
     return enabled;
 }
 
