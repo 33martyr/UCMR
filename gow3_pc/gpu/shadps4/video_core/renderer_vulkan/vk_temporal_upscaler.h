@@ -144,7 +144,7 @@ public:
     /// frame with the HUD already drawn on it, which blurs the HUD's icons and thin outlines.
     /// Called for every draw: the same anti-aliasing runs at the draw after the tonemap, on the
     /// scene alone, and the game's own pass is left out (returns true: skip this draw).
-    /// GOW3_UI_FXAA=1 keeps the game's order.
+    /// GOW3_UI_FXAA=1 keeps the game's order, 0 never does; default: only GeForce RTX 50 keeps it.
     bool SmoothSceneBeforeHud(u64 pixel_shader, VideoCore::ImageId target_id);
     /// gow3 26 Oct 2026 (#237/#243/#222): a compute shader writes the display buffer at
     /// `address` (Uncharted 3's movie player: cs 3e242626 puts the movie frame and the subtitle

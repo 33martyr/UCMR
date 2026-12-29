@@ -2285,9 +2285,14 @@ bool TemporalUpscaler::SmoothSceneBeforeHud(u64 pixel_shader, VideoCore::ImageId
     // The games' tonemap draw, and their FXAA (from a copy back into the display buffer).
     constexpr u64 TonemapShader = 0x484cdbf5;
     constexpr u64 FxaaShader = 0x749bbec9;
-    static const bool enabled_here = [] {
-        const char* env = std::getenv("GOW3_UI_FXAA");
-        return !(env && env[0] == '1');
+    static const bool enabled_here = [this] {
+        if (const char* env = std::getenv("GOW3_UI_FXAA"); env && env[0]) return env[0] != '1';
+        // GeForce RTX 50 (device IDs 0x2B00 to 0x2FFF): NVIDIA's shader compiler (driver 621.47) crashes
+        // while it builds the pass's compute shader, which ended the game at its first scene.
+        const u32 id = instance.GetDeviceID();
+        const bool rtx50 = instance.GetDriverID() == vk::DriverId::eNvidiaProprietary && id >= 0x2B00 && id < 0x3000;
+        if (rtx50) std::printf("HUD: the game's own anti-aliasing order (GeForce RTX 50; GOW3_UI_FXAA=0: before the HUD)\n");
+        return !rtx50;
     }();
     if (!enabled_here || !target_id) return false;
     if (std::exchange(scene_pending, false) && game_smooths) {
