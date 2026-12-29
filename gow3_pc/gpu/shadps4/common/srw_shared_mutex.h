@@ -6,6 +6,8 @@
 // draw-preparation workers, the shader compile workers) queue behind each other. The
 // system's lock takes a shared lock with one atomic operation. Same rules as std::shared_mutex: not
 // recursive, no upgrade. Linux: std::shared_mutex (libstdc++'s is the system's lock already). GOW3_SRW_LOCKS=0 (read once): std::shared_mutex, as before.
+// gow3 27 Dec 2026: macOS puts a thread that finds the lock taken to sleep in the kernel at once, which takes far longer
+// than the lock is held; there a thread tries again for a moment first, as SpinMutex does (GOW3_SPIN_LOCKS).
 
 #pragma once
 
@@ -15,6 +17,7 @@
 #include <windows.h>
 #elif defined(__APPLE__)
 #include <pthread.h>
+#include "common/spin_mutex.h"
 #endif
 
 namespace Common {
@@ -29,7 +32,10 @@ public:
         }
 #elif defined(__APPLE__)
         if (UseSrw()) {
-            pthread_rwlock_wrlock(&rw);
+            if (pthread_rwlock_trywrlock(&rw) != 0 &&
+                !SpinForLock([this] { return pthread_rwlock_trywrlock(&rw) == 0; })) {
+                pthread_rwlock_wrlock(&rw);
+            }
             return;
         }
 #endif
@@ -69,7 +75,10 @@ public:
         }
 #elif defined(__APPLE__)
         if (UseSrw()) {
-            pthread_rwlock_rdlock(&rw);
+            if (pthread_rwlock_tryrdlock(&rw) != 0 &&
+                !SpinForLock([this] { return pthread_rwlock_tryrdlock(&rw) == 0; })) {
+                pthread_rwlock_rdlock(&rw);
+            }
             return;
         }
 #endif
