@@ -442,8 +442,14 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     // (Gow3Settings::async_shaders, GOW3_ASYNC_SHADERS at start).
     {
         const auto count = std::clamp(Gow3Threads::Available() / 2, 1u, 6u);
+        // While a new scene is not shown yet (Presenter::HoldUnfinishedFrame) more of them build it: its late frames are
+        // not seen, and the scene is complete sooner. GOW3_NEW_SCENE_COMPILERS=<n>: this many in all, 0 no more than usual.
+        const char* wanted = std::getenv("GOW3_NEW_SCENE_COMPILERS");
+        const auto most = wanted && wanted[0] ? unsigned(std::clamp(std::atoi(wanted), 0, 32))
+                                              : std::min(Gow3Threads::Available() * 2 / 3, 10u);
+        const auto extra = most > count ? most - count : 0u;
         const auto capture_count = std::min(2u, std::max(1u, Gow3Threads::Available() / 4));
-        for (unsigned i = 0; i < count; ++i) {
+        for (unsigned i = 0; i < count + extra; ++i) {
             auto [result, worker_cache] = instance.GetDevice().createPipelineCacheUnique({});
             ASSERT_MSG(result == vk::Result::eSuccess, "Failed to create compiler pipeline cache");
             worker_pipeline_caches.push_back(std::move(worker_cache));
@@ -455,9 +461,10 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         compiler = std::make_unique<AsyncCompiler>(count, 64, [](unsigned index) {
             Common::SetCurrentThreadName(("gow3:ShaderCompile" + std::to_string(index)).c_str());
             Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
-        });
-        LOG_INFO(Render_Vulkan, "gow3: async graphics compilation ready ({} capture, {} compile workers)",
-                 capture_count, count);
+        }, extra);
+        LOG_INFO(Render_Vulkan,
+                 "gow3: async graphics compilation ready ({} capture, {} compile workers, {} more for new scenes)",
+                 capture_count, count, extra);
     }
 }
 
@@ -709,6 +716,13 @@ void PipelineCache::FinishCompilations() {
         if (result != vk::Result::eSuccess) {
             LOG_ERROR(Render_Vulkan, "gow3: compiler cache merge failed: {}", vk::to_string(result));
         }
+    }
+}
+
+void PipelineCache::PictureDone(bool unfinished, bool held) {
+    picture_unfinished.store(unfinished, std::memory_order_relaxed);
+    if (compiler) {
+        compiler->UseExtra(held);
     }
 }
 

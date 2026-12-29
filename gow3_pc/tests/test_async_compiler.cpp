@@ -93,6 +93,35 @@ int main() {
         compiler.Stop();
         assert(initialized == 2 && mask == 3);
     }
+    { // the extra worker takes work only while it is wanted, and ends with the others
+        std::atomic<unsigned> initialized{};
+        AsyncCompiler compiler(1, 4, [&](unsigned) { ++initialized; }, 1);
+        std::promise<void> entered, release, extra_ran;
+        auto gate = release.get_future().share();
+        std::atomic<unsigned> extra_index{~0u};
+        assert(compiler.Submit([&] { entered.set_value(); gate.wait(); }));
+        entered.get_future().wait();
+        assert(compiler.Submit([&] {
+            extra_index = AsyncCompiler::WorkerIndex();
+            extra_ran.set_value();
+        }));
+        auto ran = extra_ran.get_future();
+        assert(ran.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout);
+        compiler.UseExtra(true);
+        ran.wait();
+        assert(extra_index == 1);
+        std::promise<void> second;
+        assert(compiler.Submit([&] { second.set_value(); })); // it is woken by new work too
+        second.get_future().wait();
+        compiler.UseExtra(false);
+        std::atomic<bool> later{};
+        assert(compiler.Submit([&] { later = true; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        assert(!later);
+        release.set_value();
+        compiler.Stop();
+        assert(later && initialized == 2);
+    }
     {
         struct Storage { int used = 0; void ReleaseContents() { used = 0; } };
         Vulkan::CompilerPool<Storage> pool(1);

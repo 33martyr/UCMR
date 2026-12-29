@@ -50,6 +50,12 @@ void TestUnfinishedFrames() {
         }
         assert(now == UnfinishedFrames::MaxHoldMs);
     }
+    { // the colour of missing objects: a grey of the same brightness, greys and the last value unchanged
+        const auto red = Vulkan::WithoutHue({1.0f, 0.0f, 0.0f, 0.0f});
+        assert(red[0] == 0.2126f && red[1] == red[0] && red[2] == red[0] && red[3] == 0.0f);
+        const std::array<float, 4> fog{0.629883f, 0.629883f, 0.629883f, 0.5f};
+        assert(Vulkan::WithoutHue(fog) == fog);
+    }
 }
 
 void TestGrownDepthClearMask() {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include <array>
 #include <cstdint>
 
 namespace Vulkan {
@@ -62,5 +63,14 @@ private:
     bool gave_up{}; ///< shown unfinished: no new hold before a frame that is mostly complete
     uint64_t start_ms{}, progress_ms{}, last_built{}, held_frames{};
 };
+
+/// The grey of a colour's brightness. A game may start a scene with a glaring colour (Uncharted 3's ships with pure
+/// red) that a finished picture covers everywhere. Greys stay exactly as they are.
+inline std::array<float, 4> WithoutHue(std::array<float, 4> c) {
+    if (c[0] != c[1] || c[1] != c[2]) {
+        c[0] = c[1] = c[2] = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+    }
+    return c;
+}
 
 } // namespace Vulkan
