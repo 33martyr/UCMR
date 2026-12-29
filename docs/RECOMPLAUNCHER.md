@@ -19,12 +19,17 @@ What the file tells RecompLauncher:
   prints RecompLauncher's `progress` lines and the verdict last, exits 1 when files are missing, empty or unreadable (the
   incomplete dumps of #247 / #296), and leaves `analysis/game-files-checked.txt` (`prepare.done`) when the copy is
   complete.
+- **One entry per game (`games`):** Uncharted 1, 2 and 3 each have their own tile, and Play goes straight into the
+  game (`"opens": "game"`): the launcher is started with `--play u1`, `u2` or `u3`, whose window stays hidden unless it
+  has to ask something. UCMR's own launcher window (multiplayer import, resolution, upscaling, servers) is started from
+  the install folder: the action "Open the UCMR folder". When Easy Setup was skipped, RecompLauncher leaves the
+  arguments out, and Play opens that window.
 - **Settings in the launcher (`config`, `settings`):** RecompLauncher's settings screen shows texture filtering, depth of
   field, cutscene stretch, Uncharted 3 exposure, speakers, the torch, the unlocks, the experimental shadows and
   textures (under its advanced options) and the performance log. It writes them into `launcher.json` with the same
   keys and values as UCMR's own launcher (JSON values: `"true"`, `"\"16\""`).
 - **Save backups (`saves`):** `analysis/uncharted-user/savedata` (all save profiles).
-- **Folders and actions:** saves and logs (`analysis`, each game's `boot.log`).
+- **Folders and actions:** the install folder (for UCMR's own launcher window), saves and logs (`analysis`, each game's `boot.log`).
 - **System:** 64-bit Windows 10 or newer, or Linux with glibc 2.35, with Vulkan 1.3; macOS 13.3 or newer.
 - **Mods:** not used. RecompLauncher's Mods tab takes mods from Thunderstore or GameBanana for the mod loaders it knows
   (`nrm`, `otr`, `hmm`); UCMR has no mod loader of its own.
