@@ -2052,6 +2052,19 @@ void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDr
             buffer_cache.IsRegionGpuModified(address, size) || PendingWriteOverlaps(address, size)) {
             continue;
         }
+        // gow3 27 Dec 2026: unchanging mesh data that lies in the arena already needs no copy at
+        // all, the recording thread binds it there. In Uncharted 2 half of the bytes copied here
+        // were such data (arrays its skinning shaders read, 0.8 GB a second). Smaller ranges
+        // are still copied: that costs less than the look-ups of a bind on the recording thread.
+        // GOW3_RING_STATIC_BYTES: the smallest range left to it (default 4096, 0: none).
+        static const u64 static_bytes = [] {
+            const char* env = std::getenv("GOW3_RING_STATIC_BYTES");
+            return env ? std::strtoull(env, nullptr, 10) : 4096ull;
+        }();
+        if (static_bytes && size >= static_bytes &&
+            buffer_cache.InArenaAsStatic(address, static_cast<u32>(size))) {
+            continue;
+        }
         copy(index, nullptr, address, size);
     }
 }
