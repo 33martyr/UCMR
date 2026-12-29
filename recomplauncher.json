@@ -28,8 +28,14 @@
     }
   ],
   "start": {
-    "program": ["UCMR_Launcher.exe", "UCMR_Launcher", "UCMR.app"]
+    "program": ["UCMR_Launcher.exe", "UCMR_Launcher", "UCMR.app"],
+    "opens": "launcher"
   },
+  "games": [
+    { "id": "u1", "name": "Uncharted: Drake's Fortune", "args": ["--play", "u1"], "opens": "game" },
+    { "id": "u2", "name": "Uncharted 2: Among Thieves", "args": ["--play", "u2"], "opens": "game" },
+    { "id": "u3", "name": "Uncharted 3: Drake's Deception", "args": ["--play", "u3"], "opens": "game" }
+  ],
   "prepare": {
     "program": [
       "launcher/native/game_starter.exe",
@@ -184,10 +190,17 @@
   ],
   "folders": {
     "saves": [{ "path": "{install}/analysis/uncharted-user/savedata" }],
-    "logs": [{ "path": "{install}/analysis" }]
+    "logs": [{ "path": "{install}/analysis" }],
+    "launcher": [{ "path": "{install}" }]
   },
   "saves": ["{install}/analysis/uncharted-user/savedata"],
   "actions": [
+    {
+      "id": "launcher",
+      "label": "Open the UCMR folder",
+      "help": "Start UCMR_Launcher there for the multiplayer import, the resolution and upscaling, and every other setting.",
+      "open": "launcher"
+    },
     {
       "id": "saves",
       "label": "Open the save folder",

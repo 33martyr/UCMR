@@ -129,6 +129,10 @@ public:
     /// Read-only bindings up to this size are copied into a stream buffer (gow3: public for
     /// the draw pipeline's constant ring).
     static constexpr u64 STREAM_THRESHOLD = 16_KB;
+    static constexpr u32 StaticRangeBits = 16;
+    [[nodiscard]] static constexpr u64 StaticSlot(u64 key) noexcept {
+        return (key * 0x9E3779B97F4A7C15ull) >> (64 - StaticRangeBits);
+    }
 
     explicit BufferCache(const Vulkan::Instance& instance, Vulkan::Scheduler& scheduler,
                          Vulkan::Runtime& runtime, AmdGpu::Liverpool* liverpool,
@@ -357,12 +361,18 @@ public:
     /// may read for this range (UseArenaForStatic), often a cache miss for an index buffer. Only for
     /// the sizes it looks up there: from 1024 bytes (the default of GOW3_STATIC_MIN_BYTES) to
     /// STREAM_THRESHOLD. A hint only: it reads and changes nothing.
+    /// gow3 27 Dec 2026: whether binding this range would most likely need no copy (it is a static
+    /// range in the arena, UseArenaForStatic). Any thread; a hint only: ObtainBuffer decides.
+    [[nodiscard]] bool InArenaAsStatic(VAddr device_addr, u32 size) const {
+        const u64 key = device_addr ^ (u64(size) << 44);
+        return static_keys[StaticSlot(key)].load(std::memory_order_relaxed) == key;
+    }
     void PrefetchStaticRange(VAddr device_addr, u32 size) const {
         if (size < 1024 || size > STREAM_THRESHOLD) {
             return;
         }
         const u64 key = device_addr ^ (u64(size) << 44);
-        __builtin_prefetch(&static_ranges[(key * 0x9E3779B97F4A7C15ull) >> (64 - StaticRangeBits)]);
+        __builtin_prefetch(&static_ranges[StaticSlot(key)]);
     }
 
     /// Attempts to obtain a buffer without modifying the cache contents.
@@ -523,11 +533,14 @@ private:
     // lookup a cache and TLB miss (~1.6% of the GPU command thread with the NVIDIA GPU, ~2.2% with
     // the 780M, Ryzen 7840HS); 2^16 (1.5 MiB) touches a quarter of the pages, at ~3% occupancy
     // (a newcomer whose slot holds an active range streams instead).
-    static constexpr u32 StaticRangeBits = 16;
     std::vector<StaticRange> static_ranges = std::vector<StaticRange>(1u << StaticRangeBits);
     u64 static_binds = 0, static_bytes = 0, static_promoted = 0, static_demoted = 0;
     /// 0: stream it; 1: arena, synchronize (first use); 2: arena, already uploaded and clean.
     int UseArenaForStatic(VAddr device_addr, u32 size);
+    /// gow3 27 Dec 2026: the ranges that are in the arena now, for the GPU command thread, which
+    /// must not read static_ranges: the key of the range in each slot, 0 when it is not there.
+    /// Written by UseArenaForStatic only.
+    std::unique_ptr<std::atomic<u64>[]> static_keys{new std::atomic<u64>[1u << StaticRangeBits]{}};
     Buffer gds_buffer;
     RangeSet gpu_modified_ranges;
     /// gow3: 64 KiB windows of the 40-bit guest address space a GPU write ever reached.

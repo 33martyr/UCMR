@@ -1203,7 +1203,31 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
     }();
     u64 deferred_tick = 0;
     bool allow_defer = no_block && is_write && !assume_locks;
-    const auto flush_request = [this, device_addr, size, is_write, &deferred_tick, &allow_defer] {
+    // A guest write into GPU results on their way back: the guest thread waits for them, as above.
+    // The command thread waited, with no draw processed meanwhile (Uncharted 3's first chapter,
+    // the clothes' buffers: 2.6 waits a frame of 2 ms each). GOW3_READBACK_WAIT_GUEST=0: it does.
+    static const bool guest_waits = [] {
+        const char* env = std::getenv("GOW3_READBACK_WAIT_GUEST");
+        return !(env && env[0] == '0');
+    }();
+    bool allow_guest_wait = guest_waits && !assume_locks;
+    // Whether the guest thread waits for `tick`: only for submitted work that is not finished.
+    const auto wait_on_guest = [&](u64 tick) {
+        if (!allow_guest_wait || tick >= scheduler.CurrentTick()) {
+            return false;
+        }
+        auto* semaphore = scheduler.GetWorkSemaphore();
+        if (!semaphore->IsFree(tick)) {
+            semaphore->Refresh();
+        }
+        if (semaphore->IsFree(tick)) {
+            return false;
+        }
+        deferred_tick = tick;
+        return true;
+    };
+    const auto flush_request = [this, device_addr, size, is_write, &deferred_tick, &allow_defer,
+                                &wait_on_guest] {
         if (!is_write && FaultStatsEnabled() && gpu_modified_ranges.Intersects(device_addr, size)) {
             std::scoped_lock lock{g_writers_mutex};
             auto& [reads, addresses] = g_gpu_byte_reads[device_addr >> 20];
@@ -1321,6 +1345,9 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
             // The newest GPU data of the written bytes is on its way back: wait for that
             // readback only, not for all GPU work.
             if (const u64 tick = PendingReadbackTick(device_addr, size, true)) {
+                if (wait_on_guest(tick)) {
+                    return;
+                }
                 ++g_readback_waits;
                 static std::atomic<u32> described{0};
                 if (described.fetch_add(1) < 24) {
@@ -1554,7 +1581,8 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
         for (u32 attempt = 1; deferred_tick; ++attempt) {
             const u64 tick = std::exchange(deferred_tick, 0);
             scheduler.GetWorkSemaphore()->Wait(tick);
-            allow_defer = attempt < 3;
+            allow_defer = no_block && is_write && attempt < 3;
+            allow_guest_wait = guest_waits && attempt < 3;
             g_fetch_deferrals.fetch_add(1, std::memory_order_relaxed);
             liverpool->SendFaultCommand(flush_request);
         }
@@ -3622,7 +3650,12 @@ int BufferCache::UseArenaForStatic(VAddr device_addr, u32 size) {
     // Direct-mapped: a promoted range used in the last 256 submissions keeps its slot (others
     // stream); otherwise the newcomer takes it and starts over.
     const u64 key = device_addr ^ (u64(size) << 44);
-    auto& range = static_ranges[(key * 0x9E3779B97F4A7C15ull) >> (64 - StaticRangeBits)];
+    const u64 slot = StaticSlot(key);
+    auto& range = static_ranges[slot];
+    const auto demote = [&] {
+        range.demoted = true;
+        static_keys[slot].store(0, std::memory_order_relaxed);
+    };
     const u64 tick = scheduler.CurrentTick();
     if (range.key != key) {
         if (range.uploaded && !range.demoted && tick - range.last_tick < 256) {
@@ -3630,6 +3663,7 @@ int BufferCache::UseArenaForStatic(VAddr device_addr, u32 size) {
             return 0;
         }
         range = {.key = key};
+        static_keys[slot].store(0, std::memory_order_relaxed);
     }
     if (range.demoted) {
         NoteStaticReason(2, size);
@@ -3647,7 +3681,7 @@ int BufferCache::UseArenaForStatic(VAddr device_addr, u32 size) {
             return 0;
         }
         if (Core::MemoryManager::KeptWritable(device_addr, size)) {
-            range.demoted = true;
+            demote();
             NoteStaticReason(4, size);
             return 0;
         }
@@ -3662,17 +3696,20 @@ int BufferCache::UseArenaForStatic(VAddr device_addr, u32 size) {
     const VAddr page_hi = Common::AlignUp(device_addr + size, 4096);
     if (Core::MemoryManager::BackingWritten(device_addr, size) ||
         MayBeGpuWritten(page_lo, page_hi - page_lo)) {
-        range.demoted = true;
+        demote();
         ++static_demoted;
         NoteStaticReason(Core::MemoryManager::BackingWritten(device_addr, size) ? 5 : 6, size);
         return 0;
     }
     const bool clean = range.uploaded;
     if (range.uploaded && memory_tracker->IsRegionCpuModified(device_addr, size)) {
-        range.demoted = true;
+        demote();
         ++static_demoted;
         NoteStaticReason(7, size);
         return 0;
+    }
+    if (!clean) {
+        static_keys[slot].store(key, std::memory_order_relaxed);
     }
     range.uploaded = true;
     g_obtained_static = true;

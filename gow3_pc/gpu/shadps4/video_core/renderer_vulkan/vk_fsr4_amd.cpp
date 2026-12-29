@@ -33,7 +33,9 @@ struct VkDeviceContext {
     VkPhysicalDevice vkPhysicalDevice;
     PFN_vkGetDeviceProcAddr vkDeviceProcAddr;
 };
-#define FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK FFX_API_MAKE_BACKEND_SUB_ID(FFX_API_BACKEND_ID_VK, 0x03)
+// SDK 2.4 numbers its backends differently from the 2.3.0 headers above: Vulkan is 0x01000000 there, 0x02000000 before.
+// With the old number AMD's DLL finds no provider (context creation failed, 4).
+constexpr uint64_t BackendVk24 = 0x01000003u;
 struct ffxCreateBackendVKDesc {
     ffxCreateContextDescHeader header;
     VkDeviceContext deviceContext;
@@ -200,7 +202,7 @@ struct Fsr4Amd::Impl {
         override_version.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
         override_version.versionId = version;
         ffxCreateBackendVKDesc backend{};
-        backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
+        backend.header.type = BackendVk24;
         backend.header.pNext = &override_version.header;
         backend.deviceContext = device;
         ffxCreateContextDescUpscale desc{};

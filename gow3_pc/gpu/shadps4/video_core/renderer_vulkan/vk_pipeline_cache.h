@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <functional>
 #include <unordered_map>
 #include <set>
@@ -147,6 +149,14 @@ public:
     void Sync();
     void ReportCompilerStats();
 
+    /// After each picture: whether draws were left out of it, and whether it is not shown for that. More threads build
+    /// shaders while no picture is shown.
+    void PictureDone(bool unfinished, bool held);
+    /// Whether draws were left out of the last picture.
+    bool PictureUnfinished() const {
+        return picture_unfinished.load(std::memory_order_relaxed);
+    }
+
     bool LoadComputePipeline(Serialization::Archive& ar);
     bool LoadGraphicsPipeline(Serialization::Archive& ar);
     bool LoadPipelineStage(Serialization::Archive& ar, size_t stage, u64 expected_print = 0);
@@ -290,6 +300,10 @@ private:
     Shader::Pools pools;
     CompilerPool<Shader::Pools> compiler_pools{8};
     std::unique_ptr<AsyncCompiler> compiler, capture_compiler;
+    std::atomic<bool> picture_unfinished{};
+    std::atomic<bool> scene_held{}; ///< a new scene is not shown yet (HoldUnfinishedFrame)
+    std::chrono::steady_clock::time_point capture_window{};   ///< QueueShader: the current 10 ms
+    std::chrono::steady_clock::duration capture_spent{};      ///< and the waiting in them
     std::vector<vk::UniquePipelineCache> worker_pipeline_caches;
     /// gow3: size of the driver cache data this session started with; 0 without any.
     size_t driver_cache_bytes{};

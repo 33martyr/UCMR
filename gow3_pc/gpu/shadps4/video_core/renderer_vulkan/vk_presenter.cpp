@@ -660,6 +660,7 @@ bool Presenter::HoldUnfinishedFrame() {
     const u64 frame_draws = draws - std::exchange(last_draws, draws);
     const u64 frame_missing = missing - std::exchange(last_draws_without_shaders, missing);
     if (!wanted) {
+        rasterizer->GetPipelineCache().PictureDone(frame_missing != 0, false);
         return false;
     }
     const u64 now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -668,6 +669,7 @@ bool Presenter::HoldUnfinishedFrame() {
     const bool was_holding = unfinished_frames.Holding();
     const bool hold = unfinished_frames.Hold(
         frame_missing, frame_draws, g_gow3_async_ns.load(std::memory_order_relaxed), now_ms);
+    rasterizer->GetPipelineCache().PictureDone(frame_missing != 0, hold);
     if (was_holding && !hold) {
         std::printf("New scene: %llu frames (%llu ms) not shown while their shaders were built; "
                     "%llu of %llu draws still missing\n",

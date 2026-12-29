@@ -152,13 +152,18 @@ void PrintHeader(const Vulkan::Instance& instance) {
     const int upscaler = s.upscaler.load(), preset = s.preset.load();
     const char* pipe = std::getenv("GOW3_DRAW_PIPE");
     const char* recorder = std::getenv("GOW3_VK_RECORD_THREAD");
+    // The game often starts after this line: its sizes are known from the first picture on.
+    char sizes[64] = "image and render size not known yet";
+    if (s.image_width.load() > 0) {
+        std::snprintf(sizes, sizeof(sizes), "image %dx%d, render %dx%d", s.image_width.load(), s.image_height.load(),
+                      s.active_render_width.load(), s.active_render_height.load());
+    }
     std::snprintf(line, sizeof(line),
-                  "Perf header: display %.2f Hz, window %dx%d (%s), image %dx%d, render %dx%d; vblank %u Hz; "
+                  "Perf header: display %.2f Hz, window %dx%d (%s), %s; vblank %u Hz; "
                   "VSync %s, FPS limit %d, frames queued %d, engine FPS %d; upscaler %s (%s); async shaders %s; "
                   "multithreaded rendering: draw pipe %s, Vulkan recording thread %s",
                   Gow3DisplayRefreshRate(), s.window_width.load(), s.window_height.load(),
-                  s.display_mode.load() == 0 ? "windowed" : "fullscreen", s.image_width.load(),
-                  s.image_height.load(), s.active_render_width.load(), s.active_render_height.load(),
+                  s.display_mode.load() == 0 ? "windowed" : "fullscreen", sizes,
                   EmulatorSettingsImpl::GetInstance()->GetVblankFrequency(), s.vsync.load() ? "on" : "off",
                   s.fps_limit.load(), s.frames_queued.load(), s.engine_fps.load(),
                   upscaler >= 0 && upscaler < 6 ? upscalers[upscaler] : "?",

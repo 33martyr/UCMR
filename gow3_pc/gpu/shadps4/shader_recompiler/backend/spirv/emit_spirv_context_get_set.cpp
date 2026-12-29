@@ -522,10 +522,12 @@ static void StoreInBounds(EmitContext& ctx, Id buffer, Id index, Id pointer, Id 
         return;
     }
     const Id length = ctx.OpArrayLength(ctx.U32[1], buffer, 0U);
+    // Before the merge: SPIR-V allows nothing between OpSelectionMerge and its branch.
+    const Id in_bounds = ctx.OpULessThan(ctx.U1[1], index, length);
     const Id store_label = ctx.OpLabel();
     const Id merge_label = ctx.OpLabel();
     ctx.OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
-    ctx.OpBranchConditional(ctx.OpULessThan(ctx.U1[1], index, length), store_label, merge_label);
+    ctx.OpBranchConditional(in_bounds, store_label, merge_label);
     ctx.AddLabel(store_label);
     ctx.OpStore(pointer, value);
     ctx.OpBranch(merge_label);

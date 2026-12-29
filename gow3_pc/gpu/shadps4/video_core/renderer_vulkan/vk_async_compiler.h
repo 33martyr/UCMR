@@ -18,12 +18,14 @@
 namespace Vulkan {
 
 // gow3: bounded compiler queue. Stop drains accepted work before Vulkan resources are released.
+// `extra` more workers take work only while UseExtra(true) holds (no picture is shown they could hold up).
 class AsyncCompiler {
 public:
     explicit AsyncCompiler(unsigned count, size_t capacity = 64,
-                           std::function<void(unsigned)> initialize = {}) : capacity{capacity} {
-        for (unsigned i = 0; i < count; ++i) {
-            workers.emplace_back([this, i, initialize] {
+                           std::function<void(unsigned)> initialize = {}, unsigned extra = 0)
+        : capacity{capacity} {
+        for (unsigned i = 0; i < count + extra; ++i) {
+            workers.emplace_back([this, i, initialize, is_extra = i >= count] {
                 worker_index = i;
                 if (initialize) {
                     initialize(i);
@@ -32,7 +34,10 @@ public:
                     std::function<void()> task;
                     {
                         std::unique_lock lock{mutex};
-                        cv.wait(lock, [&] { return stopping || !tasks.empty() || !urgent.empty(); });
+                        (is_extra ? extra_cv : cv).wait(lock, [&] {
+                            const bool wanted = !is_extra || extra_on;
+                            return stopping || (wanted && !(tasks.empty() && urgent.empty()));
+                        });
                         if (tasks.empty() && urgent.empty()) {
                             return;
                         }
@@ -51,19 +56,37 @@ public:
     ~AsyncCompiler() { Stop(); }
 
     bool Submit(std::function<void()> task, bool priority = false) {
+        bool wake_extra;
         {
             std::scoped_lock lock{mutex};
             if (stopping || tasks.size() + urgent.size() >= capacity) {
                 return false;
             }
             (priority ? urgent : tasks).push_back({std::move(task), std::chrono::steady_clock::now()});
+            wake_extra = extra_on;
         }
         cv.notify_one();
+        if (wake_extra) {
+            extra_cv.notify_one();
+        }
         return true;
     }
     bool HasCapacity() {
         std::scoped_lock lock{mutex};
         return !stopping && tasks.size() + urgent.size() < capacity;
+    }
+    /// Whether the extra workers take work too. A task one of them has begun is finished either way.
+    void UseExtra(bool on) {
+        {
+            std::scoped_lock lock{mutex};
+            if (extra_on == on) {
+                return;
+            }
+            extra_on = on;
+        }
+        if (on) {
+            extra_cv.notify_all();
+        }
     }
     static unsigned WorkerIndex() { return worker_index; }
     size_t Depth() {
@@ -77,6 +100,7 @@ public:
             stopping = true;
         }
         cv.notify_all();
+        extra_cv.notify_all();
         for (auto& worker : workers) {
             if (worker.joinable()) {
                 worker.join();
@@ -87,7 +111,7 @@ public:
 private:
     size_t capacity;
     std::mutex mutex;
-    std::condition_variable cv;
+    std::condition_variable cv, extra_cv;
     struct Task {
         std::function<void()> function;
         std::chrono::steady_clock::time_point enqueued;
@@ -95,7 +119,7 @@ private:
     std::deque<Task> tasks, urgent;
     static inline thread_local unsigned worker_index = 0;
     std::atomic<uint64_t> queue_wait_ns{};
-    bool stopping = false;
+    bool stopping = false, extra_on = false;
     std::vector<std::thread> workers;
 };
 
