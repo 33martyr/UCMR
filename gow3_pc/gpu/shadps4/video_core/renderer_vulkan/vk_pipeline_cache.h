@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <unordered_map>
 #include <set>
@@ -300,6 +301,9 @@ private:
     CompilerPool<Shader::Pools> compiler_pools{8};
     std::unique_ptr<AsyncCompiler> compiler, capture_compiler;
     std::atomic<bool> picture_unfinished{};
+    std::atomic<bool> scene_held{}; ///< a new scene is not shown yet (HoldUnfinishedFrame)
+    std::chrono::steady_clock::time_point capture_window{};   ///< QueueShader: the current 10 ms
+    std::chrono::steady_clock::duration capture_spent{};      ///< and the waiting in them
     std::vector<vk::UniquePipelineCache> worker_pipeline_caches;
     /// gow3: size of the driver cache data this session started with; 0 without any.
     size_t driver_cache_bytes{};

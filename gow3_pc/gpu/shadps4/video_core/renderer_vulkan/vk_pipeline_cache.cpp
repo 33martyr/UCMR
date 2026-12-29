@@ -527,6 +527,23 @@ bool PipelineCache::QueueShader(Program& program, HwStage stage, SwStage l_stage
     if (!compiler->HasCapacity()) {
         return false;
     }
+    // Reading a new shader's code and resources keeps the GPU command thread waiting: up to 200 ms
+    // in one frame when a view shows many new ones. While the picture is shown at most 4 of every
+    // 10 ms go to it; the other draws stay out and ask again, as while their shaders compile.
+    // GOW3_CAPTURE_BUDGET_MS=<n>: that many ms, 0 no limit.
+    static const auto capture_budget = [] {
+        const char* env = std::getenv("GOW3_CAPTURE_BUDGET_MS");
+        return std::chrono::milliseconds{env && env[0] ? std::clamp(std::atoi(env), 0, 10) : 4};
+    }();
+    const auto capture_start = std::chrono::steady_clock::now();
+    if (capture_start - capture_window >= std::chrono::milliseconds{10}) {
+        capture_window = capture_start;
+        capture_spent = {};
+    }
+    if (capture_budget.count() && capture_spent >= capture_budget &&
+        !scene_held.load(std::memory_order_relaxed)) {
+        return false;
+    }
     PhaseTimer snapshot{g_gow3_snapshot_ns};
     auto build = std::make_shared<AsyncShaderCompilation>();
     build->device = instance.GetDevice();
@@ -577,6 +594,7 @@ bool PipelineCache::QueueShader(Program& program, HwStage stage, SwStage l_stage
         PhaseTimer waiting{g_gow3_guest_wait_ns};
         capture_job.Wait();
     }
+    capture_spent += std::chrono::steady_clock::now() - capture_start;
     if (!capture_job.Poll()) {
         if (initial) {
             program.compilation_failed = true;
@@ -721,6 +739,7 @@ void PipelineCache::FinishCompilations() {
 
 void PipelineCache::PictureDone(bool unfinished, bool held) {
     picture_unfinished.store(unfinished, std::memory_order_relaxed);
+    scene_held.store(held, std::memory_order_relaxed);
     if (compiler) {
         compiler->UseExtra(held);
     }
