@@ -394,6 +394,7 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceImage2DViewOf3DFeaturesEXT, vk::PhysicalDeviceShaderClockFeaturesKHR,
         vk::PhysicalDeviceComputeShaderDerivativesFeaturesKHR,
         vk::PhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE,
+        vk::PhysicalDeviceCooperativeMatrixFeaturesKHR, vk::PhysicalDeviceShaderFloat8FeaturesEXT,
         vk::PhysicalDevicePipelineBinaryFeaturesKHR,
         vk::PhysicalDeviceMaintenance5FeaturesKHR, vk::PhysicalDeviceMemoryPriorityFeaturesEXT,
         vk::PhysicalDevicePageableDeviceLocalMemoryFeaturesEXT>();
@@ -665,6 +666,17 @@ bool Instance::CreateDevice() {
         feature_chain.get<vk::PhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE>()
             .shaderMixedFloatDotProductFloat16AccFloat32 &&
         add_extension(VK_VALVE_SHADER_MIXED_FLOAT_DOT_PRODUCT_EXTENSION_NAME);
+    // gow3: AMD's own FSR 4 (vk_fsr4_amd, Windows): its shaders multiply matrices of 8-bit floats on the cards that
+    // can. The features AMD's sample turns on for it; no other shader uses them.
+    const auto& cooperative_matrix_features =
+        feature_chain.get<vk::PhysicalDeviceCooperativeMatrixFeaturesKHR>();
+    const auto& float8_features = feature_chain.get<vk::PhysicalDeviceShaderFloat8FeaturesEXT>();
+    const bool amd_windows = driver_id == vk::DriverId::eAmdProprietary;
+    const bool cooperative_matrix = amd_windows && cooperative_matrix_features.cooperativeMatrix &&
+                                    vk12_features.vulkanMemoryModel &&
+                                    add_extension(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+    const bool shader_float8 = cooperative_matrix && float8_features.shaderFloat8 &&
+                               add_extension(VK_EXT_SHADER_FLOAT8_EXTENSION_NAME);
     if (compute_shader_derivatives) {
         compute_shader_derivatives_features =
             feature_chain.get<vk::PhysicalDeviceComputeShaderDerivativesFeaturesKHR>();
@@ -837,6 +849,9 @@ bool Instance::CreateDevice() {
         },
         vk::PhysicalDeviceVulkan11Features{
             .storageBuffer16BitAccess = vk11_features.storageBuffer16BitAccess,
+            .variablePointersStorageBuffer =
+                cooperative_matrix && vk11_features.variablePointersStorageBuffer,
+            .variablePointers = cooperative_matrix && vk11_features.variablePointers,
             .shaderDrawParameters = vk11_features.shaderDrawParameters,
         },
         vk::PhysicalDeviceVulkan12Features{
@@ -849,16 +864,22 @@ bool Instance::CreateDevice() {
             .shaderInt8 = vk12_features.shaderInt8,
             .scalarBlockLayout = vk12_features.scalarBlockLayout,
             .uniformBufferStandardLayout = vk12_features.uniformBufferStandardLayout,
+            .shaderSubgroupExtendedTypes =
+                cooperative_matrix && vk12_features.shaderSubgroupExtendedTypes,
             .separateDepthStencilLayouts = vk12_features.separateDepthStencilLayouts,
             .hostQueryReset = vk12_features.hostQueryReset,
             .timelineSemaphore = vk12_features.timelineSemaphore,
             .bufferDeviceAddress = vk12_features.bufferDeviceAddress,
+            .vulkanMemoryModel = cooperative_matrix,
+            .vulkanMemoryModelDeviceScope =
+                cooperative_matrix && vk12_features.vulkanMemoryModelDeviceScope,
             .shaderOutputLayer = vk12_features.shaderOutputLayer,
         },
         vk::PhysicalDeviceVulkan13Features{
             .robustImageAccess = vk13_features.robustImageAccess,
             .shaderDemoteToHelperInvocation = vk13_features.shaderDemoteToHelperInvocation,
             .subgroupSizeControl = vk13_features.subgroupSizeControl,
+            .computeFullSubgroups = cooperative_matrix && vk13_features.computeFullSubgroups,
             .synchronization2 = vk13_features.synchronization2,
             .dynamicRendering = vk13_features.dynamicRendering,
             .shaderIntegerDotProduct = vk13_features.shaderIntegerDotProduct,
@@ -962,6 +983,13 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceAddressBindingReportFeaturesEXT{
             .reportAddressBinding = true,
         },
+        vk::PhysicalDeviceCooperativeMatrixFeaturesKHR{
+            .cooperativeMatrix = true,
+        },
+        vk::PhysicalDeviceShaderFloat8FeaturesEXT{
+            .shaderFloat8 = true,
+            .shaderFloat8CooperativeMatrix = float8_features.shaderFloat8CooperativeMatrix,
+        },
         vk::PhysicalDeviceMemoryPriorityFeaturesEXT{
             .memoryPriority = true,
         },
@@ -1024,6 +1052,12 @@ bool Instance::CreateDevice() {
     }
     if (!compute_shader_derivatives) {
         device_chain.unlink<vk::PhysicalDeviceComputeShaderDerivativesFeaturesKHR>();
+    }
+    if (!cooperative_matrix) {
+        device_chain.unlink<vk::PhysicalDeviceCooperativeMatrixFeaturesKHR>();
+    }
+    if (!shader_float8) {
+        device_chain.unlink<vk::PhysicalDeviceShaderFloat8FeaturesEXT>();
     }
     if (!mixed_float_dot_product) {
         device_chain.unlink<vk::PhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE>();
