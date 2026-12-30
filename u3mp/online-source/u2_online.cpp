@@ -1401,7 +1401,7 @@ private:
         addrinfo hints{}, *res = nullptr;
         hints.ai_family = AF_INET;
         hints.ai_socktype = SOCK_DGRAM;
-        if (getaddrinfo(host && *host ? host : RELOADED_SERVER_IP, "3657", &hints, &res) == 0 && res) {
+        if (getaddrinfo(host && *host ? host : OFFICIAL_RPCN_HOST, "3657", &hints, &res) == 0 && res) {
             std::memcpy(&rpcn_udp, res->ai_addr, sizeof rpcn_udp);
             rpcn_udp_ok = true;
             freeaddrinfo(res);

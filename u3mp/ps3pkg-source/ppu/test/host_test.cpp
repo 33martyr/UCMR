@@ -1,7 +1,7 @@
 // host_test.cpp - unit and loopback tests of the PS3 network layer on a PC (test/build_host.sh).
 //   host_test            all offline tests (framing, parsers, NP structures through the hooks, signaling + P2P over
 //                        127.0.0.1 against a fake peer)
-//   host_test --live     also: TLS to Reloaded's server and the server's greeting (no login)
+//   host_test --live     also: TLS to np.rpcs3.net:31313 and the server's greeting (no login)
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -158,7 +158,7 @@ static void test_cfg() {
     np::cfg_parse(&c, "user=a\n", 7);
     CHECK(!c.active);   // too short for an NP ID
     np::cfg_parse(&c, "password=x\n", 11);
-    CHECK(!c.active && !strcmp(c.host, RELOADED_SERVER_IP) && c.port == 31313 && c.ip == 0);
+    CHECK(!c.active && !strcmp(c.host, "np.rpcs3.net") && c.port == 31313 && c.ip == 0);
     const char t2[] = "user=abc\nip=203.0.113.9\n";   // a documentation address (TEST-NET-3)
     np::cfg_parse(&c, t2, sizeof t2 - 1);
     CHECK(c.active && c.ip == 0xcb007109);
@@ -1513,7 +1513,7 @@ int main(int argc, char **argv) {
     printf("U2 extras (score, tus, tss, invitations, peer net info)\n"); test_u2_extras();
     printf("password\n");           test_password();
     printf("signaling + P2P loopback\n"); test_loopback();
-    if (live) { printf("live RPCN greeting\n"); test_live(RELOADED_SERVER_IP, RELOADED_RPCN_PORT); }
+    if (live) { printf("live RPCN greeting\n"); test_live("np.rpcs3.net", 31313); }
     printf("250 friends\n");        test_many_friends();
     printf("heap: %zu bytes in use, peak %zu\n", rt_host::heap_in_use(), rt_host::heap_peak());
     std::filesystem::remove_all(usr, fe);

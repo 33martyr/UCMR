@@ -437,7 +437,7 @@ enum Result { LOST = 0, REFUSED = 1 };
 
 // The server's address: host as a dotted quad as it is; else DNS (gethostbyname); else the address the maker
 // resolved when it made the package (rpcn.cfg ip=), because U3 players' DNS (the community server that answers the
-// Naughty Dog names) may not answer an RPCN server's name. The source is logged whenever it changes.
+// Naughty Dog names) may not answer np.rpcs3.net. The source is logged whenever it changes.
 volatile uint32_t g_gen;       // bumped by restart(): the session ends and the client starts over with np::cfg()
 uint32_t g_session_gen;         // the generation the running session belongs to
 bool restarted() { return __atomic_load_n(&g_gen, __ATOMIC_ACQUIRE) != g_session_gen; }

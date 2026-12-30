@@ -2,7 +2,7 @@
 // rpcn.wasm); it runs in account-worker.js, so the page stays responsive. This file only shows what it says.
 const CREATE = 1, SEND_TOKEN = 2;
 const FIELDS = ['', '', 'name', 'password', 'confirm', 'email'];   // the numbers rpcn_field returns (1: the server)
-const SERVER = '51.255.40.74';   // Reloaded's, the only one (u3mp/online-source/reloaded_server.h)
+const SERVER = 'np.rpcs3.net';   // the official RPCN server, the one UCMR signs in to
 const $ = (id) => document.getElementById(id);
 const form = $('form');
 let relay = '', busy = false;
@@ -41,7 +41,7 @@ function run(what) {
       say('');
       for (const secret of ['password', 'confirm']) $(secret).value = '';
       $('done-title').textContent = what === CREATE ? 'Account created' : 'Token on its way';
-      $('done-server').textContent = 'Reloaded';
+      $('done-server').textContent = 'Official RPCN';
       $('done-name').textContent = name;
       form.hidden = true;
       $('done').hidden = false;

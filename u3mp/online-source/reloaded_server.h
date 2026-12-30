@@ -1,9 +1,10 @@
-// reloaded_server.h - the one community server this project plays on: Reloaded's. Its address answers the games' names
-// (DNS), runs the RPCN accounts (TLS, RELOADED_RPCN_PORT) and the game servers. The launcher, the online libraries and
-// the PS3 layer take it from here; the launcher and the online libraries offer no other server. The files that cannot
-// include this header name the address themselves; change them together with it: the Uncharted 3 helper
-// (u3mp/helper-source/u3_lan_profiles.cpp rc_host) and the website's account page (docs/website/account.js).
+// reloaded_server.h - the servers this project plays on. The community server is Reloaded's, the only one: its address is
+// the DNS that answers the games' names, and the launcher offers no other. The RPCN accounts are on the official RPCN
+// server, so a player's existing account works. The launcher and the online libraries take both from here;
+// the Uncharted 3 helper cannot include this file and names the address itself (u3mp/helper-source/u3_lan_profiles.cpp
+// rp_server_dns): change both together.
 #pragma once
 #define RELOADED_NAME "Reloaded"
 #define RELOADED_SERVER_IP "51.255.40.74"
-#define RELOADED_RPCN_PORT 31313
+#define OFFICIAL_RPCN_HOST "np.rpcs3.net"
+#define OFFICIAL_RPCN_PORT 31313

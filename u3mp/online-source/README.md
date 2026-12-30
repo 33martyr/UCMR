@@ -11,7 +11,7 @@ The online part of the multiplayer:
 
 Never add any of these to the repository: another server's address; an account name, password, token or ticket; the player
 settings file `u3-rpcn.cfg`; any game file. The one server detail that is built
-in is our own server's address, in `reloaded_server.h`: the launcher, the libraries and the helper play on that server only.
+in is our own server's address, in `reloaded_server.h`: the launcher plays on that server only.
 
 ## How the RPCN code works
 
@@ -113,7 +113,7 @@ The section is all in the online library `u3_online.dll` (`u3_online_api.cpp` ar
 
 **Lifetime:** when the launcher's window closes it calls `u3_online_end`: a session whose relay has a game linked right now is kept, ticking until the game's link ends (the launcher's process stays, without a window), then every session ends. With nothing linked it returns at once. Only one instance works at a time per Windows user (the named mutex `Local\uncharted_online_instance_v1`): a newer launcher does not sign in (automatically or by CONNECT) until an older one, kept alive for a running game, has exited; meanwhile its Account line reads "Waiting for the running game's online session to end".
 
-**Server:** Reloaded's only (`reloaded_server.h`), for the DNS and for the RPCN accounts; the page shows it and offers no other. Both games share one account when they use the same login: one sign-in, one friends list, one relay. The helper's built-in server (`rc_host`) is the same one. Logins that older launchers saved for other servers stay in `u3-online.json`, unread: they are never sent to this server.
+**Servers** (`reloaded_server.h`): the game server is Reloaded's only, reached through its DNS; the RPCN accounts are on the official RPCN server, the helper's built-in one (`rc_host`). The page offers no other. Both games share one account when they use the same login: one sign-in, one friends list, one relay. Logins that older launchers saved for other servers stay in `u3-online.json`, unread.
 
 **What the section does:**
 - Fields: RPCN Username, RPCN Password and RPCN Token (both masked), and Connect / Disconnect.

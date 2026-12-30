@@ -57,7 +57,7 @@
 //   notice's body says why no session runs (the account's state in the launcher, u3o_relay_reason, NUL-terminated
 //   text: e.g. "Wrong password", "Waiting for the running game's online session to end"), for the game's log.
 // u3_online.dll: u3o_client(host, port) makes a client; u3o_relay_state(client) is u3o_poll's "relay";
-// u3o_default_server gives the account server: Reloaded's (reloaded_server.h), for both games.
+// u3o_default_server gives the account server: the official RPCN server (reloaded_server.h), for both games.
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -108,8 +108,8 @@ namespace {
 
 // ---- endpoints (the helper's names; the tests point them at 127.0.0.1). g_rpcn_host / g_rpcn_port: the default server ----
 std::mutex g_cfg;
-std::string g_rpcn_host = RELOADED_SERVER_IP;
-int g_rpcn_port = RELOADED_RPCN_PORT;
+std::string g_rpcn_host = OFFICIAL_RPCN_HOST;
+int g_rpcn_port = OFFICIAL_RPCN_PORT;
 std::string g_game_host = "u3.final.prod.s3.amazonaws.com";
 int g_game_port = 6300;
 int g_dns_port = 53;

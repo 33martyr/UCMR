@@ -1,4 +1,4 @@
-// per_game_test.cpp - the online library plays on one server only, and each game has its own RPCN account there (no server
+// per_game_test.cpp - the online library uses one RPCN server only, and each game has its own account there (no server
 // needed):
 //   per_game_test <u3_online library>
 // The library runs with its own temporary settings folder, two saved logins whose passwords are no DPAPI blobs (nothing
@@ -23,7 +23,6 @@
 #include <string>
 
 #include "../json.h"
-#include "../reloaded_server.h"
 
 using json::Value;
 
@@ -69,7 +68,6 @@ static Value text(const std::string &s) { return Value::text(s); }
 
 // the launcher's side: the DNS it names for each game
 static const std::string launcher_u3 = "10.0.0.1", launcher_u2 = "10.0.0.2";
-static const std::string SERVER = std::string(RELOADED_SERVER_IP) + ":" + std::to_string(RELOADED_RPCN_PORT);
 static Value host() {
     return obj({{"game_alive", Value::boolean(false)}, {"game", text("u3")}, {"dns", text(launcher_u3)},
                 {"dns_u2", text(launcher_u2)}});
@@ -122,7 +120,7 @@ static Value settings_file(const std::string &dir) {
 static std::string picked(const Value &s, const char *game) {
     const Value *gl = s.get("game_logins");
     const Value *m = gl ? gl->get(game) : nullptr;
-    const Value *u = m ? m->get(SERVER) : nullptr;
+    const Value *u = m ? m->get("official") : nullptr;
     return u && u->kind == Value::String ? u->s : "";
 }
 static void wait_ticks(int n) {
@@ -150,15 +148,12 @@ int main(int argc, char **argv) {
     const std::string dir = "/tmp/per_game_test_" + std::to_string(getpid());
     mkdir(dir.c_str(), 0700);
 #endif
-    {   // two saved logins on our server, and what a launcher on other servers left there
+    {   // two saved logins on the official server, and what a launcher on other servers left there
         std::ofstream f(dir + "/u3-online.json", std::ios::binary);
-        f << "{\"version\":2,\"dns\":\"10.0.0.8\",\"dns_u2\":\"10.0.0.9\",\"dns_list\":[\"10.0.0.8\",\"10.0.0.9\"],"
-             "\"user\":\"foreign\",\"password\":\"dpapi:AAAA\",\"connect\":false,"
+        f << "{\"version\":2,\"dns\":\"10.0.0.8\",\"dns_u2\":\"10.0.0.9\",\"dns_list\":[\"10.0.0.8\",\"10.0.0.9\"],\"connect\":false,"
              "\"server_list\":[{\"name\":\"Other\",\"host\":\"192.0.2.1\"}],\"servers\":{\"u3\":\"192.0.2.1\",\"u2\":\"192.0.2.1\"},"
-             "\"accounts\":{\"" << SERVER << "\":{\"connect\":false}},"
-             "\"logins\":{\"official\":{\"default\":\"foreign\",\"list\":[{\"user\":\"foreign\",\"password\":\"dpapi:AAAA\"}]},"
-             "\"192.0.2.1:31313\":{\"default\":\"other\",\"list\":[{\"user\":\"other\",\"password\":\"dpapi:AAAA\"}]},"
-             "\"" << SERVER << "\":{\"default\":\"alpha\",\"list\":["
+             "\"logins\":{\"192.0.2.1:31313\":{\"default\":\"other\",\"list\":[{\"user\":\"other\",\"password\":\"dpapi:AAAA\"}]},"
+             "\"official\":{\"default\":\"alpha\",\"list\":["
              "{\"user\":\"alpha\",\"password\":\"dpapi:AAAA\",\"connect\":false},"
              "{\"user\":\"beta\",\"password\":\"dpapi:AAAA\",\"connect\":false}]}}}";
     }
@@ -170,7 +165,7 @@ int main(int argc, char **argv) {
         CHECK(ok && ok->kind == Value::Bool && ok->b);
     }
 
-    // 1. only our server: the accounts are the ones there, nothing on the page leads to another server or DNS, and the
+    // 1. only the official server: the accounts are the ones there, nothing on the page leads to another server or DNS, and the
     //    requests of the pages before change nothing
     tick();
     act("u2", "online:dns_saved", "dropdown", text("10.0.0.9"));
@@ -225,10 +220,8 @@ int main(int argc, char **argv) {
         const Value s = settings_file(dir);
         CHECK(picked(s, "u3").empty());
         CHECK(picked(s, "u2").empty());
-        // the logins of other servers stay in the file, untouched
-        const Value *l = s.get("logins");
-        CHECK(l && l->get("official") && l->get("192.0.2.1:31313"));
-        CHECK(s.get("user") && s.get("user")->s == "foreign");
+        const Value *l = s.get("logins");   // another server's login stays in the file, untouched
+        CHECK(l && l->get("192.0.2.1:31313"));
     }
 
     end_fn();

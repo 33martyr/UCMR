@@ -1,6 +1,6 @@
 # Account page: how it reaches RPCN servers
 
-`docs/website/account.html` creates RPCN accounts on Reloaded's server. A web page cannot open a plain TCP connection, so
+`docs/website/account.html` creates RPCN accounts on the official RPCN server. A web page cannot open a plain TCP connection, so
 the bytes go through a small relay:
 
 ```

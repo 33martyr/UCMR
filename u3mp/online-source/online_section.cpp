@@ -4,21 +4,19 @@
 // each click and typed text back; it ticks about every 200 ms and asks for the game's environment before PLAY.
 // u3_online_api.cpp turns the launcher's requests into the calls of online_section.h.
 //
-// Server: Reloaded's only (reloaded_server.h). The launcher names its DNS (the launcher's core has that one address), and
-// the accounts are on its RPCN server (u3o_default_server); a player cannot type, pick or import another one. Both games
-// share one account when they use the same login: one session (u3_online.cpp client), one sign-in, one friends list, one
-// relay.
+// Servers (reloaded_server.h): the game server is Reloaded's only, whose DNS the launcher names; the accounts are on the
+// official RPCN server (u3o_default_server). A player cannot type, pick or import another one. Both games share one
+// account when they use the same login: one session (u3_online.cpp client), one sign-in, one friends list, one relay.
 // Accounts: each server keeps any number of saved logins and a default one. The one picked on the page signs in (the
 // default one when the launcher starts).
 //
 // Settings: <user_dir>/u3-online.json. dns, user names and connect in clear; the password in RPCN's derived form and the
 // token only as Windows DPAPI blobs ("dpapi:" + base64; current user, the same entropy as u3_online.py).
-//   "logins":      {"host:port": {"default": user, "list": [{"user", "password", "token"}]}}
-// Launchers before Reloaded's own server kept logins of other servers in this file: "official" (and user / password / token
-// at the top level) for the public RPCN server, other "host:port" keys for the player's own. They stay in the file as they
-// are and are never read: a login of another server is never sent to this one. "servers", "server_list", "dns" and
-// "dns_list" of those launchers are not read either. "accounts"["host:port"] holds a server's "connect" switch and, for
-// those launchers, its default login.
+//   "logins":      {"official" | "host:port": {"default": user, "list": [{"user", "password", "token"}]}}
+// Only "official" is used. A launcher that let players pick other servers left theirs under "host:port" (and "servers",
+// "server_list", "dns", "dns_list"): those stay in the file as they are, unread, so no login goes to a server it was not
+// made on. The old layout stays written for older launchers: the official server's default login at the top level (user /
+// password / token, plus connect). Loading merges it into "logins" first (an older launcher may have changed it).
 //
 // One instance at a time per Windows user (a named mutex): a newer instance waits with every sign-in until an older
 // one (kept alive for a running game after its launcher closed) has ended.
@@ -63,7 +61,7 @@ const char *const U2_HOST_VAR = "UNCHARTED_U2MP_RPCN_HOST";  // u2_online.dll: t
 const char *const U2_RECENT_VAR = "UNCHARTED_U2MP_RECENT";    // u2_online.dll: where it notes the players met
 const int RECENT_ROWS = 20;         // "Recently played" shows the newest this many
 const int SIGNOUT_WAIT_MS = 4000;   // the launcher's Terminate must reach RPCN before the game signs in
-const int RPCN_PORT = RELOADED_RPCN_PORT;
+const int RPCN_PORT = OFFICIAL_RPCN_PORT;
 const wchar_t *const INSTANCE_MUTEX = L"Local\\uncharted_online_instance_v1";
 const char *const WAIT_INSTANCE = "Waiting for the running game's online session to end";
 
@@ -246,7 +244,8 @@ std::string game_of(const std::string &game) { return game == "u2" ? "u2" : "u3"
 
 // ---------------------------------------------------------------------------------------------- the section
 
-const char *const PUBLIC_LOGINS = "official";   // "logins" of the public RPCN server (older launchers): never read
+const char *const OFFICIAL = "official";   // the official server's key in "logins"
+const char *const OFFICIAL_NAME = "Official RPCN Server";
 
 Value array() { Value a; a.kind = Value::Array; return a; }
 
@@ -326,13 +325,15 @@ struct Section {
 bool game_alive = false;
 std::string chosen_game;
 
-// ---- the settings of one account's server switch ("connect"): "accounts"[key]
+// ---- the settings of one account's server switch ("connect"): the top level for the official server, "accounts"[key]
 const Value *store_of(const Value &s, const Account &a) {
+    if (a.is_default) return &s;
     const Value *accounts = s.get("accounts");
     const Value *v = accounts && accounts->is_object() ? accounts->get(a.key) : nullptr;
     return v && v->is_object() ? v : nullptr;
 }
 Value &store_in(Value &s, const Account &a) {
+    if (a.is_default) return s;
     Value *accounts = s.get("accounts");
     if (!accounts || !accounts->is_object()) accounts = &s.set("accounts", Value::object());
     Value *v = accounts->get(a.key);
@@ -344,18 +345,19 @@ const Value *setting(const Account &a, const char *name) {
     return st ? st->get(name) : nullptr;
 }
 
-// ---- saved logins: "logins"[server key] = {"default": user, "list": [{"user", "password", "token"}]}
+// ---- saved logins: "logins"[lk] = {"default": user, "list": [{"user", "password", "token"}]}
+std::string login_key(const std::string &skey) { return skey == g.default_key ? OFFICIAL : skey; }
 
 const Value *logins_of(const Value &s, const std::string &skey) {
     const Value *l = s.get("logins");
-    const Value *v = l && l->is_object() ? l->get(skey) : nullptr;
+    const Value *v = l && l->is_object() ? l->get(login_key(skey)) : nullptr;
     return v && v->is_object() ? v : nullptr;
 }
 Value &logins_in(Value &s, const std::string &skey) {
     Value *l = s.get("logins");
     if (!l || !l->is_object()) l = &s.set("logins", Value::object());
-    Value *v = l->get(skey);
-    if (!v || !v->is_object()) v = &l->set(skey, Value::object());
+    Value *v = l->get(login_key(skey));
+    if (!v || !v->is_object()) v = &l->set(login_key(skey), Value::object());
     const Value *list = v->get("list");
     if (!list || list->kind != Value::Array) v->set("list", array());
     return *v;
@@ -363,9 +365,9 @@ Value &logins_in(Value &s, const std::string &skey) {
 void drop_logins_if_empty(Value &s, const std::string &skey) {
     Value *l = s.get("logins");
     if (!l || !l->is_object()) return;
-    const Value *v = l->get(skey);
+    const Value *v = l->get(login_key(skey));
     const Value *list = v ? v->get("list") : nullptr;
-    if (v && (!list || list->items.empty())) l->remove(skey);
+    if (v && (!list || list->items.empty())) l->remove(login_key(skey));
     if (l->fields.empty()) s.remove("logins");
 }
 const Value *login_entry(const Value &s, const std::string &skey, const std::string &user) {
@@ -398,33 +400,36 @@ std::string default_user(const Value &s, const std::string &skey) {
     return users.empty() ? "" : users.front();
 }
 
-// the server's default login in "accounts"[key], as launchers before this one read it; "connect" stays there as the
-// server's switch
+// the old layout, for older launchers: the server's default login at the top level (the official server) or in
+// "accounts"[key] (any other); "connect" stays there as the server's switch
 void write_mirror(Value &s, const std::string &skey) {
     const std::string user = default_user(s, skey);
     Value entry = Value::object();
     if (const Value *e = login_entry(s, skey, user)) entry = *e;
-    Value *accounts = s.get("accounts");
-    if (!accounts || !accounts->is_object()) {
-        if (user.empty()) return;
-        accounts = &s.set("accounts", Value::object());
+    Value *m = &s;
+    if (skey != g.default_key) {
+        Value *accounts = s.get("accounts");
+        if (!accounts || !accounts->is_object()) {
+            if (user.empty()) return;
+            accounts = &s.set("accounts", Value::object());
+        }
+        m = &accounts->setdefault(skey, Value::object());
+        if (!m->is_object()) *m = Value::object();
     }
-    Value *m = &accounts->setdefault(skey, Value::object());
-    if (!m->is_object()) *m = Value::object();
     for (const char *k : {"user", "password", "token"}) {
         const Value *v = entry.get(k);
         if (v && v->truthy()) m->set(k, *v);
         else m->remove(k);
     }
-    if (user.empty()) {   // no login left there: the old entry goes
+    if (skey != g.default_key && user.empty()) {   // no login left there: the old entry goes
+        Value *accounts = s.get("accounts");
         accounts->remove(skey);
         if (accounts->fields.empty()) s.remove("accounts");
     }
 }
 
-// a file of any earlier layout to this one, in memory only (written at the next change): this server's login in
-// "accounts" (an older launcher may have changed it) is in its list and is its default. The public server's logins (the
-// top level, "official") are left alone.
+// a file of any earlier layout to this one, in memory only (written at the next change): every old-layout login is in its
+// server's list and is its default (an older launcher may have changed it)
 void migrate(Value &s) {
     if (!s.is_object()) s = Value::object();
     std::vector<std::pair<std::string, Value>> old_accounts;   // copies: s changes below
@@ -454,6 +459,8 @@ void migrate(Value &s) {
         }
         ls.set("default", Value::text(user));
     };
+    const Value top = s;   // a copy: logins_in adds to s
+    merge(g.default_key, top);
     for (auto &a : old_accounts) merge(a.first, a.second);
     // 2. each server's list: valid logins, one per name, a default that is in it
     if (Value *l = s.get("logins")) {
@@ -488,7 +495,7 @@ void migrate(Value &s) {
     std::vector<std::string> skeys;
     if (const Value *l = s.get("logins"))
         for (auto &f : l->fields) {
-            if (f.first == PUBLIC_LOGINS) continue;
+            if (f.first == OFFICIAL) { skeys.push_back(g.default_key); continue; }
             std::string host;
             int port;
             if (parse_server(f.first, host, port)) skeys.push_back(server_key(host, port));
@@ -506,12 +513,12 @@ bool has_login(const Account &a) {
 // ---- the server of each game: the default one for both
 std::string key_of(const std::string &) { return g.default_key; }
 
-// ---- the login each game uses on its server: "game_logins"[game][server key] = user; none (or one no longer saved) =
+// ---- the login each game uses on its server: "game_logins"[game][login key] = user; none (or one no longer saved) =
 // the server's default login
 std::string picked_user(const Value &s, const std::string &game, const std::string &skey) {
     const Value *gl = s.get("game_logins");
     const Value *m = gl && gl->is_object() ? gl->get(game_of(game)) : nullptr;
-    const std::string user = m && m->is_object() ? text_of(m->get(skey)) : "";
+    const std::string user = m && m->is_object() ? text_of(m->get(login_key(skey))) : "";
     if (const Value *e = login_entry(s, skey, user)) return text_of(e->get("user"));
     return default_user(s, skey);
 }
@@ -520,8 +527,8 @@ void set_picked(Value &s, const std::string &game, const std::string &skey, cons
     if (!gl || !gl->is_object()) gl = &s.set("game_logins", Value::object());
     Value *m = gl->get(game_of(game));
     if (!m || !m->is_object()) m = &gl->set(game_of(game), Value::object());
-    if (user.empty()) m->remove(skey);
-    else m->set(skey, Value::text(user));
+    if (user.empty()) m->remove(login_key(skey));
+    else m->set(login_key(skey), Value::text(user));
     if (m->fields.empty()) gl->remove(game_of(game));
     if (gl->fields.empty()) s.remove("game_logins");
 }
@@ -917,6 +924,7 @@ void delete_login(const std::string &game, Account &a) {
         }
     drop_logins_if_empty(s, a.key);
     write_mirror(s, a.key);
+    if (a.is_default && default_user(s, a.key).empty()) s.set("connect", Value::boolean(false));
     const bool saved = save_settings(s);
     g.settings = s;
     a.confirm_delete.clear();
@@ -1533,7 +1541,7 @@ Value page(const std::string &game_in) {
     frame.items.push_back(packed(box("online:banner", "h", std::move(banner_items), FIELD), "top", "x", false));
 
     // 2. the account: the saved logins, the one in use, and the login fields only to add or edit one
-    frame.items.push_back(heading("online:account_title", "ACCOUNT ON " RELOADED_NAME));
+    frame.items.push_back(heading("online:account_title", std::string("ACCOUNT ON ") + OFFICIAL_NAME));
     const bool form = a.form_open || users.empty();
     if (!users.empty()) {
         std::vector<std::pair<std::string, std::string>> opts;
@@ -1576,7 +1584,7 @@ Value page(const std::string &game_in) {
     // 3. a new RPCN account (folded away until opened)
     {
         Value create = array();
-        create.items.push_back(packed(label("online:create_where", "The account is made on " RELOADED_NAME ".", MUTED, CARD, 9,
+        create.items.push_back(packed(label("online:create_where", std::string("The account is made on the ") + OFFICIAL_NAME + ".", MUTED, CARD, 9,
                                             false), "top", "x", false));
         create.items.push_back(packed(field_row("new_user", "New Username", "3 to 16 letters, digits, - or _. Your name online.",
                                                 a.new_user, false), "top", "x", false));
