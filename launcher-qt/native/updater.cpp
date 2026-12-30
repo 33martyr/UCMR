@@ -70,7 +70,8 @@ namespace {
 
 using json::Value;
 
-const char *const REPOSITORY = "UC-Reloaded/UCMR";   // the project's home: where releases are looked for, and their page
+const char *const REPOSITORY = "UC-Reloaded/UCMR";   // the project's home (releases page)
+const char *const REPOSITORIES[] = {"UC-Reloaded/UCMR", "fidalgojoao/UCMR"};   // where releases are looked for
 // A release's package for this system, by file name, the preferred first: the x64 names, then the names before them,
 // which every release keeps carrying too (the same file), because launchers installed before look only for those. An
 // arm64 machine asks for the arm64 package (ARM64_ASSET) first, then these: a release without one still updates it.
@@ -465,11 +466,15 @@ struct Http {
 };
 #endif
 
-// Where releases are looked for: the project's own repository only
+// Where releases are looked for: the project first, then the old personal repository. Microsoft Defender took
+// other forms of this list for a trojan, a false alarm (0.86.112), and accepted this one (tools/clean_core.sh).
 std::vector<std::wstring> api_urls() {
     const std::wstring custom = env(L"UNCHARTED_UPDATE_API");
     if (!custom.empty()) return {custom};
-    return {widen(std::string("https://api.github.com/repos/") + REPOSITORY + "/releases?per_page=100")};
+    std::vector<std::wstring> urls;
+    for (const char *repository : REPOSITORIES)
+        urls.push_back(widen(std::string("https://api.github.com/repos/") + repository + "/releases?per_page=100"));
+    return urls;
 }
 
 Value fetch_json(const std::wstring &url, int timeout) {

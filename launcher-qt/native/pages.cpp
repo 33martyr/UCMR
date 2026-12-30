@@ -815,7 +815,6 @@ bool act_display(const State &state, const std::string &id, const std::string &k
 // memeguyoffical's PR #223.
 
 const char *const TEXT = "#f2efe8";
-const char *const INK = "#16110a";
 const char *const PRESET_ORDER[] = {"igpu", "low", "medium", "high", "ultra"};
 
 struct Preset {
@@ -2635,19 +2634,6 @@ Value progress_bar(const std::string &id, const Value &mp) {
     b.set("id", Value::text(id));
     b.set("v", number);
     return b;
-}
-
-// MULTIPLAYER's top line: what is set up, a check mark per piece, so whatever is missing shows at a glance
-Value checklist(const std::string &p, std::initializer_list<std::pair<const char *, bool>> pieces, const char *then) {
-    Value line = array();
-    line.items.push_back(packed(bold_label(p + "check:title", "Ready for multiplayer:", TEXT), "left"));
-    int i = 0;
-    for (auto &piece : pieces)
-        line.items.push_back(packed(label(p + "check:" + std::to_string(i++),
-                                          std::string(piece.second ? "\xe2\x9c\x93 " : "\xe2\x97\x8b ") + piece.first,
-                                          piece.second ? GOLD : MUTED, CARD, 10), "left"));
-    if (then) line.items.push_back(packed(label(p + "check:then", then, DIM, CARD, 9), "left"));
-    return box(p + "checklist", "h", std::move(line));
 }
 
 // a row of buttons (Choose / Clear ...) and the line under it

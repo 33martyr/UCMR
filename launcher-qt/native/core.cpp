@@ -2720,11 +2720,11 @@ void u3_session_value() {
 // they are taken only from the set of the server the DNS names now, or from the import's own set ("base", made from
 // the player's copies alone); in every other case (another server's set in place, a set being switched, no file) the
 // data folder keeps none, so no game starts with another server's values. Called before every game start.
-std::string u3_server_id();
+std::string server_id();
 std::string u3_ps3_values_of_server() {
     const Value a = read_json(join(join(u3_data(), "servers"), "active.json"));
-    const std::string active = text(a, "id"), id = u3_server_id();
-    if (text(a, "state") != "active" || (active != "base" && !id.empty() && active != id)) return "";
+    const std::string active = text(a, "id"), id = server_id();
+    if (text(a, "state") != "active" || (active != "base" && active != id)) return "";
     return read_file(join(join(join(join(u3_data(), "recipe"), "work"), "ps3-values"), "u3-ps3-values.bin"));
 }
 bool write_text_file(const std::string &path, const std::string &text);
@@ -2754,14 +2754,13 @@ void u3_ps3_values() {
 // put it in place just before, server_place_commands); in every other case (no DNS, no set of this server yet, the
 // import's own files) the folder keeps no net18.bin, so no game connects to another server's machines. Called before
 // every game start.
-// the set id of a DNS server ("" without a DNS): the importers' name for its set (servers.cpp id_of)
-std::string server_id(const std::string &dns) {
-    if (dns.empty()) return "";
+// the set id of our server: the importers' name for its set (servers.cpp id_of)
+std::string server_id() {
+    const std::string dns = server_dns();
     sha256::Hash h;
     h.update(dns.data(), dns.size());
     return "s" + h.hex().substr(0, 10);
 }
-std::string u3_server_id() { return server_id(server_dns()); }
 // The game's own RPCN settings (<user dir>\data\u3-rpcn.cfg, the in-game R2 RPCN menu) hold a DNS too, which the
 // game uses whenever the launcher hands it no sign-in (no login saved for that server). The server's files are put in
 // place for our server's DNS, so that line is set to it before every start (its other lines stay as they are):
@@ -2788,14 +2787,12 @@ void u3_game_dns() {
 }
 void u3_server_list() {
     const std::string to = join(join(g.user_dir, "data"), "net18.bin");
-    const std::string id = u3_server_id();
+    const std::string id = server_id();
     std::string from;
-    if (!id.empty()) {
-        const std::string folder = join(u3_data(), "servers");
-        const Value a = read_json(join(folder, "active.json"));
-        if (text(a, "id") == id && text(a, "state") == "active")
-            from = read_file(join(join(join(join(join(folder, id), "data2"), "BCES01670DATA2"), "USRDIR"), "net18.bin"));
-    }
+    const std::string folder = join(u3_data(), "servers");
+    const Value a = read_json(join(folder, "active.json"));
+    if (text(a, "id") == id && text(a, "state") == "active")
+        from = read_file(join(join(join(join(join(folder, id), "data2"), "BCES01670DATA2"), "USRDIR"), "net18.bin"));
     if (from.empty()) {
         std::error_code gone;
         std::filesystem::remove(port::path_utf8(to), gone);
@@ -2823,8 +2820,7 @@ void u3_env(std::vector<std::pair<std::string, Value>> &env) {
     u3_server_list();
     u3_game_dns();
     // the Cinema keeps each server's films apart (runtime_file.cpp): a film names its map by the server's own list
-    const std::string server = u3_server_id();
-    if (!server.empty()) env.push_back({"UNCHARTED_U3MP_SERVER", Value::text(server)});
+    env.push_back({"UNCHARTED_U3MP_SERVER", Value::text(server_id())});
     const Value &image = *s.get("image");
     env.push_back({"UNCHARTED_U3MP_IMAGE", Value::text(text(image, "path"))});
     const std::string file_sha = text(image, "file_sha256");
@@ -2863,8 +2859,7 @@ void u2_env(std::vector<std::pair<std::string, Value>> &env, const std::string &
     env.push_back({"UNCHARTED_U2MP", Value::text("1")});
     env.push_back({"UNCHARTED_U2MP_NAME", Value::text("Drake")});
     // the server's set id: each server keeps its own Cinema films (a film holds an index into its server's game list)
-    const std::string server = server_id(server_dns());
-    if (!server.empty()) env.push_back({"UNCHARTED_U2MP_SERVER", Value::text(server)});
+    env.push_back({"UNCHARTED_U2MP_SERVER", Value::text(server_id())});
     // Multiplayer: the game checks the server's game data, downloads it and converts it itself on its Connecting page,
     // with the server phase's command (its arguments one per line); not while an import runs here
     if (!u2_running()) {
@@ -3262,18 +3257,17 @@ Value progress_pair(const Import &imp) {
 
 // the community server's DNS: whether it answers a question from this PC (netcheck.cpp), asked again every minute while
 // it is shown, on a thread
-struct DnsCheck { std::string ip = server_dns(), state = "checking"; long long at = 0; bool busy = false; } g_dns;
+struct DnsCheck { std::string state = "checking"; long long at = 0; bool busy = false; } g_dns;
 const DnsCheck &dns_refresh() {
     DnsCheck &d = g_dns;
     if (d.busy || (d.at && now_ms() - d.at < 60000)) return d;
     d.busy = true;
-    const std::string ip = d.ip;
     auto result = std::make_shared<int>(0);
-    background([ip, result]() { *result = un_dns_probe(ip.c_str(), 2500); },
+    background([result]() { *result = un_dns_probe(server_dns().c_str(), 2500); },
                [result]() {
                    g_dns.busy = false;
                    g_dns.at = now_ms();
-                   g_dns.state = *result == 1 ? "ok" : *result < 0 ? "invalid" : "no_answer";
+                   g_dns.state = *result == 1 ? "ok" : "no_answer";
                });
     return d;
 }
@@ -4376,7 +4370,6 @@ Value overview_state() {
     Value o = Value::object();
     o.set("saves", cached("saves", g.user_dir, 5000, [] { return saves_overview(); }));
     Value dns = Value::object();
-    dns.set("ip", Value::text(probe.ip));
     dns.set("state", Value::text(probe.state));
     o.set("dns", dns);
     o.set("mp_setup", Value::text(text(g.config, "mp_setup")));
