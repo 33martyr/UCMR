@@ -40,6 +40,21 @@ namespace {
 
 using theme::sansSemi;
 
+// a picture of the program's resources, drawn at this size with rounded corners
+PaintedItem *picture(QQuickItem *parent, const QString &file, const QSizeF &size)
+{
+    const QImage image(file);
+    auto *shown = new PaintedItem(parent, [image](QPainter *p, qreal w, qreal h) {
+        p->setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        QPainterPath corners;
+        corners.addRoundedRect(QRectF(0, 0, w, h), 8, 8);
+        p->setClipPath(corners);
+        p->drawImage(QRectF(0, 0, w, h), image);
+    });
+    shown->setSize(size);
+    return shown;
+}
+
 // The window has no system frame (its title buttons are its own): a press on an empty part of the header or the side
 // bar's logo moves it through the window system (Windows, X11, Wayland and macOS alike), a double click maximizes it.
 class WindowDragArea : public QQuickItem {
@@ -627,8 +642,8 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
     fill(m_starting, root);
     auto *startColumn = column(m_starting, 14);
     centerIn(startColumn, m_starting);
-    auto *startTitle = text(startColumn, QStringLiteral("UNCHARTED"), theme::gold, 44, theme::serif, true);
-    hcenter(startTitle, startColumn);
+    auto *startLogo = picture(startColumn, QStringLiteral(":/assets/logo.png"), QSizeF(240, 240));
+    hcenter(startLogo, startColumn);
     m_startingText = text(startColumn, QStringLiteral("Starting..."), theme::muted, theme::fontBody);
     hcenter(m_startingText, startColumn);
     auto ready = [this] {
@@ -862,11 +877,8 @@ void LauncherWindow::buildSidebar()
     fill(drag, logo);
     auto *names = column(logo, 3);
     m_logoNames = names;
-    names->setPosition(QPointF(64, 30));   // right of the menu button
-    auto *name = text(names, QStringLiteral("UCMR"), theme::gold, 34, theme::serif, true);
-    QFont spaced = name->font();
-    spaced.setLetterSpacing(QFont::AbsoluteSpacing, 3);
-    name->setFont(spaced);
+    names->setPosition(QPointF(64, 18));   // right of the menu button
+    picture(names, QStringLiteral(":/assets/logo_wide.png"), QSizeF(theme::sidebarWidth - 88, 71));
     auto *underline = rect(names, QColor("#b98d45"));
     underline->setSize(QSizeF(theme::sidebarWidth - 88, 1));
     // the menu button (three lines), left of the name: folds the side bar to its icons and back, for more room

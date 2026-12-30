@@ -7,7 +7,7 @@
 // It must not become an open proxy, so it takes connections from the website only, reaches public IPv4 addresses and
 // ports from 1024 up only, passes TLS only, and limits bytes, time and connections per visitor.
 //
-//   ucmr-relay [--listen 127.0.0.1:8031] [--origin https://uc-resurrected.github.io]... [--visitor-header <name>]
+//   ucmr-relay [--listen 127.0.0.1:8031] [--origin https://uc-reloaded.github.io]... [--visitor-header <name>]
 //              [--allow-private]
 //
 // It speaks plain WebSocket: a hosting service or a web server with a certificate stands in front of it (README.md).
@@ -385,7 +385,7 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
-    if (g_origins.empty()) g_origins.push_back("https://uc-resurrected.github.io");
+    if (g_origins.empty()) g_origins.push_back("https://uc-reloaded.github.io");
     const size_t colon = listen_at.rfind(':');
     sockaddr_in here{};
     here.sin_family = AF_INET;

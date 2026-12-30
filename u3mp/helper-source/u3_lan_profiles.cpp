@@ -5281,6 +5281,9 @@ static uint32_t rp_try EXT_BSS;   /* v7.73 rf08: DNS query tries of the running 
 static void so_note(const char *a,const char *nm,int32_t v,const char *b);
 static int32_t rp_fd EXT_BSS,rp_deadline EXT_BSS;
 static const char rp_path[]=PLAT_DATA_DIR "/u3-rpcn.cfg",rp_host[]="u3.final.prod.s3.amazonaws.com";
+/* the one community server's DNS, Reloaded's (u3mp/online-source/reloaded_server.h; this file is built from a copy of its folder):
+ * a dns= line in u3-rpcn.cfg, the RPCN page's DNS row and the launcher's hand-off do not change it */
+static const char rp_server_dns[]="51.255.40.74";
 /* v7.118: the session hello's 16-byte start value is in no release. The launcher reads it from the player's own PS3 1.19
  * EBOOT.elf and writes it (32 hex digits) to /data/u3-session.key; rp_load reads that file once. */
 static const char sk_path[]=PLAT_DATA_DIR "/u3-session.key";
@@ -5667,7 +5670,7 @@ EXT static void pu_queue(const uint8_t *rec){u3x_pu_queue(rec);}   /* game threa
 /* ===== end pu01 ===== */
 /* v7.75 rf10: the server name from the configured DNS on this thread (host sockets): 5 tries of 3 s. 0 = no address */
 EXT static uint32_t nl_dns(void){
- uint32_t dns=parse_ipv4(rp_val[RP_DNS]);if(!dns)return 0;
+ uint32_t dns=parse_ipv4(rp_server_dns);if(!dns)return 0;
  static const char t_a[]="server address lookup (sign-in): no answer, asking again (try ",t_b[]=" of 5)",t_ok[]="server address lookup (sign-in): answered on try ",
   t_f[]="server address lookup (sign-in): no answer after 5 tries";
  for(int k=0;k<5;k++){
@@ -6684,7 +6687,7 @@ static void rp_close_fd(void){if(rp_fd>0&&X.net[NETF_CLOSE])((int32_t(*)(int))X.
 static void rp_check_tick(uintptr_t base){
  int32_t now=(int32_t)loc_now(base);
  if(rp_st==1){
-  plat_net_pick();uint32_t ip=rp_ipv4(rp_val[RP_DNS]);if(!ip||!X.net[NETF_SOCKET]){rp_st=11;return;}
+  plat_net_pick();uint32_t ip=rp_ipv4(rp_server_dns);if(!ip||!X.net[NETF_SOCKET]){rp_st=11;return;}
   int32_t fd=((int32_t(*)(const char*,int,int,int))X.net[NETF_SOCKET])("u3mp-rpcn",2,2,0);if(fd<0){X.room[12]=(uint32_t)fd;rp_st=11;return;}
   rp_fd=fd;lnb_setopt(fd,0xffff,0x1200,1);
   uint8_t q[80];int n=0;clear(q,sizeof(q));q[0]=0x55;q[1]=0x33;q[2]=1;q[5]=1;n=12;
@@ -6749,7 +6752,7 @@ static void rpm_patch(uintptr_t base){if(rpm_on&&!rpm_patched&&active_page(base)
 static void rpm_cat(char *o,const char *a,const char *b){int n=0;for(;*a&&n<94;a++)o[n++]=*a;for(;*b&&n<94;b++)o[n++]=*b;o[n]=0;}
 static const char *rpm_row(int k){
  char *o=rpm_txt[k];
- if(k==0)rpm_cat(o,"DNS:  ",rp_val[RP_DNS]);
+ if(k==0)rpm_cat(o,"DNS:  ",rp_server_dns);
  else if(k==1)rpm_cat(o,"Account:  ",rp_val[RP_ID]);
  else if(k==2)rpm_cat(o,"Password:  ",rp_val[RP_PASS][0]?"********":"");
  else if(k==3)rpm_cat(o,"Token:  ",rp_val[RP_TOKEN][0]?"********":"none");

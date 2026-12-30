@@ -47,9 +47,9 @@ constexpr const char *kAppU1 = "1584604615788462303";   // Uncharted: Drake's Fo
 constexpr const char *kAppU2 = "1584604747384627422";   // Uncharted 2: Among Thieves Remastered
 constexpr const char *kAppU3 = "1584604826468221021";   // Uncharted 3: Drake's Deception Remastered
 
-constexpr const char *kLogo = "https://raw.githubusercontent.com/UC-Resurrected/UCMR/main/launcher-qt/assets/icon.png";
-constexpr const char *kDiscordServer = "https://discord.com/invite/T545xWcpSw";
-constexpr const char *kDownload = "https://github.com/UC-Resurrected/UCMR/releases/latest/";
+constexpr const char *kLogo = "https://raw.githubusercontent.com/UC-Reloaded/UCMR/main/launcher-qt/assets/icon.png";
+constexpr const char *kDiscordServer = "https://discord.gg/yKWBZax23y";
+constexpr const char *kDownload = "https://github.com/UC-Reloaded/UCMR/releases/latest/";
 
 enum : uint32_t { kHandshake = 0, kFrame = 1, kClose = 2, kPing = 3, kPong = 4 };
 

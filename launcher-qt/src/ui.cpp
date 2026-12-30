@@ -41,7 +41,7 @@ QFont font(const QFont &base, int pixelSize, const QString &family, bool bold)
     if (!family.isEmpty())
         f.setFamily(family);
     f.setPixelSize(pixelSize);
-    if (bold)
+    if (bold && family != theme::serif)   // the title font has one weight; a made-up bold would smear its worn letters
         f.setBold(true);
     return f;
 }

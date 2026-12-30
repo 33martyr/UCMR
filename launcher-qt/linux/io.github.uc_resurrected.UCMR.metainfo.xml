@@ -7,7 +7,7 @@
   <summary>Uncharted Collection Multiplayer Resurrected</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-2.0-or-later</project_license>
-  <developer_name>UC-Resurrected</developer_name>
+  <developer_name>UC-Reloaded</developer_name>
   <description>
     <p>
       An unofficial launcher for a PC port of the Uncharted Collection, with restored online multiplayer for
@@ -16,8 +16,8 @@
     </p>
   </description>
   <launchable type="desktop-id">UCMR_Launcher.desktop</launchable>
-  <url type="homepage">https://github.com/UC-Resurrected/UCMR</url>
-  <url type="bugtracker">https://github.com/UC-Resurrected/UCMR/issues</url>
+  <url type="homepage">https://github.com/UC-Reloaded/UCMR</url>
+  <url type="bugtracker">https://github.com/UC-Reloaded/UCMR/issues</url>
   <categories>
     <category>Game</category>
   </categories>

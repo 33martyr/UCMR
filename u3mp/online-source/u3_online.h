@@ -26,7 +26,6 @@ int u3o_check_dns_for(const char *dns, const char *game_host, int game_port);   
 // fetch_data_u2.cpp) and the port it fetches from there (plain HTTP): the DNS check of Uncharted 2's box asks for these
 const char *u2_live_host();
 constexpr int U2_LIVE_PORT = 80;
-extern const char *const U3O_DNS_UNREACHABLE;              // what the launcher shows when no Community DNS is set
 int u3o_poll(U3oClient *c, char *out, int cap);            // the client's state (and the DNS check's) as JSON
 void u3o_shutdown(U3oClient *c);                           // ends the client's session and relay, waits for its threads
 int u3o_signout_wait(U3oClient *c, int timeout_ms);

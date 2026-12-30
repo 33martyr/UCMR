@@ -182,5 +182,6 @@ When you work for a contributor:
 
 ## Other rules
 
-- No game files, no server addresses, host names or credentials, anywhere in the repository or in commit messages.
+- No game files, no server addresses, host names or credentials, anywhere in the repository or in commit messages. The one
+  exception is our own server's address, only in `u3mp/online-source/reloaded_server.h` and the files that header names.
 - Keep the launcher's UI exactly as it is unless the owner asks for a change.

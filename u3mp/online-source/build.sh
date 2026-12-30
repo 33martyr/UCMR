@@ -55,7 +55,6 @@ if [[ $(uname -s) == Linux || $(uname -s) == Darwin ]]; then
         build/handoff_test "$PWD/build/u3_online.$EXT" nologin
         "${LX[@]}" -I. -o build/per_game_test test/per_game_test.cpp -ldl
         build/per_game_test "$PWD/build/u3_online.$EXT"
-        build/per_game_test "$PWD/build/u3_online.$EXT" own-u2
         "${LX[@]}" -I. -o build/dns_check_test test/dns_check_test.cpp "${u3objs[@]}" build/bearssl.o -lz -lpthread
         build/dns_check_test
         "${LX[@]}" -I. -o build/pause_resume_test test/pause_resume_test.cpp "${u3objs[@]}" build/bearssl.o -lz -lpthread
@@ -107,17 +106,16 @@ if [[ "${1:-}" == --test ]]; then
     # u2_online takes UDP 3658 with the first room, not for the menu's Friends list (no server needed)
     "${CXX[@]}" -I"$pub" -o build/room_port_test.exe test/room_port_test.cpp "$pub/online_link.cpp" -static -lws2_32
     build/room_port_test.exe "$(pwd -W)/build/u2_online.dll"
-    # Uncharted 3 on a server that is not the official one: the relay and the login (no server needed)
+    # Uncharted 3's hand-off: the relay and the login (no server needed)
     "${CXX[@]}" -o build/handoff_test.exe test/handoff_test.cpp -static -lcrypt32
     build/handoff_test.exe "$(pwd -W)/build/u3_online.dll" login
     build/handoff_test.exe "$(pwd -W)/build/u3_online.dll" nologin
     # the "Recently played" file: u2_online's writer and the online section's reader (recent_players.h)
     "${CXX[@]}" -I. -o build/recent_players_test.exe test/recent_players_test.cpp -static
     build/recent_players_test.exe
-    # each game's own Community DNS and RPCN account (no server needed)
+    # one server only, and each game's own RPCN account on it (no server needed)
     "${CXX[@]}" -I. -o build/per_game_test.exe test/per_game_test.cpp -static
     build/per_game_test.exe "$(pwd -W)/build/u3_online.dll"
-    build/per_game_test.exe "$(pwd -W)/build/u3_online.dll" own-u2
     # each game's DNS check asks for that game's own server (a DNS server on this PC, no network)
     "${CXX[@]}" -I. -o build/dns_check_test.exe test/dns_check_test.cpp "${u3objs[@]}" build/bearssl.o -static -lws2_32 -lbcrypt -lcrypt32 -lshell32 -lz
     build/dns_check_test.exe

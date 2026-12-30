@@ -15,7 +15,8 @@
 - [ ] 1. No game files or game-derived data, no piracy / licence-bypass / dumping / download help, local processing only
       within CONTRIBUTING's limits, no copied game code (only short patterns to find a patch site), no keys or
       secrets, only code I may share (credits and licenses kept), nothing commercial.
-- [ ] 2. No community server addresses (IP or host names) anywhere, including logs and screenshots.
+- [ ] 2. No community server addresses (IP or host names) anywhere, including logs and screenshots
+      (except our own, already in `u3mp/online-source/reloaded_server.h`).
 - [ ] 3. One focused change from my fork, rebased on the latest `main`; the problem, how to reproduce it, what I
       changed and how I tested it are described above.
 - [ ] 4. Tested on the current launcher and game update; both versions are stated above.

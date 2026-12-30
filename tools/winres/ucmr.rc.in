@@ -19,7 +19,7 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName", "UC-Resurrected"
+            VALUE "CompanyName", "UC-Reloaded"
             VALUE "FileDescription", "@UCMR_DESCRIPTION@"
             VALUE "FileVersion", "@UCMR_VERSION@"
             VALUE "InternalName", "@UCMR_INTERNAL_NAME@"

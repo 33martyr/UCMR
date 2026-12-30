@@ -1,4 +1,6 @@
-![UCMR AI Generated Picture](docs/UCMR_AI_generated.png)
+<p align="center">
+  <img src="docs/UCMR_logo.jpg" width="420" alt="UC:R, Uncharted Reloaded">
+</p>
 
 <p align="center">
   <a href="https://recomplauncher.com/game/uncharted-the-nathan-drake-collection-pc-port-2">
@@ -22,7 +24,7 @@
   <a href="../../releases/latest/download/UCMR_macos_arm64.dmg"><img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD-%20macOS (arm64)%20-771ca6?style=for-the-badge"></a>
   <br>
   &nbsp;
-  <a href="https://discord.com/invite/T545xWcpSw"><img src="https://img.shields.io/badge/JOIN-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white"></a>
+  <a href="https://discord.gg/yKWBZax23y"><img src="https://img.shields.io/badge/JOIN-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white"></a>
 </p>
 
 <h1 align="center">🎮 CROSSPLAY IS HERE: PC ⇄ PS3</h1>
@@ -85,7 +87,7 @@ Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000
 ### Crossplay: PC and PS3 together
 
 > [!IMPORTANT]
-> **PC players (Windows, Linux, macOS) and PS3 players now play in the same matches**, over community RPCN servers.
+> **PC players (Windows, Linux, macOS) and PS3 players now play in the same matches**, over the Reloaded server.
 
 - **On PC:** the multiplayer import below is all you need.
 - **On a PS3 or in RPCS3:** open the **MULTIPLAYER** tab's **Crossplay** section and choose your game ID under *Your PS3 release* (for example BCES-00509, printed on the disc and its case) and press **MAKE** under *PS3 package maker*. The launcher downloads that release's update from Sony and builds a package from it that signs in to RPCN instead of PlayStation Network; no copy of the game is needed on the PC. The list holds the disc, Game of the Year and free-to-play releases; one marked *own copy* (the Uncharted 2 Game of the Year releases, for example) has no update on Sony's server, so its package is made from your own PS3 copy. Install it on your console (PS3HEN or custom firmware) or in RPCS3, press **R2** in the game's main menu to open the RPCN page, and sign in with your RPCN account.
@@ -111,7 +113,7 @@ Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000
 - **Restoration code:** Multiplayer code was written from scratch to reproduce PS3 behaviour. Apart from short instruction patterns used to locate and verify patches, it contains no code from either game.
 - **No bundled game keys or secrets:** Online-profile values are read locally from your own PS3 executable and placed only in your locally built game image. They never leave your PC.
 - **PS4 packages:** **Install from PKG** opens only packages made from a dump (fake packages, FPKG). It is done by [orbis](https://github.com/Antti/orbis), a separate program with its own published key for such packages. A package as the PlayStation Store ships it stays locked to the console, and nothing here gets around that.
-- **Online service:** Community RPCN servers, with no connection to PlayStation Network, which no longer hosts these games' multiplayer.
+- **Online service:** The Reloaded community server (the launcher uses no other one), with no connection to PlayStation Network, which no longer hosts these games' multiplayer.
 - **No affiliation:** Not endorsed or supported by Sony Interactive Entertainment, Naughty Dog, Bluepoint Games or their affiliates. *Uncharted* belongs to Sony Interactive Entertainment LLC; PlayStation, PS3, PS4 and PlayStation logos are trademarks of Sony Interactive Entertainment Inc. Game content and other trademarks belong to their owners and are used only for identification.
 - **Free and open source:** No donations, sales or ads. GPL v2 or later source is included for everything covered by that license. Provided “as is”, without warranty. See the license details below for separate packaged components.
 - **Rights holders:** [Open an issue](../../issues) with any concern; it will be reviewed promptly!
@@ -146,4 +148,4 @@ Comment on an issue and wait for a reply before starting. Submit one small fix p
 - **Libraries:** FSR, imgui, magic_enum, miniz, xbyak, LibAtrac9, FFmpeg, SDL3, Qt 6 (LGPL v3), Python, Pillow, NumPy, Opus, BearSSL.
 - **License:** GNU GPL v2 or later ([LICENSE](gow3_pc/LICENSE)). The online components and the multiplayer helper are separate works outside the GPL: building this source alone gives no online play.
 
-**Reusing:** keep the notices, publish your source under the same license, and link to [this project](https://github.com/UC-Resurrected/UCMR).
+**Reusing:** keep the notices, publish your source under the same license, and link to [this project](https://github.com/UC-Reloaded/UCMR).

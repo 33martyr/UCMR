@@ -19,7 +19,7 @@ concurrency:
 jobs:
   # runs the new orbis, so it can only read
   check:
-    if: github.repository == 'UC-Resurrected/UCMR'
+    if: github.repository == 'UC-Reloaded/UCMR'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:

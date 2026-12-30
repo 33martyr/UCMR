@@ -10,6 +10,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFont>
+#include <QFontDatabase>
 #include <QIcon>
 #include <QSettings>
 #include <QStringList>
@@ -89,6 +90,7 @@ int main(int argc, char *argv[])
 #ifndef _WIN32
     QGuiApplication::setDesktopFileName("UCMR_Launcher");   // Wayland: the window takes the .desktop file's icon
 #endif
+    QFontDatabase::addApplicationFont(":/assets/Base02.ttf");   // theme::serif, the titles
     QFont font("Segoe UI", 10);
     app.setFont(font);
 

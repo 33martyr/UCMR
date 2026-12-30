@@ -1,6 +1,6 @@
 UCMR - unofficial PC port (beta)
 =================================================================
-Source: https://github.com/UC-Resurrected/UCMR
+Source: https://github.com/UC-Reloaded/UCMR
 
 What you need
 - 64-bit Windows 10 or 11.
