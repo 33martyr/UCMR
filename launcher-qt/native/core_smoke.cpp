@@ -476,7 +476,7 @@ int main(int argc, char **argv) {
         check(ok, "un_machine_specs", found);
     }
 
-    // each game its own Community DNS: Uncharted 2's empty one starts once from the one both games shared (u3mp_dns)
+    // one community server only: a DNS stored by an earlier launcher is dropped (config.cpp)
     auto config_read = (int (*)(const un_path_char *, const un_path_char *, const un_path_char *, int, char *, int))
         port::symbol(lib, "un_config_read");
     auto config_write = (int (*)(const un_path_char *, const char *))port::symbol(lib, "un_config_write");
@@ -485,21 +485,16 @@ int main(int argc, char **argv) {
     std::error_code ec;
     const std::filesystem::path dir = std::filesystem::temp_directory_path(ec) / ("core_smoke_" + std::to_string(std::rand()));
     std::filesystem::create_directories(dir, ec);
-    auto u2_dns_after = [&](const std::string &stored) {
+    for (const char *stored : {"{\"version\": 11, \"u3mp_dns\": \"10.0.0.1\"}",
+                               "{\"version\": 12, \"u3mp_dns\": \"10.0.0.1\", \"u2mp_dns\": \"10.0.0.2\"}"}) {
         const port::arg_string file = port::arg(port::utf8(dir / "launcher.json")),
                                none = port::arg(port::utf8(dir / "none.json")), user = port::arg(port::utf8(dir));
-        if (config_write(file.c_str(), stored.c_str()) != 0) return std::string("(not written)");
+        const bool written = config_write(file.c_str(), stored) == 0;
         const std::string r = text([&](char *o, int c) { return config_read(file.c_str(), none.c_str(), user.c_str(), 0, o, c); }, status);
         json::Value v;
-        const json::Value *d = status == 0 && json::parse(r, v) ? v.get("u2mp_dns") : nullptr;
-        return d && d->kind == json::Value::String ? d->s : std::string("(none)");
-    };
-    std::string got_dns = u2_dns_after("{\"version\": 11, \"u3mp_dns\": \"10.0.0.1\"}");
-    check(got_dns == "10.0.0.1", "un_config_read: Uncharted 2's DNS starts from the shared one", got_dns);
-    got_dns = u2_dns_after("{\"version\": 11, \"u3mp_dns\": \"10.0.0.1\", \"u2mp_dns\": \"10.0.0.2\"}");
-    check(got_dns == "10.0.0.2", "un_config_read: Uncharted 2's own DNS stays", got_dns);
-    got_dns = u2_dns_after("{\"version\": 12, \"u3mp_dns\": \"10.0.0.1\", \"u2mp_dns\": \"\"}");
-    check(got_dns.empty(), "un_config_read: an emptied Uncharted 2 DNS stays empty", got_dns);
+        check(written && status == 0 && json::parse(r, v) && v.is_object() && !v.get("u3mp_dns") && !v.get("u2mp_dns"),
+              "un_config_read: a stored DNS is dropped", stored);
+    }
     std::filesystem::remove_all(dir, ec);
     return failed;
 }

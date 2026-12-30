@@ -323,6 +323,7 @@ texts() {
 licenses() {
     mkdir -p "$lic/bearssl" "$lic/ffmpeg" "$lic/qt"
     cp tools/licenses/bearssl/LICENSE.txt tools/licenses/bearssl/SOURCE.txt "$lic/bearssl/"   # TLS of the online parts
+    mkdir -p "$lic/base02" && cp tools/licenses/base02/Readme.txt "$lic/base02/"   # the launcher's title font
     mkdir -p "$lic/mpeg4-celp" && cp tools/licenses/mpeg4-celp/LICENSE.txt tools/licenses/mpeg4-celp/SOURCE.txt "$lic/mpeg4-celp/"   # PS3 voice codec of the runtime
     if [[ $arch == arm64 ]]; then cp "$x64/licenses/ffmpeg/COPYING.LGPLv2.1" "$lic/ffmpeg/"
     else cp "$ffmpeg/COPYING.LGPLv2.1" "$lic/ffmpeg/"; fi

@@ -1977,7 +1977,7 @@ Value page_launcher(const State &state) {
     buttons.items.push_back(packed(button(p + "settings_import", "Import", "secondary"), "left"));
     backup.push_back(row(p + "row:settings", "Save or load your settings",
                          "Export saves all your launcher settings (folders, game, graphics, controls and audio settings, "
-                         "servers, DNS and account names) to a file; passwords stay on this PC. Import loads such a file "
+                         "account names) to a file; passwords stay on this PC. Import loads such a file "
                          "and replaces your current settings when the launcher starts again.",
                          box(p + "buttons:settings", "h", std::move(buttons))));
     page.items.push_back(section(p + "settings", "Settings", with_separators(std::move(backup))));
@@ -2693,21 +2693,6 @@ std::string strip_spaces(const std::string &s) {
     if (a == std::string::npos) return "";
     return s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
 }
-bool looks_ipv4(const std::string &s) {   // four numbers 0..255 with dots
-    int parts = 0;
-    size_t i = 0;
-    while (i <= s.size()) {
-        size_t j = i;
-        while (j < s.size() && s[j] >= '0' && s[j] <= '9') j++;
-        if (j == i || j - i > 3 || std::stoi(s.substr(i, j - i)) > 255) return false;
-        parts++;
-        if (j == s.size()) break;
-        if (s[j] != '.') return false;
-        i = j + 1;
-    }
-    return parts == 4;
-}
-
 // the Import step's row: where the files go and the import in one, its buttons side by side: IMPORT (RE-IMPORT /
 // UPDATE once there was one), Cancel while it runs, the files folder's Change and Open (folder: its button key) and the
 // log. The import's current step follows as a line of its own (import_step).
@@ -3091,10 +3076,9 @@ std::vector<Value> keep_rows(const State &state, const std::string &p, const Val
     return rows;
 }
 
-// The online library's part (one framed list: status lines, DNS and server rows, sign-in, create account, friends,
-// recent players) laid out as a dashboard: a strip of three status tiles (DNS, server, account) with their pickers,
-// then cards with a heading each: Community DNS | RPCN server, RPCN account | Friends, Recently played. Items go to a
-// card by their id; the library's own small capital titles are replaced by the card headings. narrow: the cards one under the other (OVERVIEW's column).
+// The online library's part (one framed list: status lines, sign-in, create account, friends, recent players) laid out
+// as a dashboard: a strip of three status tiles (DNS, server, account; the account's with its picker), then cards with a
+// heading each: RPCN account | Friends, Recently played. Items go to a card by their id; the library's own small capital titles are replaced by the card headings. narrow: the cards one under the other (OVERVIEW's column).
 std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool narrow) {
     // the library's items, unwrapped from its frame
     std::vector<Value> list;
@@ -3143,8 +3127,8 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
         return d ? str_or(d->get("color"), "") : std::string();
     };
 
-    // the status strip: DNS, the RPCN server, the account; each with its picker (a saved DNS server, the server, a saved
-    // account), so switching needs no scrolling (wide layout only; the cards keep the pickers in OVERVIEW's column)
+    // the status strip: DNS, the RPCN server, the account with its picker, so switching needs no scrolling (wide layout
+    // only; the cards keep the picker in OVERVIEW's column)
     std::set<std::string> moved;   // the rows whose picker is in a tile now
     auto tile = [&](const std::string &key, const std::string &name, const std::string &value, std::string color,
                     const std::string &row_id) {
@@ -3177,20 +3161,18 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
     if (account.compare(0, 13, "Signed in as ") == 0) account = account.substr(13);
     std::vector<Value> strip;
     if (!narrow) {
-        strip.push_back(tile("dns", "COMMUNITY DNS", text_in("online:status:dns"), dot_color("dns"), "online:row:dns_saved"));
-        strip.push_back(tile("server", "RPCN SERVER", server.empty() ? "RPCN" : server, "", "online:row:server"));
+        strip.push_back(tile("dns", "COMMUNITY DNS", text_in("online:status:dns"), dot_color("dns"), ""));
+        strip.push_back(tile("server", "RPCN SERVER", server.empty() ? "RPCN" : server, "", ""));
         strip.push_back(tile("account", "RPCN ACCOUNT", account, dot_color("account"), "online:row:account"));
     }
 
     // the cards: which one an item belongs to, by its id
-    enum Card { DNS, SERVER, ACCOUNT, FRIENDS, RECENT, NONE };
+    enum Card { ACCOUNT, FRIENDS, RECENT, NONE };
     auto card_of = [](std::string id) -> Card {
         if (id.compare(0, 7, "online:") == 0) id = id.substr(7);
         if (id.compare(0, 4, "row:") == 0) id = id.substr(4);
         if (id.compare(0, 6, "field:") == 0) id = id.substr(6);
         auto starts = [&](const char *s) { return id.compare(0, std::strlen(s), s) == 0; };
-        if (starts("dns")) return DNS;
-        if (starts("server") || id == "rpcs3") return SERVER;
         if (starts("recent") || id == "sep_recent") return RECENT;
         if (starts("friend") || starts("add") || id == "sep_friends") return FRIENDS;
         if (starts("account") || starts("login") || starts("create") || starts("new_") || id == "user" ||
@@ -3201,9 +3183,9 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
     };
     // the library's titles the headings replace, and its status block (now the strip)
     auto dropped = [&](const std::string &id) {
-        static const char *const ids[] = {"online:banner", "online:server_title", "online:account_title",
+        static const char *const ids[] = {"online:banner", "online:account_title",
                                            "online:friends_title", "online:recent_title", "online:login_title",
-                                           "online:add_title", "online:sep_server", "online:sep_friends",
+                                           "online:add_title", "online:sep_friends",
                                            "online:sep_recent"};
         for (auto *d : ids)
             if (id == d) return true;
@@ -3219,8 +3201,8 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
         }
         out.push_back(short_hint(n));
     };
-    std::vector<Value> body[5];
-    Card at = DNS;
+    std::vector<Value> body[3];
+    Card at = ACCOUNT;
     for (auto &n : list) {
         const std::string id = str_or(n.get("id"), "");
         const Card c = card_of(id);
@@ -3233,9 +3215,7 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
         sign_in[k] = k == 0 ? sign_in[k] : (char)std::tolower((unsigned char)sign_in[k]);
     if (size_t r = sign_in.find("rpcn"); r != std::string::npos) sign_in.replace(r, 4, "RPCN");
     struct Head { const char *key, *title; std::string sub; };
-    const Head heads[5] = {
-        {"dns", "Community DNS", "The address of the community game server, with a name for your saved list."},
-        {"server", "RPCN server", first_sentence(text_in("online:where"))},
+    const Head heads[3] = {
         {"account", "RPCN account", sign_in.empty() ? (server.empty() ? "" : "On " + server + ".") : sign_in + "."},
         {"friends", "Friends", "Add friends by their RPCN name; they show here when you are signed in."},
         {"recent", "Recently played", "The players you met in your last matches."},
@@ -3251,16 +3231,16 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
     };
 
     std::vector<Value> out;
-    if (narrow) {   // OVERVIEW's column: the friends first, then a quick way to change the account or the servers
-        for (int k : {3, 4, 2, 1, 0})
+    if (narrow) {   // OVERVIEW's column: the friends first, then a quick way to change the account
+        for (int k : {FRIENDS, RECENT, ACCOUNT})
             if (!body[k].empty()) out.push_back(card(k));
         return out;
     }
     out.push_back(grid(p + "rpcn_strip", std::move(strip), {1.0, 1.0, 1.0}));
     if (const std::string intro = first_sentence(text_in("online:intro")); !intro.empty())
         out.push_back(label(p + "rpcn_intro", intro, DIM, CARD, 9));
-    // two columns of cards, each as tall as its own content: Community DNS and the account on the left, the RPCN server,
-    // the friends and the recent players on the right
+    // two columns of cards, each as tall as its own content: the account on the left, the friends and the recent
+    // players on the right
     auto column = [&](const std::string &key, std::initializer_list<int> ks) {
         Value col = array();
         for (int k : ks) {
@@ -3274,14 +3254,14 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
         return box(p + "rpcn_col:" + key, "v", std::move(col));
     };
     std::vector<Value> cols;
-    cols.push_back(column("left", {0, 2}));
-    cols.push_back(column("right", {1, 3, 4}));
+    cols.push_back(column("left", {ACCOUNT}));
+    cols.push_back(column("right", {FRIENDS, RECENT}));
     out.push_back(grid(p + "rpcn_cols", std::move(cols), {1.0, 1.0}));
     return out;
 }
 
 // OVERVIEW's part of the online library, for the game picked at the top (its Multiplayer tab: `mp_tab`), made to fit
-// the window without scrolling: the pickers (`pickers`: the game's Community DNS, RPCN server and RPCN account lists,
+// the window without scrolling: the status lines (`pickers`: the DNS, the RPCN server and the RPCN account's list,
 // one under the other), then the friends as a compact grid (dot, name, state; friend requests keep Accept / Decline,
 // removing is on the Multiplayer tab) with "+N more" past FRIENDS_SHOWN. The recently played players go to `recent`
 // (a box of their own under SINGLEPLAYER).
@@ -3317,7 +3297,7 @@ std::vector<Value> rpcn_overview(const std::string &p, const Value &sec, const s
     };
     std::vector<Value> out;
 
-    // the pickers, one under the other: the DNS server (a saved one), the RPCN server, the RPCN account (or how to sign
+    // one under the other: the DNS server's state, the RPCN server, the picker of the RPCN account (or how to sign
     // in); each its name on the left and its list on the right
     Value picks = array();
     auto pick = [&](const std::string &key, const std::string &name, const std::string &row_id, Value fallback) {
@@ -3325,7 +3305,7 @@ std::vector<Value> rpcn_overview(const std::string &p, const Value &sec, const s
         Value n = label(p + "pick_name:" + key, name, DIM, CARD, 8);
         n.set("lineh", Value::integer(32));
         line.push_back(std::move(n));
-        const Value *r = node(row_id);
+        const Value *r = row_id.empty() ? nullptr : node(row_id);   // "": no list, the fallback
         const Value *c = r ? r->get("control") : nullptr;
         line.push_back(wide(c ? *c : std::move(fallback)));
         Value g = grid(p + "pick:" + key, std::move(line), {0.36, 1.0});
@@ -3334,10 +3314,13 @@ std::vector<Value> rpcn_overview(const std::string &p, const Value &sec, const s
     };
     {
         const Value *s = node("online:status:dns");
-        pick("dns", "DNS", "online:row:dns_saved",
+        pick("dns", "DNS", "",
              label(p + "pick_none:dns", s ? str_or(s->get("text"), "") : "", MUTED, CARD, 9));
     }
-    pick("server", "SERVER", "online:row:server", label(p + "pick_none:server", "Official RPCN Server", TEXT, CARD, 10));
+    std::string server = "RPCN";   // from "ACCOUNT ON <server>"
+    if (const Value *t = node("online:account_title"))
+        if (const std::string s = str_or(t->get("text"), ""); s.compare(0, 11, "ACCOUNT ON ") == 0) server = s.substr(11);
+    pick("server", "SERVER", "", label(p + "pick_none:server", server, TEXT, CARD, 10));
     {   // no saved account yet: a way to the sign-in on the game's Multiplayer tab
         Value sign_in = array();
         sign_in.items.push_back(packed(button(p + "open:" + mp_tab, "Sign in", "secondary"), "left"));
@@ -3525,25 +3508,12 @@ Value page_u3mp(const State &state) {
                         "disc also holds the four DLC map packs).\n"
                         "\xe2\x80\xa2 RPCS3's dev_hdd0/game: it holds update 1.19 (e.g. BCES01670) and the DLC map packs you have, "
                         "from any region's release. Map packs that are not there are left out: their maps stay off. "
-                        "With the community server DNS that is all it needs: the game data the game downloads when it goes "
-                        "online (BCES01670DATA2) is downloaded by the import.",
+                        "That is all it needs: the game downloads its online game data (BCES01670DATA2) from the community "
+                        "server when it goes online.",
                         buttons_box(p, "ps3_u3", {{"add", "Add folder"}, {"clear", "Clear"}})));
     const Value *folders = state.config.get("u3mp_ps3_u3");
     const std::string folder_text = folders && !folders->items.empty() ? joined(folders, (size_t)-1, "\n") : "None chosen yet.";
     setup.push_back(label(p + "line:ps3_u3", folder_text, DIM, CARD, 9));
-    // 1b: the community server DNS (config u3mp_dns, the same setting as the DNS box of RPCN online play)
-    const std::string dns = config_set(state, "u3mp_dns");
-    setup.push_back(row(p + "row:dns", "1b. Enter the community server DNS",
-                        "Its IPv4 address (the same box as under RPCN online play). The import then downloads the game "
-                        "data Uncharted 3 downloads when it goes online, so you need not go online in RPCS3 first.",
-                        entry_well(p, "dns", dns)));
-    const std::string dns_clean = strip_spaces(dns);
-    setup.push_back(label(p + "line:dns",
-                          dns_clean.empty() ? "Not set: the game data (BCES01670DATA2) must then be in RPCS3's dev_hdd0/game "
-                                              "(start Uncharted 3 in RPCS3 once and enter multiplayer)."
-                          : looks_ipv4(dns_clean) ? "Set: the import downloads the game data when your folders don't have it."
-                                                  : "Not an IPv4 address (four numbers with dots, e.g. 10.0.0.1).",
-                          DIM, CARD, 9));
     setup.push_back(import_row(p, mp,
                                status == "imported" || status == "partial" || status == "failed" || status == "running" ||
                                    status == "image-only",
@@ -3603,7 +3573,7 @@ Value page_u3mp(const State &state) {
     // the setup steps: the two folders each in a step of its own
     setup.erase(std::remove_if(setup.begin(), setup.end(), [&](const Value &v) {
                     const std::string id = str_or(v.get("id"), "");
-                    return id == p + "row:ps3_u3" || id == p + "line:ps3_u3" || id == p + "row:dns" || id == p + "line:dns";
+                    return id == p + "row:ps3_u3" || id == p + "line:ps3_u3";
                 }), setup.end());
     setup.push_back(row(p + "row:disc", "Your PS3 game",
                         "Choose your own Uncharted 3 disc dump's PS3_GAME/USRDIR folder (it holds build/main/pak23.psarc), "
@@ -3719,10 +3689,6 @@ bool act_mp(const State &state, const char *page, const std::vector<std::string>
         changes.call = Value::object();
         changes.call.set("name", Value::text(name));
         return true;
-    }
-    if (key == "field:dns") {   // step 1b: every edit is saved (U3's u3mp_dns: the online section follows it; U2's u2mp_dns)
-        if (kind == "entry") changes.config.set(prefix + "dns", Value::text(value.kind == Value::String ? value.s : ""));
-        return kind == "entry" || kind == "enter";
     }
     if (kind == "choice" && (key == "voice" || key == "voice_volume")) {   // Voice chat (both games)
         const std::string v = text_of(value);

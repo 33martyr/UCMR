@@ -1,7 +1,7 @@
 // pause_resume_test.cpp - a paused account signs in again, and a game linking through its relay is served (no server
 // needed): pause_resume_test   (linked with the library's objects: it points the account server at a closed local port,
 // u3o_test_endpoints, so every sign-in keeps retrying and nothing is sent anywhere)
-// 1. the launcher opens while Uncharted 3 runs: the official server's account waits ("Uncharted 3 is running and signs in
+// 1. the launcher opens while Uncharted 3 runs: the server's account waits ("Uncharted 3 is running and signs in
 //    itself"), as before;
 // 2. the game was handed the relay of that account: the account signs in again within seconds (the pause's 4 s timer
 //    used to be pushed ahead at every second check, so it never ran out and the account stayed paused until the
@@ -125,9 +125,9 @@ int main() {
     CreateDirectoryA(dir.c_str(), nullptr);
     std::string jdir;
     for (char c : dir) jdir += c == '\\' ? std::string("\\\\") : std::string(1, c);
-    {   // a made-up login on the official server, meant to connect (its sign-ins only reach the closed port above)
+    {   // a made-up login on the default server, meant to connect (its sign-ins only reach the closed port above)
         const std::string pw = protect(std::string(64, 'a'));
-        const std::string json = "{\"version\":2,\"dns\":\"" + std::string(DNS) + "\",\"connect\":true,\"logins\":{\"official\":{"
+        const std::string json = "{\"version\":2,\"dns\":\"" + std::string(DNS) + "\",\"logins\":{\"127.0.0.1:" + std::to_string(dead) + "\":{"
                                  "\"default\":\"pausetest\",\"list\":[{\"user\":\"pausetest\",\"password\":\"" + pw + "\"}]}}}";
         HANDLE f = CreateFileA((dir + "\\u3-online.json").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
         DWORD put = 0;

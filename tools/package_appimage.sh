@@ -34,7 +34,7 @@ runtime=downloads/appimage-runtime-$RUNTIME_RELEASE-$machine
 pkg=${PKG:-dist/UCMR_linux}          # PKG / IMAGE: another package folder and AppImage (the CI's update test)
 appdir=$pkg.AppDir
 image=${IMAGE:-dist/UCMR_linux.AppImage}
-UPDATE_INFO=${UPDATE_INFO-gh-releases-zsync|UC-Resurrected|UCMR|latest|UCMR_linux_$arch.AppImage.zsync}
+UPDATE_INFO=${UPDATE_INFO-gh-releases-zsync|UC-Reloaded|UCMR|latest|UCMR_linux_$arch.AppImage.zsync}
 
 [[ -x $pkg/UCMR_Launcher ]] || { echo "Missing $pkg: run tools/package_linux.sh first" >&2; exit 1; }
 command -v mksquashfs > /dev/null || { echo "mksquashfs is missing (squashfs-tools)" >&2; exit 1; }

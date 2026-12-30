@@ -79,8 +79,8 @@ else()
     set_target_properties(UCMRLauncher PROPERTIES BUILD_RPATH "\$ORIGIN/lib" INSTALL_RPATH "\$ORIGIN/lib")
 endif()
 
-# the window's icon (QApplication::setWindowIcon)
-qt_add_resources(UCMRLauncher "assets" PREFIX "/" FILES assets/UCMR.ico)
+# the window's icon (QApplication::setWindowIcon), the logo on the start screen and in the side bar, the title font
+qt_add_resources(UCMRLauncher "assets" PREFIX "/" FILES assets/UCMR.ico assets/logo.png assets/logo_wide.png assets/Base02.ttf)
 
 target_link_libraries(UCMRLauncher PRIVATE Qt6::Core Qt6::Gui Qt6::Quick Qt6::QuickPrivate Qt6::Widgets)
 

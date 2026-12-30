@@ -70,8 +70,7 @@ namespace {
 
 using json::Value;
 
-const char *const REPOSITORY = "UC-Resurrected/UCMR";   // the project's home (releases page)
-const char *const REPOSITORIES[] = {"UC-Resurrected/UCMR", "fidalgojoao/UCMR"};   // where releases are looked for
+const char *const REPOSITORY = "UC-Reloaded/UCMR";   // the project's home: where releases are looked for, and their page
 // A release's package for this system, by file name, the preferred first: the x64 names, then the names before them,
 // which every release keeps carrying too (the same file), because launchers installed before look only for those. An
 // arm64 machine asks for the arm64 package (ARM64_ASSET) first, then these: a release without one still updates it.
@@ -466,15 +465,11 @@ struct Http {
 };
 #endif
 
-// Where releases are looked for: the project's organisation first, then the old personal repository (the project moves
-// to the organisation; launchers that know both find the releases wherever they are published).
+// Where releases are looked for: the project's own repository only
 std::vector<std::wstring> api_urls() {
     const std::wstring custom = env(L"UNCHARTED_UPDATE_API");
     if (!custom.empty()) return {custom};
-    std::vector<std::wstring> urls;
-    for (const char *repository : REPOSITORIES)
-        urls.push_back(widen(std::string("https://api.github.com/repos/") + repository + "/releases?per_page=100"));
-    return urls;
+    return {widen(std::string("https://api.github.com/repos/") + REPOSITORY + "/releases?per_page=100")};
 }
 
 Value fetch_json(const std::wstring &url, int timeout) {

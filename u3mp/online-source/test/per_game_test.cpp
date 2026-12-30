@@ -1,14 +1,12 @@
-// per_game_test.cpp - each game's own Community DNS and RPCN account in the online library (no server needed):
-//   per_game_test <u3_online library> [own-u2]
+// per_game_test.cpp - the online library plays on one server only, and each game has its own RPCN account there (no server
+// needed):
+//   per_game_test <u3_online library>
 // The library runs with its own temporary settings folder, two saved logins whose passwords are no DPAPI blobs (nothing
 // can sign in) and DNS addresses that are not community servers (their check answers at once, without the network).
-// 1. first open: Uncharted 2 starts from the DNS it used before and the launcher gets it as u2mp_dns; the launcher's
-//    older empty value, reported once more before it applied ours, does not empty the box;
-// 2. a DNS picked on Uncharted 2's page changes only u2mp_dns and Uncharted 2's box;
-// 3. an account picked on one game's page changes only that game's; the same pick on both share one login;
-// 4. a login both games use, renamed on one page, moves both; deleted, both use the server's default again.
-// own-u2: the launcher already has a DNS of Uncharted 2's own (u2mp_dns, kept from its setup or the launcher's
-// migration): Uncharted 2's box starts from it, Uncharted 3's from the shared one.
+// 1. the settings of a launcher that played on other servers (its own DNS list, server list, servers and logins there):
+//    none of it is used, the page offers no way to another server, and the requests that did are ignored;
+// 2. an account picked on one game's page changes only that game's; the same pick on both share one login;
+// 3. a login both games use, renamed on one page, moves both; deleted, both use the server's default again.
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -25,6 +23,7 @@
 #include <string>
 
 #include "../json.h"
+#include "../reloaded_server.h"
 
 using json::Value;
 
@@ -68,32 +67,23 @@ static Value obj(std::initializer_list<std::pair<const char *, Value>> fields) {
 }
 static Value text(const std::string &s) { return Value::text(s); }
 
-// the launcher's side: its two DNS settings, as the launcher would report them
-static std::string launcher_u3 = "", launcher_u2 = "";
+// the launcher's side: the DNS it names for each game
+static const std::string launcher_u3 = "10.0.0.1", launcher_u2 = "10.0.0.2";
+static const std::string SERVER = std::string(RELOADED_SERVER_IP) + ":" + std::to_string(RELOADED_RPCN_PORT);
 static Value host() {
     return obj({{"game_alive", Value::boolean(false)}, {"game", text("u3")}, {"dns", text(launcher_u3)},
                 {"dns_u2", text(launcher_u2)}});
 }
-// a reply's launcher settings to change (as the launcher's online_apply takes them); `apply` false: not applied yet
-static Value config_of(const Value &reply) {
+// a reply's launcher settings to change: the library never changes the launcher's DNS
+static void check_config(const Value &reply) {
     const Value *out = reply.get("out");
     const Value *c = out ? out->get("config") : nullptr;
-    return c ? *c : Value::object();
+    CHECK(c && c->is_object() && c->fields.empty());
 }
-static void apply(const Value &config) {
-    if (const Value *v = config.get("u3mp_dns")) launcher_u3 = v->s;
-    if (const Value *v = config.get("u2mp_dns")) launcher_u2 = v->s;
-}
-static Value tick(bool applied = true) {
-    Value c = config_of(request(obj({{"op", text("tick")}, {"host", host()}})));
-    if (applied) apply(c);
-    return c;
-}
-static Value act(const std::string &game, const std::string &id, const std::string &kind, const Value &value) {
-    Value c = config_of(request(obj({{"op", text("act")}, {"game", text(game)}, {"id", text(id)}, {"kind", text(kind)},
-                                     {"value", value}, {"host", host()}})));
-    apply(c);
-    return c;
+static void tick() { check_config(request(obj({{"op", text("tick")}, {"host", host()}}))); }
+static void act(const std::string &game, const std::string &id, const std::string &kind, const Value &value) {
+    check_config(request(obj({{"op", text("act")}, {"game", text(game)}, {"id", text(id)}, {"kind", text(kind)},
+                              {"value", value}, {"host", host()}})));
 }
 
 // the "v" of the node `id` on a game's page ("" if none)
@@ -116,6 +106,11 @@ static std::string shown(const std::string &game, const std::string &id) {
     const Value *v = n ? n->get("v") : nullptr;
     return v && v->kind == Value::String ? v->s : "";
 }
+static bool on_page(const std::string &game, const std::string &id) {
+    const Value page = request(obj({{"op", text("page")}, {"game", text(game)}}));
+    const Value *out = page.get("out");
+    return out && find(*out, id);
+}
 static Value settings_file(const std::string &dir) {
     std::ifstream f(dir + "/u3-online.json", std::ios::binary);
     std::stringstream ss;
@@ -127,7 +122,7 @@ static Value settings_file(const std::string &dir) {
 static std::string picked(const Value &s, const char *game) {
     const Value *gl = s.get("game_logins");
     const Value *m = gl ? gl->get(game) : nullptr;
-    const Value *u = m ? m->get("official") : nullptr;
+    const Value *u = m ? m->get(SERVER) : nullptr;
     return u && u->kind == Value::String ? u->s : "";
 }
 static void wait_ticks(int n) {
@@ -142,9 +137,8 @@ static void wait_ticks(int n) {
 }
 
 int main(int argc, char **argv) {
-    const bool own_u2 = argc == 3 && std::string(argv[2]) == "own-u2";
-    if (argc != 2 && !own_u2) {
-        std::printf("usage: per_game_test <u3_online library> [own-u2]\n");
+    if (argc != 2) {
+        std::printf("usage: per_game_test <u3_online library>\n");
         return 2;
     }
 #ifdef _WIN32
@@ -156,16 +150,19 @@ int main(int argc, char **argv) {
     const std::string dir = "/tmp/per_game_test_" + std::to_string(getpid());
     mkdir(dir.c_str(), 0700);
 #endif
-    {   // two saved logins on the official server that never sign in, the shared DNS 10.0.0.1, both addresses saved
+    {   // two saved logins on our server, and what a launcher on other servers left there
         std::ofstream f(dir + "/u3-online.json", std::ios::binary);
-        f << "{\"version\":2,\"dns\":\"10.0.0.1\",\"dns_list\":[\"10.0.0.1\",\"10.0.0.2\"],\"connect\":false,"
-             "\"logins\":{\"official\":{\"default\":\"alpha\",\"list\":["
+        f << "{\"version\":2,\"dns\":\"10.0.0.8\",\"dns_u2\":\"10.0.0.9\",\"dns_list\":[\"10.0.0.8\",\"10.0.0.9\"],"
+             "\"user\":\"foreign\",\"password\":\"dpapi:AAAA\",\"connect\":false,"
+             "\"server_list\":[{\"name\":\"Other\",\"host\":\"192.0.2.1\"}],\"servers\":{\"u3\":\"192.0.2.1\",\"u2\":\"192.0.2.1\"},"
+             "\"accounts\":{\"" << SERVER << "\":{\"connect\":false}},"
+             "\"logins\":{\"official\":{\"default\":\"foreign\",\"list\":[{\"user\":\"foreign\",\"password\":\"dpapi:AAAA\"}]},"
+             "\"192.0.2.1:31313\":{\"default\":\"other\",\"list\":[{\"user\":\"other\",\"password\":\"dpapi:AAAA\"}]},"
+             "\"" << SERVER << "\":{\"default\":\"alpha\",\"list\":["
              "{\"user\":\"alpha\",\"password\":\"dpapi:AAAA\",\"connect\":false},"
              "{\"user\":\"beta\",\"password\":\"dpapi:AAAA\",\"connect\":false}]}}}";
     }
     CHECK(load(argv[1]));
-    launcher_u3 = "10.0.0.1";   // the launcher had only Uncharted 3's (u2mp_dns empty: Uncharted 2 used the shared one)
-    if (own_u2) launcher_u2 = "10.0.0.2";   // or one of Uncharted 2's own
     Value st = obj({{"dns", text(launcher_u3)}, {"dns_u2", text(launcher_u2)}, {"direct", Value::boolean(false)}});
     {
         const Value r = request(obj({{"op", text("open")}, {"user_dir", text(dir)}, {"state", st}}));
@@ -173,57 +170,25 @@ int main(int argc, char **argv) {
         CHECK(ok && ok->kind == Value::Bool && ok->b);
     }
 
-    if (own_u2) {   // Uncharted 2 keeps its own, the launcher is told nothing new, Uncharted 3 has the shared one
-        const Value first = tick();
-        CHECK(!first.get("u2mp_dns") && !first.get("u3mp_dns"));
-        CHECK(shown("u2", "online:field:dns") == "10.0.0.2");
-        CHECK(shown("u3", "online:field:dns") == "10.0.0.1");
-        CHECK(settings_file(dir).get("dns_u2") && settings_file(dir).get("dns_u2")->s == "10.0.0.2");
-        CHECK(settings_file(dir).get("dns") && settings_file(dir).get("dns")->s == "10.0.0.1");
-        end_fn();
-#ifdef _WIN32
-        DeleteFileA((dir + "\\u3-online.json").c_str());
-        RemoveDirectoryA(dir.c_str());
-#endif
-        std::printf("per-game online settings (own Uncharted 2 DNS): %d checks, %d failed\n", checks, failed);
-        return failed ? 1 : 0;
+    // 1. only our server: the accounts are the ones there, nothing on the page leads to another server or DNS, and the
+    //    requests of the pages before change nothing
+    tick();
+    act("u2", "online:dns_saved", "dropdown", text("10.0.0.9"));
+    act("u3", "online:field:dns", "entry", text("10.0.0.9"));
+    act("u3", "online:field:dns", "enter", Value::null());
+    act("u3", "online:server", "dropdown", text("192.0.2.1:31313"));
+    act("u3", "online:field:server_host", "entry", text("192.0.2.1"));
+    act("u3", "online:server_save", "button", Value::null());
+    act("u3", "online:server_import_go", "button", Value::null());
+    tick();
+    for (const char *game : {"u3", "u2"}) {
+        CHECK(on_page(game, "online:status:dns"));
+        for (const char *id : {"online:field:dns", "online:dns_saved", "online:dns_save", "online:server", "online:server_add",
+                               "online:server_import"})
+            CHECK(!on_page(game, id));
     }
 
-    // 1. the first tick hands the launcher Uncharted 2's own DNS; its old empty value, reported once more, changes nothing
-    const Value first = tick(false);
-    CHECK(first.get("u2mp_dns") && first.get("u2mp_dns")->s == "10.0.0.1");
-    tick(false);   // the launcher has not applied it yet: it still says ""
-    CHECK(shown("u2", "online:field:dns") == "10.0.0.1");
-    apply(first);
-    tick();
-    CHECK(shown("u2", "online:field:dns") == "10.0.0.1");
-    CHECK(shown("u3", "online:field:dns") == "10.0.0.1");
-    CHECK(settings_file(dir).get("dns_u2") && settings_file(dir).get("dns_u2")->s == "10.0.0.1");
-
-    // 2. another DNS for Uncharted 2 only
-    const Value picked_dns = act("u2", "online:dns_saved", "dropdown", text("10.0.0.2"));
-    CHECK(picked_dns.get("u2mp_dns") && picked_dns.get("u2mp_dns")->s == "10.0.0.2");
-    CHECK(!picked_dns.get("u3mp_dns"));
-    tick();
-    CHECK(shown("u2", "online:field:dns") == "10.0.0.2");
-    CHECK(shown("u3", "online:field:dns") == "10.0.0.1");
-    CHECK(launcher_u3 == "10.0.0.1" && launcher_u2 == "10.0.0.2");
-    {
-        const Value s = settings_file(dir);
-        CHECK(s.get("dns") && s.get("dns")->s == "10.0.0.1");
-        CHECK(s.get("dns_u2") && s.get("dns_u2")->s == "10.0.0.2");
-    }
-    // the launcher's own Uncharted 3 box changes: only Uncharted 3's follows
-    launcher_u3 = "10.0.0.2";
-    tick();
-    CHECK(shown("u3", "online:field:dns") == "10.0.0.2");
-    CHECK(shown("u2", "online:field:dns") == "10.0.0.2");
-    launcher_u3 = "10.0.0.1";
-    tick();
-    CHECK(shown("u3", "online:field:dns") == "10.0.0.1");
-    CHECK(shown("u2", "online:field:dns") == "10.0.0.2");
-
-    // 3. accounts: both start on the default; Uncharted 2 picks beta, Uncharted 3 keeps alpha
+    // 2. accounts: both start on the default; Uncharted 2 picks beta, Uncharted 3 keeps alpha
     CHECK(shown("u3", "online:account") == "alpha");
     CHECK(shown("u2", "online:account") == "alpha");
     act("u2", "online:account", "dropdown", text("beta"));
@@ -238,7 +203,7 @@ int main(int argc, char **argv) {
     CHECK(shown("u3", "online:account") == "beta");
     CHECK(shown("u2", "online:account") == "beta");
 
-    // 4. beta renamed to gamma on Uncharted 3's page (edit form, password typed again): both games move with it
+    // 3. beta renamed to gamma on Uncharted 3's page (edit form, password typed again): both games move with it
     act("u3", "online:account_edit", "button", Value::null());
     act("u3", "online:field:user", "entry", text("gamma"));
     act("u3", "online:field:pass", "entry", text("secret12"));
@@ -260,6 +225,10 @@ int main(int argc, char **argv) {
         const Value s = settings_file(dir);
         CHECK(picked(s, "u3").empty());
         CHECK(picked(s, "u2").empty());
+        // the logins of other servers stay in the file, untouched
+        const Value *l = s.get("logins");
+        CHECK(l && l->get("official") && l->get("192.0.2.1:31313"));
+        CHECK(s.get("user") && s.get("user")->s == "foreign");
     }
 
     end_fn();

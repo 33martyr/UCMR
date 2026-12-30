@@ -27,6 +27,7 @@
 #include "sha1.h"   // the update packages' SHA-1
 #include "web.h"   // RPCS3's key files and the update packages downloaded
 #include "sha256.h"   // the server set id of the DNS (u3_server_list)
+#include "../../u3mp/online-source/reloaded_server.h"   // the one community server
 #include "cheat_lock.h"   // the cheat password (CHEATS)
 #include "trophies.h"   // TROPHIES: the three games' trophies, their pictures and the reset
 
@@ -1356,17 +1357,8 @@ std::string u3_pending(const Value &s) {
     return out;
 }
 
-// Each game has its own Community DNS (RPCN online play on its Multiplayer tab, and OVERVIEW while it is picked):
-// Uncharted 3's is u3mp_dns, Uncharted 2's u2mp_dns. An empty u2mp_dns started from u3mp_dns once (config.cpp,
-// migration to 12), so a DNS left empty on purpose stays empty.
-std::string u3_dns() {   // the Multiplayer tab's DNS, else the in-game RPCN settings' dns= line
-    const std::string v = strip(text(g.config, "u3mp_dns"));
-    if (!v.empty()) return v;
-    for (auto &line : lines_of(read_file(join(join(g.user_dir, "data"), "u3-rpcn.cfg"))))   // the helper's /data
-        if (line.compare(0, 4, "dns=") == 0) return strip(line.substr(4));
-    return "";
-}
-std::string u2_dns() { return strip(text(g.config, "u2mp_dns")); }
+// The Community DNS of both games: Reloaded's server, no other one can be set (reloaded_server.h)
+std::string server_dns() { return RELOADED_SERVER_IP; }
 
 // ------------------------------------------------------------------------------------------------ server sets
 // The imports keep the files made from the community server's game data once per server (<data>/servers/<id>,
@@ -1624,7 +1616,7 @@ std::vector<std::string> u3_import_args(const std::string &game, const std::vect
         if (known_builds::bytes_of(port::path_utf8(own)) == known_builds::U3_PS3_119_ELF) elf = own;
     }
     if (!elf.empty()) { cmd.push_back("--ps3-elf"); cmd.push_back(elf); }
-    if (server && !u3_dns().empty()) { cmd.push_back("--dns"); cmd.push_back(u3_dns()); }
+    if (server) { cmd.push_back("--dns"); cmd.push_back(server_dns()); }
     return cmd;
 }
 
@@ -2098,9 +2090,7 @@ std::vector<std::string> u2_import_args(const std::string &ps3, bool server = fa
     const U2Dlc dlc = u2_dlc_source();
     if (!dlc.folder.empty()) { cmd.push_back("--ps3-dlc"); cmd.push_back(dlc.folder); }
     // the server phase only: the Uncharted 2 community server DNS the game data (NPUA80698DATA2) is downloaded through
-    // (u2mp_dns, the one under Uncharted 2's RPCN online play)
-    const std::string dns = server ? u2_dns() : std::string();
-    if (!dns.empty()) { cmd.push_back("--dns"); cmd.push_back(dns); }
+    if (server) { cmd.push_back("--dns"); cmd.push_back(server_dns()); }
     std::string elf = elf_named(g.config, "u2mp_ps3_elf");   // else the import looks for USRDIR/EBOOT.elf
     if (elf.empty()) {   // or the one the launcher decrypted itself
         const std::string own = u2_elf_path("", ps3);
@@ -2314,10 +2304,8 @@ Value online_host() {
     Value h = Value::object();
     h.set("game_alive", Value::boolean(g.playing));
     h.set("game", Value::text(game_key()));
-    // each game's DNS setting is the same as that game's box in the online section: a change here reaches it there
-    // (Uncharted 3: u3mp_dns, Uncharted 2: u2mp_dns)
-    h.set("dns", Value::text(text(g.config, "u3mp_dns")));
-    h.set("dns_u2", Value::text(text(g.config, "u2mp_dns")));
+    h.set("dns", Value::text(server_dns()));
+    h.set("dns_u2", Value::text(server_dns()));
     return h;
 }
 // the game OVERVIEW's multiplayer box shows: the one picked at the top (Uncharted 1: Uncharted 3's)
@@ -2374,8 +2362,8 @@ void online_open() {
     if (num(online_request(online_op("hello")).get("abi")) < 1) { g.online_call = nullptr; return; }
     Value open = online_op("open"), state = Value::object();
     open.set("user_dir", Value::text(g.user_dir));
-    state.set("dns", Value::text(text(g.config, "u3mp_dns")));
-    state.set("dns_u2", Value::text(text(g.config, "u2mp_dns")));
+    state.set("dns", Value::text(server_dns()));
+    state.set("dns_u2", Value::text(server_dns()));
     state.set("direct", Value::boolean(!g.direct.empty()));
     open.set("state", state);
     if (!truthy(online_request(open).get("ok"))) { g.online_call = nullptr; return; }
@@ -2773,22 +2761,13 @@ std::string server_id(const std::string &dns) {
     h.update(dns.data(), dns.size());
     return "s" + h.hex().substr(0, 10);
 }
-std::string u3_server_id() { return server_id(u3_dns()); }
+std::string u3_server_id() { return server_id(server_dns()); }
 // The game's own RPCN settings (<user dir>\data\u3-rpcn.cfg, the in-game R2 RPCN menu) hold a DNS too, which the
 // game uses whenever the launcher hands it no sign-in (no login saved for that server). The server's files are put in
-// place for the Multiplayer tab's DNS, so that line is set to it before every start (its other lines stay as they are):
+// place for our server's DNS, so that line is set to it before every start (its other lines stay as they are):
 // the game never connects to another server than the one whose files it runs.
 void u3_game_dns() {
-    const std::string dns = strip(text(g.config, "u3mp_dns"));
-    // the game takes an IPv4 address only (four numbers 0-255): anything else leaves its settings as they are
-    int parts = 0;
-    for (size_t a = 0; a <= dns.size() && parts <= 4;) {
-        const size_t e = std::min(dns.find('.', a), dns.size());
-        if (e == a || e - a > 3 || dns.find_first_not_of("0123456789", a) < e || std::stoi(dns.substr(a, e - a)) > 255) return;
-        ++parts;
-        a = e + 1;
-    }
-    if (parts != 4) return;
+    const std::string dns = server_dns();
     const std::string dir = join(g.user_dir, "data"), path = join(dir, "u3-rpcn.cfg"), was = read_file(path);
     std::string now;
     bool put = false;
@@ -2884,7 +2863,7 @@ void u2_env(std::vector<std::pair<std::string, Value>> &env, const std::string &
     env.push_back({"UNCHARTED_U2MP", Value::text("1")});
     env.push_back({"UNCHARTED_U2MP_NAME", Value::text("Drake")});
     // the server's set id: each server keeps its own Cinema films (a film holds an index into its server's game list)
-    const std::string server = server_id(u2_dns());
+    const std::string server = server_id(server_dns());
     if (!server.empty()) env.push_back({"UNCHARTED_U2MP_SERVER", Value::text(server)});
     // Multiplayer: the game checks the server's game data, downloads it and converts it itself on its Connecting page,
     // with the server phase's command (its arguments one per line); not while an import runs here
@@ -3281,26 +3260,20 @@ Value progress_pair(const Import &imp) {
     return p;
 }
 
-// a game's community server DNS (key: u3mp_dns or u2mp_dns): whether it answers a question from this PC (netcheck.cpp),
-// asked again every minute while OVERVIEW is shown, on a thread
-struct DnsCheck { std::string ip, state; long long at = 0; bool busy = false; };
-std::map<std::string, DnsCheck> g_dns;   // by setting
-const DnsCheck &dns_refresh(const std::string &key) {
-    DnsCheck &d = g_dns[key];
-    std::string ip = text(g.config, key.c_str());
-    ip.erase(std::remove_if(ip.begin(), ip.end(), [](char c) { return c == ' ' || c == '\t'; }), ip.end());
-    if (ip.empty()) { d = DnsCheck(); d.state = "unset"; return d; }
-    if (d.busy || (ip == d.ip && now_ms() - d.at < 60000)) return d;
-    if (ip != d.ip) d.state = "checking";
-    d.ip = ip;
+// the community server's DNS: whether it answers a question from this PC (netcheck.cpp), asked again every minute while
+// it is shown, on a thread
+struct DnsCheck { std::string ip = server_dns(), state = "checking"; long long at = 0; bool busy = false; } g_dns;
+const DnsCheck &dns_refresh() {
+    DnsCheck &d = g_dns;
+    if (d.busy || (d.at && now_ms() - d.at < 60000)) return d;
     d.busy = true;
+    const std::string ip = d.ip;
     auto result = std::make_shared<int>(0);
     background([ip, result]() { *result = un_dns_probe(ip.c_str(), 2500); },
-               [key, ip, result]() {
-                   DnsCheck &done = g_dns[key];
-                   done.busy = false;
-                   done.at = now_ms();
-                   if (ip == done.ip) done.state = *result == 1 ? "ok" : *result < 0 ? "invalid" : "no_answer";
+               [result]() {
+                   g_dns.busy = false;
+                   g_dns.at = now_ms();
+                   g_dns.state = *result == 1 ? "ok" : *result < 0 ? "invalid" : "no_answer";
                });
     return d;
 }
@@ -4057,30 +4030,13 @@ StepCheck space_check(const std::string &folder, double need_gb) {
                (gb >= need_gb ? "." : "; the import needs about " + fixed(need_gb, 0) + " GB. Free some space or choose another place.");
     return c;
 }
-StepCheck dns_check(const std::string &key, bool data_there) {
+StepCheck dns_check() {
     StepCheck c;
-    std::string ip = text(g.config, key.c_str());
-    ip.erase(std::remove_if(ip.begin(), ip.end(), [](char ch) { return ch == ' ' || ch == '\t'; }), ip.end());
-    if (ip.empty()) {
-        // the import never needs it; online play does (the game downloads the server's game data through it)
-        (void)data_there;
-        c.state = "none";
-        c.reason = "Enter the community server DNS (four numbers with dots) to play online. The import does not need it.";
-        return c;
-    }
-    int parts = 0, value = -1;
-    bool good = true;
-    for (size_t i = 0; i <= ip.size(); ++i) {
-        if (i == ip.size() || ip[i] == '.') { good = good && value >= 0 && value <= 255; parts++; value = -1; }
-        else if (ip[i] >= '0' && ip[i] <= '9') value = (value < 0 ? 0 : value * 10) + (ip[i] - '0');
-        else good = false;
-    }
-    if (!good || parts != 4) { c.state = "bad"; c.reason = ip + " is not an IPv4 address (four numbers with dots, e.g. 10.0.0.1)."; return c; }
-    const DnsCheck &probe = dns_refresh(key);   // each game its own DNS and its own check
-    if (probe.state == "no_answer") { c.state = "bad"; c.reason = ip + " does not answer from this PC: check the address, your network or firewall."; return c; }
-    if (probe.state == "checking") { c.state = "now"; c.reason = "Asking " + ip + "..."; return c; }
+    const DnsCheck &probe = dns_refresh();
+    if (probe.state == "checking") { c.state = "now"; c.reason = "Asking " RELOADED_NAME "'s server..."; return c; }
+    if (probe.state != "ok") { c.state = "bad"; c.reason = RELOADED_NAME "'s server does not answer from this PC: check your network or firewall."; return c; }
     c.state = "ok";
-    c.reason = ip + (probe.state == "ok" ? " answers from this PC." : " is set.");
+    c.reason = RELOADED_NAME "'s server answers from this PC.";
     return c;
 }
 Value list_of(const Value *v) { return v && v->kind == Value::Array ? *v : array(); }
@@ -4214,12 +4170,9 @@ Value u3_checks(const Value &state) {
     for (auto &f : list_of(g.config.get("u3mp_ps3_u3")).items) if (!text(&f).empty()) folders.push_back(text(&f));
     StepCheck disc, rpcs3;
     std::string disc_at, missing;
-    bool data2 = false;
     for (auto &f : folders) {
         if (!exists(f)) { missing = f; continue; }
         if (u3_disc_folder(f) && disc_at.empty()) disc_at = f;
-        for (auto &t : ps3_titles(f))
-            if (title_of(t, {"BCES01670DATA2"})) data2 = true;   // the online game data (u3import.cpp DATA2_ID)
     }
     // the disc dump
     if (!disc_at.empty()) { disc.state = "ok"; disc.reason = "Good copy found: " + disc_at; }
@@ -4235,7 +4188,7 @@ Value u3_checks(const Value &state) {
     Value c = Value::object();
     c.set("disc", step_value(disc));
     c.set("rpcs3", step_value(rpcs3));
-    c.set("dns", step_value(dns_check("u3mp_dns", data2)));
+    c.set("dns", step_value(dns_check()));
     std::string elf = elf_named(g.config, "u3mp_ps3_elf");
     if (elf.empty()) elf = elf_named(state, "ps3_elf");
     StepCheck elf_step = elf_check(u3_elf_path(elf, folders), elf, "Uncharted 3");
@@ -4271,11 +4224,10 @@ Value u2_checks() {
     Value c = Value::object();
     // step 3: the DLC map packs (the RPCS3 game data is not needed by the import: the game downloads the server's when
     // the player picks Multiplayer)
-    const std::string found = u2_data_folder();
     StepCheck rdata = u2_dlc_check(ps3);
     c.set("ps3", step_value(folder));
     c.set("rdata", step_value(rdata));
-    c.set("dns", step_value(dns_check("u2mp_dns", !found.empty())));
+    c.set("dns", step_value(dns_check()));
     StepCheck elf_step = elf_check(u2_elf_path(elf_named(g.config, "u2mp_ps3_elf"), ps3), elf_named(g.config, "u2mp_ps3_elf"), "Uncharted 2");
     const Value kept_state = u2_state();
     kept_ok(folder, kept_state);
@@ -4315,7 +4267,7 @@ Value mp_state(const std::string &tab) {
         u3.set("why", Value::text(ready.second));
         u3.set("data", Value::text(u3_data()));
         u3.set("ps3_data", Value::text(ps3_data("u3")));   // the update from Sony and the decrypted EBOOT (ps3_prepare)
-        Value checks = cached("u3_checks", config_key({"u3mp_ps3_u3", "u3mp_ps3_elf", "u3mp_data", "u3mp_dns", "u3mp_ps3_pkg", "u3mp_ps3_rap",
+        Value checks = cached("u3_checks", config_key({"u3mp_ps3_u3", "u3mp_ps3_elf", "u3mp_data", "u3mp_ps3_pkg", "u3mp_ps3_rap",
                                                 "u3mp_dlc_pkg", "u3mp_dlc_rap"}) +
                                                json::dump(s, false), 3000, [&] { return u3_checks(s); });
         checks.set("update", step_value(setup_check().update));   // step 1, update 1.02 (kept by setup_check itself)
@@ -4347,7 +4299,7 @@ Value mp_state(const std::string &tab) {
         u2.set("dir", Value::text(u2_dir()));
         u2.set("ps3_data", Value::text(ps3_data("u2")));
         Value checks = cached("u2_checks", config_key({"u2mp_ps3", "u3mp_ps3_u2", "u2mp_ps3_data", "u2mp_ps3_elf", "u2mp_dir",
-                                                       "u2mp_dns", "u2mp_ps3_pkg", "u2mp_ps3_rap", "u2mp_dlc_pkg",
+                                                       "u2mp_ps3_pkg", "u2mp_ps3_rap", "u2mp_dlc_pkg",
                                                        "u2mp_dlc_rap", "u3mp_ps3_u3"}), 3000, [] { return u2_checks(); });
         checks.set("update", step_value(setup_check().update));   // step 1, update 1.02 (kept by setup_check itself)
         u2.set("checks", checks);
@@ -4420,8 +4372,7 @@ Value saves_overview() {
 }
 
 Value overview_state() {
-    // the multiplayer box is the game picked at the top: its DNS (Uncharted 1: Uncharted 3's)
-    const DnsCheck &probe = dns_refresh(overview_online_game() == "u2" ? "u2mp_dns" : "u3mp_dns");
+    const DnsCheck &probe = dns_refresh();
     Value o = Value::object();
     o.set("saves", cached("saves", g.user_dir, 5000, [] { return saves_overview(); }));
     Value dns = Value::object();
@@ -5567,7 +5518,7 @@ void every(long long ms, Fn fn) {   // a repeating timer
 // launcher.json records every setting (owner, 2026-11-23): next to the launcher's own keys (config.cpp fills the
 // unset ones with their defaults), each game's runtime settings as the game uses them ("games".<game>."runtime": every
 // key of probe-<game>.ini, defaults included) and the online section's settings ("online": u3-online.json as it is:
-// servers, accounts, saved DNS servers; passwords and tokens stay the Windows-encrypted blobs that file holds). The
+// the accounts; passwords and tokens stay the Windows-encrypted blobs that file holds). The
 // game and the online program keep reading their own files; a missing one is made again from this record.
 const char *const RECORD_GAMES[] = {"u1", "u2", "u3"};
 std::string online_settings_file() { return join(g.user_dir, "u3-online.json"); }

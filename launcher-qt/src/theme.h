@@ -31,7 +31,9 @@ constexpr int sidebarWidth = 236;
 constexpr int sectionsWidth = 166;  // the card with a page's own sections (Multiplayer), left of its cards
 inline const QColor green{"#5fb36a"};   // a good step's check
 
-inline const QString serif = QStringLiteral("Georgia");
+// titles: the logo's letters (assets/Base02.ttf, loaded by main.cpp). It has capitals, digits and .,:;!? only; any
+// other character comes from the system's font
+inline const QString serif = QStringLiteral("Base 02");
 inline const QString sans = QStringLiteral("Segoe UI");
 inline const QString sansSemi = QStringLiteral("Segoe UI Semibold");
 

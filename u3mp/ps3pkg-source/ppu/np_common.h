@@ -6,6 +6,7 @@
 // equal (sceNpUtilCmpNpId) whether it came from us, from RPCS3 or from the session server.
 #pragma once
 #include "rt.h"
+#include "../../online-source/reloaded_server.h"
 
 namespace np {
 
@@ -14,7 +15,7 @@ struct Cfg {
     char user[17];        // RPCN account name = NP ID handle (3..16 chars [A-Za-z0-9_-])
     char password[132];   // plain, or the 64-hex derived form RPCS3 stores
     char token[68];
-    char host[64];        // np.rpcs3.net by default
+    char host[64];        // RELOADED_SERVER_IP by default
     uint16_t port;        // 31313
     uint32_t ip;          // the address the maker resolved for host (ip=a.b.c.d), host order; 0 = none
     char region[3];       // "us", "gb", "jp"... (empty: from the title id)

@@ -9,7 +9,7 @@ vulnerabilities.
 
 ## Report a vulnerability privately
 
-Use [Report a vulnerability](https://github.com/UC-Resurrected/UCMR/security/advisories/new) in this repository's
+Use [Report a vulnerability](https://github.com/UC-Reloaded/UCMR/security/advisories/new) in this repository's
 Security tab. Don't put exploit details in public issues, pull requests or Discord messages.
 
 Include the launcher version, your operating system, the game (Uncharted 1, 2 or 3), the steps that show the

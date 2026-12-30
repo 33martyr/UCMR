@@ -21,6 +21,8 @@
 #include <cstring>
 #include <string>
 
+#include "../reloaded_server.h"
+
 #include "online_link.h"
 
 #ifndef _WIN32
@@ -105,7 +107,8 @@ int main(int argc, char **argv) {
     std::string jdir;
     for (char c : dir) jdir += c == '\\' ? std::string("\\\\") : std::string(1, c);
     {   // a saved login that is set not to connect (signed out in the launcher): never sent to any server here
-        const std::string json = "{\"user\":\"relaytest\",\"password\":\"dpapi:AAAA\",\"connect\":false}";
+        const std::string json = "{\"accounts\":{\"" + std::string(RELOADED_SERVER_IP) + ":" + std::to_string(RELOADED_RPCN_PORT) +
+                                 "\":{\"user\":\"relaytest\",\"password\":\"dpapi:AAAA\",\"connect\":false}}}";
         HANDLE f = CreateFileA((dir + "\\u3-online.json").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
         DWORD put = 0;
         CHECK(f != INVALID_HANDLE_VALUE && WriteFile(f, json.data(), (DWORD)json.size(), &put, nullptr));

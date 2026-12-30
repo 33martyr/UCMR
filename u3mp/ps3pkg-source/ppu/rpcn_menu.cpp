@@ -179,7 +179,7 @@ bool open_keyboard() {
         limit = 15;
         break;
     case F_SERVER:
-        title = "RPCN Server: host or host:port. Empty: np.rpcs3.net";
+        title = "RPCN Server: host or host:port. Empty: " RELOADED_SERVER_IP;
         if (c.port == 31313) rt::str_copy(init, sizeof init, c.host);
         else rt::snprintf(init, sizeof init, "%s:%u", c.host, c.port);
         limit = 70;
@@ -240,7 +240,7 @@ void take_field() {
             port = 0;
             for (uint32_t j = i + 1; v[j] >= '0' && v[j] <= '9' && port < 65536; j++) port = port * 10 + (uint32_t)(v[j] - '0');
         }
-        if (!host[0]) rt::str_copy(host, sizeof host, "np.rpcs3.net");
+        if (!host[0]) rt::str_copy(host, sizeof host, RELOADED_SERVER_IP);
         if (port && port < 65536) {
             if (rt::str_cmp(host, c.host) != 0) c.ip = 0;   // an address kept for the old host does not apply
             rt::str_copy(c.host, sizeof c.host, host);

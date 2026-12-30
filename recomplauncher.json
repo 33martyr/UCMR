@@ -2,7 +2,7 @@
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
   "name": "UCMR: Uncharted Collection Multiplayer Resurrected",
-  "repo": "UC-Resurrected/UCMR",
+  "repo": "UC-Reloaded/UCMR",
   "inputs": [
     {
       "id": "game",

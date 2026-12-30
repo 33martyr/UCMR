@@ -9,9 +9,9 @@ The online part of the multiplayer:
   the online library `u3_online.dll` (`.so` / `.dylib`) that the launcher loads, and Uncharted 2's in-game link
   `u2_online.dll`, built from this folder.
 
-Never add any of these to the repository: a server address; an account name, password, token or ticket; the player
-settings file `u3-rpcn.cfg`; any game file. The code reads every server detail from the player's own settings at run
-time. Nothing is built in.
+Never add any of these to the repository: another server's address; an account name, password, token or ticket; the player
+settings file `u3-rpcn.cfg`; any game file. The one server detail that is built
+in is our own server's address, in `reloaded_server.h`: the launcher, the libraries and the helper play on that server only.
 
 ## How the RPCN code works
 
@@ -29,7 +29,7 @@ All of it is in `u3mp/helper-source/u3_lan_profiles.cpp`. Each part is a section
 - **From the launcher (v7.59, lh01).** When the game is started by a launcher that has an RPCN login saved, the settings come from the launcher instead (see "The sign-in hand-off" below). They replace the file's `dns` (when the launcher has one), `id`, `pass` and `token` for that run and are never written: `rp_save`, the only writer of `u3-rpcn.cfg`, does nothing while they are in use, so the file keeps its own values. The L2 **RPCN** prompt is not drawn and L2, the page, its text boxes and its Connect row do nothing. boot.log says once where the settings came from (`sign-in settings from the launcher` / `from u3-rpcn.cfg` / `the launcher's sign-in settings could not be read`), without values.
 
 ### 2. Server address
-Stock Uncharted 3 1.19 on RPCS3 reaches its online services through the hostname `u3.final.prod.s3.amazonaws.com`. The helper resolves that hostname through the DNS server the player entered, the way RPCS3 users point that name at a community server. So a server address never appears in the code.
+Stock Uncharted 3 1.19 on RPCS3 reaches its online services through the hostname `u3.final.prod.s3.amazonaws.com`. The helper resolves that hostname through the DNS server the launcher hands it (`reloaded_server.h`), the way RPCS3 users point that name at a community server.
 
 ### 3. Sign-in: RPCN x033
 The helper speaks the RPCN protocol (github.com/RipleyTom/rpcn, protocol 34):
@@ -113,12 +113,10 @@ The section is all in the online library `u3_online.dll` (`u3_online_api.cpp` ar
 
 **Lifetime:** when the launcher's window closes it calls `u3_online_end`: a session whose relay has a game linked right now is kept, ticking until the game's link ends (the launcher's process stays, without a window), then every session ends. With nothing linked it returns at once. Only one instance works at a time per Windows user (the named mutex `Local\uncharted_online_instance_v1`): a newer launcher does not sign in (automatically or by CONNECT) until an older one, kept alive for a running game, has exited; meanwhile its Account line reads "Waiting for the running game's online session to end".
 
-**Account servers:** each game has an **Account Server** box on its page (with a USE button; Enter works too). Empty means the default RPCN server; a typed server is a host name with an optional `:port` (1 to 65535, else RPCN's 31313). Games on the same server share one account: one sign-in, one friends list, one relay. A game on another server has its own account fields, saved login, friends and relay. The DNS check stays one for both (it is about Uncharted 3's game host).
-- Uncharted 3 on another server: the helper signs in to its built-in default server only (`rc_host`, TCP 31313; `rp_handoff` carries no server), so it gets no `U3MP_HANDOFF` there. It plays online on that server through the launcher's relay while that account is signed in, otherwise LAN only (the page hint says so). While it runs without a relay, the default server's session is paused (the game may still sign in there with its own `u3-rpcn.cfg`).
-- Uncharted 2 gets the relay of its own server's account (and that account's NpId and online name).
+**Server:** Reloaded's only (`reloaded_server.h`), for the DNS and for the RPCN accounts; the page shows it and offers no other. Both games share one account when they use the same login: one sign-in, one friends list, one relay. The helper's built-in server (`rc_host`) is the same one. Logins that older launchers saved for other servers stay in `u3-online.json`, unread: they are never sent to this server.
 
 **What the section does:**
-- Fields: DNS Server (IPv4), Account Server (empty: the default), RPCN Username, RPCN Password and RPCN Token (both masked), and Connect / Disconnect.
+- Fields: RPCN Username, RPCN Password and RPCN Token (both masked), and Connect / Disconnect.
 - Two status lines with a dot (green OK, red not OK, grey checking or not set):
   - **DNS**: the DNS server is asked for the game's online host name, as the helper's in-game check does; when it answers with an address, TCP 6300 there is tried as well (the address is never shown).
   - **Account**: signed in, with the online name and the friend count, or the helper's error text (wrong password, wrong token, already signed in elsewhere, and so on).

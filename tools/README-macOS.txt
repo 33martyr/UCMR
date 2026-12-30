@@ -1,6 +1,6 @@
 UCMR - unofficial PC port, macOS preview
 =================================================================
-Source: https://github.com/UC-Resurrected/UCMR
+Source: https://github.com/UC-Reloaded/UCMR
 
 THIS IS A PREVIEW.
 This package is a preview of the macOS port: the launcher window, the multiplayer imports and the

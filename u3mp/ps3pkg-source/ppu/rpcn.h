@@ -1,5 +1,5 @@
 // rpcn.h - the RPCN client of the PS3 network layer: one background thread holds the TLS session to the RPCN server
-// (np.rpcs3.net:31313 by default), logs in with the account from rpcn.cfg, keeps the session alive, reconnects with a
+// (Reloaded's server by default), logs in with the account from rpcn.cfg, keeps the session alive, reconnects with a
 // back-off, matches replies to requests by packet id and hands notifications to the NP modules.
 //
 // Wire format (RPCN protocol 34, little-endian; our notes: online-source/RPCN-MATCHING2.md, our PC client

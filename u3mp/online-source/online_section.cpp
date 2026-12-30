@@ -4,24 +4,21 @@
 // each click and typed text back; it ticks about every 200 ms and asks for the game's environment before PLAY.
 // u3_online_api.cpp turns the launcher's requests into the calls of online_section.h.
 //
-// Servers, as RPCS3's RPCN dialog has them: a list of servers (the Official RPCN Server, u3o_default_server, plus the
-// player's own, added, deleted or imported from RPCS3's rpcn.yml). Each game (Uncharted 3, Uncharted 2) picks one. Games
-// on the same server (host:port) share one account: one session (u3_online.cpp client), one sign-in, one friends list,
-// one relay. A game on another server has its own session.
+// Server: Reloaded's only (reloaded_server.h). The launcher names its DNS (the launcher's core has that one address), and
+// the accounts are on its RPCN server (u3o_default_server); a player cannot type, pick or import another one. Both games
+// share one account when they use the same login: one session (u3_online.cpp client), one sign-in, one friends list, one
+// relay.
 // Accounts: each server keeps any number of saved logins and a default one. The one picked on the page signs in (the
 // default one when the launcher starts).
 //
 // Settings: <user_dir>/u3-online.json. dns, user names and connect in clear; the password in RPCN's derived form and the
 // token only as Windows DPAPI blobs ("dpapi:" + base64; current user, the same entropy as u3_online.py).
-//   "server_list": [{"name", "host": "host[:port]"}]        the player's servers (the official one is not stored)
-//   "servers":     {"u3": "host[:port]", "u2": ...}          a game's server (missing = the official one)
-//   "logins":      {"official" | "host:port": {"default": user, "list": [{"user", "password", "token"}]}}
-//   "rpcs3_dir":   the folder the last RPCS3 import read (a path, nothing secret)
-//   "dns_list":    ["a.b.c.d", ...] the player's saved DNS servers (picking one fills the DNS box, like an account)
-//   "dns_names":   {"a.b.c.d": "name"} a saved DNS server's name, as the player called it (optional, like a server's)
-// The old layout stays written for older launchers: the official server's default login at the top level (user /
-// password / token, plus connect), any other server's in "accounts"["host:port"] (same keys). Loading merges those into
-// "logins" first (an older launcher may have changed them), so a file written by either version reads right in both.
+//   "logins":      {"host:port": {"default": user, "list": [{"user", "password", "token"}]}}
+// Launchers before Reloaded's own server kept logins of other servers in this file: "official" (and user / password / token
+// at the top level) for the public RPCN server, other "host:port" keys for the player's own. They stay in the file as they
+// are and are never read: a login of another server is never sent to this one. "servers", "server_list", "dns" and
+// "dns_list" of those launchers are not read either. "accounts"["host:port"] holds a server's "connect" switch and, for
+// those launchers, its default login.
 //
 // One instance at a time per Windows user (a named mutex): a newer instance waits with every sign-in until an older
 // one (kept alive for a running game after its launcher closed) has ended.
@@ -35,6 +32,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -47,8 +45,8 @@
 
 #include "json.h"
 #include "online_section.h"
-#include "fetch_common.h"   // fetchc::read_file (recent_path)
 #include "recent_players.h"
+#include "reloaded_server.h"
 #include "../../launcher-qt/native/sha256.h"   // the server set id (recent_path)
 #include "u3_online.h"
 
@@ -65,7 +63,7 @@ const char *const U2_HOST_VAR = "UNCHARTED_U2MP_RPCN_HOST";  // u2_online.dll: t
 const char *const U2_RECENT_VAR = "UNCHARTED_U2MP_RECENT";    // u2_online.dll: where it notes the players met
 const int RECENT_ROWS = 20;         // "Recently played" shows the newest this many
 const int SIGNOUT_WAIT_MS = 4000;   // the launcher's Terminate must reach RPCN before the game signs in
-const int RPCN_PORT = 31313;        // a typed server without a port
+const int RPCN_PORT = RELOADED_RPCN_PORT;
 const wchar_t *const INSTANCE_MUTEX = L"Local\\uncharted_online_instance_v1";
 const char *const WAIT_INSTANCE = "Waiting for the running game's online session to end";
 
@@ -212,8 +210,8 @@ bool truthy(const Value *v) { return v && v->truthy(); }
 
 // ---------------------------------------------------------------------------------------------- account servers
 
-// a typed server: a host name (letters, digits and '-', dot-separated labels of 1 to 63) and an optional ":port"
-// (1 to 65535; RPCN's 31313 without one). Empty is not a host: the caller treats an empty box as the default server.
+// a server as the settings file names it: a host name (letters, digits and '-', dot-separated labels of 1 to 63) and an
+// optional ":port" (1 to 65535; RPCN's 31313 without one)
 bool parse_server(const std::string &typed, std::string &host, int &port) {
     const std::string t = strip(typed);
     const size_t colon = t.find(':');
@@ -241,9 +239,6 @@ bool parse_server(const std::string &typed, std::string &host, int &port) {
     return true;
 }
 std::string server_key(const std::string &host, int port) { return lower(host) + ":" + std::to_string(port); }
-std::string server_text(const std::string &host, int port) {
-    return port == RPCN_PORT ? host : host + ":" + std::to_string(port);
-}
 
 const char *game_name(const std::string &game) { return game == "u2" ? "Uncharted 2" : "Uncharted 3"; }
 std::string other_game(const std::string &game) { return game == "u2" ? "u3" : "u2"; }
@@ -251,9 +246,7 @@ std::string game_of(const std::string &game) { return game == "u2" ? "u2" : "u3"
 
 // ---------------------------------------------------------------------------------------------- the section
 
-const char *const OFFICIAL = "official";                 // the official server: its value in the list and in "logins"
-const char *const OFFICIAL_NAME = "Official RPCN Server";
-const size_t SERVER_NAME_MAX = 40;                              // a server's name in the list
+const char *const PUBLIC_LOGINS = "official";   // "logins" of the public RPCN server (older launchers): never read
 
 Value array() { Value a; a.kind = Value::Array; return a; }
 
@@ -274,30 +267,17 @@ std::string narrow(const std::wstring &w) {
     return s;
 }
 
-// a server's name as the list shows it: printable, no '|' (RPCS3's separator), at most SERVER_NAME_MAX bytes of whole characters
-std::string clean_name(const std::string &typed) {
-    std::string o;
-    for (unsigned char c : strip(typed))
-        if (c >= 0x20 && c != 0x7f && c != '|') o += (char)c;
-    if (o.size() > SERVER_NAME_MAX) {
-        o.resize(SERVER_NAME_MAX);
-        while (!o.empty() && ((unsigned char)o.back() & 0xc0) == 0x80) o.pop_back();   // a cut character's tail
-        if (!o.empty() && (unsigned char)o.back() >= 0xc0) o.pop_back();               // and its lead byte
-    }
-    return strip(o);
-}
-
 struct Derived { std::string id, game, user, derived, token, edit; bool has_derived; };
 
-// One login on one server and its session (the client), the page's fields for it and what the page shows. Each game
-// picks its server and its login there ("game_logins"); games on the same server with the same login share this
-// session (RPCN refuses a second sign-in of one account), a game with another login has a session of its own.
+// One login and its session (the client), the page's fields for it and what the page shows. Each game picks its login
+// ("game_logins"); games with the same login share this session (RPCN refuses a second sign-in of one account), a game
+// with another login has a session of its own.
 struct Account {
     std::string id;            // the key in g.accounts: account_id(key, current)
     std::string op_game;       // the game whose page started the account operation (create / token)
     std::string key, host;
     int port = 0;
-    bool is_default = false;   // the official server
+    bool is_default = false;   // the default server (the one Uncharted 3 signs in to by itself)
     U3oClient *client = nullptr;
     std::string current;       // the saved login in use (signs in); the default one at start
     std::string user, pass, token, add, new_user, new_pass, new_pass2, new_email;   // the fields
@@ -319,23 +299,10 @@ struct Account {
     long long resume_at = 0;
 };
 
-// what one game's page shows of the server list
-struct GamePage {
-    bool add_open = false, import_open = false;
-    std::string name, host, rpcs3;     // the fields
-    std::string said, confirm_delete;
-    bool error = false;
-};
-
-// One game's Community DNS: the box, its name field, the launcher's setting as last seen or shared (u3mp_dns /
-// u2mp_dns), the check's result and the saved list's message. Each game has its own (2026-12-03, owner).
+// One game's Community DNS as the launcher names it (Reloaded's; the tests name their own) and its check's result
 struct DnsBox {
-    std::string dns, name, launcher;
+    std::string dns;
     std::string state = "idle", text;
-    std::string said, confirm_delete;   // the saved DNS servers' message; Delete pressed once for one
-    bool said_error = false;
-    std::string reported;               // the launcher's value in its last report
-    bool sent = false;                  // `launcher` went to the launcher, which still reports its older value
 };
 
 struct Section {
@@ -347,7 +314,6 @@ struct Section {
     std::string default_key, default_host;
     int default_port = RPCN_PORT;
     std::map<std::string, std::unique_ptr<Account>> accounts;   // by account_id(server key, login); kept until the end
-    std::map<std::string, GamePage> pages;                // per game
     bool u3_relayed = false;   // Uncharted 3 got a relay at its last PLAY (its game process still runs)
     long long auto_start_at = 0, next_watch = 0;
     Value config = Value::object();   // launcher settings to change (drained by the tick / act)
@@ -360,44 +326,13 @@ struct Section {
 bool game_alive = false;
 std::string chosen_game;
 
-// ---- the server list: the official server first, then the player's ("server_list")
-struct Server { std::string key, name, text; };   // key "host:port"; text "host[:port]" as typed back
-
-std::vector<Server> server_list(const Value &s) {
-    std::vector<Server> out{{g.default_key, OFFICIAL_NAME, server_text(g.default_host, g.default_port)}};
-    const Value *list = s.get("server_list");
-    if (!list || list->kind != Value::Array) return out;
-    for (auto &e : list->items) {
-        std::string host;
-        int port;
-        if (!e.is_object() || !parse_server(text_of(e.get("host")), host, port)) continue;
-        const std::string key = server_key(host, port);
-        bool known = false;
-        for (auto &o : out) known = known || o.key == key;
-        if (known) continue;
-        std::string name = clean_name(text_of(e.get("name")));
-        out.push_back({key, name.empty() ? server_text(host, port) : name, server_text(host, port)});
-    }
-    return out;
-}
-std::vector<Server> server_list() { return server_list(g.settings); }
-const Server *find_server(const std::vector<Server> &list, const std::string &key) {
-    for (auto &s : list) if (s.key == key) return &s;
-    return nullptr;
-}
-std::string server_label(const Server &s) {
-    return s.key == g.default_key || s.name == s.text ? s.name : s.name + " (" + s.text + ")";
-}
-
-// ---- the settings of one account's server switch ("connect"): the top level for the official server, "accounts"[key]
+// ---- the settings of one account's server switch ("connect"): "accounts"[key]
 const Value *store_of(const Value &s, const Account &a) {
-    if (a.is_default) return &s;
     const Value *accounts = s.get("accounts");
     const Value *v = accounts && accounts->is_object() ? accounts->get(a.key) : nullptr;
     return v && v->is_object() ? v : nullptr;
 }
 Value &store_in(Value &s, const Account &a) {
-    if (a.is_default) return s;
     Value *accounts = s.get("accounts");
     if (!accounts || !accounts->is_object()) accounts = &s.set("accounts", Value::object());
     Value *v = accounts->get(a.key);
@@ -409,19 +344,18 @@ const Value *setting(const Account &a, const char *name) {
     return st ? st->get(name) : nullptr;
 }
 
-// ---- saved logins: "logins"[lk] = {"default": user, "list": [{"user", "password", "token"}]}
-std::string login_key(const std::string &skey) { return skey == g.default_key ? OFFICIAL : skey; }
+// ---- saved logins: "logins"[server key] = {"default": user, "list": [{"user", "password", "token"}]}
 
 const Value *logins_of(const Value &s, const std::string &skey) {
     const Value *l = s.get("logins");
-    const Value *v = l && l->is_object() ? l->get(login_key(skey)) : nullptr;
+    const Value *v = l && l->is_object() ? l->get(skey) : nullptr;
     return v && v->is_object() ? v : nullptr;
 }
 Value &logins_in(Value &s, const std::string &skey) {
     Value *l = s.get("logins");
     if (!l || !l->is_object()) l = &s.set("logins", Value::object());
-    Value *v = l->get(login_key(skey));
-    if (!v || !v->is_object()) v = &l->set(login_key(skey), Value::object());
+    Value *v = l->get(skey);
+    if (!v || !v->is_object()) v = &l->set(skey, Value::object());
     const Value *list = v->get("list");
     if (!list || list->kind != Value::Array) v->set("list", array());
     return *v;
@@ -429,9 +363,9 @@ Value &logins_in(Value &s, const std::string &skey) {
 void drop_logins_if_empty(Value &s, const std::string &skey) {
     Value *l = s.get("logins");
     if (!l || !l->is_object()) return;
-    const Value *v = l->get(login_key(skey));
+    const Value *v = l->get(skey);
     const Value *list = v ? v->get("list") : nullptr;
-    if (v && (!list || list->items.empty())) l->remove(login_key(skey));
+    if (v && (!list || list->items.empty())) l->remove(skey);
     if (l->fields.empty()) s.remove("logins");
 }
 const Value *login_entry(const Value &s, const std::string &skey, const std::string &user) {
@@ -464,61 +398,35 @@ std::string default_user(const Value &s, const std::string &skey) {
     return users.empty() ? "" : users.front();
 }
 
-// the old layout, for older launchers: the server's default login at the top level (the official server) or in
-// "accounts"[key] (any other); "connect" stays there as the server's switch
+// the server's default login in "accounts"[key], as launchers before this one read it; "connect" stays there as the
+// server's switch
 void write_mirror(Value &s, const std::string &skey) {
     const std::string user = default_user(s, skey);
     Value entry = Value::object();
     if (const Value *e = login_entry(s, skey, user)) entry = *e;
-    Value *m = &s;
-    if (skey != g.default_key) {
-        Value *accounts = s.get("accounts");
-        if (!accounts || !accounts->is_object()) {
-            if (user.empty()) return;
-            accounts = &s.set("accounts", Value::object());
-        }
-        m = &accounts->setdefault(skey, Value::object());
-        if (!m->is_object()) *m = Value::object();
+    Value *accounts = s.get("accounts");
+    if (!accounts || !accounts->is_object()) {
+        if (user.empty()) return;
+        accounts = &s.set("accounts", Value::object());
     }
+    Value *m = &accounts->setdefault(skey, Value::object());
+    if (!m->is_object()) *m = Value::object();
     for (const char *k : {"user", "password", "token"}) {
         const Value *v = entry.get(k);
         if (v && v->truthy()) m->set(k, *v);
         else m->remove(k);
     }
-    if (skey != g.default_key && user.empty()) {   // no login left there: the old entry goes
-        Value *accounts = s.get("accounts");
+    if (user.empty()) {   // no login left there: the old entry goes
         accounts->remove(skey);
         if (accounts->fields.empty()) s.remove("accounts");
     }
 }
 
-// a file of either layout to this one, in memory only (written at the next change): every old-layout login is in its
-// server's list and is its default (an older launcher may have changed it); servers a game or an old account names are
-// in the server list
+// a file of any earlier layout to this one, in memory only (written at the next change): this server's login in
+// "accounts" (an older launcher may have changed it) is in its list and is its default. The public server's logins (the
+// top level, "official") are left alone.
 void migrate(Value &s) {
     if (!s.is_object()) s = Value::object();
-    // 1. the server list: valid entries, one per server, never the official one
-    Value list = array();
-    std::vector<std::string> keys{g.default_key};
-    auto add = [&](const std::string &name, const std::string &typed) {
-        std::string host;
-        int port;
-        if (!parse_server(typed, host, port)) return;
-        const std::string key = server_key(host, port);
-        if (std::find(keys.begin(), keys.end(), key) != keys.end()) return;
-        keys.push_back(key);
-        Value e = Value::object();
-        const std::string n = clean_name(name);
-        e.set("name", Value::text(n.empty() ? server_text(host, port) : n));
-        e.set("host", Value::text(server_text(host, port)));
-        list.items.push_back(std::move(e));
-    };
-    if (const Value *old = s.get("server_list"))
-        if (old->kind == Value::Array)
-            for (auto &e : old->items) if (e.is_object()) add(text_of(e.get("name")), text_of(e.get("host")));
-    if (const Value *servers = s.get("servers"))
-        if (servers->is_object())
-            for (const char *game : {"u3", "u2"}) add(text_of(servers->get(game)), text_of(servers->get(game)));
     std::vector<std::pair<std::string, Value>> old_accounts;   // copies: s changes below
     if (const Value *accounts = s.get("accounts"))
         if (accounts->is_object())
@@ -526,13 +434,9 @@ void migrate(Value &s) {
                 std::string host;
                 int port;
                 if (!parse_server(f.first, host, port) || !f.second.is_object()) continue;
-                const std::string key = server_key(host, port);
-                if (key != g.default_key) add(server_text(host, port), server_text(host, port));
-                old_accounts.push_back({key, f.second});
+                old_accounts.push_back({server_key(host, port), f.second});
             }
-    if (list.items.empty()) s.remove("server_list");
-    else s.set("server_list", std::move(list));
-    // 2. the old layout's logins into the lists
+    // 1. the old layout's logins into the lists
     auto merge = [&](const std::string &skey, const Value &m) {
         const std::string user = text_of(m.get("user"));
         if (!valid_name(user)) return;
@@ -550,10 +454,8 @@ void migrate(Value &s) {
         }
         ls.set("default", Value::text(user));
     };
-    const Value top = s;   // a copy: logins_in adds to s
-    merge(g.default_key, top);
     for (auto &a : old_accounts) merge(a.first, a.second);
-    // 3. each server's list: valid logins, one per name, a default that is in it
+    // 2. each server's list: valid logins, one per name, a default that is in it
     if (Value *l = s.get("logins")) {
         if (!l->is_object()) {
             s.remove("logins");
@@ -582,11 +484,11 @@ void migrate(Value &s) {
             if (l->fields.empty()) s.remove("logins");
         }
     }
-    // 4. the old layout again from the lists (the same values when nothing was out of step)
+    // 3. the old layout again from the lists (the same values when nothing was out of step)
     std::vector<std::string> skeys;
     if (const Value *l = s.get("logins"))
         for (auto &f : l->fields) {
-            if (f.first == OFFICIAL) { skeys.push_back(g.default_key); continue; }
+            if (f.first == PUBLIC_LOGINS) continue;
             std::string host;
             int port;
             if (parse_server(f.first, host, port)) skeys.push_back(server_key(host, port));
@@ -601,25 +503,15 @@ bool has_login(const Account &a) {
     return e && truthy(e->get("user")) && truthy(e->get("password"));
 }
 
-// ---- the server of each game
-void server_of(const std::string &game, std::string &host, int &port) {
-    const Value *servers = g.settings.get("servers");
-    const std::string typed = servers && servers->is_object() ? text_of(servers->get(game)) : "";
-    if (strip(typed).empty() || !parse_server(typed, host, port)) { host = g.default_host; port = g.default_port; }
-}
-std::string key_of(const std::string &game) {
-    std::string host;
-    int port;
-    server_of(game, host, port);
-    return server_key(host, port);
-}
+// ---- the server of each game: the default one for both
+std::string key_of(const std::string &) { return g.default_key; }
 
-// ---- the login each game uses on its server: "game_logins"[game][login key] = user; none (or one no longer saved) =
+// ---- the login each game uses on its server: "game_logins"[game][server key] = user; none (or one no longer saved) =
 // the server's default login
 std::string picked_user(const Value &s, const std::string &game, const std::string &skey) {
     const Value *gl = s.get("game_logins");
     const Value *m = gl && gl->is_object() ? gl->get(game_of(game)) : nullptr;
-    const std::string user = m && m->is_object() ? text_of(m->get(login_key(skey))) : "";
+    const std::string user = m && m->is_object() ? text_of(m->get(skey)) : "";
     if (const Value *e = login_entry(s, skey, user)) return text_of(e->get("user"));
     return default_user(s, skey);
 }
@@ -628,8 +520,8 @@ void set_picked(Value &s, const std::string &game, const std::string &skey, cons
     if (!gl || !gl->is_object()) gl = &s.set("game_logins", Value::object());
     Value *m = gl->get(game_of(game));
     if (!m || !m->is_object()) m = &gl->set(game_of(game), Value::object());
-    if (user.empty()) m->remove(login_key(skey));
-    else m->set(login_key(skey), Value::text(user));
+    if (user.empty()) m->remove(skey);
+    else m->set(skey, Value::text(user));
     if (m->fields.empty()) gl->remove(game_of(game));
     if (gl->fields.empty()) s.remove("game_logins");
 }
@@ -671,24 +563,16 @@ Account &account_for(const std::string &key, const std::string &host, int port, 
     return r;
 }
 Account &acct(const std::string &game) {
-    std::string host;
-    int port;
-    server_of(game_of(game), host, port);
-    const std::string key = server_key(host, port);
-    return account_for(key, host, port, picked_user(g.settings, game, key));
+    return account_for(g.default_key, g.default_host, g.default_port, picked_user(g.settings, game, g.default_key));
 }
 Account *find_account(const std::string &id) {
     auto it = g.accounts.find(id);
     return it == g.accounts.end() ? nullptr : it->second.get();
 }
 bool in_use(const Account &a) { return a.id == id_of("u3") || a.id == id_of("u2"); }
-bool same_server() { return key_of("u3") == key_of("u2"); }
 bool same_account() { return id_of("u3") == id_of("u2"); }
-// the login Uncharted 3 signs in with by itself (to the official server, without a relay): its own pick there when it
-// plays on the official server, otherwise that server's default login
-std::string u3_self_login() {
-    return key_of("u3") == g.default_key ? picked_user(g.settings, "u3", g.default_key) : default_user(g.settings, g.default_key);
-}
+// the login Uncharted 3 signs in with by itself (without a relay): its own pick
+std::string u3_self_login() { return picked_user(g.settings, "u3", g.default_key); }
 
 void set_account(Account &a, const std::string &state, const std::string &text) {
     a.acc_state = state;
@@ -696,8 +580,6 @@ void set_account(Account &a, const std::string &state, const std::string &text) 
     a.busy = false;
 }
 DnsBox &dns_of(const std::string &game) { return g.dns[game_of(game)]; }
-const char *dns_config_key(const std::string &game) { return game_of(game) == "u2" ? "u2mp_dns" : "u3mp_dns"; }
-const char *dns_setting_key(const std::string &game) { return game_of(game) == "u2" ? "dns_u2" : "dns"; }
 void set_dns(const std::string &game, const std::string &state, const std::string &text) {
     DnsBox &b = dns_of(game);
     b.state = state;
@@ -707,17 +589,6 @@ void say(Account &a, const std::string &text, bool error = false) { a.said = tex
 void friend_say(Account &a, const std::string &text, bool error = false) { a.friend_said = text; a.friend_error = error; }
 void create_say(Account &a, const std::string &text, bool error = false) { a.create_said = text; a.create_error = error; }
 void show_friends(Account &a, const Value &f) { a.friends = f; }
-void server_say(const std::string &game, const std::string &text, bool error = false) {
-    g.pages[game].said = text;
-    g.pages[game].error = error;
-}
-
-void share_dns(const std::string &game) {   // a game's box is also the launcher's setting of that game (u3mp_dns / u2mp_dns)
-    DnsBox &b = dns_of(game);
-    b.launcher = strip(b.dns);
-    b.sent = b.launcher != b.reported;   // its next report may still be the older value
-    g.config.set(dns_config_key(game), Value::text(b.launcher));
-}
 
 // The game has this account (it runs from the launcher): Uncharted 3 signs in by itself, to the default server only
 // (unless it uses a relay) and with its own login there, and a handed-off game has the account it was given. A game
@@ -765,16 +636,6 @@ void check_dns(const std::string &game) {
         g.dns_queue.push_back(key);
     next_dns_check();
 }
-// an account may sign in when a game that uses it has a Community DNS (any server) in its box
-bool account_dns_ok(const Account &a) {
-    bool used = false;
-    for (const char *game : {"u3", "u2"}) {
-        if (id_of(game) != a.id) continue;
-        used = true;
-        if (!strip(dns_of(game).dns).empty()) return true;
-    }
-    return !used && !strip(dns_of("u3").dns).empty();
-}
 
 void stop_session(Account &a) {
     a.active = false;
@@ -792,12 +653,6 @@ void start_session(Account &a, std::string password = "", std::string token = ""
         return;
     }
     a.held = false;
-    if (!account_dns_ok(a)) {   // any Community DNS will do; without one there is no game server to reach
-        wipe(password);
-        wipe(token);
-        set_account(a, "error", U3O_DNS_UNREACHABLE);
-        return;
-    }
     const Value *e = current_login(a);
     const std::string user = e ? text_of(e->get("user")) : "";
     if (password.empty() && e) password = unprotect(e->get("password"));
@@ -1062,7 +917,6 @@ void delete_login(const std::string &game, Account &a) {
         }
     drop_logins_if_empty(s, a.key);
     write_mirror(s, a.key);
-    if (a.is_default && default_user(s, a.key).empty()) s.set("connect", Value::boolean(false));
     const bool saved = save_settings(s);
     g.settings = s;
     a.confirm_delete.clear();
@@ -1345,125 +1199,13 @@ void pump() {
     for (auto &p : g.accounts) pump_account(*p.second, dns_done);
 }
 
-// a game's DNS box: kept in the settings ("dns" Uncharted 3's, which older launchers read; "dns_u2") and checked
-// (Enter or CHECK)
-void apply_dns(const std::string &game) {
-    share_dns(game);
-    const std::string dns = strip(dns_of(game).dns);
-    if (dns.empty() || valid_ipv4(dns)) {
-        const Value *old = g.settings.get(dns_setting_key(game));
-        if (!old || text_of(old) != dns) {
-            g.settings.set(dns_setting_key(game), Value::text(dns));
-            save_quietly();
-        }
-    }
-    check_dns(game);
-}
-
-// ---- saved DNS servers: "dns_list" (valid IPv4 only, one each); the box's value is the one in use
-std::vector<std::string> saved_dns() {
-    std::vector<std::string> out;
-    if (const Value *l = g.settings.get("dns_list"))
-        if (l->kind == Value::Array)
-            for (auto &e : l->items) {
-                const std::string d = strip(text_of(&e));
-                if (valid_ipv4(d) && std::find(out.begin(), out.end(), d) == out.end()) out.push_back(d);
-            }
-    return out;
-}
-void dns_say(const std::string &game, const std::string &text, bool error = false) {
-    DnsBox &b = dns_of(game);
-    b.said = text;
-    b.said_error = error;
-}
-std::string dns_name_of(const std::string &dns) {
-    const Value *names = g.settings.get("dns_names");
-    return names && names->is_object() ? strip(text_of(names->get(dns))) : std::string();
-}
-void set_dns_name(const std::string &dns, const std::string &name) {   // empty: no name
-    Value *names = g.settings.get("dns_names");
-    if (!names || !names->is_object()) names = &g.settings.set("dns_names", Value::object());
-    if (name.empty()) names->remove(dns);
-    else names->set(dns, Value::text(name));
-    if (names->fields.empty()) g.settings.remove("dns_names");
-}
-// how a list shows a saved DNS server: its name with the address, or the address alone
-std::string dns_label(const std::string &dns) {
-    const std::string name = dns_name_of(dns);
-    return name.empty() ? dns : name + " (" + dns + ")";
-}
-void store_dns_list(const std::vector<std::string> &list) {
-    Value l = array();
-    for (auto &d : list) l.items.push_back(Value::text(d));
-    if (list.empty()) g.settings.remove("dns_list");
-    else g.settings.set("dns_list", std::move(l));
-    save_quietly();
-}
-// The saved DNS servers are one list for both games; each game picks its own from it.
-void save_dns(const std::string &game) {   // the box's address joins the list with the name typed for it; saved already: its name changes
-    DnsBox &b = dns_of(game);
-    const std::string dns = strip(b.dns), name = strip(b.name);
-    if (!valid_ipv4(dns)) { dns_say(game, dns.empty() ? "Type a DNS server first." : "Not a valid IPv4 address.", true); return; }
-    std::vector<std::string> list = saved_dns();
-    if (std::find(list.begin(), list.end(), dns) != list.end()) {
-        if (name == dns_name_of(dns)) { dns_say(game, dns_label(dns) + " is already saved."); return; }
-        set_dns_name(dns, name);
-        store_dns_list(list);
-        for (auto &p : g.dns) if (strip(p.second.dns) == dns) p.second.name = name;   // the other game's box shows it too
-        dns_say(game, name.empty() ? "Removed the name of " + dns + "." : "Renamed " + dns + " to " + name + ".");
-        return;
-    }
-    list.push_back(dns);
-    set_dns_name(dns, name);
-    store_dns_list(list);
-    apply_dns(game);
-    dns_say(game, "Saved " + dns_label(dns) + ".");
-}
-void pick_dns(const std::string &game, const std::string &dns) {   // switch: the picked one goes into the game's box and setting
-    DnsBox &b = dns_of(game);
-    if (dns.empty() || strip(dns) == strip(b.dns)) return;
-    b.dns = strip(dns);
-    b.name = dns_name_of(b.dns);
-    apply_dns(game);
-    dns_say(game, std::string(game_name(game)) + " now uses " + dns_label(b.dns) + ".");
-}
-void delete_dns(const std::string &game) {   // the one in the box leaves the list (second press); the box keeps it until another is picked
-    DnsBox &b = dns_of(game);
-    const std::string dns = strip(b.dns);
-    std::vector<std::string> list = saved_dns();
-    auto it = std::find(list.begin(), list.end(), dns);
-    if (it == list.end()) { dns_say(game, "The DNS server in the box is not saved.", true); return; }
-    const std::string shown = dns_label(dns);
-    if (b.confirm_delete != dns) { b.confirm_delete = dns; dns_say(game, "Press Delete again to remove " + shown + "."); return; }
-    b.confirm_delete.clear();
-    list.erase(it);
-    set_dns_name(dns, "");
-    store_dns_list(list);
-    dns_say(game, "Removed " + shown + ".");
-}
-
 void read_host(const Value &st) {
     if (!st.is_object()) return;
     game_alive = truthy(st.get("game_alive"));
     chosen_game = text_of(st.get("game"));
-    // the launcher's own u3mp_dns / u2mp_dns (each game's multiplayer setup has the same box): a change there comes
-    // into that game's box here
-    for (const char *game : {"u3", "u2"}) {
+    for (const char *game : {"u3", "u2"}) {   // the launcher names each game's DNS
         const Value *d = st.get(std::string(game) == "u2" ? "dns_u2" : "dns");
-        DnsBox &b = dns_of(game);
-        if (!d || d->kind != Value::String) continue;
-        b.reported = strip(d->s);
-        if (b.sent) {   // our own change has not reached the launcher yet: its older value is no change of the player's
-            if (b.reported == b.launcher) b.sent = false;
-            continue;
-        }
-        if (b.reported == b.launcher) continue;
-        b.launcher = strip(d->s);
-        if (b.launcher != strip(b.dns)) {
-            b.dns = b.launcher;
-            b.name = dns_name_of(b.dns);
-            if (g.alive) apply_dns(game);
-        }
+        if (d && d->kind == Value::String) dns_of(game).dns = strip(d->s);
     }
 }
 
@@ -1484,275 +1226,6 @@ void claim_instance() {
             set_account(a, "idle", "Waiting: Uncharted 3 is running and signs in itself");
         } else {
             start_session(a);
-        }
-    }
-}
-
-// ---- the server list on a game's page
-
-std::string server_name(const std::string &key) {
-    const auto list = server_list();
-    const Server *s = find_server(list, key);
-    if (s) return s->name;
-    std::string host;
-    int port;
-    return parse_server(key, host, port) ? server_text(host, port) : key;
-}
-
-// the game plays on this server (a key in the list; "official" = the official one)
-void pick_server(const std::string &game, const std::string &value, const std::string &before = "") {
-    const std::string key = value == OFFICIAL ? g.default_key : value;
-    const auto list = server_list();
-    const Server *srv = find_server(list, key);
-    if (!srv) { server_say(game, "That server is not in the list.", true); return; }
-    if (key == key_of(game)) { if (!before.empty()) server_say(game, before); return; }
-    Value s = g.settings;
-    s.set("version", Value::integer(2));
-    Value *servers = s.get("servers");
-    if (!servers || !servers->is_object()) servers = &s.set("servers", Value::object());
-    if (key == g.default_key) servers->remove(game);
-    else servers->set(game, Value::text(srv->text));
-    if (servers->fields.empty()) s.remove("servers");
-    const bool saved = save_settings(s);
-    g.settings = s;
-    std::string text = before + std::string(game_name(game)) + " now plays on " + srv->name;
-    text += same_account()  ? std::string(", the same server and account as ") + game_name(other_game(game)) + ": one sign-in for both."
-            : same_server() ? std::string(", the same server as ") + game_name(other_game(game)) + ", with its own account."
-                            : std::string(", with its own sign-in.");
-    if (!saved) text += " (the settings could not be saved)";
-    server_say(game, text, !saved);
-    drop_unused();
-    Account &a = acct(game);
-    if (!g.lingering) auto_connect(a);
-}
-
-void add_server(const std::string &game) {
-    GamePage &pg = g.pages[game];
-    const std::string typed = strip(pg.host), name = clean_name(pg.name);
-    std::string host;
-    int port;
-    if (typed.empty()) { server_say(game, "Type the server's host name or IPv4 address.", true); return; }
-    if (!parse_server(typed, host, port)) {
-        server_say(game, "That is not a host name or IPv4 address (add :port when it is not 31313, like name.example.org:31314).", true);
-        return;
-    }
-    const std::string key = server_key(host, port);
-    const auto list = server_list();
-    if (key == g.default_key) { server_say(game, "That is the official server; it is always in the list.", true); return; }
-    if (const Server *known = find_server(list, key)) { server_say(game, "Already in the list as " + known->name + ".", true); return; }
-    Value s = g.settings;
-    s.set("version", Value::integer(2));
-    Value *l = s.get("server_list");
-    if (!l || l->kind != Value::Array) l = &s.set("server_list", array());
-    Value e = Value::object();
-    e.set("name", Value::text(name.empty() ? server_text(host, port) : name));
-    e.set("host", Value::text(server_text(host, port)));
-    l->items.push_back(std::move(e));
-    if (!save_settings(s)) { server_say(game, "The settings could not be saved.", true); return; }
-    g.settings = s;
-    pg.add_open = false;
-    pg.name.clear();
-    pg.host.clear();
-    pick_server(game, key, "Added " + (name.empty() ? server_text(host, port) : name) + ". ");
-}
-
-// Delete server, pressed twice: the game's server leaves the list with its saved logins; games on it go to the official one
-void delete_server(const std::string &game) {
-    GamePage &pg = g.pages[game];
-    const std::string key = key_of(game);
-    if (key == g.default_key) return;
-    const std::string name = server_name(key);
-    const size_t logins = saved_users(g.settings, key).size();
-    if (pg.confirm_delete != key) {
-        pg.confirm_delete = key;
-        std::string t = "Press Delete server again to delete " + name;
-        if (logins) t += " and its " + std::to_string(logins) + (logins == 1 ? " saved login" : " saved logins");
-        server_say(game, t + ".");
-        return;
-    }
-    pg.confirm_delete.clear();
-    std::vector<Account *> on_it;   // the sessions of this server's logins
-    for (auto &p : g.accounts)
-        if (p.second->key == key) on_it.push_back(p.second.get());
-    for (Account *x : on_it)
-        if (x->shared) {
-            server_say(game, "A game plays online through this server right now; delete it after the game ends.", true);
-            return;
-        }
-    Value s = g.settings;
-    s.set("version", Value::integer(2));
-    if (Value *l = s.get("server_list")) {
-        if (l->kind == Value::Array)
-            for (size_t n = 0; n < l->items.size(); ++n) {
-                std::string host;
-                int port;
-                if (parse_server(text_of(l->items[n].get("host")), host, port) && server_key(host, port) == key) {
-                    l->items.erase(l->items.begin() + n);
-                    break;
-                }
-            }
-        if (l->kind != Value::Array || l->items.empty()) s.remove("server_list");
-    }
-    if (Value *l = s.get("logins")) {
-        l->remove(key);
-        if (l->fields.empty()) s.remove("logins");
-    }
-    if (Value *accounts = s.get("accounts")) {
-        accounts->remove(key);
-        if (accounts->fields.empty()) s.remove("accounts");
-    }
-    for (const char *gm : {"u3", "u2"}) set_picked(s, gm, key, "");
-    std::vector<std::string> moved;
-    if (Value *servers = s.get("servers")) {
-        for (const char *gm : {"u3", "u2"}) {
-            std::string host;
-            int port;
-            if (parse_server(text_of(servers->get(gm)), host, port) && server_key(host, port) == key) {
-                servers->remove(gm);
-                moved.push_back(gm);
-            }
-        }
-        if (servers->fields.empty()) s.remove("servers");
-    }
-    const bool saved = save_settings(s);
-    g.settings = s;
-    for (Account *x : on_it) {
-        Account &a = *x;
-        stop_session(a);
-        a.paused = false;
-        close_form(a);
-        show_friends(a, Value::null());
-        set_account(a, "idle", "Not configured");
-    }
-    std::string t = "Deleted " + name + ".";
-    for (auto &gm : moved) t += std::string(" ") + game_name(gm) + " now plays on the " + OFFICIAL_NAME + ".";
-    if (!saved) t += " (the settings could not be saved)";
-    server_say(game, t, !saved);
-    for (auto &gm : moved) if (gm != game) server_say(gm, t, !saved);
-    drop_unused();
-    if (!g.lingering) for (auto &gm : moved) auto_connect(acct(gm));
-}
-
-// ---- Import from RPCS3: its config/rpcn.yml "Hosts" line, "name|host|||name|host..." (RPCS3's rpcn_config). Only that
-// line is read; the file's login lines are never kept.
-bool read_small(const std::wstring &path, std::string &out) {
-    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return false;
-    char buf[4096];
-    DWORD got = 0;
-    while (ReadFile(f, buf, sizeof buf, &got, nullptr) && got && out.size() < (1u << 20)) out.append(buf, got);
-    SecureZeroMemory(buf, sizeof buf);
-    CloseHandle(f);
-    return true;
-}
-
-std::string hosts_line(std::string &text) {   // the value of "Hosts:", unquoted; wipes text
-    std::string value;
-    size_t at = 0;
-    while (at < text.size()) {
-        size_t end = text.find('\n', at);
-        if (end == std::string::npos) end = text.size();
-        const std::string line = strip(text.substr(at, end - at));
-        if (line.compare(0, 6, "Hosts:") == 0) {
-            value = strip(line.substr(6));
-            break;
-        }
-        at = end + 1;
-    }
-    if (!text.empty()) SecureZeroMemory(&text[0], text.size());
-    text.clear();
-    if (value.size() >= 2 && value.front() == '\'' && value.back() == '\'') {
-        std::string v;
-        for (size_t i = 1; i + 1 < value.size(); ++i) {
-            v += value[i];
-            if (value[i] == '\'' && i + 2 < value.size() && value[i + 1] == '\'') ++i;
-        }
-        value = v;
-    } else if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
-        std::string v;
-        for (size_t i = 1; i + 1 < value.size(); ++i) {
-            if (value[i] == '\\' && i + 2 < value.size()) ++i;
-            v += value[i];
-        }
-        value = v;
-    }
-    return value;
-}
-
-void import_rpcs3(const std::string &game) {
-    GamePage &pg = g.pages[game];
-    std::string dir = strip(pg.rpcs3);
-    if (dir.size() >= 2 && dir.front() == '"' && dir.back() == '"') dir = strip(dir.substr(1, dir.size() - 2));
-    while (dir.size() > 3 && (dir.back() == '\\' || dir.back() == '/')) dir.pop_back();
-    if (dir.empty()) { server_say(game, "Type the RPCS3 folder (the one with rpcs3.exe).", true); return; }
-    std::vector<std::string> tries;
-    if (lower(dir).size() > 4 && lower(dir).compare(dir.size() - 4, 4, ".yml") == 0) tries.push_back(dir);
-    else tries = {dir + "\\config\\rpcn.yml", dir + "\\rpcn.yml"};
-    std::string text;
-    bool found = false;
-    for (auto &t : tries)
-        if (read_small(wide(t), text)) { found = true; break; }
-    if (!found) { server_say(game, "No rpcn.yml there (looked for config\\rpcn.yml in that folder).", true); return; }
-    const std::string hosts = hosts_line(text);
-    if (hosts.empty()) { server_say(game, "RPCS3's rpcn.yml has no server list.", true); return; }
-    Value s = g.settings;
-    s.set("version", Value::integer(2));
-    Value *l = s.get("server_list");
-    if (!l || l->kind != Value::Array) l = &s.set("server_list", array());
-    std::vector<std::string> keys;
-    for (auto &srv : server_list(s)) keys.push_back(srv.key);
-    int added = 0, known = 0, bad = 0;
-    size_t at = 0;
-    while (at <= hosts.size()) {
-        size_t end = hosts.find("|||", at);
-        if (end == std::string::npos) end = hosts.size();
-        const std::string pair = hosts.substr(at, end - at);
-        at = end + 3;
-        if (strip(pair).empty()) continue;
-        const size_t cut = pair.find('|');
-        const std::string name = cut == std::string::npos ? "" : pair.substr(0, cut);
-        const std::string typed = cut == std::string::npos ? pair : pair.substr(cut + 1);
-        std::string host;
-        int port;
-        if (!parse_server(typed, host, port)) { ++bad; continue; }
-        const std::string key = server_key(host, port);
-        if (std::find(keys.begin(), keys.end(), key) != keys.end()) { ++known; continue; }
-        keys.push_back(key);
-        Value e = Value::object();
-        const std::string n = clean_name(name);
-        e.set("name", Value::text(n.empty() ? server_text(host, port) : n));
-        e.set("host", Value::text(server_text(host, port)));
-        l->items.push_back(std::move(e));
-        ++added;
-    }
-    if (l->items.empty()) s.remove("server_list");
-    s.set("rpcs3_dir", Value::text(dir));
-    const bool saved = save_settings(s);
-    g.settings = s;
-    std::string t = added ? "Imported " + std::to_string(added) + (added == 1 ? " server" : " servers") + " from RPCS3"
-                          : std::string("No new servers in RPCS3's list");
-    if (known) t += ", " + std::to_string(known) + " already in the list";
-    if (bad) t += ", " + std::to_string(bad) + " not usable here";
-    t += added ? ". Pick one above." : ".";
-    if (!saved) t += " (the settings could not be saved)";
-    server_say(game, t, !saved);
-    pg.import_open = !saved;
-}
-
-void open_import(const std::string &game) {
-    GamePage &pg = g.pages[game];
-    pg.import_open = !pg.import_open;
-    pg.add_open = false;
-    if (pg.import_open && strip(pg.rpcs3).empty()) {
-        pg.rpcs3 = text_of(g.settings.get("rpcs3_dir"));
-        if (pg.rpcs3.empty()) {   // RPCS3's own override of its config folder
-            wchar_t buf[MAX_PATH] = {};
-            const DWORD n = GetEnvironmentVariableW(L"RPCS3_CONFIG_DIR", buf, MAX_PATH);
-            if (n > 0 && n < MAX_PATH) {
-                std::string d = narrow(std::wstring(buf, n));
-                if (!d.empty() && d.back() != '\\' && d.back() != '/') d += '\\';
-                pg.rpcs3 = d + "rpcn.yml";
-            }
         }
     }
 }
@@ -1948,21 +1421,12 @@ Value friends_box(const Account &a) {
 
 // ---- Recently played: the players met in online matches (recent_players.h) who are not friends, newest first.
 // Uncharted 3's helper writes u3-recent-players.txt, u2_online.dll u2-recent-players.txt (its path comes with the
-// hand-off). A page lists its own game's players, and the other game's too when both play on one server (one account,
+// hand-off). A page lists its own game's players, and the other game's too (one server,
 // one friends list). Each community server keeps its own lists, so players met on one never show on another: in the
 // folder of the set id of the game's DNS (the importers' and games' name, "s" + 10 hex digits of its SHA-256), which
 // is where Uncharted 3's runtime puts its helper's file (gow3_pc runtime_file.cpp); the shared files without a DNS.
 std::string server_set_id(const std::string &game) {
-    std::string dns = strip(text_of(g.config.get(dns_config_key(game))));
-    // Uncharted 3 without a DNS in the box: the dns= line of the game's own RPCN settings, as the launcher takes it
-    std::string cfg;
-    if (dns.empty() && game != "u2" && fetchc::read_file(g_user_dir + L"\\data\\u3-rpcn.cfg", cfg))
-        for (size_t a = 0; a < cfg.size();) {
-            size_t b = cfg.find('\n', a);
-            if (b == std::string::npos) b = cfg.size();
-            if (cfg.compare(a, 4, "dns=") == 0) dns = strip(cfg.substr(a + 4, b - a - 4));
-            a = b + 1;
-        }
+    const std::string dns = dns_of(game).dns;
     if (dns.empty()) return "";
     sha256::Hash h;
     h.update(dns.data(), dns.size());
@@ -2011,7 +1475,7 @@ Value recent_box(const std::string &game, const Account &a) {
     struct Row { std::string time, name, game; };
     std::vector<Row> rows;
     std::vector<std::string> games{game};
-    if (same_server()) games.push_back(other_game(game));
+    games.push_back(other_game(game));
     for (const std::string &gm : games)
         for (auto &e : recent_players::read(recent_path(gm))) rows.push_back({e.time, e.name, gm});
     std::stable_sort(rows.begin(), rows.end(), [](const Row &x, const Row &y) { return x.time > y.time; });
@@ -2042,31 +1506,17 @@ std::string intro_text(const std::string &game, const Account &a) {
     return "The launcher keeps you signed in, so your friends show here, and Uncharted 3 plays online through this sign-in.";
 }
 
-// which server this page's game plays on, and whether the other game shares it
+// which server this page's game plays on, and whether the other game shares its account
 std::string where_text(const std::string &game) {
     const std::string other = game_name(other_game(game));
-    std::string t = std::string(game_name(game)) + " plays on " + server_name(key_of(game));
-    if (same_account()) t += ". " + other + " plays there too, with the same account: one sign-in and one friends list for both.";
-    else if (same_server()) t += ". " + other + " plays there too, with its own account.";
-    else t += ". " + other + " plays on " + server_name(key_of(other_game(game))) + ", with its own sign-in.";
-    return t;
-}
-
-std::string server_hint(const std::string &game, const Account &a) {
-    std::string h = std::string("The server ") + game_name(game) + " signs in to. Each game picks its own server and account; "
-                    "games with the same server and account share one sign-in.";
-    if (game == "u3" && !a.is_default)
-        h += " Uncharted 3 signs in to the official server by itself: on this one it plays online only while you are signed "
-             "in here, otherwise LAN only.";
-    return h;
+    return std::string(game_name(game)) + " plays on " RELOADED_NAME ". " + other +
+           (same_account() ? " plays there too, with the same account: one sign-in and one friends list for both."
+                           : " plays there too, with its own account.");
 }
 
 Value page(const std::string &game_in) {
     const std::string game = game_of(game_in);
     Account &a = acct(game);
-    GamePage &pg = g.pages[game];
-    const auto servers = server_list();
-    const std::string skey = key_of(game);
     const std::vector<std::string> users = saved_users(g.settings, a.key);
     const std::string def = default_user(g.settings, a.key);
     DnsBox &db = dns_of(game);
@@ -2082,72 +1532,8 @@ Value page(const std::string &game_in) {
     banner_items.items.push_back(packed(box("online:about", "v", std::move(about), FIELD), "left", "both", true));
     frame.items.push_back(packed(box("online:banner", "h", std::move(banner_items), FIELD), "top", "x", false));
 
-    // 2. the server: the DNS box first (2026-11-12, owner's order), then this game's pick from the list and Add / Delete /
-    //    Import from RPCS3
-    frame.items.push_back(heading("online:server_title", std::string("SERVER: ") + game_name(game)));
-    {
-        const Value check = button("online:dns_check", "CHECK", "primary");
-        frame.items.push_back(packed(field_row("dns", "Community DNS", "The community server's address (IPv4), for " +
-                                               std::string(game_name(game)) + "'s game servers and its game data. Each game "
-                                               "has its own, the same as in its multiplayer setup.",
-                                               db.dns, false, &check), "top", "x", false));
-        frame.items.push_back(packed(field_row("dns_name", "DNS name", "Optional: how the saved list shows this server "
-                                               "(e.g. the community's name). Save keeps it.", db.name, false),
-                                     "top", "x", false));
-        // the saved DNS servers, as the saved accounts: pick one to switch, Save adds the box's one, Delete removes it
-        const std::vector<std::string> dns_list = saved_dns();
-        const std::string in_box = strip(db.dns);
-        if (!dns_list.empty()) {
-            std::vector<std::pair<std::string, std::string>> opts;
-            const bool listed = std::find(dns_list.begin(), dns_list.end(), in_box) != dns_list.end();
-            if (!listed) opts.push_back({"", in_box.empty() ? "(none)" : in_box + "  (typed, not saved)"});
-            for (auto &d : dns_list) opts.push_back({d, dns_label(d)});
-            frame.items.push_back(packed(control_row("dns_saved", "Saved DNS servers",
-                                                     "Pick one to switch to it. Save adds the address in the box.",
-                                                     dropdown("online:dns_saved", listed ? in_box : "", opts)), "top", "x", false));
-        }
-        std::vector<Value> b;
-        const bool saved_here = std::find(dns_list.begin(), dns_list.end(), in_box) != dns_list.end();
-        b.push_back(button("online:dns_save", saved_here && strip(db.name) != dns_name_of(in_box) ? "Save name" : "Save DNS",
-                           "secondary"));
-        if (saved_here)
-            b.push_back(button("online:dns_delete", db.confirm_delete == in_box ? "Delete: sure?" : "Delete DNS", "secondary"));
-        frame.items.push_back(bar("online:dns_bar", std::move(b), "online:dns_message", db.said, db.said_error));
-    }
-    std::vector<std::pair<std::string, std::string>> server_opts;
-    for (auto &s : servers) server_opts.push_back({s.key == g.default_key ? OFFICIAL : s.key, server_label(s)});
-    frame.items.push_back(packed(control_row("server", std::string(game_name(game)) + "'s RPCN server", server_hint(game, a),
-                                             dropdown("online:server", skey == g.default_key ? OFFICIAL : skey, server_opts)),
-                                 "top", "x", false));
-    {
-        std::vector<Value> b;
-        b.push_back(button("online:server_add", pg.add_open ? "Close" : "Add server", "secondary"));
-        if (skey != g.default_key) b.push_back(button("online:server_delete", "Delete server", "secondary"));
-        b.push_back(button("online:server_import", pg.import_open ? "Close import" : "Import from RPCS3", "secondary"));
-        frame.items.push_back(bar("online:server_bar", std::move(b), "online:server_message", pg.said, pg.error));
-    }
-    if (pg.add_open) {
-        Value form = array();
-        form.items.push_back(packed(field_row("server_name", "Server name", "How the list shows it (empty: the host).", pg.name, false),
-                                    "top", "x", false));
-        form.items.push_back(packed(field_row("server_host", "Host", "A host name or IPv4 address, with :port when it is not 31313.",
-                                              pg.host, false), "top", "x", false));
-        std::vector<Value> b;
-        b.push_back(button("online:server_save", "ADD SERVER", "primary"));
-        b.push_back(button("online:server_cancel", "Cancel", "secondary"));
-        form.items.push_back(bar("online:server_form_bar", std::move(b)));
-        frame.items.push_back(packed(box("online:server_form", "v", std::move(form), CARD), "top", "x", false));
-    }
-    if (pg.import_open) {
-        const Value go = button("online:server_import_go", "IMPORT", "primary");
-        frame.items.push_back(packed(field_row("rpcs3", "RPCS3 folder", "The folder with rpcs3.exe (or its rpcn.yml). Only RPCS3's "
-                                               "server list is read, never its login.", pg.rpcs3, false, &go),
-                                     "top", "x", false));
-    }
-    frame.items.push_back(sep("online:sep_server"));
-
-    // 3. the account: the saved logins of this server, the one in use, and the login fields only to add or edit one
-    frame.items.push_back(heading("online:account_title", "ACCOUNT ON " + server_name(skey)));
+    // 2. the account: the saved logins, the one in use, and the login fields only to add or edit one
+    frame.items.push_back(heading("online:account_title", "ACCOUNT ON " RELOADED_NAME));
     const bool form = a.form_open || users.empty();
     if (!users.empty()) {
         std::vector<std::pair<std::string, std::string>> opts;
@@ -2187,10 +1573,10 @@ Value page(const std::string &game_in) {
         frame.items.push_back(packed(box("online:login_box", "v", std::move(f), CARD), "top", "x", false));
     }
 
-    // 4. a new RPCN account (folded away until opened)
+    // 3. a new RPCN account (folded away until opened)
     {
         Value create = array();
-        create.items.push_back(packed(label("online:create_where", "The account is made on " + server_name(skey) + ".", MUTED, CARD, 9,
+        create.items.push_back(packed(label("online:create_where", "The account is made on " RELOADED_NAME ".", MUTED, CARD, 9,
                                             false), "top", "x", false));
         create.items.push_back(packed(field_row("new_user", "New Username", "3 to 16 letters, digits, - or _. Your name online.",
                                                 a.new_user, false), "top", "x", false));
@@ -2214,7 +1600,7 @@ Value page(const std::string &game_in) {
     }
     frame.items.push_back(sep("online:sep_friends"));
 
-    // 5. friends: the count, Add friend, the list
+    // 4. friends: the count, Add friend, the list
     int count = 0;
     if (a.friends.kind == Value::Array)
         for (auto &f : a.friends.items) {
@@ -2234,7 +1620,7 @@ Value page(const std::string &game_in) {
     }
     frame.items.push_back(friends_box(a));
 
-    // 6. recently played: the players met in online matches who are not friends yet, each with Add friend
+    // 5. recently played: the players met in online matches who are not friends yet, each with Add friend
     frame.items.push_back(sep("online:sep_recent"));
     frame.items.push_back(heading("online:recent_title", "RECENTLY PLAYED"));
     frame.items.push_back(recent_box(game, a));
@@ -2275,26 +1661,8 @@ bool open(const std::wstring &user_dir, const Value &st) {
         g.default_key = server_key(g.default_host, g.default_port);
         g.settings = load_settings();
         migrate(g.settings);
-        // each game's DNS: its own setting, else what the launcher has for it. Uncharted 2 had none of its own before
-        // 2026-12-03 (it used its launcher setting u2mp_dns when set, else the shared one): it starts from that.
-        for (const char *game : {"u3", "u2"}) {
-            DnsBox &b = dns_of(game);
-            const Value *from_launcher = st.get(std::string(game) == "u2" ? "dns_u2" : "dns");
-            b.launcher = strip(text_of(from_launcher));
-            b.reported = b.launcher;
-            b.dns = text_of(g.settings.get(dns_setting_key(game)));
-            if (std::string(game) == "u2" && !g.settings.get("dns_u2") && b.launcher.empty())
-                b.dns = text_of(g.settings.get("dns")).empty() ? text_of(st.get("dns")) : text_of(g.settings.get("dns"));
-            if (b.dns.empty()) b.dns = b.launcher;
-            b.name = dns_name_of(strip(b.dns));
-            if (!strip(b.dns).empty() && b.launcher.empty() && from_launcher) share_dns(game);   // as before: fill an empty one
-            b.state = "idle";
-            b.text = strip(b.dns).empty() ? "Not set" : "Not checked yet";
-        }
-        if (!g.settings.get("dns_u2") && valid_ipv4(strip(dns_of("u2").dns))) {
-            g.settings.set("dns_u2", Value::text(strip(dns_of("u2").dns)));
-            save_quietly();
-        }
+        read_host(st);   // each game's DNS
+        for (const char *game : {"u3", "u2"}) dns_of(game).text = dns_of(game).dns.empty() ? "Not set" : "Not checked yet";
         for (const char *game : {"u3", "u2"}) acct(game);
         g.instance = CreateMutexW(nullptr, FALSE, INSTANCE_MUTEX);
         claim_instance();
@@ -2357,37 +1725,25 @@ Value act(const std::string &game_in, const std::string &i, const std::string &k
         read_host(host);
         const std::string game = game_of(game_in);
         Account &a = acct(game);
-        GamePage &pg = g.pages[game];
         // a Delete pressed once waits for the second press only until anything else happens
-        if (i != "online:server_delete") pg.confirm_delete.clear();
         if (i != "online:account_delete") a.confirm_delete.clear();
-        DnsBox &db = dns_of(game);
-        if (i != "online:dns_delete") db.confirm_delete.clear();
         const std::string field = "online:field:";
         const std::string typed = value.kind == Value::String ? value.s : "";
         if (g.alive && i.compare(0, field.size(), field) == 0) {
             const std::string key = i.substr(field.size());
-            std::string *target = key == "dns" ? &db.dns : key == "dns_name" ? &db.name : key == "user" ? &a.user : key == "pass" ? &a.pass
+            std::string *target = key == "user" ? &a.user : key == "pass" ? &a.pass
                                 : key == "token" ? &a.token : key == "add" ? &a.add : key == "new_user" ? &a.new_user
                                 : key == "new_pass" ? &a.new_pass : key == "new_pass2" ? &a.new_pass2
-                                : key == "new_email" ? &a.new_email : key == "server_name" ? &pg.name
-                                : key == "server_host" ? &pg.host : key == "rpcs3" ? &pg.rpcs3 : nullptr;
+                                : key == "new_email" ? &a.new_email : nullptr;
             if (target && k == "entry") {
                 *target = typed;
-                if (key == "dns") share_dns(game);
             } else if (target && k == "enter") {
-                if (key == "dns") apply_dns(game);
-                else if (key == "dns_name") save_dns(game);
-                else if (key == "user" || key == "pass" || key == "token") save_login(game, a);
+                if (key == "user" || key == "pass" || key == "token") save_login(game, a);
                 else if (key == "new_email") create_account(game, a);
                 else if (key == "add") add_friend_named(a, strip(a.add));
-                else if (key == "server_name" || key == "server_host") add_server(game);
-                else if (key == "rpcs3") import_rpcs3(game);
             }
         } else if (g.alive && k == "dropdown") {
-            if (i == "online:server") { server_say(game, ""); pick_server(game, typed); }
-            else if (i == "online:account") switch_account(game, a, typed);
-            else if (i == "online:dns_saved") pick_dns(game, typed);
+            if (i == "online:account") switch_account(game, a, typed);
         } else if (g.alive && k == "button") {
             if (i == "online:connect") { if (a.active || a.paused || a.held) disconnect(a); else connect(a); }
             else if (i == "online:save") save_login(game, a);
@@ -2396,15 +1752,7 @@ Value act(const std::string &game_in, const std::string &i, const std::string &k
             else if (i == "online:account_edit") { if (a.form_open && !a.form_edit.empty()) close_form(a); else if (!a.current.empty()) open_form(a, true); }
             else if (i == "online:account_default") make_default(a);
             else if (i == "online:account_delete") delete_login(game, a);
-            else if (i == "online:server_add") { pg.add_open = !pg.add_open; pg.import_open = false; server_say(game, ""); }
-            else if (i == "online:server_cancel") { pg.add_open = false; server_say(game, ""); }
-            else if (i == "online:server_save") add_server(game);
-            else if (i == "online:server_delete") delete_server(game);
-            else if (i == "online:server_import") { open_import(game); server_say(game, ""); }
-            else if (i == "online:server_import_go") import_rpcs3(game);
-            else if (i == "online:dns_check") apply_dns(game);
-            else if (i == "online:dns_save") save_dns(game);
-            else if (i == "online:dns_delete") delete_dns(game);
+            else if (i == "online:dns_check") check_dns(game);
             else if (i == "online:create") create_account(game, a);
             else if (i == "online:resend") resend_token(game, a);
             else if (i == "online:add") add_friend_named(a, strip(a.add));
@@ -2444,13 +1792,6 @@ Value handoff(const std::string &game_in, const Value &host) {
         const bool live = g.alive && has_login(a);
         char relay_buf[64] = {};
         std::string relay;
-        if (strip(dns_of(game).dns).empty()) {   // no Community DNS for this game, no online play: it starts LAN only
-            if (game == "u2") unset.items = {Value::text(U2_RELAY_VAR), Value::text("UNCHARTED_U2MP_NPID"), Value::text(U2_HOST_VAR),
-                                             Value::text(U2_RECENT_VAR)};
-            else unset.items = {Value::text(HANDOFF_VAR), Value::text(RELAY_VAR)};
-            server_say(game, U3O_DNS_UNREACHABLE, true);
-            return result();
-        }
         if (live && !g.lingering) auto_connect(a);   // not signed in yet (--play starts the game at once): start now
         if (game == "u2") {
             unset.items = {Value::text(U2_RELAY_VAR), Value::text("UNCHARTED_U2MP_NPID"), Value::text(U2_HOST_VAR),
@@ -2475,7 +1816,7 @@ Value handoff(const std::string &game_in, const Value &host) {
         unset.items = {Value::text(HANDOFF_VAR), Value::text(RELAY_VAR)};
         if (live && u3o_relay_open(a.client, relay_buf, sizeof relay_buf, false) > 0) relay = relay_buf;
         SecureZeroMemory(relay_buf, sizeof relay_buf);
-        // the official server's session of the login Uncharted 3 signs in with by itself (RPCN refuses it twice)
+        // the session of the login Uncharted 3 signs in with by itself (RPCN refuses it twice)
         Account *def = find_account(account_id(g.default_key, u3_self_login()));
         const bool relayed = !relay.empty();
         if (relayed) {   // the game uses this session (signed in now or later)
@@ -2483,13 +1824,12 @@ Value handoff(const std::string &game_in, const Value &host) {
             if (g.alive) { a.handed_off = true; a.shared = true; g.u3_relayed = true; }
         } else if (g.alive) {
             g.u3_relayed = false;
-            if (a.is_default) pause_for_game(a);
-            else if (def) pause_account(*def, "Paused: Uncharted 3 is running and signs in itself");
+            pause_for_game(a);
         }
         wipe(relay);
         if (g.alive && !g.u3_relayed && def) u3o_signout_wait(def->client, SIGNOUT_WAIT_MS);
-        // The game gets the login in use: on the official server it signs in with it by itself; through a relay (any
-        // other server) the relay answers its sign-in with this session's, but the game starts one only with an account
+        // The game gets the login in use: without a relay it signs in with it by itself; through a relay
+        // the relay answers its sign-in with this session's, but the game starts one only with an account
         // name and password set (helper rc_tick), and shows that name. Without either, it stayed signed out.
         if (a.is_default || relayed) {
             const Value *e = current_login(a);

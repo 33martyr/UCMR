@@ -1,6 +1,6 @@
 # Account page: how it reaches RPCN servers
 
-`docs/website/account.html` creates RPCN accounts on any RPCN server. A web page cannot open a plain TCP connection, so
+`docs/website/account.html` creates RPCN accounts on Reloaded's server. A web page cannot open a plain TCP connection, so
 the bytes go through a small relay:
 
 ```
@@ -20,7 +20,7 @@ browser: rpcn_client.cpp (WebAssembly) == TLS ==> relay.cpp (WebSocket to TCP) =
 [Render](https://render.com) runs small programs for free and gives them an address with a certificate. The files for it
 are `render.yaml` (in the repository's root, where Render looks) and `Dockerfile` in this folder.
 
-1. Open <https://render.com/deploy?repo=https://github.com/UC-Resurrected/UCMR>, sign in and confirm. Render builds the
+1. Open <https://render.com/deploy?repo=https://github.com/UC-Reloaded/UCMR>, sign in and confirm. Render builds the
    relay from the main branch and shows its address, `https://ucmr-relay….onrender.com`. Opened in a browser, it answers
    "UCMR relay: running".
 2. On GitHub, open Settings, Secrets and variables, Actions, Variables, and add `RPCN_RELAY` with that address, but with

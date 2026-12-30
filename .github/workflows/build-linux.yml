@@ -441,7 +441,7 @@ jobs:
           # what AppImage tools read: the update information (this project's releases, by the .zsync beside the
           # AppImage) and the AppStream metadata
           info=$("$app" --appimage-updateinformation)
-          [[ $info == 'gh-releases-zsync|UC-Resurrected|UCMR|latest|UCMR_linux_x64.AppImage.zsync' ]] ||
+          [[ $info == 'gh-releases-zsync|UC-Reloaded|UCMR|latest|UCMR_linux_x64.AppImage.zsync' ]] ||
             { echo "::error title=AppImage::the update information is '$info'"; exit 1; }
           grep -qxF 'Filename: UCMR_linux_x64.AppImage' dist/UCMR_linux_x64.AppImage.zsync ||
             { head -n 12 dist/UCMR_linux_x64.AppImage.zsync || true; echo "::error title=AppImage::no .zsync for the x64 name"; exit 1; }
@@ -841,7 +841,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN=1 QT_QPA_PLATFORM=offscreen timeout 180 "$image" --self-check > appimage.log 2>&1 || true
           grep -q 'self-check: window and launcher core ready' appimage.log || { cat appimage.log; echo "::error title=AppImage::it does not start"; exit 1; }
           info=$("$image" --appimage-updateinformation)
-          [[ $info == 'gh-releases-zsync|UC-Resurrected|UCMR|latest|UCMR_linux_arm64.AppImage.zsync' ]] ||
+          [[ $info == 'gh-releases-zsync|UC-Reloaded|UCMR|latest|UCMR_linux_arm64.AppImage.zsync' ]] ||
             { echo "::error title=AppImage::the update information is '$info'"; exit 1; }
           grep -qxF 'Filename: UCMR_linux_arm64.AppImage' dist/UCMR_linux_arm64.AppImage.zsync ||
             { echo "::error title=AppImage::no .zsync for the arm64 name"; exit 1; }

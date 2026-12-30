@@ -203,7 +203,7 @@ struct Page {
     }
 };
 
-static const std::string ORIGIN = "https://uc-resurrected.github.io";
+static const std::string ORIGIN = "https://uc-reloaded.github.io";
 static bool begin(int op, const std::vector<std::string> &fields) {
     std::string b;
     for (const auto &f : fields) b += f + '\0';

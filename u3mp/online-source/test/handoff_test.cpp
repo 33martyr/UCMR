@@ -1,11 +1,12 @@
-// handoff_test.cpp - Uncharted 3's hand-off on a server that is not the official one (no server needed):
+// handoff_test.cpp - Uncharted 3's hand-off (no server needed):
 //   handoff_test <u3_online library> login|nologin
-// login:   a saved login for that server: the game gets the relay AND the login (U3MP_RELAY and U3MP_HANDOFF). The relay
+// login:   a saved login for our server: the game gets the relay AND the login (U3MP_RELAY and U3MP_HANDOFF). The relay
 //          answers the game's sign-in with the launcher's session, but the game starts one only with an account set;
 //          with the relay alone it stayed signed out ("no connection" on Play Online).
-// nologin: no saved login for that server: neither (the game starts LAN only).
-// One run per case: the library opens its settings once per process. The login is made up and set not to connect, and
-// the server is a documentation address (192.0.2.1): nothing is sent anywhere.
+// nologin: no saved login for our server, only one of the public RPCN server (which older launchers played on): neither
+//          (the game starts LAN only, and that login is never handed to it).
+// One run per case: the library opens its settings once per process. The login is made up and set not to connect:
+// nothing is sent anywhere.
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -18,6 +19,8 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+
+#include "../reloaded_server.h"
 
 #ifndef _WIN32
 static DWORD GetTempPathA(DWORD cap, char *out) { return (DWORD)std::snprintf(out, cap, "%s", "/tmp/"); }
@@ -98,17 +101,15 @@ int main(int argc, char **argv) {
     std::string jdir;
     for (char c : dir) jdir += c == '\\' ? std::string("\\\\") : std::string(1, c);
     const char *const DNS = "192.0.2.53";   // a documentation address (RFC 5737): nothing is sent to it
-    const char *const SERVER = "192.0.2.1:31313";
+    const std::string SERVER = std::string(RELOADED_SERVER_IP) + ":" + std::to_string(RELOADED_RPCN_PORT);
     {
-        std::string logins = "{}";
-        if (login) {
-            const std::string pass = protect(std::string(64, 'a'));   // a derived password: 64 hex digits
-            CHECK(!pass.empty());
-            logins = std::string("{\"") + SERVER + "\":{\"default\":\"handofftest\",\"list\":[{\"user\":\"handofftest\","
-                     "\"password\":\"" + pass + "\"}]}}";
-        }
-        const std::string json = std::string("{\"version\":2,\"dns\":\"") + DNS + "\",\"logins\":" + logins +
-                                 ",\"accounts\":{\"" + SERVER + "\":{\"connect\":false}},\"servers\":{\"u3\":\"192.0.2.1\"}}";
+        const std::string pass = protect(std::string(64, 'a'));   // a derived password: 64 hex digits
+        CHECK(!pass.empty());
+        const std::string entry = "{\"default\":\"handofftest\",\"list\":[{\"user\":\"handofftest\",\"password\":\"" + pass + "\"}]}";
+        std::string json = std::string("{\"version\":2,\"dns\":\"") + DNS + "\",\"logins\":{\"" + (login ? SERVER : "official") +
+                           "\":" + entry + "},\"accounts\":{\"" + SERVER + "\":{\"connect\":false}}";
+        if (!login) json += ",\"user\":\"handofftest\",\"password\":\"" + pass + "\"";   // the oldest layout of the same login
+        json += "}";
         HANDLE f = CreateFileA((dir + "\\u3-online.json").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
         DWORD put = 0;
         CHECK(f != INVALID_HANDLE_VALUE && WriteFile(f, json.data(), (DWORD)json.size(), &put, nullptr));

@@ -5436,7 +5436,7 @@ enum{RC_IDLE,RC_CONNECT,RC_TLS,RC_LOGIN,RC_TICKET,RC_READY,RC_E_NOTLS,RC_E_DNS,R
 static volatile int32_t rc_state EXT_BSS,rc_running EXT_BSS;
 static RcMem *rc_m EXT_BSS;
 static plat_sock rc_fd EXT_BSS;
-static char rc_host[]="np.rpcs3.net";
+static char rc_host[]="51.255.40.74";   /* Reloaded's server, the only one (u3mp/online-source/reloaded_server.h; this file is built from a copy of its folder) */
 static uint8_t rc_started EXT_BSS,rc_want EXT_BSS;static void rc_derive(const char *pw,char *out);static int rc_is_derived(const char *p);static volatile uint8_t rc_dirty EXT_BSS;
 static uint32_t rc_le32(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 /* next packet into m->pkt: returns its type (-1 lost), *cmd, *size */
@@ -6536,7 +6536,8 @@ PLAT_THREAD_ATTR static PLAT_THREAD_RET rc_thread(void *arg){
  RcMem *m=(RcMem*)arg;int32_t res=RC_E_LOST;uint32_t rip=0;int rl=rc_relogin,ready=0;   /* v7.58 rc02: rl = RPCN-only sign-in */
  rc_state=RC_CONNECT;m->nfr=0;plat_tls_reset(&m->tls);
  if(!rl){m->ticket_len=0;X.ec[65]=0;X.ec[66]=0;X.ec[82]=0;m->pf_state=0;}   /* nl01, op01 (rc02: kept on an RPCN-only sign-in) */
- if(plat_resolve(rc_host,&rip)<0){res=RC_E_DNS;X.room[14]=(uint32_t)plat_sock_err();goto out;}
+ rip=parse_ipv4(rc_host);   /* an address needs no resolver (PS4's takes names only) */
+ if(!rip&&plat_resolve(rc_host,&rip)<0){res=RC_E_DNS;X.room[14]=(uint32_t)plat_sock_err();goto out;}
  m->rpcn_ip=rip;   /* pl01: the address probe's destination (UDP 3657) */
  rc_plain=0;rc_rvia=0;
  if(rc_rport&&!rc_rdead){plat_sock f=plat_sock_open(2,1,0);   /* v7.89 rf23: the launcher's session (127.0.0.1) */

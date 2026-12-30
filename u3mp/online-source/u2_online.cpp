@@ -48,6 +48,7 @@
 #include <vector>
 
 #include "u2_online_abi.h"
+#include "reloaded_server.h"
 #include "recent_players.h"   // the room members met, for the launcher's "Recently played" list
 
 // the ABI calls (u2_online_abi.h), exported from the library the game runtime loads (gow3_pc/src/u2mp/online_link.cpp)
@@ -1400,7 +1401,7 @@ private:
         addrinfo hints{}, *res = nullptr;
         hints.ai_family = AF_INET;
         hints.ai_socktype = SOCK_DGRAM;
-        if (getaddrinfo(host && *host ? host : "np.rpcs3.net", "3657", &hints, &res) == 0 && res) {
+        if (getaddrinfo(host && *host ? host : RELOADED_SERVER_IP, "3657", &hints, &res) == 0 && res) {
             std::memcpy(&rpcn_udp, res->ai_addr, sizeof rpcn_udp);
             rpcn_udp_ok = true;
             freeaddrinfo(res);

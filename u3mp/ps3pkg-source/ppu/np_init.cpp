@@ -30,8 +30,8 @@ void cfg_set(const Cfg &c) { g_cfg = c; }
 
 void cfg_parse(Cfg *out, const char *t, uint32_t len) {
     rt::mem_set(out, 0, sizeof *out);
-    rt::str_copy(out->host, sizeof out->host, "np.rpcs3.net");
-    out->port = 31313;
+    rt::str_copy(out->host, sizeof out->host, RELOADED_SERVER_IP);
+    out->port = RELOADED_RPCN_PORT;
     uint32_t i = 0;
     while (i < len) {
         uint32_t s = i;

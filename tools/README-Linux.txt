@@ -1,6 +1,6 @@
 UCMR - unofficial PC port, Linux preview
 =================================================================
-Source: https://github.com/UC-Resurrected/UCMR
+Source: https://github.com/UC-Reloaded/UCMR
 
 THIS IS A PREVIEW: NO GAME HAS BEEN PLAYED ON LINUX YET.
 This package is a preview of the Linux port: the launcher window, the multiplayer imports and the
