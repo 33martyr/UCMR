@@ -67,6 +67,10 @@ public:
         return {scene_width, scene_height};
     }
     [[nodiscard]] bool IsVelocityShader(u64 ps_hash) const noexcept;
+    /// GOW3_VELOCITY_CLIP=<n> (The Last of Us): the velocity pass keeps the finished matrix from
+    /// this view to the previous clip position at constant n, and the game copies its finished
+    /// frame into the display buffer with a compute shader, so a frame starts there.
+    [[nodiscard]] bool FramesEndInCompute() const noexcept { return velocity_clip != 0; }
     /// The velocity pass's constant buffer (`dwords` of it).
     void OnVelocityConstants(const float* data, u32 dwords);
     /// Records the motion vector pass from the velocity pass's camera into `motion_view`
@@ -132,6 +136,7 @@ private:
     bool velocity_mode = false;
     u32 scene_width = 1920, scene_height = 1080;
     std::vector<u64> velocity_shaders;
+    u32 velocity_clip = 0; ///< GOW3_VELOCITY_CLIP
     /// The velocity pass's camera this frame: view position from depth and uv, and the 3x4
     /// view to previous clip (x, y, w rows).
     struct VelocityCamera {

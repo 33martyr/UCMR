@@ -1,6 +1,7 @@
 /* The Last of Us Remastered: changes to its code in memory, found by their bytes (versions 1.00 and 1.11 differ only in
  * where they are). Installed instead of the Uncharted fixes, before the image gets its protection. */
 #include "runtime.h"
+#include "runtime_tlou_settings.h"
 #include "tlou/online.h"
 #include <algorithm>
 #include <cstdio>
@@ -196,6 +197,7 @@ void runtime_tlou_install(unsigned char *image, uint64_t size) {
     runtime_tlou_online_install(image, size);
     const char *why = longer_frame_limit(image, size);
     std::printf("The Last of Us: a frame may take 20 seconds: %s\n", why ? why : "on");
+    runtime_tlou_settings_install(image, size);
     if (!tlou::online_enabled()) return;
     why = no_downloads(image, size);
     std::printf("The Last of Us: no downloads from its old server: %s\n", why ? why : "on");

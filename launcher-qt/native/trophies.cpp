@@ -1,4 +1,4 @@
-// trophies.cpp - TROPHIES: the three games' trophies, what this player earned, the pictures and the reset (trophies.h).
+// trophies.cpp - TROPHIES: the games' trophies, what this player earned, the pictures and the reset (trophies.h).
 #include "trophies.h"
 
 #include "port.h"
@@ -196,9 +196,63 @@ const Trophy TROPHIES[] = {
     {3, 56, "Leader of the Pack", "Compare Statistics with Friends", BRONZE},
     {3, 57, "Neediest for Speediest", "Achieve a Complete Speed Run Time of Less than 4 Hours and 15 Minutes", BRONZE},
     {3, 58, "Cheaters Gonna Cheat", "Activate a Tweak", BRONZE},
+    // The Last of Us Remastered (list 4 here, list 0 of its own game): the base game's 24, then its DLCs'
+    {4, 0, "It can't be for nothing", "Earn every other trophy of the base game", PLATINUM},
+    {4, 1, "Look for the Light", "Find all Firefly pendants", SILVER},
+    {4, 2, "Endure and Survive", "Collect all comic books", BRONZE},
+    {4, 3, "It was all just lying there", "Find all artifacts", SILVER},
+    {4, 4, "I got this", "Find all training manuals", BRONZE},
+    {4, 5, "Scavenger", "Find all collectibles", GOLD},
+    {4, 6, "Let's gear up", "Craft every item once", BRONZE},
+    {4, 7, "Master of Unlocking", "Open every shiv door", BRONZE},
+    {4, 8, "Everything we've been through", "Upgrade Joel completely", SILVER},
+    {4, 9, "For emergencies only", "Upgrade every weapon completely", GOLD},
+    {4, 10, "I want to talk about it", "Take part in every optional conversation", SILVER},
+    {4, 11, "That's all I got", "Hear all of Ellie's jokes", GOLD},
+    {4, 12, "No Matter What - Easy", "Finish the game on Easy", BRONZE},
+    {4, 13, "No Matter What - Normal", "Finish the game on Normal", SILVER},
+    {4, 14, "No Matter What - Hard", "Finish the game on Hard", SILVER},
+    {4, 15, "No Matter What - Survivor", "Finish the game on Survivor", GOLD},
+    {4, 16, "The Last of Us - Easy+", "Finish New Game Plus on Easy", SILVER},
+    {4, 17, "The Last of Us - Normal+", "Finish New Game Plus on Normal", SILVER},
+    {4, 18, "The Last of Us - Hard+", "Finish New Game Plus on Hard", SILVER},
+    {4, 19, "The Last of Us - Survivor+", "Finish New Game Plus on Survivor", GOLD},
+    {4, 20, "Knowing the Basics", "Factions: win a Supply Raid and a Survivors match", BRONZE},
+    {4, 21, "Populace", "Factions: reach a clan of 40", BRONZE},
+    {4, 22, "Firefly", "Factions: complete the Firefly journey", GOLD},
+    {4, 23, "Hunter", "Factions: complete the Hunter journey", GOLD},
+    {4, 24, "Don't Go - Easy", "Finish Left Behind on Easy", BRONZE},
+    {4, 25, "Don't Go - Normal", "Finish Left Behind on Normal", BRONZE},
+    {4, 26, "Don't Go - Hard", "Finish Left Behind on Hard", BRONZE},
+    {4, 27, "Don't Go - Survivor", "Finish Left Behind on Survivor", SILVER},
+    {4, 28, "BFFs", "Find all optional conversations of Left Behind", BRONZE},
+    {4, 29, "Picked Clean", "Find all collectibles of Left Behind", BRONZE},
+    {4, 30, "Nobody's Perfect", "Play Jak X Combat Racing in Left Behind", BRONZE},
+    {4, 31, "Angel Knives", "Beat Black Fang without being hit", BRONZE},
+    {4, 32, "Skillz", "Win the water gun fight", BRONZE},
+    {4, 33, "Brick Master", "Win the brick throwing contest", BRONZE},
+    {4, 34, "Wharf", "Factions: finish a match on Wharf with 5 downs or executions", SILVER},
+    {4, 35, "Capitol", "Factions: finish a match on Capitol with 5 downs or executions", SILVER},
+    {4, 36, "Coal Mine", "Factions: finish a match on Coal Mine with 5 downs or executions", SILVER},
+    {4, 37, "Water Tower", "Factions: finish a match on Water Tower with 5 downs or executions", SILVER},
+    {4, 38, "Recovered Supply Raider", "Factions: finish a Supply Raid on a Reclaimed Territories map", BRONZE},
+    {4, 39, "Recovered Survivalist", "Factions: finish a Survivors match on a Reclaimed Territories map", BRONZE},
+    {4, 40, "Recovered Interrogator", "Factions: finish an Interrogation on a Reclaimed Territories map", BRONZE},
+    {4, 41, "Bookstore", "Factions: finish a match on Bookstore with 5 downs or executions", SILVER},
+    {4, 42, "Bus Depot", "Factions: finish a match on Bus Depot with 5 downs or executions", SILVER},
+    {4, 43, "Hometown", "Factions: finish a match on Hometown with 5 downs or executions", SILVER},
+    {4, 44, "Suburbs", "Factions: finish a match on Suburbs with 5 downs or executions", SILVER},
+    {4, 45, "Forsaken Supply Raider", "Factions: finish a Supply Raid on an Abandoned Territories map", BRONZE},
+    {4, 46, "Forsaken Survivalist", "Factions: finish a Survivors match on an Abandoned Territories map", BRONZE},
+    {4, 47, "Forsaken Interrogator", "Factions: finish an Interrogation on an Abandoned Territories map", BRONZE},
+    {4, 48, "Completed Grounded Mode", "Finish the game in Grounded mode", GOLD},
+    {4, 49, "Completed Grounded Mode Plus", "Finish New Game Plus in Grounded mode", GOLD},
 };
 
-const char *const GAMES[] = {"", "Uncharted: Drake's Fortune", "Uncharted 2: Among Thieves", "Uncharted 3: Drake's Deception"};
+const char *const GAMES[] = {"", "Uncharted: Drake's Fortune", "Uncharted 2: Among Thieves", "Uncharted 3: Drake's Deception",
+                              "The Last of Us Remastered"};
+constexpr int LAST = 4;        // The Last of Us: its game calls its only list 0, and it has its own folder
+constexpr int LAST_BASE = 24;  // its platinum needs the trophies before this one, not its DLCs'
 
 std::string utf8(const fs::path &p) {
     const auto s = p.u8string();
@@ -207,14 +261,17 @@ std::string utf8(const fs::path &p) {
 
 std::string list_file(int list) {
     char name[32];
-    std::snprintf(name, sizeof(name), "trophy%02d", list);
+    std::snprintf(name, sizeof(name), "trophy%02d", list == LAST ? 0 : list);
     return name;
 }
 
 // the earned trophies of a list: id -> the time it was earned (seconds since 1970)
+fs::path earned_file(const fs::path &user, int list) {
+    return (list == LAST ? user / "tlou" : user) / "trophy" / (list_file(list) + ".txt");
+}
 std::map<int, long long> earned(const fs::path &user, int list) {
     std::map<int, long long> got;
-    std::ifstream in(user / "trophy" / (list_file(list) + ".txt"));
+    std::ifstream in(earned_file(user, list));
     int id = 0;
     long long when = 0;
     while (in >> id >> when)
@@ -224,7 +281,7 @@ std::map<int, long long> earned(const fs::path &user, int list) {
         bool all = true;
         long long last = 0;
         for (const Trophy &t : TROPHIES)
-            if (t.list == list && t.id) {
+            if (t.list == list && t.id && (list != LAST || t.id < LAST_BASE)) {
                 const auto it = got.find(t.id);
                 all = all && it != got.end();
                 if (it != got.end() && it->second > last) last = it->second;
@@ -291,16 +348,17 @@ void copy_pictures(const fs::path &pack, const fs::path &folder) {
 
 }  // namespace
 
-Value lists(const std::string &user_dir, const std::string &game_dir, const std::string &pictures_dir) {
+Value lists(const std::string &user_dir, const std::string &game_dir, const std::string &last_dir, const std::string &pictures_dir) {
     const fs::path user = port::path_utf8(user_dir), pictures = port::path_utf8(pictures_dir);
     Value out;
     out.kind = Value::Array;
-    for (int list = 1; list <= 3; ++list) {
+    for (int list = 1; list <= (last_dir.empty() ? 3 : LAST); ++list) {
+        const std::string &dir = list == LAST ? last_dir : game_dir;
         const std::map<int, long long> got = earned(user, list);
         const fs::path folder = pictures / list_file(list);
         std::error_code ec;
-        if (!game_dir.empty() && !fs::exists(folder / "TROP000.PNG", ec))
-            copy_pictures(port::path_utf8(game_dir) / "sce_sys" / "trophy" / (list_file(list) + ".trp"), folder);
+        if (!dir.empty() && !fs::exists(folder / "TROP000.PNG", ec))
+            copy_pictures(port::path_utf8(dir) / "sce_sys" / "trophy" / (list_file(list) + ".trp"), folder);
         Value trophies;
         trophies.kind = Value::Array;
         for (const Trophy &t : TROPHIES) {
@@ -330,9 +388,9 @@ Value lists(const std::string &user_dir, const std::string &game_dir, const std:
 bool reset(const std::string &user_dir, int list, std::string &error) {
     const fs::path user = port::path_utf8(user_dir), kept = user / "trophy-reset";
     const long long now = (long long)std::time(nullptr);
-    for (int l = 1; l <= 3; ++l) {
+    for (int l = 1; l <= LAST; ++l) {
         if (list && l != list) continue;
-        const fs::path file = user / "trophy" / (list_file(l) + ".txt");
+        const fs::path file = earned_file(user, l);
         std::error_code ec;
         if (!fs::exists(file, ec)) continue;
         fs::create_directories(kept, ec);

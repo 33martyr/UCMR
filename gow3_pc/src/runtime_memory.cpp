@@ -688,11 +688,14 @@ static int direct_range_allocated(uint64_t phys, uint64_t size) {
 }
 
 /* The size the game is told; GOW3_DMEM_REPORT_MB sets it below the pool. The Last of Us Remastered expects 4608 MiB
- * and takes any other size for a development kit, for which it reserves a debug area that does not fit. */
+ * and takes any other size for a development kit, for which it reserves a debug area that does not fit; with the memory
+ * layout of a PS4 Pro (runtime_tlou_settings.cpp) it expects 5120 MiB. */
+static uint64_t direct_told_mb;
+void runtime_direct_size_told(uint32_t megabytes) { direct_told_mb = megabytes; }
 static ABI uint64_t direct_size(void) {
     static const uint64_t told = [] {
         const char *env = getenv("GOW3_DMEM_REPORT_MB");
-        const uint64_t size = env ? strtoull(env, NULL, 10) * 1024 * 1024 : 0;
+        const uint64_t size = (direct_told_mb ? direct_told_mb : env ? strtoull(env, NULL, 10) : 0) * 1024 * 1024;
         return size && size <= POOL_SIZE ? size : POOL_SIZE;
     }();
     return told;

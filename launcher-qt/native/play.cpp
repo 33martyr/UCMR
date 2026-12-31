@@ -134,16 +134,17 @@ Value play_env(const Value &config, const std::wstring &user_dir) {
     std::wstring voice_file = user_dir;
     if (!voice_file.empty() && voice_file.back() != L'\\' && voice_file.back() != L'/') voice_file += port::sep;
     set("UNCHARTED_VOICE_SETTINGS", utf8(voice_file + L"voice-settings.txt"));
-    // Per-game values go out for all three titles, because a game can switch to another one from the Collection
+    // Per-game values go out for every title, because a game can switch to another one from the Collection
     // menu without the launcher. GOW3_VBLANK_HZ is cleared: the starter sets it for whichever game it launches,
     // from that game's settings file, when the frame rate is above 60.
     remove("GOW3_VBLANK_HZ");
     const Value *games = config.get("games");
-    for (const char *key : {"u1", "u2", "u3"}) {
+    for (const char *key : {"u1", "u2", "u3", "tlou"}) {
+        if (!std::strcmp(key, "tlou") && !(games && games->get(key))) continue;   // only the Collection's three are required
         const Value *settings = games ? games->get(key) : nullptr;
         if (!settings) throw std::string("KeyError: '") + key + "'";
         std::string upper = key;
-        upper[0] = 'U';
+        for (char &c : upper) if (c >= 'a' && c <= 'z') c -= 32;
         // An upscaler makes the render size smaller than the picked resolution, which then becomes the output size.
         std::vector<char> buf(1 << 15);
         std::string upscaler, fsr1 = "0";

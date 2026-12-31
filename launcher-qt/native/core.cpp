@@ -3,7 +3,7 @@
 // online section and the multiplayer imports. The Qt window (launcher-qt) runs it in its own process and talks to it
 // with JSON messages:
 //
-//   un_core_open(root, args_json)        once; args: {"direct": "u1" | "u2" | "u3" | null} (--play: the game starts
+//   un_core_open(root, args_json)        once; args: {"direct": "u1" | "u2" | "u3" | "tlou" | null} (--play: the game starts
 //                                        at once and the launcher ends with it)
 //   un_core_send(message_json, out, cap) one request ({"op": ...}: model, config, ini, game_setting, ini_all, call, act,
 //                                        game, playgame, tab, play, update, answer, close); out: a JSON array of
@@ -1621,10 +1621,10 @@ std::string menu_keys() {
     }
     return key + " or L2 + R3";
 }
-// the line under "ready to play": the menu's keys, and for Uncharted 2 and 3 whether cheats keep multiplayer off
+// the line under "ready to play": the menu's keys, and for a game with multiplayer whether cheats keep multiplayer off
 std::string ready_detail() {
     std::string d = "During play, " + menu_keys() + " shows the in-game menu.";
-    if ((game_key() == "u2" || game_key() == "u3") && cheats_block_mp())
+    if (game_key() != "u1" && cheats_block_mp())
         d += " Cheats are on without the cheat password: no multiplayer, only the campaign.";
     return d;
 }
@@ -2671,7 +2671,7 @@ Value detect_specs(const std::string &logs) {
 }
 // how the game's settings held up in its last run (display.cpp un_perf_measure on its boot.log); {} without a log
 Value measure_last_run(const std::string &game) {
-    const char *folder = game == "u1" ? "uncharted" : game == "u2" ? "big2-ps4_Shipping" : "big3-ps4_Shipping";
+    const char *folder = game == "u1" ? "uncharted" : game == "u2" ? "big2-ps4_Shipping" : game == "tlou" ? "tlou" : "big3-ps4_Shipping";
     const std::string log = join(join(join(g.data, "analysis"), folder), "boot.log");
     Value measured;
     if (!json::parse(text_call([&](char *o, int c) { return un_perf_measure(port::arg(log).c_str(), o, c); }).second, measured) ||
@@ -2729,7 +2729,7 @@ Value default_game_settings() {
     d.set("preset", Value::text("medium"));
     d.set("resolution", Value::text("1920x1080"));
     d.set("aspect", Value::text("16:9"));
-    d.set("multithreaded", Value::boolean(false));
+    d.set("multithreaded", Value::boolean(tlou()));   // The Last of Us needs it for its frame rate
     d.set("save_profile", Value::text("1"));
     d.set("async_readback", Value::boolean(false));
     return d;
@@ -2782,10 +2782,12 @@ std::string launcher_script() { return join(join(g.root, "launcher"), "uncharted
 Value games_list() {
     Value list = array();
     for (auto &game : g.games.items) {
-        if (text(game, "key") == "tlou") continue;   // the shortcuts' and Steam's names and pictures are the Collection's
+        const bool last = text(game, "key") == "tlou";   // The Last of Us: with its own folder set, and its own pictures
+        if (last && !is_tlou_dir(tlou_dir())) continue;
         Value e = Value::object();
         e.set("key", Value::text(text(game, "key")));
         e.set("name", Value::text(text(game, "name")));
+        if (last) e.set("dir", Value::text(tlou_dir()));
         list.items.push_back(std::move(e));
     }
     return list;
@@ -2804,8 +2806,9 @@ void run_action(const std::string &name, const Value &value, long long step, con
     state.set("root", Value::text(g.root));
     state.set("data", Value::text(g.data));
     // The Last of Us keeps its saves in a folder of its own (start.cpp, --user)
-    state.set("user_dir", Value::text(name == "open_saves" && tlou() ? join(g.user_dir, "tlou") : g.user_dir));
-    state.set("game_dir", Value::text(game_dir()));
+    const bool own = tlou() && (name == "open_saves" || name == "import_ps4_save");
+    state.set("user_dir", Value::text(own ? join(g.user_dir, "tlou") : g.user_dir));
+    state.set("game_dir", Value::text(own ? tlou_dir() : game_dir()));
     state.set("game_running", Value::boolean(g.playing));
     state.set("wine", Value::boolean(g.wine));
     state.set("python", Value::text(python_exe()));
@@ -3174,7 +3177,7 @@ void start_game(std::function<void(bool)> done, const std::string &overlay) {
         // Factions online: the library that links the players over RPCN (gow3_pc/src/runtime_tlou_rooms.cpp)
         const std::string online_lib = join(join(g.u3mp_dir, "online"), port::library_name("u2_online"));
         env.push_back({"UNCHARTED_TLOU_ONLINE_LIB", is_file(online_lib) ? Value::text(online_lib) : Value::null()});
-        online_env(env, "tlou");
+        if (!cheats_block_mp()) online_env(env, "tlou");   // a cheat on without the cheat password: the campaign only
     } else {
         u3_env(env);
         u2_env(env, overlay);
@@ -3261,7 +3264,6 @@ void play(std::function<void(bool)> done = nullptr) {
             follow_ini();   // reload first so a stale copy can't overwrite what the in-game menu saved
             Value all = Value::object();
             for (auto &f : g.ini_defaults.fields) all.set(f.first, g.ini.get(f.first) ? *g.ini.get(f.first) : f.second);
-            if (tlou() && text(all, "fps_limit") != "30") all.set("fps_limit", Value::text("60"));   // it runs at 60 at most
             save_ini(all);
             write_config();
             if (tlou()) { start_game(done, ""); return; }   // no multiplayer files to put in place
@@ -3372,16 +3374,7 @@ bool tab_locked(const std::string &name) {
            !setup_complete();
 }
 
-// the tabs whose settings are the Collection's alone, hidden while The Last of Us is selected
-bool tab_hidden(const std::string &name) {
-    if (!tlou()) return false;
-    for (const char *t : {"cheats", "experimental", "trophies"})
-        if (name == t) return true;
-    return false;
-}
-
 void show_tab(std::string name, bool save) {
-    if (tab_hidden(name)) name = "overview";
     if (tab_locked(name)) name = "setup";
     if (!mp_tab_game(name).empty()) name = mp_tab();
     g.tab = name;
@@ -3426,7 +3419,7 @@ Value chrome() {
         e.set("name", Value::text(t[0]));
         e.set("label", Value::text(t[1]));
         const std::string name = t[0];
-        e.set("visible", Value::boolean(tab_hidden(name) ? false : mp_tab_game(name).empty() || name == mp_tab()));
+        e.set("visible", Value::boolean(mp_tab_game(name).empty() || name == mp_tab()));
         e.set("selected", Value::boolean(name == g.tab));
         e.set("locked", Value::boolean(tab_locked(name)));
         tabs.items.push_back(std::move(e));
@@ -4683,20 +4676,22 @@ Value release_notes_state() {
     return s;
 }
 
-// TROPHIES (trophies.cpp): the three games' trophies with what this player earned, read again every 2 seconds while the
+// TROPHIES (trophies.cpp): the games' trophies with what this player earned, read again every 2 seconds while the
 // tab is open (a trophy earned in a running game shows up); the pictures are copied out of the game's trophy packs once
 std::string trophy_pictures_dir() { return join(join(g.data, "analysis"), "trophy-pictures"); }
 Value trophies_state() {
-    return cached("trophies", game_dir(), 2000, [] { return trophies::lists(g.user_dir, game_dir(), trophy_pictures_dir()); });
+    const std::string last = is_tlou_dir(tlou_dir()) ? tlou_dir() : "";   // The Last of Us, once its folder is set
+    return cached("trophies", game_dir() + "|" + last, 2000,
+                  [last] { return trophies::lists(g.user_dir, game_dir(), last, trophy_pictures_dir()); });
 }
 
-// TROPHIES' Reset: forgets the earned trophies of one game (list 1-3) or of all three (0), after a question; not while
+// TROPHIES' Reset: forgets the earned trophies of one game (list 1-4) or of all (0), after a question; not while
 // a game runs, since the running game keeps its earned trophies and would write them again
 void reset_trophies(int list) {
     if (g.playing) return tell("warning", "Please close the game first, then reset the trophies.");
-    const char *const games[] = {"all three games", "Uncharted: Drake's Fortune", "Uncharted 2: Among Thieves",
-                                 "Uncharted 3: Drake's Deception"};
-    if (list < 0 || list > 3) list = 0;
+    const char *const games[] = {is_tlou_dir(tlou_dir()) ? "all games" : "all three games", "Uncharted: Drake's Fortune",
+                                 "Uncharted 2: Among Thieves", "Uncharted 3: Drake's Deception", "The Last of Us Remastered"};
+    if (list < 0 || list > 4) list = 0;
     ask("yesno",
         std::string("Reset the trophies of ") + games[list] + "? Every earned trophy of " + (list ? "this game" : "these games") +
             " is marked as not earned again.\n\nYour saves stay as they are. A copy of the trophy list is kept in "
@@ -6186,6 +6181,12 @@ void start(const std::string &root, const Value &args) {
         auto t = text_call([&](char *o, int c) { return un_config_read(cf.c_str(), pf.c_str(), ud.c_str(), g.wine ? 1 : 0, o, c); });
         Value cfg;
         if (json::parse(t.second, cfg) && cfg.is_object()) g.config = cfg;
+    }
+    // the folders picked in RecompLauncher (recomplauncher.json): each only when it holds that game
+    for (const char *key : {"game_dir", "tlou_dir", "tlou_update_dir"}) {
+        const std::string folder = text(args, key).empty() ? "" : as_path(text(args, key));
+        const bool last = std::string(key) == "tlou_dir";
+        if (last ? is_tlou_dir(folder) : is_game_dir(folder)) g.config.set(key, Value::text(folder));
     }
     if (!game_entry(game_key())) g.config.set("game", Value::text("u1"));
     if (fresh && g.direct.empty()) g.config.set("auto_setup_pending", Value::boolean(true));

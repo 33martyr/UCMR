@@ -273,9 +273,12 @@ Value cheat_password_row() {
 Value page_cheats(const State &state) {
     const Value &config = state.config;
     Value items = array();
+    const bool last = is_tlou(state);
     items.items.push_back(label("native:cheats:intro",
-                                "Switches the developers built into the games. They take effect at once, also in a game "
-                                "that runs, and require update 1.02.",
+                                last ? "Switches the developers built into the game. They take effect at once, also while it "
+                                       "runs, with or without its update."
+                                     : "Switches the developers built into the games. They take effect at once, also in a game "
+                                       "that runs, and require update 1.02.",
                                 MUTED, CARD, 9));
     if (cheats_unlocked(state))
         items.items.push_back(label("native:cheats:password",
@@ -286,6 +289,16 @@ Value page_cheats(const State &state) {
     std::vector<std::vector<std::string>> cheats = cheat_list();
     std::stable_partition(cheats.begin(), cheats.end(), [](const auto &c) { return c[3] != "debug"; });
     for (auto &cheat : cheats) {
+        if (last) {   // The Last of Us: the switches it has (runtime_env.cpp build_tlou), in its own words
+            if (cheat[0] == "grenades" || cheat[0] == "onehit") continue;
+            cheat[2] = cheat[0] == "invincible" ? "You cannot be hurt."
+                       : cheat[0] == "ammo"     ? "Unlimited ammunition."
+                       : cheat[0] == "noreload" ? "The current magazine stays full."
+                                                : "Turns on the game's own debug mode. Hold L3, then press Options for the Dev Menu "
+                                                  "(Xbox: left stick click + Start; keyboard: Left Shift + Esc) or the touchpad "
+                                                  "for the Quick Menu (Xbox: left stick click + Back; keyboard: Left Shift + Tab); "
+                                                  "the same again closes it.";
+        }
         if (items.items.size() > 1u) items.items.push_back(separator());
         const std::string key = "cheat_" + cheat[0];
         items.items.push_back(row("native:cheats:row:" + key, cheat[1], cheat[2],
@@ -293,9 +306,9 @@ Value page_cheats(const State &state) {
     }
     items.items.push_back(separator());
     items.items.push_back(row("native:cheats:row:game_speed", "Game speed",
-                              "Slows the game down or speeds it up, with the presets of the games' own Clock menus. "
-                              "Works without debug mode, in all three games; like the switches, multiplayer with a "
-                              "speed other than Normal needs the cheat password.",
+                              std::string("Slows the game down or speeds it up, with the presets of the games' own Clock menus. "
+                                          "Works without debug mode") + (last ? "" : ", in all three games") +
+                                  "; like the switches, multiplayer with a speed other than Normal needs the cheat password.",
                               choice("native:cheats:game_speed", Value::text(config_str(state, "game_speed", "1")),
                                      GAME_SPEEDS, "")));
     Value page = array();
@@ -304,7 +317,7 @@ Value page_cheats(const State &state) {
         items.items.push_back(cheat_password_row());
     }
     page.items.push_back(section("native:cheats", "Developer switches", std::move(items)));
-    page.items.push_back(unlocks_section(state));   // the right column
+    if (!last) page.items.push_back(unlocks_section(state));   // the right column
     return page;
 }
 
@@ -420,15 +433,17 @@ Value page_performance(const State &state) {
     const Value *screen_hz = state.specs.get("screen_hz");   // the window's screen (Auto setup's look at the PC), else the OS
     const int hz = screen_hz && screen_hz->kind == Value::Int && screen_hz->i > 1 ? (int)screen_hz->i : un_monitor_refresh_hz();
     rate.items.push_back(row(p + "row:fps_limit", "Frame rate limit",
-                             "60 FPS is what the games were designed for. Higher settings run smoother but are "
-                             "experimental; if a game starts running too fast or Nate falls through the world, set it "
+                             std::string("60 FPS is what the games were designed for. Higher settings run smoother but are "
+                                         "experimental; if a game starts running too fast or ") +
+                                 (is_tlou(state) ? "something looks wrong" : "Nate falls through the world") + ", set it "
                              "back to 60. Using VSync, the smoothest choice is your monitor's refresh rate (" +
                                  std::to_string(hz) + " Hz).",
                              choice(p + "fps_limit", ini_value(state, "fps_limit"), fps_options(), "60")));
     rate.items.push_back(separator());
     rate.items.push_back(row(p + "row:frames_queued", "Frames queued",
-                             "Use 1. With 2, busy scenes can squeeze out a little extra FPS, but in Uncharted 2 it "
-                             "makes characters stand slightly off the ground.",
+                             std::string("Use 1. With 2, busy scenes can squeeze out a little extra FPS") +
+                                 (is_tlou(state) ? "."
+                                                 : ", but in Uncharted 2 it makes characters stand slightly off the ground."),
                              choice(p + "frames_queued", ini_value(state, "frames_queued"), FRAMES_QUEUED, "1")));
     page.items.push_back(section(p + "rate", "Frame rate", std::move(rate)));
 
@@ -441,11 +456,16 @@ Value page_performance(const State &state) {
     const Value *settings = game_settings(state);
     const Value *mt = settings ? settings->get("multithreaded") : nullptr;
     cpu.items.push_back(row(p + "row:multithreaded", "Render on two threads (experimental)",
-                            "Moves frame preparation onto a second CPU core. That pays off when the processor is the "
-                            "bottleneck, which happens mostly in Uncharted 2 and 3; Uncharted 3 enables it by "
-                            "default, and it should be paired with Frames queued at 1. If loading screens hang, "
-                            "disable it. Drake's Fortune ignores this setting.",
+                            is_tlou(state)
+                                ? "Moves frame preparation onto a second CPU core. The Last of Us keeps the processor busy, "
+                                  "so this is on by default; pair it with Frames queued at 1. If loading screens hang, "
+                                  "disable it."
+                                : "Moves frame preparation onto a second CPU core. That pays off when the processor is the "
+                                  "bottleneck, which happens mostly in Uncharted 2 and 3; Uncharted 3 enables it by "
+                                  "default, and it should be paired with Frames queued at 1. If loading screens hang, "
+                                  "disable it. Drake's Fortune ignores this setting.",
                             toggle(p + "multithreaded", mt && mt->truthy())));
+    if (!is_tlou(state)) {   // the Collection's own helper threads (patch_tables.cpp)
     cpu.items.push_back(separator());
 #ifdef __APPLE__
     const char *waiting = "Decides what the game's helper threads do between tasks. With Sleep they pause, saving "
@@ -461,6 +481,7 @@ Value page_performance(const State &state) {
     cpu.items.push_back(row(p + "row:job_sleep", "Waiting game threads", waiting,
                             choice(p + "job_sleep", Value::text(config_choice(state, "job_sleep", "auto", JOB_SLEEP)),
                                    JOB_SLEEP, "auto")));
+    }
     page.items.push_back(section(p + "cpu", "Processor", std::move(cpu)));
 
     // the section keeps its id ("vram"): pages that move its rows look it up by that. Lower video memory use: read by
@@ -678,18 +699,20 @@ Value page_display(const State &state) {
                       choice(p + "aspect", Value::text(aspect), display_table("aspects"), "")));
     const Options resolutions = rows_of(native_text([&](char *o, int c) { return un_resolution_options(aspect.c_str(), o, c); }));
     res.push_back(row(p + "row:resolution", "Resolution",
-                      "Higher means a sharper image and more work for the graphics card; the PS4 itself ran at "
-                      "1080p. When upscaling is on, the game works on a smaller image and scales it up to this "
-                      "size. Crashes above 1080p? Drop back to 1080p. Drake's Fortune caps its own image at 1620p "
-                      "and scales up beyond that.",
+                      std::string("Higher means a sharper image and more work for the graphics card; the PS4 itself ran at "
+                                  "1080p. When upscaling is on, the game works on a smaller image and scales it up to this "
+                                  "size. Crashes above 1080p? Drop back to 1080p. ") +
+                          (is_tlou(state) ? "Any size other than 1080p needs update 1.11; without it the game renders at 1080p."
+                                          : "Drake's Fortune caps its own image at 1620p and scales up beyond that."),
                       choice(p + "resolution", settings && settings->get("resolution") ? *settings->get("resolution")
                                                                                        : Value::null(),
                              resolutions, "")));
     if (sizes.second.empty())   // with upscaling, the quality row's note shows the sizes instead
         res.push_back(label(p + "render_size", "Render size: " + times(sizes.first), GOLD, CARD, 9));
     res.push_back(row(p + "row:upscaling", "Upscaling",
-                      "For higher FPS, each frame is made at a lower resolution and then scaled up; the HUD and "
-                      "menus are still drawn at full resolution. FSR 1 costs the least and runs on every card. "
+                      std::string("For higher FPS, each frame is made at a lower resolution and then scaled up") +
+                          (is_tlou(state) ? ". " : "; the HUD and menus are still drawn at full resolution. ") +
+                      "FSR 1 costs the least and runs on every card. "
                       "FSR 3.1, FSR 4 (newer cards; on Windows AMD Radeon only) and DLSS (NVIDIA RTX cards) also "
                       "reuse information from previous frames, "
                       "which adds detail and handles anti-aliasing for you. You can switch it in the in-game menu "
@@ -1269,8 +1292,9 @@ Value page_setup(const State &state) {
         tlou_line(items, "game_dir");
         for (auto &v : status_line("tlou_game", check_of("game_check"))) items.push_back(std::move(v));
     };
-    auto tlou_quality_step = [&](std::vector<Value> &items) {   // its picture is always the PS4's 1080p
-        step_text(items, "tlou_quality_text", "The game draws the PS4's own 1080p picture, so its quality level is the frame rate.");
+    auto tlou_quality_step = [&](std::vector<Value> &items) {
+        step_text(items, "tlou_quality_text", "Pick the frame rate the game aims for. The resolution, upscaling and every other "
+                                                "setting are on the Video tab.");
         Value line = array();
         const std::string fps = str_or(lines.get("fps"), "60");
         for (auto &[value, title, text] : {std::array<const char *, 3>{"60", "60 FPS", "Smooth, for most PCs"},
@@ -1835,9 +1859,17 @@ const ConfigToggle LAUNCHER_TOGGLES[] = {
      "Points the torch wherever Nate aims. With it off, the torch follows the camera as it did on the PS4. Requires "
      "update 1.02."}};
 
+// a text of these tables without what holds for the Collection only (The Last of Us needs no update for its switches)
+std::string own_text(const State &state, std::string text) {
+    if (is_tlou(state))
+        for (const char *part : {" (Uncharted 2 and 3)", " Requires update 1.02.", " in all three games"})
+            if (const size_t at = text.find(part); at != std::string::npos) text.erase(at, std::strlen(part));
+    if (const size_t at = text.find("Lists the Collection"); is_tlou(state) && at != std::string::npos) text.replace(at, 20, "Lists the launcher");
+    return text;
+}
 template <size_t N> void add_toggles(std::vector<Value> &rows, const State &state, const ConfigToggle (&list)[N]) {
     for (auto &t : list)
-        rows.push_back(row(std::string("native:advanced:row:") + t.key, t.title, t.hint,
+        rows.push_back(row(std::string("native:advanced:row:") + t.key, own_text(state, t.title), own_text(state, t.hint),
                            toggle(std::string("native:advanced:") + t.key, config_bool(state, t.key, t.fallback))));
 }
 
@@ -1895,7 +1927,7 @@ Value folded_group(const std::string &id, const std::string &title, std::vector<
 // one of ADVANCED's launcher.json toggles, by key, as its row
 Value toggle_row(const State &state, const std::string &key) {
     auto make = [&](const ConfigToggle &t) {
-        return row(std::string("native:advanced:row:") + t.key, t.title, t.hint,
+        return row(std::string("native:advanced:row:") + t.key, own_text(state, t.title), own_text(state, t.hint),
                    toggle(std::string("native:advanced:") + t.key, config_bool(state, t.key, t.fallback)));
     };
     for (auto &t : EXTRA_QUALITY) if (key == t.key) return make(t);
@@ -1946,8 +1978,8 @@ Value page_advanced(const State &state) {
 
     std::vector<Value> extra;
     extra.push_back(row(p + "row:anisotropy", "Texture filtering",
-                        "Sharpens floor and wall textures viewed at a slant in all three games, at almost no frame "
-                        "rate cost even at 16x. Game keeps the PS4's filtering.",
+                        own_text(state, "Sharpens floor and wall textures viewed at a slant in all three games, at almost no frame "
+                        "rate cost even at 16x. Game keeps the PS4's filtering."),
                         choice(p + "anisotropy", Value::text(config_str(state, "anisotropy", "0")), ANISOTROPY, "16")));
     add_toggles(extra, state, EXTRA_QUALITY);
     page.items.push_back(section(p + "extra", "Extra quality", with_separators(std::move(extra))));
@@ -2039,14 +2071,13 @@ Value page_tools(const State &state) {
     const std::string p = "native:tools:";
     Value page = array();
     for (auto &sec : tool_sections()) {
-        if (is_tlou(state) && std::string(sec.title) != "Troubleshooting") continue;   // shortcuts, Steam and PS4 saves are the Collection's
         Value line = array();
         for (auto &b : sec.buttons) line.items.push_back(packed(button(p + b.action, b.label, "secondary"), "left"));
         std::vector<Value> items;
         items.push_back(box(p + "box:" + sec.title, "h", std::move(line)));
         Value list = array();
         for (auto &i : items) list.items.push_back(std::move(i));
-        page.items.push_back(section_with_note(p + sec.title, sec.title, sec.note, std::move(list)));
+        page.items.push_back(section_with_note(p + sec.title, sec.title, own_text(state, sec.note), std::move(list)));
     }
     return page;   // the credits are on LAUNCHER
 }
@@ -3892,13 +3923,6 @@ const std::vector<std::string> U2MP_BUTTONS = {"ps3:choose", "ps3:clear", "data:
 // GRAPHICS: DISPLAY's resolution and picture (with the stable extras), PERFORMANCE's frame rate and the counter; the
 // settings fewer players touch are folded away. The experimental ones are on EXPERIMENTAL.
 Value page_graphics(const State &state) {
-    if (is_tlou(state)) {   // its picture is the PS4's 1080p at up to 60 fps: only the window and the last pass over it
-        Value display = page_display(state);
-        Value page = array();
-        page.items.push_back(take_section(display, "native:display:picture"));
-        page.items.push_back(take_section(display, "native:display:counter"));
-        return page;
-    }
     Value display = page_display(state), perf = page_performance(state), advanced = page_advanced(state);
     Value page = array();
     for (auto &item : perf.items)   // the "★ = recommended" note
@@ -3944,7 +3968,7 @@ Value page_game(const State &state) {
     Value game = take_section(advanced, "native:advanced:game");
     if (is_tlou(state)) {
         Value own = array();
-        for (const char *key : {"language", "menu_shortcut"}) own.items.push_back(take_row(game, std::string("native:advanced:row:") + key));
+        for (const char *key : {"save_profile", "language", "menu_shortcut"}) own.items.push_back(take_row(game, std::string("native:advanced:row:") + key));
         for (auto &r : own.items)
             if (str_or(r.get("id"), "") == "native:advanced:row:language")
                 r.set("hint", Value::text("The system language the game starts with: menus and subtitles, and speech where your copy has it."));
@@ -4237,12 +4261,12 @@ Value page_experimental(const State &state) {
 
 // ------------------------------------------------------------------------------------------------ trophies
 
-// TROPHIES: the three games' trophies with what this player earned (core.cpp trophies_state: [{"list", "game",
+// TROPHIES: the games' trophies with what this player earned (core.cpp trophies_state: [{"list", "game",
 // "trophies": [{"id", "name", "text", "grade", "earned", "date", "picture"}]}]). The filters (game, grade, earned or
 // not) are kept in the window's ui state while the tab is open; Reset forgets the earned trophies of the game shown, or
-// of all three, after a question (core.cpp reset_trophies).
+// of all of them, after a question (core.cpp reset_trophies).
 const std::vector<std::pair<std::string, std::string>> TROPHY_GAMES = {
-    {"all", "All"}, {"1", "Uncharted 1"}, {"2", "Uncharted 2"}, {"3", "Uncharted 3"}};
+    {"all", "All"}, {"1", "Uncharted 1"}, {"2", "Uncharted 2"}, {"3", "Uncharted 3"}, {"4", "The Last of Us"}};
 const std::vector<std::pair<std::string, std::string>> TROPHY_GRADES = {
     {"all", "All"}, {"platinum", "Platinum"}, {"gold", "Gold"}, {"silver", "Silver"}, {"bronze", "Bronze"}};
 const std::vector<std::pair<std::string, std::string>> TROPHY_STATES = {
@@ -4280,6 +4304,7 @@ Value page_trophies(const State &state) {
         page.items.push_back(section(p + "trophies", "Trophies", std::move(items)));
         return page;
     }
+    const bool four = state.trophies.items.size() > 3;   // with The Last of Us, once its folder is set
     // each game's count of earned trophies
     std::vector<Value> totals;
     for (const Value &g : state.trophies.items) {
@@ -4298,13 +4323,16 @@ Value page_trophies(const State &state) {
     Value summary = with_separators(std::move(totals));
     summary.items.insert(summary.items.begin(),
                          label(p + "intro",
-                               "The trophies you earned in the three games on this PC. The pictures come from your "
+                               std::string("The trophies you earned in ") + (four ? "your" : "the three") +
+                                   " games on this PC. The pictures come from your "
                                "game's own trophy files.",
                                MUTED, CARD, 9));
     page.items.push_back(section(p + "trophies", "Trophies", std::move(summary)));
     // the filters and the reset
     std::vector<Value> filters;
-    filters.push_back(row(p + "row:game", "Game", "", choice(p + "game", Value::text(game), TROPHY_GAMES, "")));
+    auto games = TROPHY_GAMES;
+    if (!four) games.pop_back();
+    filters.push_back(row(p + "row:game", "Game", "", choice(p + "game", Value::text(game), games, "")));
     filters.push_back(row(p + "row:grade", "Type", "", choice(p + "grade", Value::text(grade), TROPHY_GRADES, "")));
     filters.push_back(row(p + "row:status", "Status", "", choice(p + "status", Value::text(shown), TROPHY_STATES, "")));
     filters.push_back(row(p + "row:reset", game == "all" ? "Reset all trophies" : "Reset this game's trophies",

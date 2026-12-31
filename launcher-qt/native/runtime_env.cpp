@@ -481,10 +481,116 @@ std::string game_version(const std::string &game) {
 #endif
 }
 
+// ------------------------------------------------------------------------------------------ settings of every game
+
+// Advanced -> Texture filtering. With GOW3_ANISOTROPY set, sampler.cpp lifts the anisotropy of mipmapped colour
+// textures to at least the chosen ratio. Measured cost in Uncharted 2: about 0% FPS.
+void texture_filtering(const Inputs &in, Env &env, std::vector<std::string> &prints) {
+    std::string aniso = orig(in, "UNCHARTED_ANISOTROPY", "0");
+    if (aniso == "2" || aniso == "4" || aniso == "8" || aniso == "16") {
+        env.setdefault("GOW3_ANISOTROPY", aniso);
+        prints.push_back("Texture filtering set to " + aniso + "x");
+    }
+}
+
+// The upscalers' files, and "off" for a player who has not picked one
+void upscaler_choice(const Inputs &in, Env &env) {
+    // Point the runtime at the FSR 4 model files if that folder exists. (AMD's FSR 4 DLLs and DLAA instead rely
+    // on their DLLs sitting next to Uncharted.exe.)
+    std::string fsr4 = join(in.root, "gow3_pc/fsr4_shaders");
+    if (is_dir(fsr4)) env.setdefault("GOW3_FSR4_DIR", fsr4);
+    // Left alone, the renderer would choose FSR 3. A settings file without an upscaler entry gets upscaler=off
+    // written into it, so nothing is used until the player picks something.
+    std::string config = env.get("GOW3_CONFIG");
+    bool found = false;
+    ini_value(config, "upscaler", found);
+    if (found) return;
+    std::string data, text;
+    bool readable = !exists(config) || read_file(config, data);
+    text = universal(utf8_replace(data));
+    if (!text.empty() && text.back() != '\n') text += "\n";
+    text += "upscaler=off\n";
+    std::string crlf;
+    for (char c : text) { if (c == '\n') crlf += "\r\n"; else crlf += c; }
+    if (!readable || !write_file(config, crlf)) env.setdefault("GOW3_UPSCALER", "off");
+}
+
+// Save profiles from the Advanced page (GitHub #66, added 24 Oct 2026). Choosing profile N signs in as PS4 user N,
+// which keeps its saves under analysis\uncharted-user\savedata\N. Profile 1 is the folder all earlier versions
+// used. A GOW3_USER_ID coming from outside the launcher (for tests) takes priority.
+void save_profile(const Inputs &in, Env &env) {
+    std::string profile = orig(in, "UNCHARTED_SAVE_PROFILE_" + upper(in.game_key), "1");
+    long long profile_n = digits_only(profile) ? std::strtoll(profile.c_str(), nullptr, 10) : 0;
+    bool profile_ok = digits_only(profile) && profile_n >= 1 && profile_n <= 16;
+    env.setdefault("GOW3_USER_ID", profile_ok ? profile : "1");
+}
+
+// analysis/uncharted-user/test-env.txt lets a tester try settings without rebuilding anything. Each KEY=VALUE line
+// (lines starting with # are ignored) replaces whatever was set up to this point.
+void test_env_file(const Inputs &in, Env &env, std::vector<std::string> &prints) {
+    std::string test_env = join(in.user, "test-env.txt");
+    if (!exists(test_env)) return;
+    std::string data;
+    if (!read_file(test_env, data)) throw Failure{"cannot read " + test_env};
+#ifdef _WIN32
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, data.data(), (int)data.size(), nullptr, 0) == 0 && !data.empty())
+        throw Failure{"test-env.txt is not UTF-8"};
+#else
+    if (utf8_replace(data) != data) throw Failure{"test-env.txt is not UTF-8"};   // a bad byte would have been replaced
+#endif
+    for (std::string line : lines_of(universal(data))) {
+        line = strip(line);
+        if (line.empty() || line[0] == '#' || line.find('=') == std::string::npos) continue;
+        size_t eq = line.find('=');
+        std::string key = strip(line.substr(0, eq)), value = strip(line.substr(eq + 1));
+        env.set(key, value);
+        prints.push_back("From test-env.txt: " + key + "=" + value);
+    }
+}
+
+// Frame dumps: at once (a start with --capture), else when a tester creates the trigger file
+void frame_dumps(const Inputs &in, Env &env, bool diagnostics, std::string &capture_dir, std::string &trigger) {
+    if (in.capture) {
+        capture_dir = join(in.out, "captures\\" + std::to_string(time_ns()));
+        make_dirs(capture_dir);
+        trigger = join(capture_dir, "trigger");
+        env.set("GOW3_FRAME_DUMP_TRIGGER", trigger);
+        env.set("GOW3_DUMP_DIR", capture_dir);
+        write_file(trigger, "");
+    } else if (diagnostics) {
+        // Image dumps only when requested: no trigger file exists at launch, so nothing is written until someone
+        // creates analysis/uncharted/dumps/trigger (and, optionally, guest-images.trigger with a list of addresses).
+        std::string dumps = join(in.out, "dumps");
+        make_dirs(dumps);
+        env.setdefault("GOW3_FRAME_DUMP_TRIGGER", join(dumps, "trigger"));
+        env.setdefault("GOW3_DUMP_DIR", dumps);
+    }
+}
+
+// One switch of GOW3_LIVE_POKE: "<name>:<entry>[,<entry>...]", joined to the list with ';'
+void add_switch(std::string &list, const std::string &name, const std::vector<std::string> &entries) {
+    list += (list.empty() ? "" : ";") + name + ":";
+    for (size_t i = 0; i < entries.size(); ++i) list += (i ? "," : "") + entries[i];
+}
+
+// The game speeds as switches; clock: the entry of the game's clock multiplier
+void add_speeds(std::string &list, const std::string &clock) {
+    for (const char *speed : {"0.2", "0.5", "1.75"}) {   // eight hex digits: the runtime writes the float's 32 bits
+        const float factor = std::strtof(speed, nullptr);
+        uint32_t bits = 0;
+        std::memcpy(&bits, &factor, sizeof bits);
+        char value[32];
+        std::snprintf(value, sizeof value, "=%08x/3f800000", bits);
+        add_switch(list, std::string("game_speed_") + speed, {clock + value});
+    }
+}
+
 // The Last of Us Remastered: what the runtime needs for it, apart from the Collection's settings below (their shader
-// numbers, pokes and readbacks belong to those games). It renders at 1920x1080 with the vblank unlimited.
-Env build_tlou(const Inputs &in) {
+// numbers, pokes and readbacks belong to those games). Its switches are rows of the debug menus the game still holds
+// (gow3_pc/src/runtime_tlou_settings.cpp), so they work with every version of the game.
+Env build_tlou(const Inputs &in, std::vector<std::string> &prints, std::string &capture_dir, std::string &trigger) {
     Env env = in.original;
+    const bool diagnostics = env.get("UNCHARTED_DIAGNOSTICS", "1") != "0";
     env.set("UNCHARTED_GAME", in.game_key);   // switches on its functions and fixes (gow3_pc/src/runtime_tlou.cpp)
     std::string version;
     for (const std::string &file : {join(in.root, "VERSION"), join(join(in.root, "tools"), "VERSION")})
@@ -496,15 +602,68 @@ Env build_tlou(const Inputs &in) {
     env.set("GOW3_GPU_USER_DIR", in.user);
     env.set("GOW3_CONFIG", join(in.user, "probe-" + in.game_key + ".ini"));
     env.set("GOW3_LOADEXEC_FILE", in.loadexec);
+    env.set("GOW3_TOGGLE_FILE", join(in.user, "disabled-optimizations.txt"));
     const std::string pad_file = join(in.user, "probe-pad.txt");
     write_file(pad_file, "");
     env.set("GOW3_PAD_FILE", pad_file);
+    // Video -> Render resolution: the game's own size table holds it (update 1.11), and the larger memory of its PS4 Pro
+    // mode holds the larger pictures. The window is scaled from it: FSR 1 when the player chose a larger output.
+    const std::string render = std::to_string(in.render_w) + "x" + std::to_string(in.render_h);
+    if (in.render_w != 1920 || in.render_h != 1080) {
+        env.set("UNCHARTED_TLOU_SIZE", render);
+        env.setdefault("GOW3_DMEM_MB", "5632");
+        env.set("GOW3_MOVIE_SIZE", render);
+    }
+    if (lower(orig(in, "UNCHARTED_OUTPUT_RES_TLOU")).find('x') != std::string::npos) env.setdefault("GOW3_FSR1", "1");
+    // Temporal anti-aliasing at the render resolution, as for the Collection: the game's camera velocity pass, the first
+    // step after the lit scene and the full-screen passes that read the depth (versions 1.00 and 1.11 each).
+    if (orig(in, "UNCHARTED_TEMPORAL_AA", "1") == "0") {
+        env.set("GOW3_UPSCALER", "none");
+    } else {
+        env.setdefault("GOW3_VELOCITY_PS", "dbdfaf50,2cb3001c");
+        env.setdefault("GOW3_VELOCITY_CLIP", "12");
+        env.setdefault("GOW3_UPSCALE_BEFORE_CS", "8bfb95d1,6ea3b2d7");
+        env.setdefault("GOW3_JITTER_PS", "2c254f07");
+        env.set("GOW3_SCENE_SIZE", render);
+        upscaler_choice(in, env);
+    }
+    // Extra quality, held from start to end
+    if (!env.has("GOW3_POKE")) {
+        const std::string shadows = "@Dev/Rendering.../Optimization.../";
+        std::string pokes, names;
+        auto extra = [&](const char *name, const std::vector<std::string> &entries) {
+            if (orig(in, std::string("UNCHARTED_") + upper(name), "0") != "1") return;
+            for (const std::string &e : entries) pokes += (pokes.empty() ? "" : ",") + e;
+            names += (names.empty() ? "" : ", ") + std::string(name);
+        };
+        extra("hires_shadows", {shadows + "Enable Hires Sun Shadow Buffer=1", shadows + "Enable Hires Local Shadow Buffer=1",
+                                shadows + "Using Hires Shadow Info From Render Settings=0"});
+        extra("full_res_textures", {"@full resolution textures=1"});
+        extra("no_dof", {"@depth of field=0"});
+        if (!pokes.empty()) {
+            env.set("GOW3_POKE", pokes);
+            prints.push_back("Extra quality in use: " + names);
+        }
+    }
+    // The cheats, the game speeds and the camera shake: the live settings file decides which are on
+    if (!env.has("GOW3_LIVE_POKE")) {
+        std::string v;
+        add_switch(v, "no_camera_shake", {"@no camera shake=1/0"});
+        add_switch(v, "cheat_debug", {"@debug mode=1/0"});
+        add_switch(v, "cheat_invincible", {"@Quick/Invincible Player=1/0", "@Quick/  No Hit Reactions When Invincible=1/0"});
+        add_switch(v, "cheat_ammo", {"@Quick/Infinite Ammo=1/0"});
+        add_switch(v, "cheat_noreload", {"@Quick/No Reload=1/0"});
+        add_speeds(v, "@Dev/Clock.../Master Clock Multiplier");
+        env.set("GOW3_LIVE_POKE", v);
+    }
+    texture_filtering(in, env, prints);
+    save_profile(in, env);
+    const std::string multithreaded = orig(in, "UNCHARTED_MULTITHREADED_TLOU", "1");
+    env.setdefault("GOW3_DRAW_PIPE", multithreaded);
+    env.setdefault("GOW3_VK_RECORD_THREAD", multithreaded);
     for (const auto &[name, value] : std::initializer_list<std::pair<const char *, const char *>>{
              {"GOW3_DMEM_REPORT_MB", "4608"},   // the direct memory the game is told it has
              {"GOW3_VBLANK_HZ", "0"},
-             {"GOW3_UPSCALER", "off"},
-             {"GOW3_DRAW_PIPE", "1"},
-             {"GOW3_VK_RECORD_THREAD", "1"},
              {"GOW3_DIRECT_MEMORY_ACCESS", "1"},
              {"GOW3_DMA_SYNC", "pointers 256"},
              {"GOW3_SYNC_GPU_CONSTANTS", "1"},
@@ -512,11 +671,19 @@ Env build_tlou(const Inputs &in) {
              {"GOW3_PIPELINE_CACHE", "1"},
              {"GOW3_PIPELINE_BINARIES", "0"}})
         env.setdefault(name, value);
-    if (env.get("UNCHARTED_DIAGNOSTICS", "1") != "0") env.setdefault("GOW3_FRAME_STATS", "1");
     const std::string language = strip(orig(in, "UNCHARTED_LANGUAGE")), speakers = lower(strip(orig(in, "UNCHARTED_SPEAKERS")));
-    env.setdefault("GOW3_USER_ID", "1");
     if (digits_only(language)) env.setdefault("GOW3_LANGUAGE", language);
     if (speakers == "auto" || speakers == "2" || speakers == "6" || speakers == "8") env.setdefault("GOW3_AUDIO_SPEAKERS", speakers);
+    if (exists(join(in.user, "precise-readbacks"))) env.setdefault("GOW3_READBACKS", "2");
+    if (diagnostics) {
+        env.setdefault("GOW3_FRAME_STATS", "1");
+        env.setdefault("GOW3_FAULT_STATS", "1");
+        env.setdefault("GOW3_CAPTURE_TRIGGER", join(in.user, "capture.trigger"));
+        env.setdefault("GOW3_CAPTURE_ALL_BUFFERS", "1");
+    }
+    if (orig(in, "UNCHARTED_GPU_CHECKPOINTS") == "1") env.setdefault("GOW3_GPU_CHECKPOINTS", "1");
+    test_env_file(in, env, prints);
+    frame_dumps(in, env, diagnostics, capture_dir, trigger);
     return env;
 }
 
@@ -564,32 +731,14 @@ Env build(const Inputs &in, std::vector<std::string> &prints, std::string &captu
     // decides which are on (and the runtime holds a cheat in a game with multiplayer only with the cheat password's key)
     if (!env.has("GOW3_LIVE_POKE") && game_version(in.game) >= "01.02") {
         std::string v;
-        auto add = [&v](const std::string &name, const std::vector<std::string> &entries) {
-            v += (v.empty() ? "" : ";") + name + ":";
-            for (size_t i = 0; i < entries.size(); ++i) v += (i ? "," : "") + entries[i];
-        };
         if (auto lp = live_pokes().find(exe); lp != live_pokes().end())
-            for (auto &[name, entries] : lp->second) add(name, entries);
+            for (auto &[name, entries] : lp->second) add_switch(v, name, entries);
         if (auto c = cheats().find(exe); c != cheats().end())
-            for (auto &[name, entries] : c->second) add("cheat_" + name, entries);
-        if (auto s = game_speed_offsets().find(exe); s != game_speed_offsets().end())
-            for (const char *speed : {"0.2", "0.5", "1.75"}) {   // eight hex digits: the runtime writes the float's 32 bits
-                const float factor = std::strtof(speed, nullptr);
-                uint32_t bits = 0;
-                std::memcpy(&bits, &factor, sizeof bits);
-                char entry[32];
-                std::snprintf(entry, sizeof entry, "%s=%08x/3f800000", s->second.c_str(), bits);
-                add(std::string("game_speed_") + speed, {entry});
-            }
+            for (auto &[name, entries] : c->second) add_switch(v, "cheat_" + name, entries);
+        if (auto s = game_speed_offsets().find(exe); s != game_speed_offsets().end()) add_speeds(v, s->second);
         if (!v.empty()) env.set("GOW3_LIVE_POKE", v);
     }
-    // Advanced -> Texture filtering. With GOW3_ANISOTROPY set, sampler.cpp lifts the anisotropy of mipmapped colour
-    // textures to at least the chosen ratio. Measured cost in Uncharted 2: about 0% FPS.
-    std::string aniso = orig(in, "UNCHARTED_ANISOTROPY", "0");
-    if (aniso == "2" || aniso == "4" || aniso == "8" || aniso == "16") {
-        env.setdefault("GOW3_ANISOTROPY", aniso);
-        prints.push_back("Texture filtering set to " + aniso + "x");
-    }
+    texture_filtering(in, env, prints);
     // Diagnostics switch: covers the performance logging (frame, fault and wait statistics every 5 s, GPU checkpoints)
     // and the trigger files that can be poked while the game runs (capture, readback, DMA). Enabled by default; only
     // UNCHARTED_DIAGNOSTICS=0 from the launcher disables it.
@@ -633,13 +782,7 @@ Env build(const Inputs &in, std::vector<std::string> &prints, std::string &captu
         if (digits_only(limit) && (n == 0 || n > 60))
             env.set("GOW3_VBLANK_HZ", "0");
     }
-    // Save profiles from the Advanced page (GitHub #66, added 24 Oct 2026). Choosing profile N signs in as PS4 user N,
-    // which keeps its saves under analysis\uncharted-user\savedata\N. Profile 1 is the folder all earlier versions
-    // used. A GOW3_USER_ID coming from outside the launcher (for tests) takes priority.
-    std::string profile = orig(in, "UNCHARTED_SAVE_PROFILE_" + KEY, "1");
-    long long profile_n = digits_only(profile) ? std::strtoll(profile.c_str(), nullptr, 10) : 0;
-    bool profile_ok = digits_only(profile) && profile_n >= 1 && profile_n <= 16;
-    env.setdefault("GOW3_USER_ID", profile_ok ? profile : "1");
+    save_profile(in, env);
     const std::string *mt_value = in.original.find("UNCHARTED_MULTITHREADED_" + KEY);
     std::string multithreaded = mt_value ? *mt_value : "";
     bool have_mt = mt_value != nullptr;
@@ -721,25 +864,7 @@ Env build(const Inputs &in, std::vector<std::string> &prints, std::string &captu
         // surfaces in Uncharted 3.
         env.setdefault("GOW3_JITTER_PS", "f614041e,b2a42acf,1a08df2d");
         env.set("GOW3_SCENE_SIZE", render);
-        // Point the runtime at the FSR 4 model files if that folder exists. (AMD's FSR 4 DLLs and DLAA instead rely
-        // on their DLLs sitting next to Uncharted.exe.)
-        std::string fsr4 = join(in.root, "gow3_pc/fsr4_shaders");
-        if (is_dir(fsr4)) env.setdefault("GOW3_FSR4_DIR", fsr4);
-        // Left alone, the renderer would choose FSR 3. A settings file without an upscaler entry gets upscaler=off
-        // written into it, so nothing is used until the player picks something.
-        std::string config = env.get("GOW3_CONFIG");
-        bool found = false;
-        ini_value(config, "upscaler", found);
-        if (!found) {
-            std::string data, text;
-            bool readable = !exists(config) || read_file(config, data);
-            text = universal(utf8_replace(data));
-            if (!text.empty() && text.back() != '\n') text += "\n";
-            text += "upscaler=off\n";
-            std::string crlf;
-            for (char c : text) { if (c == '\n') crlf += "\r\n"; else crlf += c; }
-            if (!readable || !write_file(config, crlf)) env.setdefault("GOW3_UPSCALER", "off");
-        }
+        upscaler_choice(in, env);
     }
     if (in.extra_mib) env.set("GOW3_DMEM_MB", std::to_string(5056 + in.extra_mib + 64));
     // Cutscene videos are 1080p, but the movie player expects frames at the render size. The decoder is told that size
@@ -793,27 +918,7 @@ Env build(const Inputs &in, std::vector<std::string> &prints, std::string &captu
         env.setdefault("GOW3_READBACKS", "2");
         prints.push_back("Precise readbacks on (found analysis/uncharted-user/precise-readbacks)");
     }
-    // analysis/uncharted-user/test-env.txt lets a tester try settings without rebuilding anything. Each KEY=VALUE line
-    // (lines starting with # are ignored) replaces whatever was set up to this point.
-    std::string test_env = join(in.user, "test-env.txt");
-    if (exists(test_env)) {
-        std::string data;
-        if (!read_file(test_env, data)) throw Failure{"cannot read " + test_env};
-#ifdef _WIN32
-        if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, data.data(), (int)data.size(), nullptr, 0) == 0 && !data.empty())
-            throw Failure{"test-env.txt is not UTF-8"};
-#else
-        if (utf8_replace(data) != data) throw Failure{"test-env.txt is not UTF-8"};   // a bad byte would have been replaced
-#endif
-        for (std::string line : lines_of(universal(data))) {
-            line = strip(line);
-            if (line.empty() || line[0] == '#' || line.find('=') == std::string::npos) continue;
-            size_t eq = line.find('=');
-            std::string key = strip(line.substr(0, eq)), value = strip(line.substr(eq + 1));
-            env.set(key, value);
-            prints.push_back("From test-env.txt: " + key + "=" + value);
-        }
-    }
+    test_env_file(in, env, prints);
     // readback.trigger controls copying GPU-written constants back into guest memory for the SRT walker. It accepts
     // "auto", "off", or a hex range "<lo> <hi>" for a single copy. GOW3_SYNC_GPU_CONSTANTS=1 has it running from start.
     if (diagnostics) env.setdefault("GOW3_READBACK_TRIGGER", join(in.user, "readback.trigger"));
@@ -854,21 +959,7 @@ Env build(const Inputs &in, std::vector<std::string> &prints, std::string &captu
     if (env.get("GOW3_PIPELINE_BINARIES") == "0") remove_pipeline_binaries(join(env.get("GOW3_GPU_USER_DIR"), "cache"));
     env.set("GOW3_TOGGLE_FILE", join(in.user, "disabled-optimizations.txt"));
     env.set("GOW3_LOADEXEC_FILE", in.loadexec);
-    if (in.capture) {
-        capture_dir = join(in.out, "captures\\" + std::to_string(time_ns()));
-        make_dirs(capture_dir);
-        trigger = join(capture_dir, "trigger");
-        env.set("GOW3_FRAME_DUMP_TRIGGER", trigger);
-        env.set("GOW3_DUMP_DIR", capture_dir);
-        write_file(trigger, "");
-    } else if (diagnostics) {
-        // Image dumps only when requested: no trigger file exists at launch, so nothing is written until someone
-        // creates analysis/uncharted/dumps/trigger (and, optionally, guest-images.trigger with a list of addresses).
-        std::string dumps = join(in.out, "dumps");
-        make_dirs(dumps);
-        env.setdefault("GOW3_FRAME_DUMP_TRIGGER", join(dumps, "trigger"));
-        env.setdefault("GOW3_DUMP_DIR", dumps);
-    }
+    frame_dumps(in, env, diagnostics, capture_dir, trigger);
     return env;
 }
 
@@ -912,7 +1003,7 @@ UN_API int un_runtime_env(const char *inputs_json, char *out, int cap) {
     std::vector<std::string> prints;
     std::string capture_dir, trigger;
     try {
-        Env env = in.game_key == "tlou" ? build_tlou(in) : build(in, prints, capture_dir, trigger);
+        Env env = in.game_key == "tlou" ? build_tlou(in, prints, capture_dir, trigger) : build(in, prints, capture_dir, trigger);
         Value result = Value::object(), list, lines;
         list.kind = Value::Array;
         lines.kind = Value::Array;

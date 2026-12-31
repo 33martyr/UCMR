@@ -25,6 +25,27 @@
         "ids": ["CUSA02320", "CUSA02343", "CUSA02344", "CUSA02826"]
       },
       "into": "update"
+    },
+    {
+      "id": "tlou",
+      "label": "The Last of Us Remastered (the PS4 game's folder, with eboot.bin in it)",
+      "role": "game",
+      "formats": [{ "type": "folder" }],
+      "check": {
+        "file": "eboot.bin",
+        "ids": ["CUSA00552", "CUSA00554", "CUSA00556", "CUSA00557"]
+      }
+    },
+    {
+      "id": "tlou_update",
+      "label": "Update 1.11 of The Last of Us Remastered (your own extracted update folder, with eboot.bin in it). Resolutions other than 1080p need it; without it the game plays as version 1.00.",
+      "role": "update",
+      "optional": true,
+      "formats": [{ "type": "folder" }],
+      "check": {
+        "file": "eboot.bin",
+        "ids": ["CUSA00552", "CUSA00554", "CUSA00556", "CUSA00557"]
+      }
     }
   ],
   "start": {
@@ -32,9 +53,68 @@
     "opens": "launcher"
   },
   "games": [
-    { "id": "u1", "name": "Uncharted: Drake's Fortune", "args": ["--play", "u1"], "opens": "game" },
-    { "id": "u2", "name": "Uncharted 2: Among Thieves", "args": ["--play", "u2"], "opens": "game" },
-    { "id": "u3", "name": "Uncharted 3: Drake's Deception", "args": ["--play", "u3"], "opens": "game" }
+    { "id": "u1", "name": "Uncharted: Drake's Fortune", "args": ["--play", "u1", "--game-dir={input:game}"], "opens": "game", "inputs": ["game", "update"] },
+    { "id": "u2", "name": "Uncharted 2: Among Thieves", "args": ["--play", "u2", "--game-dir={input:game}"], "opens": "game", "inputs": ["game", "update"] },
+    { "id": "u3", "name": "Uncharted 3: Drake's Deception", "args": ["--play", "u3", "--game-dir={input:game}"], "opens": "game", "inputs": ["game", "update"] },
+    {
+      "id": "tlou",
+      "name": "The Last of Us Remastered",
+      "args": ["--play", "tlou", "--tlou-dir={input:tlou}", "--tlou-update-dir={input:tlou_update}"],
+      "opens": "game",
+      "inputs": ["tlou", "tlou_update"],
+      "saves": ["{install}/analysis/uncharted-user/tlou/savedata"],
+      "achievements": [
+        { "id": 401, "event": "tlou_401", "title": "Look for the Light", "description": "Find all Firefly pendants", "points": 10 },
+        { "id": 402, "event": "tlou_402", "title": "Endure and Survive", "description": "Collect all comic books", "points": 5 },
+        { "id": 403, "event": "tlou_403", "title": "It was all just lying there", "description": "Find all artifacts", "points": 10 },
+        { "id": 404, "event": "tlou_404", "title": "I got this", "description": "Find all training manuals", "points": 5 },
+        { "id": 405, "event": "tlou_405", "title": "Scavenger", "description": "Find all collectibles", "points": 25 },
+        { "id": 406, "event": "tlou_406", "title": "Let's gear up", "description": "Craft every item once", "points": 5 },
+        { "id": 407, "event": "tlou_407", "title": "Master of Unlocking", "description": "Open every shiv door", "points": 5 },
+        { "id": 408, "event": "tlou_408", "title": "Everything we've been through", "description": "Upgrade Joel completely", "points": 10 },
+        { "id": 409, "event": "tlou_409", "title": "For emergencies only", "description": "Upgrade every weapon completely", "points": 25 },
+        { "id": 410, "event": "tlou_410", "title": "I want to talk about it", "description": "Take part in every optional conversation", "points": 10 },
+        { "id": 411, "event": "tlou_411", "title": "That's all I got", "description": "Hear all of Ellie's jokes", "points": 25 },
+        { "id": 412, "event": "tlou_412", "title": "No Matter What - Easy", "description": "Finish the game on Easy", "points": 5, "type": "win" },
+        { "id": 413, "event": "tlou_413", "title": "No Matter What - Normal", "description": "Finish the game on Normal", "points": 10 },
+        { "id": 414, "event": "tlou_414", "title": "No Matter What - Hard", "description": "Finish the game on Hard", "points": 10 },
+        { "id": 415, "event": "tlou_415", "title": "No Matter What - Survivor", "description": "Finish the game on Survivor", "points": 25 },
+        { "id": 416, "event": "tlou_416", "title": "The Last of Us - Easy+", "description": "Finish New Game Plus on Easy", "points": 10 },
+        { "id": 417, "event": "tlou_417", "title": "The Last of Us - Normal+", "description": "Finish New Game Plus on Normal", "points": 10 },
+        { "id": 418, "event": "tlou_418", "title": "The Last of Us - Hard+", "description": "Finish New Game Plus on Hard", "points": 10 },
+        { "id": 419, "event": "tlou_419", "title": "The Last of Us - Survivor+", "description": "Finish New Game Plus on Survivor", "points": 25 },
+        { "id": 420, "event": "tlou_420", "title": "Knowing the Basics", "description": "Factions: win a Supply Raid and a Survivors match", "points": 5 },
+        { "id": 421, "event": "tlou_421", "title": "Populace", "description": "Factions: reach a clan of 40", "points": 5 },
+        { "id": 422, "event": "tlou_422", "title": "Firefly", "description": "Factions: complete the Firefly journey", "points": 25 },
+        { "id": 423, "event": "tlou_423", "title": "Hunter", "description": "Factions: complete the Hunter journey", "points": 25 },
+        { "id": 424, "event": "tlou_424", "title": "Don't Go - Easy", "description": "Finish Left Behind on Easy", "points": 5, "bonus": true },
+        { "id": 425, "event": "tlou_425", "title": "Don't Go - Normal", "description": "Finish Left Behind on Normal", "points": 5, "bonus": true },
+        { "id": 426, "event": "tlou_426", "title": "Don't Go - Hard", "description": "Finish Left Behind on Hard", "points": 5, "bonus": true },
+        { "id": 427, "event": "tlou_427", "title": "Don't Go - Survivor", "description": "Finish Left Behind on Survivor", "points": 10, "bonus": true },
+        { "id": 428, "event": "tlou_428", "title": "BFFs", "description": "Find all optional conversations of Left Behind", "points": 5, "bonus": true },
+        { "id": 429, "event": "tlou_429", "title": "Picked Clean", "description": "Find all collectibles of Left Behind", "points": 5, "bonus": true },
+        { "id": 430, "event": "tlou_430", "title": "Nobody's Perfect", "description": "Play Jak X Combat Racing in Left Behind", "points": 5, "bonus": true },
+        { "id": 431, "event": "tlou_431", "title": "Angel Knives", "description": "Beat Black Fang without being hit", "points": 5, "bonus": true },
+        { "id": 432, "event": "tlou_432", "title": "Skillz", "description": "Win the water gun fight", "points": 5, "bonus": true },
+        { "id": 433, "event": "tlou_433", "title": "Brick Master", "description": "Win the brick throwing contest", "points": 5, "bonus": true },
+        { "id": 434, "event": "tlou_434", "title": "Wharf", "description": "Factions: finish a match on Wharf with 5 downs or executions", "points": 10, "bonus": true },
+        { "id": 435, "event": "tlou_435", "title": "Capitol", "description": "Factions: finish a match on Capitol with 5 downs or executions", "points": 10, "bonus": true },
+        { "id": 436, "event": "tlou_436", "title": "Coal Mine", "description": "Factions: finish a match on Coal Mine with 5 downs or executions", "points": 10, "bonus": true },
+        { "id": 437, "event": "tlou_437", "title": "Water Tower", "description": "Factions: finish a match on Water Tower with 5 downs or executions", "points": 10, "bonus": true },
+        { "id": 438, "event": "tlou_438", "title": "Recovered Supply Raider", "description": "Factions: finish a Supply Raid on a Reclaimed Territories map", "points": 5, "bonus": true },
+        { "id": 439, "event": "tlou_439", "title": "Recovered Survivalist", "description": "Factions: finish a Survivors match on a Reclaimed Territories map", "points": 5, "bonus": true },
+        { "id": 440, "event": "tlou_440", "title": "Recovered Interrogator", "description": "Factions: finish an Interrogation on a Reclaimed Territories map", "points": 5, "bonus": true },
+        { "id": 441, "event": "tlou_441", "title": "Bookstore", "description": "Factions: finish a match on Bookstore with 5 downs or executions", "points": 10, "bonus": true },
+        { "id": 442, "event": "tlou_442", "title": "Bus Depot", "description": "Factions: finish a match on Bus Depot with 5 downs or executions", "points": 10, "bonus": true },
+        { "id": 443, "event": "tlou_443", "title": "Hometown", "description": "Factions: finish a match on Hometown with 5 downs or executions", "points": 10, "bonus": true },
+        { "id": 444, "event": "tlou_444", "title": "Suburbs", "description": "Factions: finish a match on Suburbs with 5 downs or executions", "points": 10, "bonus": true },
+        { "id": 445, "event": "tlou_445", "title": "Forsaken Supply Raider", "description": "Factions: finish a Supply Raid on an Abandoned Territories map", "points": 5, "bonus": true },
+        { "id": 446, "event": "tlou_446", "title": "Forsaken Survivalist", "description": "Factions: finish a Survivors match on an Abandoned Territories map", "points": 5, "bonus": true },
+        { "id": 447, "event": "tlou_447", "title": "Forsaken Interrogator", "description": "Factions: finish an Interrogation on an Abandoned Territories map", "points": 5, "bonus": true },
+        { "id": 448, "event": "tlou_448", "title": "Completed Grounded Mode", "description": "Finish the game in Grounded mode", "points": 25, "bonus": true },
+        { "id": 449, "event": "tlou_449", "title": "Completed Grounded Mode Plus", "description": "Finish New Game Plus in Grounded mode", "points": 25, "bonus": true }
+      ]
+    }
   ],
   "prepare": {
     "program": [
@@ -42,15 +122,14 @@
       "launcher/native/game_starter",
       "UCMR.app/Contents/Resources/UCMR/launcher/native/game_starter"
     ],
-    "args": ["--check-game-files", "{input:game}"],
-    "label": "Checking the game files and update 1.02",
+    "args": ["--check-game-files", "{input:game}", "--tlou={input:tlou}", "--tlou-update={input:tlou_update}"],
+    "label": "Checking the game files and the update",
     "done": ["{install}/analysis/game-files-checked.txt"]
   },
   "config": [
     {
       "format": "json",
-      "file": [{ "path": "{install}/launcher.json" }],
-      "game_path": "game_dir"
+      "file": [{ "path": "{install}/launcher.json" }]
     }
   ],
   "groups": [
@@ -63,7 +142,7 @@
     {
       "id": "anisotropy",
       "label": "Texture filtering",
-      "help": "Sharpens floor and wall textures viewed at a slant in all three games, at almost no frame rate cost even at 16x. Game keeps the PS4's filtering.",
+      "help": "Sharpens floor and wall textures viewed at a slant in every game, at almost no frame rate cost even at 16x. Game keeps the PS4's filtering.",
       "group": "Graphics",
       "defaults": { "anisotropy": "\"0\"" },
       "choices": [
@@ -75,8 +154,8 @@
     },
     {
       "id": "no_dof",
-      "label": "Turn off depth of field (Uncharted 2 and 3)",
-      "help": "Keeps the background in focus: no blur when aiming, in cutscenes or during play. Requires update 1.02.",
+      "label": "Turn off depth of field (Uncharted 2 and 3, The Last of Us)",
+      "help": "Keeps the background in focus: no blur when aiming, in cutscenes or during play. Uncharted needs update 1.02 for it.",
       "group": "Graphics",
       "defaults": { "no_dof": "false" },
       "choices": [
@@ -134,7 +213,7 @@
     },
     {
       "id": "unlock",
-      "label": "Unlock all chapters",
+      "label": "Unlock all chapters (Uncharted)",
       "help": "Makes all chapters in Chapter Select and the Brutal difficulty available immediately in all three games, without touching your saves or progress. Requires update 1.02.",
       "group": "Game",
       "defaults": { "unlock": "false" },
@@ -145,7 +224,7 @@
     },
     {
       "id": "unlock_rewards",
-      "label": "Unlock all rewards",
+      "label": "Unlock all rewards (Uncharted)",
       "help": "While on, all Bonuses rewards (skins, weapons, render modes, art galleries, gameplay tweaks) and all story cutscenes are available. None of this is saved, so switching it off brings back your actual progress in the menus. Requires update 1.02.",
       "group": "Game",
       "defaults": { "unlock_rewards": "false" },
@@ -156,8 +235,8 @@
     },
     {
       "id": "hires_shadows",
-      "label": "Higher-resolution lamp shadows (Uncharted 2 and 3)",
-      "help": "Turns on a high-resolution shadow buffer for lamps and flashlights that is in the game but goes unused on the PS4. Experimental quality boost. Requires update 1.02.",
+      "label": "Higher-resolution lamp shadows (Uncharted 2 and 3, The Last of Us)",
+      "help": "Turns on a high-resolution shadow buffer for lamps and flashlights that is in the game but goes unused on the PS4. Experimental quality boost. Uncharted needs update 1.02 for it.",
       "group": "Experimental",
       "defaults": { "hires_shadows": "false" },
       "choices": [
@@ -167,8 +246,8 @@
     },
     {
       "id": "full_res_textures",
-      "label": "Full-resolution textures (Uncharted 2 and 3)",
-      "help": "Always loads textures at their best quality, so they never look blurry while the game is still streaming them in (the PS4 doesn't do this). Experimental quality boost. Requires update 1.02.",
+      "label": "Full-resolution textures (Uncharted 2 and 3, The Last of Us)",
+      "help": "Always loads textures at their best quality, so they never look blurry while the game is still streaming them in (the PS4 doesn't do this). Experimental quality boost. Uncharted needs update 1.02 for it.",
       "group": "Experimental",
       "defaults": { "full_res_textures": "false" },
       "choices": [

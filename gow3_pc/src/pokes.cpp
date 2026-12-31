@@ -1,7 +1,8 @@
 // GOW3_POKE=<entry>[,<entry>...]: values the runtime keeps set in guest memory, rewritten every 250 ms.
 //
 // An entry is <offset>[=<value>] (hex image offset; the value is 1 when it is left out) or *<offset>+<add>[=<value>]
-// (the value lives <add> bytes past the pointer stored at <offset>). A value of one or two hex digits is one byte; a
+// (the value lives <add> bytes past the pointer stored at <offset>) or @<row>[=<value>] (the value a row of The Last of
+// Us' debug menus changes, runtime_tlou_settings.cpp). A value of one or two hex digits is one byte; a
 // longer one (the launcher always writes eight digits) is a 32-bit little-endian word, for example the bits of a float
 // such as a clock multiplier. Reads and
 // writes go through Read/WriteProcessMemory, so an address that is not mapped (yet) is skipped, and a value is only
@@ -55,8 +56,14 @@ std::vector<Poke> parse(const char *text) {
             k.deref = true;
             ++p;
         }
-        k.offset = std::strtoull(p, &end, 16);
-        p = end;
+        if (*p == '@') {
+            const char *name = ++p;
+            while (*p && *p != '=' && *p != ',') ++p;
+            k.row.assign(name, p);
+        } else {
+            k.offset = std::strtoull(p, &end, 16);
+            p = end;
+        }
         if (k.deref && *p == '+') {
             k.add = std::strtoull(p + 1, &end, 16);
             p = end;
@@ -137,6 +144,7 @@ void safe_write(uintptr_t address, const void *data, size_t size) {
 
 // where a poke's value lives now (0 when its pointer is not set or not readable)
 uintptr_t where(const Poke &k) {
+    if (!k.row.empty()) return row_value ? row_value(k.row) : 0;
     uintptr_t address = reinterpret_cast<uintptr_t>(base) + static_cast<uintptr_t>(k.offset);
     if (!k.deref) return address;
     uint64_t pointer = 0;
@@ -209,13 +217,16 @@ bool switched_on(const std::string &text, const std::string &name) {
     return v == "1" || v == "on" || v == "true";
 }
 
-// a game with multiplayer: the launcher set Uncharted 3's multiplayer image or Uncharted 2's multiplayer
+// a game with multiplayer: the launcher set Uncharted 3's multiplayer image, Uncharted 2's multiplayer or The Last of Us' online play
 bool multiplayer_run() {
-    const char *u3 = std::getenv("UNCHARTED_U3MP_IMAGE"), *u2 = std::getenv("UNCHARTED_U2MP");
-    return (u3 && *u3) || (u2 && std::strcmp(u2, "1") == 0);
+    const char *u3 = std::getenv("UNCHARTED_U3MP_IMAGE"), *u2 = std::getenv("UNCHARTED_U2MP"), *tlou = std::getenv("UNCHARTED_TLOU_RELAY");
+    return (u3 && *u3) || (u2 && std::strcmp(u2, "1") == 0) || (tlou && *tlou);
 }
 
 }  // namespace
+
+uintptr_t (*row_value)(const std::string &name);
+bool read_memory(uintptr_t address, void *out, size_t size) { return safe_read(address, out, size); }
 
 bool switch_allowed(const std::string &name, const std::string &text, bool multiplayer) {
     const bool locked = name.compare(0, 6, "cheat_") == 0 || name.compare(0, 11, "game_speed_") == 0;

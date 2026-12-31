@@ -12,6 +12,8 @@
 #include <SDL3/SDL.h>
 #include "gow3_overlay.h"
 
+extern "C" int runtime_is_tlou(void);   // src/runtime_tlou.cpp
+
 namespace Gow3Trophies {
 namespace {
 
@@ -64,7 +66,7 @@ std::string GameName(int list) {
     case 1: return "Uncharted: Drake's Fortune";
     case 2: return "Uncharted 2: Among Thieves";
     case 3: return "Uncharted 3: Drake's Deception";
-    default: return "Uncharted";
+    default: return runtime_is_tlou() ? "The Last of Us Remastered" : "Uncharted";
     }
 }
 

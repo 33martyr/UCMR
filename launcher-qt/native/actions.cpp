@@ -296,13 +296,13 @@ Value open_saves(const Request &q) {
 }
 
 // Import PS4 save (GitHub #111; the work is in ps4save.cpp): a save the player decrypted with their own console, for
-// the selected game ("value": {"game": u1 | u2 | u3, "profile": its save profile})
+// the selected game ("value": {"game": u1 | u2 | u3 | tlou, "profile": its save profile})
 std::string game_name(const Request &q, const std::string &number_or_key) {
     const std::string key = number_or_key.size() == 1 ? "u" + number_or_key : number_or_key;
     for (auto &g : q.games.items)
         if (field(g, "key") == key) return field(g, "name");
     return key == "u1" ? "Uncharted: Drake's Fortune" : key == "u2" ? "Uncharted 2: Among Thieves"
-         : key == "u3" ? "Uncharted 3: Drake's Deception" : "this game";
+         : key == "u3" ? "Uncharted 3: Drake's Deception" : key == "tlou" ? "The Last of Us Remastered" : "this game";
 }
 
 Value ps4_save(const Request &q, const char *op, const std::string &folder) {
@@ -344,7 +344,7 @@ const char *const EXPORT_FIRST = "PS4 saves are locked to the console they were 
 Value import_ps4_save(const Request &q) {
     const std::string game = field(q.value, "game"), name = game_name(q, game);
     if (q.step == 0) {
-        if (game != "u1" && game != "u2" && game != "u3") return finally("info", "Pick a game first.");
+        if (game != "u1" && game != "u2" && game != "u3" && game != "tlou") return finally("info", "Pick a game first.");
         if (q.game_running) return finally("warning", "Please close the game first.");
         return file_dialog("directory", "Pick the exported PS4 save of " + name + " (the folder with sce_sys/param.sfo)",
                            "", 1);
@@ -367,7 +367,7 @@ Value import_ps4_save(const Request &q) {
         }
         if (kind == "other_title")
             return finally("error", "This save belongs to another game (" + joined(found.get("titles"), ", ") +
-                                        "), not to Uncharted: The Nathan Drake Collection.");
+                                        "), not to " + (game == "tlou" ? name + " of the region you have." : std::string("Uncharted: The Nathan Drake Collection.")));
         if (kind == "bad_name")
             return finally("error", "The save's name (" + joined(found.get("names"), ", ") + ") can't be used as a save "
                                     "folder.");
@@ -563,6 +563,8 @@ Value add_to_steam(const Request &q) {
 #endif
     const bool pictures = is_game_dir(q.game_dir);
     if (pictures) add.push_back({"game_dir", q.game_dir});
+    for (auto &g : q.games.items)   // a game with a folder of its own: its own pictures
+        if (!field(g, "dir").empty()) add.push_back({"game_dir_of", field(g, "name"), field(g, "dir")});
     for (auto &a : q.steam_accounts.items)
         if (a.items.size() == 2) add.push_back({"account", a.items[0].s, a.items[1].s});
     auto result = steam_request(un_steam_add, add);

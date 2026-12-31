@@ -950,7 +950,8 @@ struct Made {
     Picture pic;
 };
 
-std::vector<Made> pictures_from_game(Com &com, const std::wstring &game_dir) {
+// collection: the cover is the Collection's, whose lettering makes the logo
+std::vector<Made> pictures_from_game(Com &com, const std::wstring &game_dir, bool collection) {
     std::vector<Made> out;
     if (game_dir.empty()) return out;
     std::wstring sce = join(game_dir, L"sce_sys");
@@ -968,7 +969,7 @@ std::vector<Made> pictures_from_game(Com &com, const std::wstring &game_dir) {
         Picture wide = covering(paper, 920, 430);
         blend_in(wide, resized(cover, 430, 430), (920 - 430) / 2, 0, 100);
         out.push_back({"", wide});
-        out.push_back({"_logo", title_lettering(cover)});
+        if (collection) out.push_back({"_logo", title_lettering(cover)});
     }
     return out;
 }
@@ -1130,6 +1131,7 @@ UN_API int un_steam_add(const char *request, char *out, int cap) {
     std::vector<Target> targets;
     std::vector<std::string> names;
     std::string icon, game_dir;
+    std::vector<std::pair<std::string, std::string>> own_dirs;   // a target's name, the game folder its pictures come from
     std::vector<Account> accounts;
     bool given_accounts = false;
     for (auto &r : records(request)) {
@@ -1138,6 +1140,7 @@ UN_API int un_steam_add(const char *request, char *out, int cap) {
         else if (tag == "name" && r.size() > 1) names.push_back(r[1]);
         else if (tag == "icon" && r.size() > 1) icon = r[1];
         else if (tag == "game_dir" && r.size() > 1) game_dir = r[1];
+        else if (tag == "game_dir_of" && r.size() > 2) own_dirs.push_back({r[1], r[2]});
         else if (tag == "account" && r.size() > 2) { given_accounts = true; accounts.push_back({widen(r[1]), r[2]}); }
     }
     if (targets.empty()) { int r = give("no shortcut targets were given", out, cap); return r < 0 ? r : UN_ERR_OS; }
@@ -1154,7 +1157,11 @@ UN_API int un_steam_add(const char *request, char *out, int cap) {
         }
     }
     Com com;
-    std::vector<Made> made = pictures_from_game(com, widen(game_dir));
+    std::vector<Made> made = pictures_from_game(com, widen(game_dir), true);
+    std::vector<std::pair<uint32_t, std::vector<Made>>> own_pictures;
+    for (auto &[name, dir] : own_dirs)
+        for (const Target &t : targets)
+            if (t.name == name) own_pictures.push_back({game_id(t.exe, t.name), pictures_from_game(com, widen(dir), false)});
     std::string text;
     for (const Account &a : accounts) {
         std::wstring config = join(a.folder, L"config"), file = join(config, L"shortcuts.vdf");
@@ -1181,7 +1188,12 @@ UN_API int un_steam_add(const char *request, char *out, int cap) {
             int r = give(narrow(last_error_text(L"failed to write", file)), out, cap);
             return r < 0 ? r : UN_ERR_OS;
         }
-        res.pictures = write_pictures(com, join(config, L"grid"), res.merged.ids, made);
+        std::vector<uint32_t> shared = res.merged.ids;
+        for (auto &[id, pictures] : own_pictures) {
+            res.pictures += write_pictures(com, join(config, L"grid"), {id}, pictures);
+            shared.erase(std::remove(shared.begin(), shared.end(), id), shared.end());
+        }
+        res.pictures += write_pictures(com, join(config, L"grid"), shared, made);
         std::string ids;
         for (size_t i = 0; i < res.merged.ids.size(); ++i) ids += (i ? "," : "") + std::to_string(res.merged.ids[i]);
         text += "account\t" + narrow(a.folder) + "\t" + a.name + "\t" + narrow(res.file) + "\t" + narrow(res.backup) + "\t" +

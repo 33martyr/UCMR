@@ -77,13 +77,13 @@ jobs:
             -o core_smoke -ldl
           ./core_smoke launcher-qt/native/libuncharted_native.so . | tee smoke.log
           grep FAIL smoke.log | while IFS= read -r l; do echo "::error::core_smoke: $l"; done
-          ! grep -q FAIL smoke.log
+          if grep -q FAIL smoke.log; then exit 1; fi   # (a plain "! grep" does not stop the step)
           # TOOLS' Import PS4 save (ps4save.cpp): made-up saves in a temporary folder
           clang++-15 -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Ilauncher-qt/native launcher-qt/native/ps4save_smoke.cpp \
             -o ps4save_smoke -ldl
           ./ps4save_smoke "$PWD/launcher-qt/native/libuncharted_native.so" | tee ps4save.log
           grep FAIL ps4save.log | while IFS= read -r l; do echo "::error::ps4save_smoke: $l"; done
-          ! grep -q FAIL ps4save.log
+          if grep -q FAIL ps4save.log; then exit 1; fi   # (a plain "! grep" does not stop the step)
 
       - name: Check the process layer
         run: |
@@ -91,14 +91,14 @@ jobs:
           clang++-15 -std=c++17 -O2 -Wall -Wextra -Ilauncher-qt/native launcher-qt/native/port_smoke.cpp -o port_smoke
           ./port_smoke | tee port.log
           grep FAIL port.log | while IFS= read -r l; do echo "::error::port_smoke: $l"; done
-          ! grep -q FAIL port.log
+          if grep -q FAIL port.log; then exit 1; fi   # (a plain "! grep" does not stop the step)
 
       - name: Check the PS3 disc image reader
         run: |
           clang++-15 -std=c++17 -O2 -Wall -Wextra -Ilauncher-qt/native launcher-qt/src/ps3iso.cpp launcher-qt/src/ps3iso_smoke.cpp -o ps3iso_smoke -pthread
           ./ps3iso_smoke | tee ps3iso.log
           grep FAIL ps3iso.log | while IFS= read -r l; do echo "::error::ps3iso_smoke: $l"; done
-          ! grep -q FAIL ps3iso.log
+          if grep -q FAIL ps3iso.log; then exit 1; fi   # (a plain "! grep" does not stop the step)
 
       - name: Keep the build
         uses: actions/upload-artifact@v4
@@ -488,7 +488,7 @@ jobs:
             QT_QPA_PLATFORM=offscreen "$t/update_smoke" dist/UCMR_linux/launcher/native/libuncharted_native.so \
             "$(tr -d '[:space:]' < tools/VERSION)" 99.0.0 | tee update.log
           grep FAIL update.log | while IFS= read -r l; do echo "::error title=AppImage update::$l"; done
-          ! grep -q FAIL update.log
+          if grep -q FAIL update.log; then exit 1; fi   # (a plain "! grep" does not stop the step)
           cmp "$t/UCMR_linux.AppImage" "$t/new/UCMR_linux_x64.AppImage" ||
             { echo "::error title=AppImage update::the running AppImage was not replaced"; exit 1; }
           [[ -x $t/UCMR_linux.AppImage ]] || { echo "::error title=AppImage update::the new AppImage is not executable"; exit 1; }
@@ -799,10 +799,10 @@ jobs:
         run: |
           clang++ -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Ilauncher-qt/native launcher-qt/native/core_smoke.cpp -o core_smoke -ldl
           ./core_smoke dist/UCMR_linux/launcher/native/libuncharted_native.so . | tee smoke.log
-          ! grep -q FAIL smoke.log
+          if grep -q FAIL smoke.log; then exit 1; fi   # (a plain "! grep" does not stop the step)
           clang++ -std=c++17 -O2 -Wall -Wextra -Ilauncher-qt/native launcher-qt/native/port_smoke.cpp -o port_smoke
           ./port_smoke | tee port.log
-          ! grep -q FAIL port.log
+          if grep -q FAIL port.log; then exit 1; fi   # (a plain "! grep" does not stop the step)
 
       - name: Check the package
         run: |

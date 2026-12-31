@@ -186,7 +186,15 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
     const char* env = std::getenv("GOW3_UPSCALER");
     enabled = !(env && std::strcmp(env, "none") == 0);
     if (const char* hash = std::getenv("GOW3_UPSCALE_BEFORE_CS")) {
-        trigger_hash = std::strtoull(hash, nullptr, 16);
+        // a comma-separated list: the versions of a game have different ones
+        trigger_hashes.clear();
+        for (char* end = nullptr; *hash; hash = *end == ',' ? end + 1 : end) {
+            const u64 value = std::strtoull(hash, &end, 16);
+            if (end == hash) {
+                break;
+            }
+            trigger_hashes.push_back(value);
+        }
     }
     if (const char* hash = std::getenv("GOW3_UI_TRIGGER_VS")) {
         ui_trigger_vs = std::strtoull(hash, nullptr, 16);
@@ -220,7 +228,7 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
         std::printf("Upscaler: shaderStorageImageWriteWithoutFormat unsupported, FSR 3 off\n");
         enabled = false;
     }
-    Gow3Settings::Get().temporal_aa_available = enabled && trigger_hash != 0;
+    Gow3Settings::Get().temporal_aa_available = enabled && !trigger_hashes.empty();
     // gow3: Uncharted rendering below the output size; OnComposite describes the flow.
     // Shader hashes come from the environment as hex and keep their low 32 bits; unset is 0.
     const auto hex_hash_env = [](const char* name) -> u64 {
@@ -243,7 +251,7 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
         std::printf("Upscaler: FSR 3.1 available (%s) on scene color before compute shader "
                     "%016llx\n",
                     Gow3Settings::Get().upscaler != Gow3Settings::UpscalerOff ? "on" : "off",
-                    static_cast<unsigned long long>(trigger_hash));
+                    static_cast<unsigned long long>(trigger_hashes.empty() ? 0ULL : trigger_hashes[0]));
     }
 }
 
@@ -456,7 +464,7 @@ bool TemporalUpscaler::OnFrameStart() {
 }
 
 void TemporalUpscaler::OnDispatch(u64 cs_hash) {
-    if (cs_hash != trigger_hash || done_this_frame || failed || Scaled()) {
+    if (std::ranges::find(trigger_hashes, cs_hash) == trigger_hashes.end() || done_this_frame || failed || Scaled()) {
         return;
     }
     done_this_frame = true;
