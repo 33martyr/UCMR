@@ -371,10 +371,11 @@ void close_audio() {
 // The launcher's Voice chat settings changed while the game runs (u2mp/voice.h SettingsFile): mode, push-to-talk key,
 // volume. Looked at about twice a second from take() and put(); under api_mutex.
 void poll_settings() {
+    static const char *const game = std::getenv("UNCHARTED_GAME"), *const prefix = game && !std::strcmp(game, "tlou") ? "tlou_" : "u3mp_";
     Config &c = config();
     std::string text;
     u2mp::voice::Settings s;
-    if (!c.settings.poll(now_ms(), text) || !u2mp::voice::parse_settings(text, "u3mp_", s)) return;
+    if (!c.settings.poll(now_ms(), text) || !u2mp::voice::parse_settings(text, prefix, s)) return;
     if (s.has_mode && s.mode != c.mode.load()) {
         c.mode = s.mode;
         say("%s (launcher)", kModeNames[int(s.mode)]);

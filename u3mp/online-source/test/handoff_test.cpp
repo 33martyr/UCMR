@@ -130,6 +130,14 @@ int main(int argc, char **argv) {
 
     DeleteFileA((dir + "\\u3-online.json").c_str());
     RemoveDirectoryA(dir.c_str());
+    // The Last of Us: the relay and the names its runtime reads, and nothing of Uncharted's own sign-in
+    h = request("{\"op\":\"handoff\",\"game\":\"tlou\",\"host\":" + host + "}");
+    const std::string tlou_set = h.substr(h.find("\"set\"") == std::string::npos ? h.size() : h.find("\"set\""),
+                                          h.find("\"unset\"") - h.find("\"set\""));
+    for (const char *key : {"UNCHARTED_TLOU_RELAY", "UNCHARTED_U2MP_NPID", "UNCHARTED_U2MP_RECENT"})
+        CHECK(has_key(tlou_set, key) == (std::strcmp(argv[2], "login") == 0));
+    CHECK(h.find("\"UNCHARTED_TLOU_RELAY\"", h.find("\"unset\"")) != std::string::npos);
+    CHECK(!has_key(h, "U3MP_HANDOFF") && !has_key(h, "UNCHARTED_U2MP_RELAY"));
     std::printf("handoff_test %s: %d checks, %d failed\n", argv[2], checks, failed);
     return failed ? 1 : 0;
 }

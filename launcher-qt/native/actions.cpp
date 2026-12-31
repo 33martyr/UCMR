@@ -251,7 +251,7 @@ Value open_logs(const Request &q) {
     std::string best;
 #ifdef _WIN32
     FILETIME best_time{};
-    for (const char *folder : {"uncharted", "big2-ps4_Shipping", "big3-ps4_Shipping"}) {
+    for (const char *folder : {"uncharted", "big2-ps4_Shipping", "big3-ps4_Shipping", "tlou"}) {
         const std::string log = q.data_root + "\\analysis\\" + folder + "\\boot.log";
         WIN32_FILE_ATTRIBUTE_DATA a;
         if (!GetFileAttributesExW(wide(log).c_str(), GetFileExInfoStandard, &a)) continue;
@@ -262,7 +262,7 @@ Value open_logs(const Request &q) {
     }
 #else
     std::filesystem::file_time_type best_time{};
-    for (const char *folder : {"uncharted", "big2-ps4_Shipping", "big3-ps4_Shipping"}) {
+    for (const char *folder : {"uncharted", "big2-ps4_Shipping", "big3-ps4_Shipping", "tlou"}) {
         const std::string log = q.data_root + "/analysis/" + folder + "/boot.log";
         std::error_code ec;
         const auto t = std::filesystem::last_write_time(port::path_utf8(log), ec);

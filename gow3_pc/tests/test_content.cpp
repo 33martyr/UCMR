@@ -8,6 +8,7 @@ typedef int32_t (ABI *Init)(const void *,void *);
 typedef int32_t (ABI *Param)(uint32_t,int32_t *);
 typedef int32_t (ABI *List)(uint32_t,void *,uint32_t,uint32_t *);
 #define GET(t,n) ((t)runtime_content_resolve(n))
+int runtime_file_mount(const char *guest,const char *host) { (void)guest; (void)host; return 0; }
 int32_t runtime_file_available_space_kb(const char *guest,uint64_t *kb) {
     if (strcmp(guest,"/download0")) return -1;
     *kb=123456; return 0;

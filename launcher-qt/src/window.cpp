@@ -727,8 +727,8 @@ void LauncherWindow::layout()
     m_footer->setSize(QSizeF(w - s - 2 * theme::gutter, 76));
     m_titleButtons->setPosition(QPointF(w - 3 * 40 - 2 * 4 - 10, 8));   // three 40 px buttons, 4 apart
     // the selected game's title: as wide as the room left of the game cards
-    const qreal room = std::max<qreal>(120, (w - s) - theme::gutter - 3 * 172 - 2 * 12 - theme::gutter - 24);
-    m_heroVersions->setWidth(room);
+    const qreal room = std::max<qreal>(120, (w - s) - theme::gutter - 4 * 140 - 3 * 12 - theme::gutter - 24);
+    m_heroVersions->setWidth(std::max(room, w - s - 2 * theme::gutter - 138));   // above the cards, up to the title buttons
     m_heroSub->setWidth(room);
     m_heroTitle->setWidth(room);
     const bool maximized = visibility() == QWindow::Maximized || visibility() == QWindow::FullScreen;
@@ -807,7 +807,7 @@ void LauncherWindow::buildCards(const QVariantList &games)
         const QString key = game.value("key").toString();
         const bool selected = truthy(game.value("selected"));
         auto *card = item(m_cards);
-        card->setSize(QSizeF(172, 92));
+        card->setSize(QSizeF(140, 92));
         auto *glass = item(card);   // the glass: what lies behind it blurred, inside rounded corners, under a dark tint
         fill(glass, card);
         auto *blur = new GlassBlur(glass);
@@ -1009,7 +1009,7 @@ static void paintTabIcon(QPainter *p, const QString &name, const QColor &c)
         p->drawArc(QRectF(13.2, 3.6, 5, 5), -90 * 16, 180 * 16);
         p->drawLine(QPointF(10, 10.8), QPointF(10, 14.5));
         p->drawRoundedRect(QRectF(6.5, 14.5, 7, 3), 1, 1);
-    } else if (name == "u3mp" || name == "multiplayer") {   // two players
+    } else if (name == "u3mp" || name == "multiplayer" || name == "tlou_mp") {   // two players
         p->drawEllipse(QPointF(7.5, 6.5), 2.8, 2.8);
         p->drawArc(QRectF(2, 11, 11, 10), 0, 180 * 16);
         p->drawEllipse(QPointF(14, 7.5), 2.3, 2.3);

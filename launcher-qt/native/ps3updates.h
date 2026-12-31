@@ -1,4 +1,4 @@
-// ps3updates.h - the newest PS3 title update of Uncharted 2 and 3 on Sony's update server (core.cpp ps3_prepare): per
+// ps3updates.h - the newest PS3 title update of Uncharted 2 and 3 and The Last of Us on Sony's update server (core.cpp ps3_prepare): per
 // title id, the last package of Sony's update list for that title (version, size, the SHA-1 of the package without its
 // last 32 bytes, and its path on the download host). Only its EBOOT is needed, so the versions before it are not
 // listed. The lists of these games no longer change. The launcher downloads a package over plain http (the host has
@@ -56,11 +56,30 @@ inline constexpr Package PACKAGES[] = {
      "tppkg/np/NPEA00422/NPEA00422_T2/b7c0aeb320e44c5a/EP9000-NPEA00422_00-UNCHARTED3FREEMP-A0119-V0100-PE.pkg"},
     {"NPUA80858", "01.19", 558630736, "4b3eba6fef480ad7aab0d70d063588de700f9cf7",
      "tppkg/np/NPUA80858/NPUA80858_T2/3ca27f2a4c1012a5/UP9000-NPUA80858_00-UNCHARTED3FREEMP-A0119-V0100-PE.pkg"},
+    // The Last of Us
+    {"BCUS98174", "01.11", 284414928, "5f978c88721962b54f5b12053ee06f896ef3b4a1",
+     "tppkg/np/BCUS98174/BCUS98174_T11/e5171f7aa057da9a/UP9000-BCUS98174_00-LASTOFUSPATCH111-A0111-V0100-PE.pkg"},
+    {"NPUA80960", "01.11", 284415600, "32b9c00f9818a27d3581e852f015e4bd4aec8ef1",
+     "tppkg/np/NPUA80960/NPUA80960_T11/827ef59bdf1dd500/UP9000-NPUA80960_00-THELASTOFUSDIG01-A0111-V0100-PE.pkg"},
+    {"BCES01584", "01.11", 284414928, "78ba4f101280d24bba3f412282a9a76fe741f316",
+     "tppkg/np/BCES01584/BCES01584_T12/aabf0aa0df19f5f3/EP9000-BCES01584_00-LASTOFUSPATCH111-A0111-V0100-PE.pkg"},
+    {"BCES01585", "01.11", 284415088, "451a340aaccc8f82cdc099ba78858fc3fba0f4ee",
+     "tppkg/np/BCES01585/BCES01585_T11/305c0a61ed61fb14/EP9000-BCES01585_00-LASTOFUSPATCH111-A0111-V0100-PE.pkg"},
+    {"NPEA00435", "01.11", 284415744, "f77ec629ad75eb485284fc12bac3ef44d13cbcf0",
+     "tppkg/np/NPEA00435/NPEA00435_T11/0e3e54ed33a264db/EP9000-NPEA00435_00-THELASTOFUSDIG01-A0111-V0100-PE.pkg"},
+    {"BCJS37010", "01.11", 285449008, "8b5d323bfe5806ac6f49b49ef54f722e71e07b83",
+     "tppkg/np/BCJS37010/BCJS37010_T12/5769c3d41ab4fcf9/JP9000-BCJS37010_00-LASTOFUSPATCH111-A0111-V0100-PE.pkg"},
+    {"NPJA00096", "01.11", 285449680, "73c006b6ea8c00c869304eec76233317d41d74c9",
+     "tppkg/np/NPJA00096/NPJA00096_T11/cb72ad90286e67bf/JP9000-NPJA00096_00-THELASTOFUSDIG01-A0111-V0100-PE.pkg"},
+    {"BCAS20270", "01.11", 284414928, "f57b96e059936cd6dde5e112acd61d4cf4f219d9",
+     "tppkg/np/BCAS20270/BCAS20270_T11/67617097c7ab073c/HP9000-BCAS20270_00-LASTOFUSPATCH111-A0111-V0100-PE.pkg"},
+    {"NPHA80243", "01.11", 284415600, "5fc95d180b8ba0468c80d8feaca4383607b94d14",
+     "tppkg/np/NPHA80243/NPHA80243_T11/7deb659e0ad1d873/HP9000-NPHA80243_00-THELASTOFUSDIG01-A0111-V0100-PE.pkg"},
 };
 
 // The releases of a game (`ids`: its title ids, ps3titles.h) that have an update here, in the order of `ids`. The PS3
 // package maker offers them: a package for one of them is made from Sony's update alone, with no copy of the game
-// (core.cpp ps3pkg_release). The maker was run on the EBOOT of every one of them.
+// (core.cpp ps3pkg_release). The maker was run on the EBOOT of every one of Uncharted's, and on BCUS98174's.
 inline std::vector<std::string> releases(const std::vector<std::string> &ids) {
     std::vector<std::string> out;
     for (const std::string &id : ids)

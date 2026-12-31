@@ -67,7 +67,10 @@ char g_com[13];             // registered context, "NPWRxxxxx_yy"
 bool g_need_initial;        // initial presence events due (after a login / a registration)
 bool g_presence_due;        // our presence must be sent (after a login)
 
-const char *default_com() { return rt::config().game == 2 ? "NPWR00462_00" : "NPWR01216_00"; }
+const char *default_com() {
+    const uint32_t game = rt::config().game;
+    return game == 2 ? "NPWR00462_00" : game == 4 ? "NPWR06418_00" : "NPWR01216_00";
+}
 
 Event *push(int32_t event, int32_t ret, const char *from, const uint8_t *d, uint32_t len) {   // g_lock held
     if (!g_s) return nullptr;
@@ -480,7 +483,8 @@ extern "C" int32_t np_basic_set_presence_details(uint32_t pres, uint32_t options
     if (!g_s) return (int32_t)BASIC_ERROR_NOT_REGISTERED;
     State &s = *g_s;
     if (!s.have_presence) {   // the title: the game's own text, else the game's name
-        const char *def = rt::config().game == 2 ? "Uncharted 2: Among Thieves" : "Uncharted 3: Drake's Deception";
+        const uint32_t game = rt::config().game;
+        const char *def = game == 2 ? "Uncharted 2: Among Thieves" : game == 4 ? "The Last of Us" : "Uncharted 3: Drake's Deception";
         rt::str_copy(s.title, sizeof s.title, def);
     }
     if (p[PD_TITLE]) { for (uint32_t i = 0; i < 127; i++) s.title[i] = (char)p[PD_TITLE + i]; s.title[127] = 0; }

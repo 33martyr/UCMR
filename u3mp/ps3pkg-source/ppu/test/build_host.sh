@@ -25,4 +25,5 @@ done
 # shellcheck disable=SC2086
 $CXX -O2 -g -std=c++17 -Wall -Wextra -I"$PPU" -I"$PPU/tls/bearssl/inc" $SRC "$PPU/test/host_test.cpp" "$OUT/bearssl.o" \
     -o "$OUT/host_test$EXE" $LIBS
+"$OUT/host_test$EXE" --tlou
 "$OUT/host_test$EXE" "$@"

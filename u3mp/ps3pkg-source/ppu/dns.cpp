@@ -9,7 +9,9 @@
 // u32 h_aliases, s32 h_addrtype, s32 h_length, u32 h_addr_list). With no DNS server set, or no answer from it, the
 // console's own resolver answers as before. The layer's own lookups (the RPCN server, rt::net_resolve) call the
 // import directly and never come here.
+// The Last of Us (tlou.h): every name has the address of its servers inside this layer.
 #include "np_common.h"
+#include "tlou.h"
 
 namespace {
 
@@ -112,23 +114,8 @@ bool ask(uint32_t server, const char *name, uint32_t *ip) {
 
 }  // namespace
 
-// gethostbyname(const char *name) -> hostent * (0 = not found)
-extern "C" uint32_t ucmr_gethostbyname(uint32_t name_addr) {
-    const char *name = name_addr ? (const char *)rt::ptr(name_addr) : nullptr;
-    char dns[16];
-    rt::str_copy(dns, sizeof dns, np::cfg().dns);
-    uint32_t server = 0, ip = 0;
-    if (!name || np::parse_ipv4(name, &ip)) return (uint32_t)rt::orig(NID_gethostbyname, name_addr);
-    if (!dns[0] || !np::parse_ipv4(dns, &server)) {
-        rt::log("dns: %s: the console's resolver (no DNS server set in the R2 RPCN menu)", name);
-        return (uint32_t)rt::orig(NID_gethostbyname, name_addr);
-    }
-    if (!ask(server, name, &ip)) {
-        rt::log("dns: the DNS server set in the R2 RPCN menu has no answer for %s: the console's resolver answers", name);
-        return (uint32_t)rt::orig(NID_gethostbyname, name_addr);
-    }
-    rt::log("dns: %s -> %u.%u.%u.%u (the DNS server set in the R2 RPCN menu)", name, ip >> 24, (ip >> 16) & 255,
-            (ip >> 8) & 255, ip & 255);
+// The answer to a lookup, in the shared block.
+static uint32_t result(const char *name, uint32_t ip) {
     rt::Guard l(g_lock);
     rt::str_copy(g_name, sizeof g_name, name);
     rt::put_be32(g_addr, ip);
@@ -141,6 +128,27 @@ extern "C" uint32_t ucmr_gethostbyname(uint32_t name_addr) {
     rt::put_be32(g_hostent + 12, 4);
     rt::put_be32(g_hostent + 16, rt::addr(g_list));
     return rt::addr(g_hostent);
+}
+
+// gethostbyname(const char *name) -> hostent * (0 = not found)
+extern "C" uint32_t ucmr_gethostbyname(uint32_t name_addr) {
+    const char *name = name_addr ? (const char *)rt::ptr(name_addr) : nullptr;
+    char dns[16];
+    rt::str_copy(dns, sizeof dns, np::cfg().dns);
+    uint32_t server = 0, ip = 0;
+    if (!name || np::parse_ipv4(name, &ip)) return (uint32_t)rt::orig(NID_gethostbyname, name_addr);
+    if (tlou::on()) return result(name, tlou::server_address());
+    if (!dns[0] || !np::parse_ipv4(dns, &server)) {
+        rt::log("dns: %s: the console's resolver (no DNS server set in the R2 RPCN menu)", name);
+        return (uint32_t)rt::orig(NID_gethostbyname, name_addr);
+    }
+    if (!ask(server, name, &ip)) {
+        rt::log("dns: the DNS server set in the R2 RPCN menu has no answer for %s: the console's resolver answers", name);
+        return (uint32_t)rt::orig(NID_gethostbyname, name_addr);
+    }
+    rt::log("dns: %s -> %u.%u.%u.%u (the DNS server set in the R2 RPCN menu)", name, ip >> 24, (ip >> 16) & 255,
+            (ip >> 8) & 255, ip & 255);
+    return result(name, ip);
 }
 UCMR_HOOK(0x71f4c717, ucmr_gethostbyname)
 

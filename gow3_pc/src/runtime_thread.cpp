@@ -53,13 +53,13 @@ typedef struct GuestThread {
     void *argument, *result;
     ThreadAttr attr;
     char name[32];
-    int detached, finished, joined, host_owned;
+    int detached, started, finished, joined, host_owned;
 #ifdef _WIN32
     gow3_jmp_buf exit_jump; /* no SEH unwinding through guest frames */
 #else
     jmp_buf exit_jump;
 #endif
-    struct GuestThread *next;
+    struct GuestThread *next, *next_ended;
 } GuestThread;
 
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
@@ -411,6 +411,29 @@ static void apply_guest_scheduling(GuestThread *t,HANDLE h,const char *why) {
     }
 }
 #endif
+/* A detached thread goes away by itself, but winpthreads frees its record twice when it ends just while it is detached:
+ * two later threads then share one record and get each other's argument. The Last of Us' online part starts many threads
+ * that end at once and hits this. There such a thread stays joinable, and the next thread that is made joins it.
+ * (Uncharted keeps the library's way.) */
+static GuestThread *ended;
+static int own_cleanup(void) {
+#ifdef _WIN32
+    static const int on=runtime_is_tlou();
+    return on;
+#else
+    return 0;
+#endif
+}
+/* `lock` is held. The thread that made it has its host handle by now (`started`), so it can be joined. */
+static void note_ended(GuestThread *t) {
+    if (!own_cleanup() || !t->detached || !t->finished || !t->started || t->joined) return;
+    t->joined=1; t->next_ended=ended; ended=t;
+}
+static void join_ended(void) {
+    if (!own_cleanup()) return;
+    pthread_mutex_lock(&lock); GuestThread *t=ended; ended=NULL; pthread_mutex_unlock(&lock);
+    for (;t;t=t->next_ended) pthread_join(t->host,NULL);
+}
 static void *host_start(void *p) {
     GuestThread *t=(GuestThread *)p;
     attach(t);
@@ -426,7 +449,7 @@ static void *host_start(void *p) {
 #endif
     if (!exit_setjmp(t)) t->result=t->entry(t->argument);
     runtime_thread_keys_cleanup();
-    pthread_mutex_lock(&lock); t->finished=1; ++exited; pthread_mutex_unlock(&lock);
+    pthread_mutex_lock(&lock); t->finished=1; ++exited; note_ended(t); pthread_mutex_unlock(&lock);
     return t->result;
 }
 static int32_t create(GuestThread **out,ThreadAttr **attr_slot,GuestEntry entry,void *argument,const char *name) {
@@ -458,8 +481,9 @@ static int32_t create(GuestThread **out,ThreadAttr **attr_slot,GuestEntry entry,
     int e=pthread_create(&t->host,&host,host_start,t);
     pthread_attr_destroy(&host);
     if (e) { fprintf(stderr,"STOP: host pthread_create failed: %d\n",e); exit(21); }
-    if (t->detached) pthread_detach(t->host);
-    pthread_mutex_lock(&lock); ++created; pthread_mutex_unlock(&lock);
+    if (t->detached && !own_cleanup()) pthread_detach(t->host);
+    pthread_mutex_lock(&lock); ++created; t->started=1; note_ended(t); pthread_mutex_unlock(&lock);
+    join_ended();
     printf("Runtime: guest thread '%s' created (stack=%llu, prio=%d)\n",t->name,(unsigned long long)stack,t->attr.prio);
     return 0;
 }
@@ -481,8 +505,8 @@ static ABI int32_t thread_join(GuestThread *t,void **result) {
 static ABI int32_t thread_detach(GuestThread *t) {
     if (!find_thread(t)) return ERR(3);
     if (t->detached) return ERR(22);
-    t->detached=1;
-    if (!t->host_owned) pthread_detach(t->host);
+    pthread_mutex_lock(&lock); t->detached=1; note_ended(t); pthread_mutex_unlock(&lock);
+    if (!t->host_owned && !own_cleanup()) pthread_detach(t->host);
     return 0;
 }
 static ABI __attribute__((noreturn)) void thread_exit(void *value) {

@@ -687,7 +687,16 @@ static int direct_range_allocated(uint64_t phys, uint64_t size) {
     return 1;
 }
 
-static ABI uint64_t direct_size(void) { return POOL_SIZE; }
+/* The size the game is told; GOW3_DMEM_REPORT_MB sets it below the pool. The Last of Us Remastered expects 4608 MiB
+ * and takes any other size for a development kit, for which it reserves a debug area that does not fit. */
+static ABI uint64_t direct_size(void) {
+    static const uint64_t told = [] {
+        const char *env = getenv("GOW3_DMEM_REPORT_MB");
+        const uint64_t size = env ? strtoull(env, NULL, 10) * 1024 * 1024 : 0;
+        return size && size <= POOL_SIZE ? size : POOL_SIZE;
+    }();
+    return told;
+}
 static ABI int32_t direct_allocate(int64_t low, int64_t high, uint64_t size,
                                   uint64_t alignment, int type, int64_t *out) {
     if (!alignment) alignment = PAGE;

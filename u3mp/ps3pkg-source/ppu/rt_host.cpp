@@ -414,24 +414,42 @@ bool net_local_ip(uint32_t *ip) {
     return true;
 }
 
-// ---- files
+// ---- files (the console's disk is a folder of the test's)
+static std::string on_disk(const char *path) {
+    return strncmp(path, "/dev_hdd0/", 10) ? path : g_usrdir + "/disk/" + (path + 10);
+}
 int32_t file_read(const char *path, void *buf, uint32_t cap) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(on_disk(path), std::ios::binary);
     if (!f) return -1;
     f.read((char *)buf, cap);
     return (int32_t)f.gcount();
 }
 bool file_write(const char *path, const void *d, uint32_t n) {
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    std::ofstream f(on_disk(path), std::ios::binary | std::ios::trunc);
     return f && f.write((const char *)d, n);
 }
 bool file_append(const char *path, const void *d, uint32_t n) {
-    std::ofstream f(path, std::ios::binary | std::ios::app);
+    std::ofstream f(on_disk(path), std::ios::binary | std::ios::app);
     return f && f.write((const char *)d, n);
 }
 bool dir_make(const char *path) {
     std::error_code e;
-    std::filesystem::create_directories(path, e);
+    std::filesystem::create_directories(on_disk(path), e);
+    return !e;
+}
+int32_t file_read_at(const char *path, uint64_t at, void *buf, uint32_t cap) {
+    std::ifstream f(on_disk(path), std::ios::binary);
+    if (!f) return -1;
+    f.seekg((std::streamoff)at);
+    f.read((char *)buf, cap);
+    return (int32_t)f.gcount();
+}
+bool file_stat(const char *path, uint64_t *size, int64_t *changed) {
+    std::error_code e;
+    *size = std::filesystem::file_size(on_disk(path), e);
+    if (e) return false;
+    const auto age = std::filesystem::file_time_type::clock::now() - std::filesystem::last_write_time(on_disk(path), e);
+    *changed = std::chrono::duration_cast<std::chrono::seconds>((std::chrono::system_clock::now() - age).time_since_epoch()).count();
     return !e;
 }
 

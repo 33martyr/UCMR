@@ -16,7 +16,7 @@ request names RPCS3's key files and the player's loader curve table (`selfsign.h
 | `selfcrypto.h/.cpp` | AES (ECB, CBC, CTR), AES-CMAC, HMAC-SHA1 and ECDSA on the PS3's 160-bit curves, written from the standards, for `selfsign`. |
 | `sha1.h/.cpp` | SHA-1 (FIPS 180-4) for the package file. |
 | `maker.cpp` | `ucmr_ps3pkg --request request.json`: checks the inputs, injects the layer, writes the package folder; `@PS3PKG {json}` progress lines (step, note, error, pkg), exit code 1 with an `error` line on failure. |
-| `ps3pkg_tool.cpp` | `imports <elf>`, `layer <ps3net.bin>`, `inject <elf> <layer> <out> [u2/u3] [title] [build] [version]`, `verify <elf> <patched> <layer>` (round trip), `eboot <elf> <EBOOT.BIN>`, `sfo <PARAM.SFO>`. |
+| `ps3pkg_tool.cpp` | `imports <elf>`, `layer <ps3net.bin>`, `inject <elf> <layer> <out> [u2/u3/tlou] [title] [build] [version]`, `verify <elf> <patched> <layer>` (round trip), `eboot <elf> <EBOOT.BIN>`, `sfo <PARAM.SFO>`. |
 | `glue_test.cpp` | Host test: runs the hook path of an injected EBOOT on a small 64-bit PowerPC interpreter (see Verification). |
 | `build.sh` | `sh build.sh` builds `ucmr_ps3pkg`, `ps3pkg_tool` and `glue_test` (`clang++ -std=c++17 -O2 -Wall -Wextra`, no warnings); `--install` copies `ucmr_ps3pkg` and `out/ps3net.bin` into `../../patcher/ps3pkg/`. |
 | `ppu/build_ppu.sh` | Builds the layer: `out/ps3net.elf` (symbols) + `out/ps3net.bin` (what the maker reads). `--smoke`: `out/ps3net-smoke.*` from rt + glue + crt + smoke.cpp only. Fails if r13 is ever written or an instruction the Cell PPU lacks appears. |
@@ -30,6 +30,8 @@ request names RPCS3's key files and the player's loader curve table (`selfsign.h
 | `ppu/rpcn_menu.cpp` | The RPCN settings: the on-screen keyboard for a field of the RPCN page, saving and signing in; and, where the game has no RPCN page, the whole menu as a message dialog with DNS, RPCN Server, Account, Password, Token and Status, then the on-screen keyboard per field; saves `rpcn.cfg` and restarts the RPCN client. Hooks cellSysutilRegisterCallback (0x9d98afa0) so the keyboard's events reach us and not the game. |
 | `ppu/page.cpp` | Uncharted 3: the RPCN page R2 opens, a page of its own in the game's menu. It is built once by the game's own page builder functions from a copy of the Options page's record (the box) and of the Profile list's widget record (rows with the value on the right), with a title object of its own that reads "RPCN"; the Options and Profile pages are not changed. Rows: Community DNS Server, RPCN Server, RPCN Username, RPCN Password, RPCN Token, Login, Server/Account Status (OK or ERROR for each). Its list asks our source function through one entry of the game's list source table; the game's addresses come from the maker (`find_menu_page`, `rt::Config::page`). Without them (Uncharted 2) R2 opens the system dialogs of `rpcn_menu.cpp`. |
 | `ppu/dns.cpp` | gethostbyname (0x71f4c717): the game's lookups go to the DNS server set in the R2 RPCN menu (one A query over UDP 53), else the console's resolver. |
+| `ppu/tlou.h`, `tlou_net.cpp`, `tlou_rooms.cpp` | The Last of Us: the game's own connections (names, web server, small services) and its session server, all answered inside the layer (see "The Last of Us" below). |
+| `ppu/m2_wire.h` | The RPCN room messages' building blocks, shared by `np_matching2.cpp` and `tlou_rooms.cpp`. |
 | `ppu/smoke.cpp` | Smoke layer: hooks sceNpManagerGetStatus (0xa7bff757) and logs the first three calls, logs the config at start and the first frame. |
 | `out/` | Build and test output (not in git). |
 
@@ -71,7 +73,7 @@ header (`ppu/glue.cpp`, all u32 big-endian):
 - Import table: `u32 count, u32 0`, then `{u32 nid, u32 slot}` x count, sorted by NID: the game's whole import list
   (455 for U3 1.19, 465 for U2). `rt::import` / `rt::has_import` / `rt::orig` binary-search it and call the function
   descriptor the game's loader wrote into the slot.
-- `rt::Config`: `u32 game` (2 / 3), `char title_id[10]` at 4, `char build[16]` at 14 (YYYYMMDDHHMM), `char
+- `rt::Config`: `u32 game` (2 / 3, 4 = The Last of Us), `char title_id[10]` at 4, `char build[16]` at 14 (YYYYMMDDHHMM), `char
   layer_version[16]` at 30.
 
 ## Injection (`ps3elf.cpp`)
@@ -230,6 +232,31 @@ PC client does). U2 makes rooms with signaling type NONE and connects members it
 Matching2 signaling is needed. `rpcn::request` is the generic request (body + cookie; raw reply to
 `np::m2_on_reply`, nullptr when the session ended).
 
+## The Last of Us (`ppu/tlou*`, 2026-12-31; untested on a PS3 and in RPCS3)
+
+Update 1.11 only (`maker.cpp`); it plays with the Remaster's 1.11 on the PC. The game does not use sceNpMatching2: it
+talks to servers of its publisher. With an RPCN account set, the layer takes over every socket that is not a P2P one, and the servers are
+answered inside it; nothing of the game leaves the console except to RPCN and to the other players.
+
+- **Names** (`dns.cpp`): every name is 10.78.0.1. The game's own lookups (UDP port 53) get the same answer.
+- **Web server** (port 80): the player's profile is a file in `USRDIR/ucmr`; the online settings (`net10.bin`) come
+  from the package and are copied to where the game keeps them, `/dev_hdd0/game/<disc id>DATA2/USRDIR`; other files are
+  not found. No HTTPS: port 443 is refused.
+- **Small services**: sign-in is accepted, reports are swallowed, lists are empty. Their messages are enciphered with a
+  key the layer looks for in the player's own program; no key is in the source.
+- **Session server** (`tlou_rooms.cpp`): the game's rooms are RPCN rooms under NPWR06418_00. The PC version
+  (`gow3_pc/src/runtime_tlou_rooms.cpp`) makes the same ones: `gow3_pc/src/tlou/session.h` holds what both must agree
+  on, the member data's PS3 and PS4 forms and the room's kind among it. What RPCN lets only the room's creator do
+  goes to that player as a small packet on virtual port 2.
+- **Players** connect as in Uncharted: `sceNpSignaling` and P2P sockets.
+- 100 of the layer's hooks bind. There is no RPCN prompt in the game's menu; R2 opens the settings as system dialogs.
+- The two `tlou_*` files are built for size: with them the layer still takes no more memory pages in Uncharted.
+
+Checked: `host_test --tlou` (`ppu/test/build_host.sh`) plays the game's side of all of this against a fake RPCN;
+`inject` and `verify` pass on the update of BCUS98174. The other releases' updates were not run through the maker.
+Not known: everything a console decides, the voice chat's format against the PC's, and whether both games' playlists
+and data are the same.
+
 ## Runtime notes
 
 - U2 imports neither `getsockname` nor `socketpoll`: rt uses lv2 system calls 704 / 715 there (negative errno ->
@@ -241,7 +268,7 @@ Matching2 signaling is needed. `rpcn::request` is the generic request (body + co
 
 ## Package output (`ucmr_ps3pkg`)
 
-request.json: `game` (u2 / u3), `elf`, `update`, `layer` (or `root` = the launcher folder holding
+request.json: `game` (u2 / u3 / tlou), `elf`, `update`, `layer` (or `root` = the launcher folder holding
 `u3mp/patcher/ps3pkg/ps3net.bin`), `out`, optional `time` (YYYYMMDDHHMM, default now, local time), `layer_version`,
 `unpacked`. No RPCN data: the player sets the account, the RPCN server and the community DNS in the game (R2 RPCN menu,
 `ppu/rpcn_menu.cpp`); older launchers' `rpcn_*` keys are ignored.

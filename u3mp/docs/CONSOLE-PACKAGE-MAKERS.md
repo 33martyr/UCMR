@@ -8,7 +8,7 @@ their progress lines (`launcher-qt/native/core.cpp`, `ps4pkg_*` and `ps3pkg_*`).
 |---|---|
 | `u3mp/ps4pkg-source/` | the PS4 update maker: `ucmr_ps4pkg` (prints `@PS4PKG {...}` lines) and `ps4pkg_tool` (tests, maintainer). It writes the files of a PS4 patch for the player's own CUSA id and a `project.gp4`; the player builds the `.pkg` with their own tool. See its README. |
 | `u3mp/ps3pkg-source/` | the PS3 package maker: `ucmr_ps3pkg` (prints `@PS3PKG {...}` lines), `ps3pkg_tool` and `glue_test`. It puts the network layer into the player's decrypted EBOOT and writes the `.pkg`. See its README. |
-| `u3mp/ps3pkg-source/ppu/` | the PS3 network layer ("ps3net"): 64-bit PowerPC code that replaces the game's PSN calls with an RPCN client. BearSSL (third-party C, kept as it is) is in `ppu/tls/bearssl/`. |
+| `u3mp/ps3pkg-source/ppu/` | the PS3 network layer ("ps3net"): 64-bit PowerPC code that replaces the game's PSN calls with an RPCN client. One layer for Uncharted 2, Uncharted 3 and The Last of Us. BearSSL (third-party C, kept as it is) is in `ppu/tls/bearssl/`. |
 | `u3mp/patcher/ps4pkg/u3mp-ps4.link` | ready-made: the PS4 helper as copies from the player's retail executable plus our bytes (one per helper version) |
 | `u3mp/patcher/ps3pkg/ps3net.bin` | ready-made: the built network layer |
 | `u3mp/docs/PS4-PACKAGE-PLAN.md`, `PS3-PACKAGE-PLAN.md` | the decisions and their history |

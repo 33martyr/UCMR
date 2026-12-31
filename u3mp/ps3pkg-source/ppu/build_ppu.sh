@@ -32,7 +32,9 @@ CFLAGS="$COMMON -std=c99"
 OBJS=""
 compile_cpp() {
     o="$OBJ/$(echo "$1" | sed 's|^.*/ppu/||; s|[/.]|_|g').o"
-    $CC $CXXFLAGS -c "$1" -o "$o"
+    # The Last of Us's files small: the layer's code stays within 5 pages of 64 KiB, so it costs Uncharted no more memory
+    case "$1" in */tlou_*) SMALL=-Os ;; *) SMALL= ;; esac
+    $CC $CXXFLAGS $SMALL -c "$1" -o "$o"
     OBJS="$OBJS $o"
 }
 

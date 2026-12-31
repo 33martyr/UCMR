@@ -368,6 +368,45 @@ uint32_t find_help_bar(const Elf &e) {
     return 0;
 }
 
+std::vector<uint32_t> find_download_branches(const Elf &e) {
+    // lbz r0,flag(rX); cmpwi cr7,r0,0; beq cr7,...: the test of the flag at `at`; 0 = none, else the lbz
+    const auto test = [&](uint32_t at) -> uint32_t {
+        const uint32_t load = e.u32(at);
+        return (load >> 21) == (34u << 5) && e.u32(at + 4) == 0x2f800000 && (e.u32(at + 8) >> 16) == 0x419e ? load : 0;
+    };
+    std::vector<uint32_t> texts, maps, all;
+    uint32_t flag = 0;
+    const auto each = [&](auto look) {
+        for (const Phdr &p : e.ph)
+            if (p.type == PT_LOAD && (p.flags & 1) && p.filesz >= 128)
+                for (uint64_t i = 0; i + 128 <= p.filesz; i += 4)
+                    if (test((uint32_t)(p.vaddr + i))) look((uint32_t)(p.vaddr + i));
+    };
+    // the texts: two folders 2048 bytes apart in one record, the downloaded ones first
+    each([&](uint32_t at) {
+        const uint32_t first = e.u32(at + 16), second = e.u32(at + 28);
+        if ((first >> 26) != 14 || (second >> 26) != 14 || (e.u32(at + 20) >> 26) != 18) return;   // addi, addi, b
+        if ((first & 0xffff) != 1168 || (second & 0xffff) != 1168 + 2048) return;
+        texts.push_back(at + 8);
+        flag = e.u32(at) & 0xffff;
+    });
+    // the map changes: the same flag, then the name of their table
+    each([&](uint32_t at) {
+        if ((e.u32(at) & 0xffff) != flag) return;
+        bool high = false, low = false;
+        for (uint32_t k = 3; k < 16; ++k) {
+            high = high || e.u32(at + 4 * k) == 0x3c604e45;
+            low = low || e.u32(at + 4 * k) == 0x6063f19f;
+        }
+        if (high && low) maps.push_back(at + 8);
+    });
+    if (texts.size() != 1 || maps.size() != 2)
+        throw std::runtime_error("the places that use the game's downloads were not found (is this The Last of Us 1.11?)");
+    all = maps;
+    all.push_back(texts[0]);
+    return all;
+}
+
 FriendList find_friend_list(const Elf &e) {
     const uint32_t COUNT_NID = 0xafef640d;   // sceNpBasicGetFriendListEntryCount
     const uint32_t LI_R4_100 = 0x38800064, LI_R5_50 = 0x38a00032;
@@ -763,7 +802,8 @@ std::map<uint32_t, Built> constant_stores(const Elf &e, uint32_t from, uint32_t 
             if (ra == 0) reg[rt] = {true, add, op == 15 ? a : 0};
             else reg[rt] = {reg[ra].known, reg[ra].value + add, 0};
         } else if (op == 24 || op == 25) {   // ori / oris: source rt, destination ra
-            reg[ra] = {reg[rt].known, reg[rt].value | (op == 25 ? ui << 16 : ui), 0};
+            // an ori leaves the upper half as the lis made it, so that lis still sets it
+            reg[ra] = {reg[rt].known, reg[rt].value | (op == 25 ? ui << 16 : ui), op == 24 ? reg[rt].lis : 0};
         } else if (op == 31 && ((w >> 1) & 1023) == 444 && rt == ((w >> 11) & 31)) {   // mr ra,rt
             reg[ra] = reg[rt];
         } else if (op == 30 && (w & 0xffff) == 0x0020) {   // clrldi ra,rt,32: a 32-bit value stays what it is
@@ -1011,18 +1051,19 @@ InjectResult inject(const Elf &game, Layer layer, const LayerConfig &cfg) {
     text(4, 10, cfg.title_id);
     text(14, 16, cfg.build);
     text(30, 16, cfg.layer_version);
-    if (layer.config_size >= 52) {   // rt::Config::prompt_table (layers before it have a 48-byte config)
+    // The Last of Us: no menu page or prompt of ours, the layer's dialogs (R2 + SELECT) do
+    if (layer.config_size >= 52 && cfg.game != 4) {   // rt::Config::prompt_table (layers before it have a 48-byte config)
         r.prompt_table = find_prompt_table(game);
         put32(layer.image, c + 48, r.prompt_table);
     }
-    if (layer.config_size >= 104) {   // rt::Config::page (layers before it have a 52-byte config)
+    if (layer.config_size >= 104 && cfg.game != 4) {   // rt::Config::page (layers before it have a 52-byte config)
         r.page = find_menu_page(game, (int)cfg.game);
         const MenuPage &m = r.page;
         const uint32_t words[13] = {m.entry,     m.toc,      m.menu,     m.show_page, m.alloc,       m.page_init, m.page_record,
                                     m.widget_make, m.page_add, m.mem_push, m.mem_pop,   m.mem_context, m.title_vt};
         for (uint32_t i = 0; i < 13; ++i) put32(layer.image, c + 52 + 4 * i, m.found ? words[i] : 0);
     }
-    if (layer.config_size >= 108) {   // rt::Config::help_bar (layers before it have a 104-byte config)
+    if (layer.config_size >= 108 && cfg.game != 4) {   // rt::Config::help_bar (layers before it have a 104-byte config)
         r.help_bar = r.prompt_table ? 0 : find_help_bar(game);
         put32(layer.image, c + 104, r.help_bar);
     }
@@ -1108,10 +1149,16 @@ InjectResult inject(const Elf &game, Layer layer, const LayerConfig &cfg) {
         throw std::runtime_error(r.plans.table_names ? "the game's memory plan was found, but not a table that adds up with the code that checks it"
                                                       : "the game's memory plan was not found (is this Uncharted 2?)");
     }
-    if (cfg.game == 3 && r.plans.plans.empty()) {
+    if (cfg.game != 2 && r.plans.plans.empty()) {
         throw std::runtime_error(r.plans.present ? "the game's memory plan was found, but not the code that sets its four budgets"
-                                                  : "the game's memory plan was not found (is this Uncharted 3?)");
+                                                  : "the game's memory plan was not found (is this the game that was asked for?)");
     }
+
+    if (cfg.game == 4)
+        for (uint32_t at : find_download_branches(game)) {   // always taken: the condition goes, the target stays
+            const uint32_t w = game.u32(at), distance = (w & 0xfffc) | (w & 0x8000 ? 0x03ff0000 : 0);
+            set_word(at, 0x48000000u | distance);
+        }
 
     // the game's friend list: PSN's 100 becomes the layer's 250 (the game keeps 100 when the place is not found)
     r.friends = find_friend_list(game);

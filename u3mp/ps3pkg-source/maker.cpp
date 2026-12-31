@@ -1,6 +1,6 @@
 // maker.cpp - ucmr_ps3pkg, the PS3 package maker the launcher runs:
 //   ucmr_ps3pkg --request <request.json>
-// request.json: game ("u2" | "u3"), elf (the player's decrypted EBOOT), update (the installed update's folder, e.g.
+// request.json: game ("u2" | "u3" | "tlou"), elf (the player's decrypted EBOOT), update (the installed update's folder, e.g.
 // RPCS3 dev_hdd0/game/BCES01670, holding PARAM.SFO and USRDIR/EBOOT.BIN), layer (ps3net.bin, or root = the launcher's
 // folder with u3mp/patcher/ps3pkg/ps3net.bin), out (the folder the .pkg is written to), optional time
 // ("YYYYMMDDHHMM", default: now, local time), layer_version. Progress goes to stdout as "@PS3PKG {json}" lines (step,
@@ -17,6 +17,8 @@
 //                              (selfsign.h: PS3HEN, custom firmware and RPCS3) when the keys are given,
 //                              else in a fake SELF (fakeself.h: unsigned, no key) for RPCS3 and some CFW
 //   USRDIR/ucmr/build.txt      what was made, from what
+//   USRDIR/ucmr/net10.bin      The Last of Us: its online settings, from the update's own patch1.psarc (the layer answers
+//                              the game with them, which asked its old server)
 // Optional unpacked (true): the same files also go, not packed, into <out>/<CONTENT ID>/<TITLE ID> (a maintainer's test
 // that copies them into RPCS3's folder, launcher-test/rpcs3-install-package.ps1).
 #include <cstdio>
@@ -28,6 +30,8 @@
 #include <string>
 
 #include "fakeself.h"
+#include "../../gow3_pc/src/tlou/psarc.h"
+#include "../../launcher-qt/native/inflate.h"
 #include "json.h"
 #include "pkgfile.h"
 #include "ps3elf.h"
@@ -126,9 +130,28 @@ std::string content_label(const std::string &app_ver, const std::string &time) {
     return "V" + d + t;
 }
 
+// The Last of Us 1.11's online settings, as its update has them.
+std::string online_settings(const fs::path &update) {
+    const auto unzip = [](const std::string &packed, std::string &plain) {
+        const size_t size = plain.size();
+        plain.clear();
+        try {
+            if (packed.size() < 6) return false;   // a zlib stream: two bytes, deflate data, a checksum
+            inflate::Inflater(reinterpret_cast<const unsigned char *>(packed.data()) + 2, packed.size() - 6, plain).run();
+        } catch (const inflate::InflateError &) {
+            return false;
+        }
+        return plain.size() == size;
+    };
+    const auto data = tlou::Psarc(update / "USRDIR/patch1.psarc", unzip).read("build/main/bin/dc1/net-10.bin");
+    if (!data || data->empty() || data->size() > 1 << 20)
+        throw std::runtime_error("the online settings were not found in the update's USRDIR/patch1.psarc: version 1.11 of The Last of Us is needed");
+    return *data;
+}
+
 int make(const json::Value &req) {
     const std::string game = text(req, "game");
-    if (game != "u2" && game != "u3") throw std::runtime_error("request.json: game must be \"u2\" or \"u3\"");
+    if (!game_number(game)) throw std::runtime_error("request.json: game must be \"u2\", \"u3\" or \"tlou\"");
     const fs::path elf_path = path_of(text(req, "elf")), update = path_of(text(req, "update")), out = path_of(text(req, "out"));
     fs::path layer_path = path_of(text(req, "layer"));
     if (layer_path.empty() && !text(req, "root").empty()) layer_path = path_of(text(req, "root")) / "u3mp/patcher/ps3pkg/ps3net.bin";
@@ -181,7 +204,7 @@ int make(const json::Value &req) {
     emit("step", "Adding the network layer");
     const Layer layer = Layer::parse(read_file(layer_path), layer_path.u8string());
     LayerConfig cfg;
-    cfg.game = game == "u2" ? 2 : 3;
+    cfg.game = game_number(game);
     cfg.title_id = title;
     cfg.build = time;
     cfg.layer_version = layer_version;
@@ -249,6 +272,10 @@ int make(const json::Value &req) {
     file.items.push_back({"USRDIR/EBOOT.BIN", eboot_out, false});
     file.items.push_back({"USRDIR/ucmr", {}, true});
     file.items.push_back({"USRDIR/ucmr/build.txt", Bytes(build_txt.begin(), build_txt.end()), false});
+    if (game == "tlou") {
+        const std::string settings = online_settings(update);
+        file.items.push_back({"USRDIR/ucmr/net10.bin", Bytes(settings.begin(), settings.end()), false});
+    }
     if (const json::Value *u = req.get("unpacked"); u && u->truthy())
         for (const PkgItem &it : file.items)
             if (!it.folder) write_file(out / fs::u8path(content_id) / fs::u8path(title) / fs::u8path(it.name), it.data.data(), it.data.size());

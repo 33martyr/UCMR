@@ -30,6 +30,9 @@ void deliver();                   // calls the game's handlers for queued events
 // ---- RPCN thread ----
 void on_infos(const char *npid, bool ok, uint32_t ip, uint16_t port);   // RequestSignalingInfos reply
 void on_helper(const char *npid, uint32_t ip, uint16_t port);            // notification 12: INFO x10 to it
+// ---- where a player is (tlou_rooms.cpp; any thread) ----
+bool peer_address(const char *npid, uint32_t *ip, uint16_t *port);       // false: not known
+bool peer_at(uint32_t ip, uint16_t port, char npid[17]);
 // ---- packets (tests) ----
 // Builds {00 00 01} + the 72-byte packet into out (75 bytes).
 void build(uint8_t out[75], uint32_t cmd, uint64_t ts_sender, uint64_t ts_receiver, uint32_t to_ip, uint16_t to_port,

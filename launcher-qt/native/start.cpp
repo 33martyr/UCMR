@@ -684,7 +684,12 @@ struct Result {
     bool timed_out = false;
 };
 
+// --tlou: the folder is The Last of Us Remastered. Its program has the name of Uncharted 1's (eboot.bin), so the name
+// alone never tells them apart. None of the Collection's image patches, render sizes and runtime settings are for it.
+bool g_tlou = false;
+
 std::string game_key_of(const std::string &executable) {
+    if (g_tlou) return "tlou";
     return executable == "eboot.bin" ? "u1" : executable == "big2-ps4_Shipping.elf" ? "u2" : "u3";
 }
 
@@ -744,10 +749,10 @@ int parse_int(const std::wstring &s, bool &ok) {   // decimal parse accepting wh
 Result run_game(const Args &args, const std::wstring &game, const std::string &executable,
                 const std::vector<std::string> &guest_args, const std::wstring &loadexec, const std::wstring &app0 = L"",
                 const std::vector<std::wstring> &extra_overlays = {}) {
-    const std::wstring stem = executable == "eboot.bin" ? L"uncharted" : widen(executable.substr(0, executable.rfind('.')));
+    const std::wstring stem = g_tlou ? L"tlou" : executable == "eboot.bin" ? L"uncharted" : widen(executable.substr(0, executable.rfind('.')));
     const std::wstring out = join(join(g_data, L"analysis"), stem + widen(instance_suffix()));
     const std::wstring user = user_dir();
-    make_dirs(user);
+    make_dirs(g_tlou ? join(user, L"tlou") : user);
     // Preparation step: prepare.cpp and link.cpp write boot.bin, boot-linked.bin and the content profile into `out`.
     {
         std::vector<char> buf(1 << 16);
@@ -798,7 +803,7 @@ Result run_game(const Args &args, const std::wstring &game, const std::string &e
             a = b + 1;
         }
         if (status == 1) print("Uncharted 3 multiplayer menu patches not applied");
-    } else {
+    } else if (!g_tlou) {
         // Apply the code patches that match the current settings (tables in patch_tables.cpp, applied by patcher.cpp).
         std::string text;
         int status = call_grow([&](char *o, int c) { return un_apply_image_patches(image.c_str(), executable.c_str(), o, c); },
@@ -821,6 +826,7 @@ Result run_game(const Args &args, const std::wstring &game, const std::string &e
     const std::string game_key = game_key_of(executable);
     std::wstring resolution = env(widen("UNCHARTED_RESOLUTION_" + std::string(game_key == "u1" ? "U1" : game_key == "u2" ? "U2" : "U3")).c_str());
     if (resolution.empty()) resolution = env(L"UNCHARTED_RESOLUTION");
+    if (g_tlou) resolution.clear();   // it renders at its own 1920x1080
     resolution = lower(resolution);
     int width = 1920, height = 1080;
     if (!resolution.empty()) {
@@ -849,7 +855,7 @@ Result run_game(const Args &args, const std::wstring &game, const std::string &e
     // otherwise the biggest smaller size that fits, together with how much the memory areas have to grow.
     int render_w = width, render_h = height;
     long long extra_mib = 0;
-    {
+    if (!g_tlou) {
         std::string text;
         int status = call_grow([&](char *o, int c) {
             return un_render_resolution(image.c_str(), executable.c_str(), width, height, mp ? 1 : 0, o, c);
@@ -929,7 +935,8 @@ Result run_game(const Args &args, const std::wstring &game, const std::string &e
         vars.push_back({L"SDL_APP_ID", widen(GAME_APP_ID)});
 #endif
     std::vector<std::wstring> command = {game_executable(), image, L"--no-game-hooks", L"--low-image", L"--content-profile",
-                                         join(out, L"content.bin"), L"--app0", app0.empty() ? game : app0, L"--user", user};
+                                         join(out, L"content.bin"), L"--app0", app0.empty() ? game : app0, L"--user",
+                                         g_tlou ? join(user, L"tlou") : user};   // saves and data apart from the Collection's
     // Uncharted 2 multiplayer: the launcher puts a ';'-separated folder list in UNCHARTED_U2MP_OVERLAY. Each folder is
     // overlaid on /app0 with priority over the update; where folders overlap, the earlier one's file is used.
     if (executable == "big2-ps4_Shipping.elf") {
@@ -1170,7 +1177,7 @@ Result run_once(const Args &args, const std::string &executable, const std::vect
     const std::wstring update = find_update(base);
     if (update.empty()) {
         const std::string version = game_version(base);
-        if (!version.empty() && version < "01.02") {
+        if (!g_tlou && !version.empty() && version < "01.02") {
             const std::wstring title = lower(name_of(base)) == L"uroot" ? parent(base) : base;
             print("Game version " + version + " has no update 1.02, so the fixes made for 1.02 are left out (they show "
                   "as NOT applied). Unpack update 1.02 beside the game folder as " + utf8(name_of(title)) + "-patch.");
@@ -1180,7 +1187,7 @@ Result run_once(const Args &args, const std::string &executable, const std::vect
     const std::string app_ver = sfo_value(update, "APP_VER");
     print("Update " + (app_ver.empty() ? std::string("?") : app_ver) + ": " + utf8(update));
     const std::string update_version = game_version(update);
-    if (!update_version.empty() && update_version < "01.02")
+    if (!g_tlou && !update_version.empty() && update_version < "01.02")
         print("The update folder's executables are version " + update_version + " even though its param.sfo says "
               "otherwise, so the fixes made for 1.02 are left out. Unpack update 1.02 once more.");
     // Preparation reads only the executables, sce_module and sce_sys, so copy those and let the runtime lay the base
@@ -1196,14 +1203,14 @@ Result run_once(const Args &args, const std::string &executable, const std::vect
 
 const char *USAGE = "usage: probe_uncharted.py [-h] [--game GAME] [--boot]\n"
                     "                          [--executable {eboot.bin,big2-ps4_Shipping.elf,big3-ps4_Shipping.elf}]\n"
-                    "                          [--guest-arg GUEST_ARG] [--collection-menu]\n"
+                    "                          [--guest-arg GUEST_ARG] [--collection-menu] [--tlou]\n"
                     "                          [--cpu-only] [--capture] [--seconds SECONDS]\n";
 
 // Command-line parsing compatible with the old argparse setup: an option may be abbreviated to any unambiguous
 // prefix, and --name=value is accepted as well as --name value.
 Args parse_args(const std::vector<std::string> &argv) {
     static const char *const options[] = {"--game", "--boot", "--executable", "--guest-arg", "--collection-menu",
-                                          "--cpu-only", "--capture", "--seconds", "--help"};
+                                          "--cpu-only", "--capture", "--seconds", "--tlou", "--help"};
     auto fail = [](const std::string &why) { return Stop{std::string(USAGE) + "probe_uncharted.py: error: " + why, 2}; };
     Args a;
     a.game = join(g_data, L"game\\CUSA02344\\uroot");
@@ -1244,6 +1251,7 @@ Args parse_args(const std::vector<std::string> &argv) {
         if (option == "--game") a.game = path_str(widen(take()));
         else if (option == "--boot") a.boot = true;
         else if (option == "--collection-menu") a.collection_menu = true;
+        else if (option == "--tlou") g_tlou = true;
         else if (option == "--cpu-only") a.cpu_only = true;
         else if (option == "--capture") a.capture = true;
         else if (option == "--guest-arg") { a.guest_args.push_back(take()); a.guest_given = true; }
@@ -1275,7 +1283,7 @@ long long start_game(const std::vector<std::string> &argv) {
     if (!args.guest_given) {
         // Mirror the arguments the Collection menu passes. With "ispartofuccollection", eboot.bin goes straight into
         // Drake's Fortune; without it, eboot.bin opens the Collection's game picker.
-        if (executable == "eboot.bin" && args.collection_menu)
+        if (g_tlou || (executable == "eboot.bin" && args.collection_menu))
             guest_args = {"/app0/eboot.bin"};
         else
             guest_args = {"eboot.bin", "ispartofuccollection"};

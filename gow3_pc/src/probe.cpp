@@ -1476,14 +1476,20 @@ static int probe_main(int argc, char **argv) {
         _exit(missing ? 1 : 0); /* no destructors: GPU threads are running */
     }
     if (patch_file) apply_patches(patch_file, segments, ns, relocs, nr);
+    /* Each game gets its own changes only: the Uncharted ones never look at The Last of Us, nor the other way round. */
+    const int tlou = runtime_is_tlou();
+    if (tlou) runtime_tlou_install(image, size);
+    else {
     if (gpu_enabled) install_mouse_look(segments, ns, size);
     install_u1_physics(segments, ns);
     install_u3_anim_guard(segments, ns, size);
+    }
     runtime_memory_fit_areas(image, size);   /* Apple silicon: the games' memory areas above the GPU's range */
 #ifdef __APPLE__
     printf("Runtime: low heap: %llu frees of other zones' blocks passed on so far\n",
            (unsigned long long)host_macos_foreign_frees());
 #endif
+    if (!tlou) {
     u3fix::set_guest_file_size(runtime_file_size);   /* module_size.cpp: a script module reserves its file's size */
     u3fix::set_split_view_sink(gow3gpu_split_view);   /* split_view.cpp: the presenter learns each frame's screen */
     u3fix::set_split_emblem_sink(gow3gpu_split_emblem);   /* split_emblem.cpp: and each screen's player's emblem */
@@ -1531,6 +1537,7 @@ static int probe_main(int argc, char **argv) {
         u2mp_install(image, size, triples, ns);
         free(triples);
     }
+    } /* the Uncharted games */
 #ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));
 #elif defined(__APPLE__)
@@ -1587,6 +1594,14 @@ static int probe_main(int argc, char **argv) {
         runtime_set_main_tls(image+main_tls[0],main_tls[1],main_tls[2],main_tls[3]);
         runtime_thread_attach_main();
         runtime_set_procparam(image+procparam);
+        uint64_t main_segments[4][3]; /* the game's own segments come before those of its modules */
+        uint32_t main_segment_count=0;
+        for (uint64_t i=0;i<ns && main_segment_count<4;++i) {
+            if (module_count && segments[i].address>=modules[0].base) continue;
+            uint64_t *to=main_segments[main_segment_count++];
+            to[0]=(uint64_t)(uintptr_t)(image+segments[i].address); to[1]=segments[i].size; to[2]=segments[i].flags;
+        }
+        runtime_set_main_segments(main_segments,main_segment_count);
         /* Dependencies start in link order (libc first), as the PS4 dynamic linker does. */
         for (uint64_t m=0;m<module_count;++m) {
             printf("Starting linked module %" PRIu64 " at image offset 0x%" PRIx64 "; native bindings=%" PRIu64 "\n",m,modules[m].init,nb);
