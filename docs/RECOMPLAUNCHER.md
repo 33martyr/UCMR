@@ -20,8 +20,8 @@ What the file tells RecompLauncher:
   added here.
 - **Setup Step (`prepare`):** `launcher/native/game_starter --check-game-files [<Collection folder>] [--tlou=<folder>]
   [--tlou-update=<folder>]` checks the folders that were picked. The Collection is compared with its file list
-  (`tools/game_files_102.json.gz`, the launcher's "Check game files"; `gamefiles.cpp`); for The Last of Us the program and
-  the version of the game and of the update are checked (there is no file list for it). It prints RecompLauncher's
+  (`tools/game_files_102.json.gz`, the launcher's "Check game files"; `gamefiles.cpp`), The Last of Us with its own
+  (`tools/game_files_tlou.json.gz`), and the versions of the updates are checked. It prints RecompLauncher's
   `progress` lines and the verdict last, exits 1 when files are missing, empty or unreadable (the incomplete dumps of
   issues 247 and 296), and leaves `analysis/game-files-checked.txt` (`prepare.done`) when all is complete.
 - **One entry per game (`games`):** Uncharted 1, 2 and 3 and The Last of Us Remastered each have their own tile, and Play
