@@ -291,7 +291,7 @@ launcher_core() {   # the launcher's native code: its core and the game starter 
             [[ $(basename -- "$dll") == uncharted_native.dll ]] || note_msys_file "$env" "$dll"
         done
     fi
-    cp tools/game_files_102.json.gz "$out/tools/"
+    cp tools/game_files_102.json.gz tools/game_files_tlou.json.gz "$out/tools/"
     bash tools/fetch_orbis.sh windows "$out/tools/orbis" "$lic/orbis"   # unpacks the player's own dump packages (x64 on Arm too)
     cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"
 }

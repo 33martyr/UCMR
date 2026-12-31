@@ -99,8 +99,8 @@ int main(int argc, char *argv[])
     const int at = args.indexOf("--play");
     if (at >= 0 && at + 1 < args.size()) {
         const QString v = args.at(at + 1).toLower();
-        direct = v.startsWith('u') ? v : "u" + v;
-        if (direct != "u1" && direct != "u2" && direct != "u3")
+        direct = v.startsWith('u') || v == "tlou" ? v : "u" + v;
+        if (direct != "u1" && direct != "u2" && direct != "u3" && direct != "tlou")
             direct.clear();
     }
     const int shotsAt = args.indexOf("--screenshots");

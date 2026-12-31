@@ -1,13 +1,16 @@
 /* Offline AppContent provider for the configured base-game profile.
- * No package/DLC mounting, downloads, entitlement or license emulation. */
+ * DLCs: only the dumped folders the player added in the launcher; no downloads or license emulation. */
 #include "runtime.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
+#include <vector>
 #define INVALID_ID ((int32_t)0x805a1000)
 #define NOT_LOADED ((int32_t)0x805a1001)
 #define PARAMETER ((int32_t)0x80d90002)
 #define BUSY ((int32_t)0x80d90003)
+#define NO_ENTITLEMENT ((int32_t)0x80d90007)
 static unsigned refs, initialized, configured;
 static uint32_t parameters[5];
 static unsigned queries, lists;
@@ -55,7 +58,7 @@ static ABI int32_t content_init(const unsigned char *init,unsigned char *boot) {
     /* Only the reserved-zero init profile is implemented. */
     for (unsigned i=0;i<32;++i) if (init[i]) return PARAMETER;
     memset(boot,0,40); initialized=1;
-    puts("Runtime: AppContent initialized; offline base-game profile, no mounted add-ons");
+    puts("Runtime: AppContent initialized; offline base-game profile");
     return 0;
 }
 static void require_initialized(void) {
@@ -69,13 +72,58 @@ static ABI int32_t param_int(uint32_t id,int32_t *out) {
     printf("Runtime: AppContent parameter %u = %d\n",id,*out);
     return 0;
 }
+/* The player's own DLC folders, from the launcher (UNCHARTED_ADDCONT): "<label>,<status>,<folder>" for each one, a "|"
+ * between them. status 4: installed, with files to mount; 0: the DLC only unlocks something. */
+struct AddOn { std::string label, folder; uint32_t status; bool mounted; };
+struct AddOnInfo { char label[17]; char pad[3]; uint32_t status; };   /* as the game reads it */
+static std::vector<AddOn> &addons() {
+    static std::vector<AddOn> all=[] {
+        std::vector<AddOn> list;
+        const char *text=getenv("UNCHARTED_ADDCONT");
+        std::string rest=text ? text : "";
+        while (!rest.empty()) {
+            size_t end=rest.find('|');
+            std::string one=rest.substr(0,end);
+            rest=end==std::string::npos ? "" : rest.substr(end+1);
+            if (one.size()>19 && one[16]==',' && one[18]==',')
+                list.push_back({one.substr(0,16),one.substr(19),(uint32_t)(one[17]-'0'),false});
+        }
+        return list;
+    }();
+    return all;
+}
 static ABI int32_t addon_list(uint32_t service,void *list,uint32_t capacity,uint32_t *hits) {
     require_initialized();
     if (service) { fputs("STOP: nonzero AppContent service label unsupported\n",stderr); exit(21); }
     if ((!capacity || !list) && !hits) return PARAMETER;
-    /* No add-ons are mounted by this provider. Never touch unused list slots. */
-    if (hits) *hits=0;
+    /* Never touch unused list slots. */
+    const std::vector<AddOn> &all=addons();
+    for (uint32_t i=0;list && i<capacity && i<all.size();++i) {
+        AddOnInfo info={};
+        memcpy(info.label,all[i].label.data(),all[i].label.size());
+        info.status=all[i].status;
+        memcpy((char *)list+i*sizeof(info),&info,sizeof(info));
+    }
+    if (hits) *hits=(uint32_t)all.size();
     ++lists; return 0;
+}
+static ABI int32_t addon_mount(uint32_t service,const char *label,char *point) {
+    require_initialized();
+    if (service || !label || !point) return PARAMETER;
+    std::vector<AddOn> &all=addons();
+    for (size_t i=0;i<all.size();++i) {
+        if (strncmp(label,all[i].label.c_str(),17) || all[i].status!=4) continue;
+        char guest[16]={};
+        snprintf(guest,sizeof(guest),"/addcont%u",(unsigned)i);
+        if (!all[i].mounted) {
+            if (runtime_file_mount(guest,all[i].folder.c_str())) return NO_ENTITLEMENT;
+            all[i].mounted=true;
+            printf("Runtime: DLC %s mounted at %s\n",all[i].label.c_str(),guest);
+        }
+        memcpy(point,guest,sizeof(guest));
+        return 0;
+    }
+    return NO_ENTITLEMENT;
 }
 static ABI int32_t download_space(const char *mount,uint64_t *kb) {
     require_initialized();
@@ -95,6 +143,7 @@ uintptr_t runtime_content_resolve(const char *name) {
     if (!strcmp(name,"99b82IKXpH4#libSceAppContent")) return (uintptr_t)param_int;
     if (!strcmp(name,"xnd8BJzAxmk#libSceAppContent")) return (uintptr_t)addon_list;
     if (!strcmp(name,"Gl6w5i0JokY#libSceAppContent")) return (uintptr_t)download_space;
+    if (!strcmp(name,"VANhIWcqYak#libSceAppContent")) return (uintptr_t)addon_mount;
     return 0;
 }
 void runtime_content_report(void) {

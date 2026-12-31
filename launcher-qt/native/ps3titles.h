@@ -48,8 +48,17 @@ inline const std::vector<std::string> &package_only_ids(bool u3) {
     static const std::vector<std::string> u3_more = {"NPUA80858", "NPEA00422"}, u2_more = {"BCUS90641"};
     return u3 ? u3_more : u2_more;
 }
-// every release of a game the PS3 package maker lists: the game's releases, then those above
-inline std::vector<std::string> package_ids(bool u3) {
+// The Last of Us, every release with multiplayer: only the PS3 package maker lists them, there is no import. All have
+// the update on Sony's server.
+inline const std::vector<std::string> &tlou_ids() {
+    static const std::vector<std::string> ids = {"BCUS98174", "NPUA80960", "BCES01584", "BCES01585", "NPEA00435",
+                                                 "BCJS37010", "NPJA00096", "BCAS20270", "NPHA80243"};
+    return ids;
+}
+// every release of a game ("u2", "u3", "tlou") the PS3 package maker lists: the game's releases, then those above
+inline std::vector<std::string> package_ids(const std::string &game) {
+    if (game == "tlou") return tlou_ids();
+    const bool u3 = game == "u3";
     std::vector<std::string> ids = u3 ? u3_ids() : u2_ids();
     ids.insert(ids.end(), package_only_ids(u3).begin(), package_only_ids(u3).end());
     return ids;

@@ -17,6 +17,7 @@
 // and "specs": this PC for the Setup tab's Auto setup (graphics card, memory, processor, screen).
 
 #include <array>
+#include <functional>
 #include <set>
 #include "native.h"
 #include "json.h"
@@ -238,6 +239,7 @@ const std::vector<std::pair<std::string, std::string>> GAME_SPEEDS = {
 
 Value unlocks_section(const State &state);   // defined with ADVANCED's toggles
 std::string config_str(const State &state, const std::string &key, const std::string &fallback);
+bool is_tlou(const State &state) { return config_str(state, "game", "u1") == "tlou"; }
 std::string text_of(const Value &v);
 Value box(const std::string &id, const char *dir, Value items);
 Value packed_fill(Value item, const char *side, const char *fill);
@@ -1033,20 +1035,20 @@ void rail_page(std::vector<Value> &items, const std::string &p, const std::vecto
 // A setup's steps in that layout: every good step up to the first one that is not (the furthest reachable) keeps
 // its check and opens with a click, also after going back; later ones are dim. `extra` entries follow the steps (the
 // multiplayer account); while one of them is open (`other_title` not empty) no step is the current one.
-struct StepLine { std::string title, state, reason; };   // state: the step's check: ok | bad | none | now
+struct StepLine { std::string title, state, reason; bool optional = false; };   // state: the step's check: ok | bad | none | now
 void stepper(std::vector<Value> &items, const std::string &p, const std::vector<StepLine> &steps, int now,
              std::vector<Value> body, Value nav, double right = 3.4, std::vector<RailEntry> extra = {},
              const std::string &other_title = "") {
     const bool other = !other_title.empty();
     int reach = (int)steps.size() + 1;   // all good: none is the next one
     for (int i = 1; i <= (int)steps.size(); ++i)
-        if (steps[i - 1].state != "ok") { reach = i; break; }
+        if (steps[i - 1].state != "ok" && !steps[i - 1].optional) { reach = i; break; }
     std::vector<RailEntry> rail;
     for (int i = 1; i <= (int)steps.size(); ++i) {
         const StepLine &s = steps[i - 1];
         const bool cur = i == now && !other;
         // every good step shows its check (also the last one, and also while another step is open)
-        const bool done = !cur && s.state == "ok", open = !cur && i == reach;
+        const bool done = !cur && s.state == "ok", open = !cur && !done && (i == reach || (s.optional && i < reach));
         RailEntry e;
         e.id = (done || open ? "goto:" : "rail_mark:") + std::to_string(i);
         e.title = s.title;
@@ -1083,6 +1085,22 @@ struct SetupButton { const char *action, *label; };
 const SetupButton SETUP_GAME[] = {{"choose_game_dir", "Change game folder"}, {"install_game_pkg", "Install from PKG"},
                                   {"check_game_files", "Check game files"}};
 const SetupButton SETUP_UPDATE[] = {{"choose_update_folder", "Choose update folder"}, {"install_update_pkg", "Install from PKG"}};
+// SETUP's section of The Last of Us Remastered (core.cpp pkg_call)
+const SetupButton TLOU_GAME[] = {{"tlou_game_dir", "Change game folder"}, {"tlou_game_pkg", "Install from PKG"},
+                                 {"tlou_check", "Check game files"}};
+const SetupButton TLOU_UPDATE[] = {{"tlou_update_dir", "Choose update folder"}, {"tlou_update_pkg", "Install from PKG"}};
+const SetupButton TLOU_DLC[] = {{"tlou_dlc_dir", "Add DLC folder"}, {"tlou_dlc_pkg", "Install from PKG"}, {"tlou_dlc_clear", "Clear"}};
+// the DLC files' description: SETUP's DLC step and step 3 of the Multiplayer tabs
+const char *const DLC_HINT = "Optional: the DLC map packs, looked for in your game folder first, then in a folder you "
+                             "choose (RPCS3's dev_hdd0/game, any region), or installed from a DLC package (.pkg) with "
+                             "its RAP licence.";
+bool config_bool(const State &state, const std::string &key, bool fallback);   // with the Audio page
+const Value &mp_of(const State &state, const char *game);   // with the Multiplayer pages
+// SETUP's DLC step of the Collection: the Multiplayer tabs' own actions (their DLC files step uses the same choice)
+const SetupButton U2_DLC[] = {{"u2mp_data_choose", "Choose folder"}, {"u2mp_dlc_choose", "Choose PKG"},
+                              {"u2mp_dlc_rap", "Choose RAP"}, {"u2mp_dlc_install", "Install"}};
+const SetupButton U3_DLC[] = {{"u3mp_rpcs3_choose", "Choose folder"}, {"u3mp_dlc_choose", "Choose PKG"},
+                              {"u3mp_dlc_rap", "Choose RAP"}, {"u3mp_dlc_install", "Install"}};
 template <size_t N> Value setup_buttons(const std::string &key, const SetupButton (&list)[N]) {
     Value line = array();
     for (auto &b : list)
@@ -1108,6 +1126,11 @@ std::vector<Value> update_rows(const State &state, const std::string &p) {
     return rows;
 }
 
+// the open step of a SETUP section: the saved one, never past the first of the two required steps that is not good
+int setup_step_now(const State &state, const char *counter, bool game_ok, bool quality_ok) {
+    return std::max(1, std::min((int)config_num(state, counter, 1), !game_ok ? 1 : !quality_ok ? 2 : 4));
+}
+
 Value page_setup(const State &state) {
     const std::string p = "native:setup:";
     const std::vector<Preset> list = presets();
@@ -1116,23 +1139,20 @@ Value page_setup(const State &state) {
     const Value *gpu = state.gpu.get("name"), *rec = state.gpu.get("recommended");
     const std::string gpu_name = gpu ? text_of(*gpu) : "", recommended = rec ? text_of(*rec) : "";
 
-    // The first thing a new player sees: the setup, one step at a time (the game dump, a quality level; update 1.02 is
-    // the Multiplayer tabs' first step, update_rows). The game step is checked (core.cpp setup_check): a green check
-    // when it is good, a red X with the reason and what to do when it is not, and Next opens only after a good step.
-    // Once set up, the same two steps stay here as a list to change the folder or the quality level.
+    // The first thing a new player sees: the setup, one step at a time: the game dump, a quality level, then the update
+    // and the DLCs, which are optional (the campaigns need neither). The game step is checked (core.cpp setup_check): a
+    // green check when it is good, a red X with the reason and what to do when it is not, and Next opens only after a
+    // good step. Once set up, the same steps stay here as a list. The Collection and The Last of Us have a section each.
     const Value *steps = state.tools.get("steps");
     const Value none = Value::object();
     const Value &game_check = steps && steps->get("game_check") ? *steps->get("game_check") : none;
     const bool game_done = str_or(game_check.get("state"), "") == "ok";
     const bool complete = steps && steps->get("complete") && steps->get("complete")->truthy();
-    const bool quality_done = !current.empty();
-    const int first_open = !game_done ? 1 : 2;
-    int now = (int)config_num(state, "setup_step", 1);
-    now = std::max(1, std::min(now, first_open));
+    const bool quality_done = is_tlou(state) || !current.empty();   // The Last of Us selected: Auto setup's step, no cards
 
     auto status_line = [&](const std::string &key, const Value &check) {
         std::vector<Value> out;
-        const std::string st = str_or(check.get("state"), "none"), reason = str_or(check.get("reason"), "");
+        const std::string st = check.get("absent") ? "none" : str_or(check.get("state"), "none"), reason = str_or(check.get("reason"), "");   // absent: optional files
         Value line = array();
         line.items.push_back(packed(status_mark(p + "mark:" + key, st, 0), "left"));
         Value why = label(p + "why:" + key, reason, st == "ok" ? OK_GREEN : st == "bad" ? BAD_RED : MUTED, CARD, 10);
@@ -1202,27 +1222,143 @@ Value page_setup(const State &state) {
         page.items.push_back(section(p + key, title, std::move(list_items)));
     };
 
-    // the steps top to bottom: done ones with their check (a click goes back), this one open, the rest dimmed
-    std::vector<Value> body;
-    if (now == 1) game_step(body);
-    else quality_step(body);
-    const std::vector<StepLine> lines = {
-        {"Game dump", str_or(game_check.get("state"), "none"), str_or(game_check.get("reason"), "")},
-        {"Quality level", quality_done && game_done ? "ok" : "none", ""},   // done once the step before it is
+    auto step_text = [&](std::vector<Value> &items, const std::string &key, const std::string &text) {
+        items.push_back(label(p + key, text, MUTED, CARD, 9));
     };
-    // Back / Next (Finish on the last step); Next stays off until the step is good
-    const bool step_ok = now == 1 ? game_done : quality_done;
-    Value nav = array();
-    if (now > 1) nav.items.push_back(packed(button(p + "back", "Back", "secondary"), "left"));
-    if (now < 2) nav.items.push_back(packed(button("native:setup:recheck", "Check again", "secondary"), "left"));
-    if (now < 2 || !complete) {   // once set up, the last step needs no Finish
-        Value next = button(p + (now < 2 ? "next" : "finish"), now < 2 ? "Next" : "Finish setup", "primary");
-        if (!step_ok) next.set("disabled", Value::boolean(true));
-        nav.items.push_back(packed(std::move(next), "right"));
-    }
-    std::vector<Value> items;
-    stepper(items, p, lines, now, std::move(body), std::move(nav));
-    add_section("wizard", complete ? "Your game" : "Set up your game", items);
+    auto update_step = [&](std::vector<Value> &items) {
+        for (auto &r : update_rows(state, p)) items.push_back(std::move(r));
+        const Value &check = steps && steps->get("update_check") ? *steps->get("update_check") : none;
+        for (auto &v : status_line("update", check)) items.push_back(std::move(v));
+    };
+    auto any_dlc = [&] {
+        for (auto &[key, check] : {std::pair<const char *, const char *>{"u2", "rdata"}, {"u3", "rpcs3"}}) {
+            const Value *checks = mp_of(state, key).get("checks"), *c = checks ? checks->get(check) : nullptr;
+            if (c && !c->get("absent")) return true;
+        }
+        return false;
+    };
+    auto dlc_step = [&](std::vector<Value> &items) {   // the choices of the Multiplayer tabs' DLC files steps
+        step_text(items, "dlc_text", std::string(DLC_HINT) + " They belong to the multiplayer: press Import on the "
+                                     "game's Multiplayer tab after adding one.");
+        auto game = [&](const char *key, const char *title, const char *check, Value buttons) {
+            items.push_back(bold_label(p + "dlc_title:" + key, title, TEXT));
+            items.push_back(std::move(buttons));
+            const Value *checks = mp_of(state, key).get("checks");
+            for (auto &v : status_line(std::string("dlc_") + key, checks && checks->get(check) ? *checks->get(check) : none))
+                items.push_back(std::move(v));
+        };
+        game("u2", "Uncharted 2: Among Thieves", "rdata", setup_buttons("dlc_u2", U2_DLC));
+        items.push_back(separator());
+        game("u3", "Uncharted 3: Drake's Deception", "rpcs3", setup_buttons("dlc_u3", U3_DLC));
+    };
+
+    // The Last of Us Remastered: a game of its own, with the same steps and the same ways to install it
+    const Value *tlou_state = state.tools.get("tlou");
+    const Value &lines = tlou_state && tlou_state->kind == Value::Object ? *tlou_state : none;
+    auto check_of = [&](const char *key) -> const Value & { return lines.get(key) ? *lines.get(key) : none; };
+    auto tlou_line = [&](std::vector<Value> &items, const std::string &key) {
+        const std::string s = str_or(lines.get(key), "");
+        if (!s.empty()) items.push_back(label(p + "line:tlou_" + key, s, DIM, CARD, 9));
+    };
+    auto tlou_game_step = [&](std::vector<Value> &items) {
+        items.push_back(row(p + "row:tlou_game", "Your game folder",
+                            "Choose your own dump of The Last of Us Remastered from your PS4 or PS5: the folder that holds "
+                            "eboot.bin and sce_sys. The launcher checks every game file. Is your dump a package (.pkg)? "
+                            "Install from PKG unpacks it into a folder and uses that.",
+                            setup_buttons("tlou_game", TLOU_GAME)));
+        tlou_line(items, "game_dir");
+        for (auto &v : status_line("tlou_game", check_of("game_check"))) items.push_back(std::move(v));
+    };
+    auto tlou_quality_step = [&](std::vector<Value> &items) {   // its picture is always the PS4's 1080p
+        step_text(items, "tlou_quality_text", "The game draws the PS4's own 1080p picture, so its quality level is the frame rate.");
+        Value line = array();
+        const std::string fps = str_or(lines.get("fps"), "60");
+        for (auto &[value, title, text] : {std::array<const char *, 3>{"60", "60 FPS", "Smooth, for most PCs"},
+                                           std::array<const char *, 3>{"30", "30 FPS", "Steady on a slower PC"}}) {
+            const bool selected = fps == value;
+            Value texts = array();
+            texts.items.push_back(card_text(title, selected ? GOLD : TEXT, 12, true, true));
+            texts.items.push_back(card_text(text, MUTED, 9, false, false));
+            Value card = Value::object();
+            card.set("t", Value::text("card"));
+            card.set("id", Value::text(p + "tlou_fps:" + value));
+            card.set("texts", std::move(texts));
+            card.set("click", Value::boolean(true));
+            card.set("dclick", Value::boolean(false));
+            card.set("selected", Value::boolean(selected));
+            line.items.push_back(std::move(card));
+        }
+        items.push_back(box(p + "tlou_presets", "h", std::move(line)));
+    };
+    auto tlou_update_step = [&](std::vector<Value> &items) {
+        items.push_back(row(p + "row:tlou_update", "Your update 1.11 folder",
+                            "Optional: choose your own extracted update 1.11 folder, only if your game folder does not hold it "
+                            "already. If your update dump is a package (.pkg), Install from PKG unpacks it.",
+                            setup_buttons("tlou_update", TLOU_UPDATE)));
+        tlou_line(items, "update");
+        for (auto &v : status_line("tlou_update", check_of("update_check"))) items.push_back(std::move(v));
+    };
+    auto tlou_dlc_step = [&](std::vector<Value> &items) {
+        items.push_back(row(p + "row:tlou_dlc", "Your DLCs",
+                            "Optional: add the folder of each DLC you dumped from your own PS4 or PS5 (it holds sce_sys), or a "
+                            "folder with several of them. If a DLC dump is a package (.pkg), Install from PKG unpacks it. Left "
+                            "Behind is part of the game and needs nothing here.",
+                            setup_buttons("tlou_dlc", TLOU_DLC)));
+        tlou_line(items, "dlc");
+        for (auto &v : status_line("tlou_dlc", check_of("dlc_check"))) items.push_back(std::move(v));
+    };
+
+    // one section: the steps top to bottom, done ones with their check (a click goes back), one open, the rest dimmed.
+    // Back / Next, and Finish on the last step while the game is not set up; Next stays off until the step is good.
+    struct SetupStep { const char *title; std::string state, reason; bool optional; std::function<void(std::vector<Value> &)> rows; };
+    auto wizard = [&](const std::string &key, const char *title, const std::string &ids, const char *counter,
+                      const std::vector<SetupStep> &all, const std::string &recheck, bool finish) {
+        const int count = (int)all.size();
+        const int now = setup_step_now(state, counter, all[0].state == "ok", all[1].state == "ok");
+        std::vector<Value> body;
+        all[now - 1].rows(body);
+        std::vector<StepLine> rail;
+        for (auto &s : all) rail.push_back({s.title, s.state, s.reason, s.optional});
+        Value nav = array();
+        if (now > 1) nav.items.push_back(packed(button(ids + "back", "Back", "secondary"), "left"));
+        if (!recheck.empty() && now != 2)
+            nav.items.push_back(packed(button(ids + (now == 1 ? "recheck" : "look"), "Check again", "secondary"), "left"));
+        if (now < count || finish) {
+            Value next = button(ids + (now < count ? "next" : "finish"), now < count ? "Next" : "Finish setup", "primary");
+            if (!all[now - 1].optional && all[now - 1].state != "ok") next.set("disabled", Value::boolean(true));
+            nav.items.push_back(packed(std::move(next), "right"));
+        }
+        std::vector<Value> items;
+        stepper(items, ids, rail, now, std::move(body), std::move(nav));
+        add_section(key, title, items);
+    };
+    auto state_of = [&](const Value &check) { return check.get("absent") ? std::string("none") : str_or(check.get("state"), "none"); };
+    auto reason_of = [&](const Value &check) { return str_or(check.get("reason"), ""); };
+    auto collection = [&] {
+        const Value &update = steps && steps->get("update_check") ? *steps->get("update_check") : none;
+        auto quality = [&](std::vector<Value> &items) {
+            if (!is_tlou(state)) return quality_step(items);
+            for (auto &v : auto_setup_rows(state)) items.push_back(std::move(v));
+            step_text(items, "tlou_note", "To choose one game's own quality level, pick that Uncharted game at the top.");
+        };
+        wizard("wizard", "Uncharted: The Nathan Drake Collection", p, "setup_step",
+               {{"Game dump", state_of(game_check), reason_of(game_check), false, game_step},
+                {"Quality level", quality_done && game_done ? "ok" : "none", "", false, quality},   // done once the step before it is
+                {"Update", state_of(update), reason_of(update), true, update_step},
+                {"DLCs", any_dlc() ? "ok" : "none", "", true, dlc_step}}, "setup_recheck", !complete);
+    };
+    auto tlou_section = [&] {
+        const Value &game = check_of("game_check"), &update = check_of("update_check"), &dlc = check_of("dlc_check");
+        const bool set_up = config_bool(state, "tlou_setup_done", false);
+        wizard("tlou", "The Last of Us Remastered", p + "tlou_", "tlou_setup_step",
+               {{"Game dump", state_of(game), reason_of(game), false, tlou_game_step},
+                {"Quality level", state_of(game) == "ok" ? "ok" : "none", "", false, tlou_quality_step},
+                {"Update", state_of(update), reason_of(update), true, tlou_update_step},
+                {"DLCs", state_of(dlc), reason_of(dlc), true, tlou_dlc_step}}, "", is_tlou(state) && !set_up);
+    };
+    if (is_tlou(state)) { tlou_section(); collection(); }   // the selected game's section comes first
+    else { collection(); tlou_section(); }
+    for (auto &s : page.items) s.set("column", Value::text("wide"));   // one under the other: the steps keep the whole width
     return page;
 }
 
@@ -1237,28 +1373,34 @@ bool act_setup(const State &state, const std::string &id, const std::string &kin
         return true;
     }
     if (id == "native:setup:auto_apply") return auto_setup(state, changes);   // core.cpp auto_setup_all, one game at a time
-    const std::string go = "native:setup:goto:";
-    if (kind == "button" && id.compare(0, go.size(), go) == 0) {   // a done step's check: back to that step
-        changes.config.set("setup_step", Value::integer(std::max(1, std::atoi(id.c_str() + go.size()))));
-        return true;
-    }
-    if (kind == "button" && (id == "native:setup:next" || id == "native:setup:back")) {
-        const Value *steps = state.tools.get("steps");
-        auto good = [&](const char *key) {
-            const Value *c = steps ? steps->get(key) : nullptr;
-            return c && str_or(c->get("state"), "") == "ok";
-        };
-        const int first_open = !good("game_check") ? 1 : 2;
-        int now = std::max(1, std::min((int)config_num(state, "setup_step", 1), first_open));
-        now = id == "native:setup:back" ? std::max(1, now - 1) : std::min(first_open, now + 1);
-        changes.config.set("setup_step", Value::integer(now));
-        return true;
-    }
-    if (kind == "button" && (id == "native:setup:recheck" || id == "native:setup:finish")) {
+    // both sections' steps ("native:setup:next", "native:setup:tlou_next"): a done step's check goes back to that step
+    const bool own = id.compare(0, 18, "native:setup:tlou_") == 0;
+    const std::string key = id.compare(0, 13, "native:setup:") == 0 ? id.substr(own ? 18 : 13) : "";
+    const char *const counter = own ? "tlou_setup_step" : "setup_step";
+    auto call = [&](const char *name, Value value = Value::null()) {
         changes.call = Value::object();
-        changes.call.set("name", Value::text(id == "native:setup:recheck" ? "setup_recheck" : "setup_finish"));
+        changes.call.set("name", Value::text(name));
+        if (value.kind != Value::Null) changes.call.set("value", std::move(value));
+        return true;
+    };
+    if (kind == "button" && key.compare(0, 5, "goto:") == 0) {
+        changes.config.set(counter, Value::integer(std::max(1, std::atoi(key.c_str() + 5))));
         return true;
     }
+    if (kind == "button" && (key == "next" || key == "back")) {
+        const Value *part = state.tools.get(own ? "tlou" : "steps");
+        const Value *check = part ? part->get("game_check") : nullptr;
+        const bool game_ok = check && str_or(check->get("state"), "") == "ok";
+        const Value *settings = game_settings(state);
+        const bool quality_ok = own || is_tlou(state) || (settings && !str_or(settings->get("preset"), "").empty());
+        const int now = setup_step_now(state, counter, game_ok, quality_ok) + (key == "next" ? 1 : -1);
+        changes.config.set(counter, Value::integer(std::max(1, now)));   // never past a step that is not good: setup_step_now
+        return true;
+    }
+    if (kind == "button" && key == "recheck") return call("setup_recheck");
+    if (kind == "button" && key == "look") return call("mp_recheck");   // the update's and the DLCs' folders again
+    if (kind == "button" && key == "finish") return call(own ? "tlou_finish" : "setup_finish");
+    if (kind == "click" && own && key.compare(0, 4, "fps:") == 0) return call("tlou_fps", Value::text(key.substr(4)));
     const std::string prefix = "native:setup:preset:";
     if (kind != "click" || id.compare(0, prefix.size(), prefix) != 0) return false;
     const std::string name = id.substr(prefix.size());
@@ -1897,6 +2039,7 @@ Value page_tools(const State &state) {
     const std::string p = "native:tools:";
     Value page = array();
     for (auto &sec : tool_sections()) {
+        if (is_tlou(state) && std::string(sec.title) != "Troubleshooting") continue;   // shortcuts, Steam and PS4 saves are the Collection's
         Value line = array();
         for (auto &b : sec.buttons) line.items.push_back(packed(button(p + b.action, b.label, "secondary"), "left"));
         std::vector<Value> items;
@@ -1918,6 +2061,11 @@ bool act_tools(const std::string &id, const std::string &kind, Changes &changes)
         for (auto &b : sec.buttons) known = known || action == b.action;
     for (auto &b : SETUP_GAME) known = known || action == b.action;   // SETUP's steps
     for (auto &b : SETUP_UPDATE) known = known || action == b.action;
+    for (auto &b : TLOU_GAME) known = known || action == b.action;
+    for (auto &b : TLOU_UPDATE) known = known || action == b.action;
+    for (auto &b : TLOU_DLC) known = known || action == b.action;
+    for (auto &b : U2_DLC) known = known || action == b.action;
+    for (auto &b : U3_DLC) known = known || action == b.action;
     if (!known) return false;
     changes.call = Value::object();
     changes.call.set("name", Value::text(action));
@@ -2242,6 +2390,16 @@ Capture capture_of(const State &state) {
     return c;
 }
 
+// The Last of Us does other things with the buttons than the Collection: there they carry their own names
+std::string button_name(const State &state, const std::string &action, const std::string &shown) {
+    static const std::pair<const char *, const char *> names[] = {
+        {"cross", "Cross"}, {"circle", "Circle"}, {"square", "Square"}, {"triangle", "Triangle"},
+        {"l1", "L1"}, {"r1", "R1"}, {"l2", "L2"}, {"r2", "R2"}, {"WEAPONS (D-PAD)", "D-PAD"}};
+    if (is_tlou(state))
+        for (auto &n : names) if (action == n.first) return n.second;
+    return shown;
+}
+
 Value page_controls(const State &state) {
     const std::string p = "native:controls:";
     const Value *settings = game_settings(state);
@@ -2268,8 +2426,9 @@ Value page_controls(const State &state) {
     std::vector<Value> pad;
     pad.push_back(row(p + "row:vibration", "Controller vibration", "",
                       toggle(p + "vibration", setting("vibration", Value::boolean(true)).truthy())));
-    pad.push_back(row(p + "row:prompts", "Button icons", "Auto follows the device you play with (a controller's own buttons).",
-                      choice(p + "prompts", setting("prompts", Value::text("auto")), pairs_of("PROMPT_MODES"), "")));
+    if (!is_tlou(state))   // the icons are the Collection's
+        pad.push_back(row(p + "row:prompts", "Button icons", "Auto follows the device you play with (a controller's own buttons).",
+                          choice(p + "prompts", setting("prompts", Value::text("auto")), pairs_of("PROMPT_MODES"), "")));
     // the sticks' dead zones (GitHub #195), in whole percent of the travel
     const char *const zones[][3] = {
         {"dead_zone_left", "Left stick dead zone", "Movement up to this much of the stick's travel counts as none (against drift). 0%: every movement counts."},
@@ -2304,13 +2463,13 @@ Value page_controls(const State &state) {
         for (auto &g : groups->items) {
             if (g.items.size() != 2) continue;
             Value &column = columns[index < 2 ? 0 : 1];
-            column.items.push_back(packed_fill(label(p + "group:" + text_of(g.items[0]), text_of(g.items[0]), GOLD, CARD, 9),
+            column.items.push_back(packed_fill(label(p + "group:" + text_of(g.items[0]), button_name(state, text_of(g.items[0]), text_of(g.items[0])), GOLD, CARD, 9),
                                                "top", "x"));
             for (auto &entry : g.items[1].items) {
                 if (entry.items.size() != 2) continue;
                 const std::string action = text_of(entry.items[0]);
                 Value line = array();
-                Value name = label(p + "action:" + action, text_of(entry.items[1]), TEXT, CARD, 9);
+                Value name = label(p + "action:" + action, button_name(state, action, text_of(entry.items[1])), TEXT, CARD, 9);
                 name.set("w", Value::integer(196));   // a fixed name column, so the slots line up as a grid
                 line.items.push_back(packed(std::move(name), "left"));
                 const Value *list = merged.get(action);
@@ -2751,13 +2910,14 @@ const std::pair<const char *, const char *> PS3_EDITIONS[] = {
     {"BCUS98257", "Game of the Year"}, {"BCAS20142", "Game of the Year"}, {"NPUA80698", "Game of the Year"},
     {"BCUS90641", "Game of the Year"},
     {"BCJS70021", "the Best"}, {"BCJS75003", "the Best"},
+    {"NPUA80960", "digital"}, {"NPEA00435", "digital"}, {"NPJA00096", "digital"}, {"NPHA80243", "digital"},
 };
 // The releases of a game in the PS3 package maker's list, named by the game ID on the disc, its region and edition:
 // first "not chosen" (the player's own copy), then those with an update on Sony's server (ps3updates.h: their package
 // is made without a copy of the game), then the others, which are made from the player's own copy like "not chosen".
 Options ps3pkg_releases(const std::string &game) {
-    Options o = {{"", "Not chosen: my own copy"}};
-    const std::vector<std::string> ids = ps3titles::package_ids(game == "u3"), sony = ps3updates::releases(ids);
+    Options o = {{"", game == "tlou" ? "Not chosen" : "Not chosen: my own copy"}};
+    const std::vector<std::string> ids = ps3titles::package_ids(game), sony = ps3updates::releases(ids);
     for (int own = 0; own < 2; ++own)
         for (const std::string &id : ids) {
             if (id.size() != 9 || id == "NPUA70051") continue;   // a folder name of the import's list, the beta: no release
@@ -2779,8 +2939,13 @@ Options ps3pkg_releases(const std::string &game) {
 // none known MAKE asks for the copy. The launcher gets the rest by itself, as the import does (core.cpp ps3pkg_make).
 // The PS3 player's RPCN account, RPCN server and community DNS are set in the game itself (its R2 RPCN menu), not here.
 void ps3pkg_rows(const State &state, const std::string &p, const std::string &game, std::vector<Value> &rows) {
-    const std::string title = game == "u2" ? "Uncharted 2" : "Uncharted 3";
+    const bool last = game == "tlou";   // The Last of Us: always from the chosen release's update
+    const std::string title = last ? "The Last of Us" : game == "u2" ? "Uncharted 2" : "Uncharted 3";
     rows.push_back(row(p + "row:crossplay_ps3", "PS3 package maker",
+                       last ? "Makes a package of the PS3 game's update 1.11 that plays online through RPCN, so PS3 players can "
+                              "play with you: still untested on a PS3, and you need update 1.11 too. Choose your release below and "
+                              "press MAKE: the launcher downloads that release's update from Sony and makes the package from it."
+                            :
                        "Makes an update package of " + title + " for a PS3 (or RPCS3) that plays online through RPCN, so "
                        "PS3 players can play with you. Choose your release below and press MAKE: the launcher downloads "
                        "that release's update from Sony and makes the package from it, with no copy of the game. Without "
@@ -2793,9 +2958,9 @@ void ps3pkg_rows(const State &state, const std::string &p, const std::string &ga
     rows.push_back(row(p + "row:ps3pkg:" + game + ":title", "Your PS3 release",
                        // one sentence: the page shows a hint's first sentence only (short_hint)
                        "The game ID on your " + title + " disc and its case, or the game's folder name in RPCS3 (for example " +
-                           releases[1].second.substr(0, 10) + "): the launcher downloads that release's update from Sony and "
-                           "makes the package from it, and a release marked \"own copy\" has no update there, so its package "
-                           "is made from your own PS3 copy.",
+                           releases[1].second.substr(0, 10) + "): the launcher downloads that release's update from Sony and makes the package from it" +
+                           (last ? "." : ", and a release marked \"own copy\" has no update there, so its package "
+                           "is made from your own PS3 copy."),
                        dropdown(p + "ps3pkg:" + game + ":title", Value::text(release), releases)));
     const Value &m = pkg_of(state, "ps3_" + game);
     const std::string key = "ps3pkg:" + game + ":out", chosen = config_set(state, "ps3pkg_" + game + "_out");
@@ -2803,7 +2968,7 @@ void ps3pkg_rows(const State &state, const std::string &p, const std::string &ga
     inputs.push_back(row(p + "row:" + key, "Where the package goes", "The folder the .pkg file is written to.",
                          buttons_box(p, key, {{"choose", "Choose"}, {"clear", "Clear"}})));
     inputs.push_back(label(p + "line:" + key,
-                           !chosen.empty() ? chosen : str_or(m.get("out"), "") + "  (not chosen: the multiplayer data folder)", DIM, CARD,
+                           !chosen.empty() ? chosen : str_or(m.get("out"), "") + "  (not chosen: the " + (last ? "launcher's" : "multiplayer") + " data folder)", DIM, CARD,
                            9));
     rows.push_back(folded_group(p + "ps3pkg_" + game, "PS3 package: where it goes", std::move(inputs)));
     pkg_status(p, "ps3pkg_" + game, m, rows);
@@ -2827,7 +2992,7 @@ void ps4pkg_rows(const State &state, const std::string &p, std::vector<Value> &r
     pkg_status(p, "ps4pkg", pkg_of(state, "ps4"), rows);
 }
 
-// Crossplay: the console packages that let PS3 and PS4 players play with the PC players (game "u2" or "u3"). The PS4
+// Crossplay: the console packages that let PS3 and PS4 players play with the PC players (game "u2", "u3" or "tlou"). The PS4
 // update has Uncharted 3's multiplayer only.
 Value crossplay_section(const State &state, const std::string &p, const std::string &game) {
     std::vector<Value> rows;
@@ -2841,9 +3006,9 @@ Value crossplay_section(const State &state, const std::string &p, const std::str
 // "ps3pkg:<game>:out:choose" -> "ps3pkg_<game>_out_choose".
 bool act_pkg(const std::string &key, const std::string &kind, const Value &value, Changes &changes) {
     // "Your PS3 release" ("ps3pkg:<game>:title"): launcher.json "ps3pkg_<game>_title", one of the list's title ids
-    if (kind == "dropdown" && key.size() == 15 && key.compare(0, 7, "ps3pkg:") == 0 && key.compare(9, 6, ":title") == 0) {
-        const std::string game = key.substr(7, 2), v = text_of(value);
-        if ((game != "u2" && game != "u3") || !has_option(ps3pkg_releases(game), v)) return false;
+    if (kind == "dropdown" && key.size() > 13 && key.compare(0, 7, "ps3pkg:") == 0 && key.compare(key.size() - 6, 6, ":title") == 0) {
+        const std::string game = key.substr(7, key.size() - 13), v = text_of(value);
+        if ((game != "u2" && game != "u3" && game != "tlou") || !has_option(ps3pkg_releases(game), v)) return false;
         changes.config.set("ps3pkg_" + game + "_title", Value::text(v));
         return true;
     }
@@ -2855,7 +3020,7 @@ bool act_pkg(const std::string &key, const std::string &kind, const Value &value
     };
     if (kind == "button") {
         if (key == "crossplay:ps4" || key.compare(0, 7, "ps4pkg:") == 0) return call(key == "crossplay:ps4" ? "ps4pkg" : key);
-        if (key == "crossplay:ps3_u2" || key == "crossplay:ps3_u3") return call("ps3pkg_" + key.substr(14));
+        if (key == "crossplay:ps3_u2" || key == "crossplay:ps3_u3" || key == "crossplay:ps3_tlou") return call("ps3pkg_" + key.substr(14));
         if (key.compare(0, 7, "ps3pkg:") == 0) return call(key);
     }
     return false;
@@ -3147,7 +3312,8 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
     if (account.compare(0, 13, "Signed in as ") == 0) account = account.substr(13);
     std::vector<Value> strip;
     if (!narrow) {
-        strip.push_back(tile("dns", "COMMUNITY DNS", text_in("online:status:dns"), dot_color("dns"), ""));
+        const std::string dns = text_in("online:status:dns");   // The Last of Us needs none
+        if (!dns.empty()) strip.push_back(tile("dns", "COMMUNITY DNS", dns, dot_color("dns"), ""));
         strip.push_back(tile("server", "RPCN SERVER", server.empty() ? "RPCN" : server, "", ""));
         strip.push_back(tile("account", "RPCN ACCOUNT", account, dot_color("account"), "online:row:account"));
     }
@@ -3222,7 +3388,8 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
             if (!body[k].empty()) out.push_back(card(k));
         return out;
     }
-    out.push_back(grid(p + "rpcn_strip", std::move(strip), {1.0, 1.0, 1.0}));
+    const std::vector<double> columns(strip.size(), 1.0);
+    out.push_back(grid(p + "rpcn_strip", std::move(strip), columns));
     if (const std::string intro = first_sentence(text_in("online:intro")); !intro.empty())
         out.push_back(label(p + "rpcn_intro", intro, DIM, CARD, 9));
     // two columns of cards, each as tall as its own content: the account on the left, the friends and the recent
@@ -3299,9 +3466,9 @@ std::vector<Value> rpcn_overview(const std::string &p, const Value &sec, const s
         picks.items.push_back(std::move(g));
     };
     {
-        const Value *s = node("online:status:dns");
-        pick("dns", "DNS", "",
-             label(p + "pick_none:dns", s ? str_or(s->get("text"), "") : "", MUTED, CARD, 9));
+        if (const Value *s = node("online:status:dns"))
+            pick("dns", "DNS", "",
+                 label(p + "pick_none:dns", str_or(s->get("text"), ""), MUTED, CARD, 9));
     }
     std::string server = "RPCN";   // from "ACCOUNT ON <server>"
     if (const Value *t = node("online:account_title"))
@@ -3392,12 +3559,13 @@ struct MpSection { const char *key, *title; };
 const MpSection MP_SECTIONS[] = {{"import", "Import"}, {"account", "Account"}, {"crossplay", "Crossplay"}, {"storage", "Storage"}};
 
 // the open one (launcher.json mp_section, for both games): until the player picks one, the import while multiplayer is
-// not set up, else the account
+// not set up, else the account (The Last of Us: no import and no storage section, there is nothing to import)
+bool mp_has(const State &state, const std::string &key) { return !is_tlou(state) || key == "account" || key == "crossplay"; }
 std::string mp_section(const State &state) {
     const std::string chosen = config_set(state, "mp_section");
     for (auto &s : MP_SECTIONS)
-        if (chosen == s.key) return chosen;
-    return config_set(state, "mp_setup") == "done" ? "account" : "import";
+        if (chosen == s.key && mp_has(state, chosen)) return chosen;
+    return is_tlou(state) || config_set(state, "mp_setup") == "done" ? "account" : "import";
 }
 
 // The page: the list of sections, then the open one, full width
@@ -3406,6 +3574,7 @@ Value mp_layout(const State &state, const std::string &p, const std::string &gam
     const std::string open = mp_section(state);
     Value list = array();
     for (auto &s : MP_SECTIONS) {
+        if (!mp_has(state, s.key)) continue;
         Value e = Value::object();
         e.set("id", Value::text(p + "section:" + s.key));
         e.set("icon", Value::text(s.key));
@@ -3458,10 +3627,6 @@ Value mp_layout(const State &state, const std::string &p, const std::string &gam
 // installed by the launcher (core.cpp ps3_install) with the keys from RPCS3's key files. A package is installed only
 // with its RAP, except the game's own update (no licence). Its buttons sit beside the folder's (game_buttons); what is
 // chosen, found or missing is the step's check line (core.cpp u3_checks / u2_checks).
-// Step 3's description, the same for both games
-const char *const DLC_HINT = "Optional: the DLC map packs, looked for in your game folder first, then in a folder you "
-                             "choose (RPCS3's dev_hdd0/game, any region), or installed from a DLC package (.pkg) with "
-                             "its RAP licence.";
 // steps 2 and 3's buttons side by side: the folder's (each "<key>:<action>"), then the package's (key "pkg" for the
 // game, "dlc" for a DLC)
 Value game_buttons(const std::string &p, std::initializer_list<std::pair<const char *, const char *>> folder,
@@ -3652,12 +3817,28 @@ Value page_u2mp(const State &state) {
 }
 
 // Every button runs the launcher's own action (its dialogs, the import process); the switch too (it asks first).
+// The Last of Us: Factions is part of the game, so there is nothing to import; its players come together through RPCN
+Value page_tlou_mp(const State &state) {
+    const std::string p = "native:tlou_mp:";
+    Value page = mp_layout(state, p, "The Last of Us", array(), {}, crossplay_section(state, p, "tlou"));
+    if (mp_section(state) == "account") {
+        Value rows = array();
+        rows.items.push_back(label(p + "about", "In the game: MULTIPLAYER. A public match starts with six players or more, as on the console. "
+                                                "With update 1.11, Factions also asks for the free map DLC (SETUP, step 4).",
+                                   MUTED, CARD, 10));
+        Value about = section(p + "box:about", "Factions", std::move(rows));
+        about.set("column", Value::text("wide"));
+        page.items.push_back(std::move(about));
+    }
+    return page;
+}
+
 bool act_mp(const State &state, const char *page, const std::vector<std::string> &buttons, const std::string &id, const std::string &kind,
             const Value &value, Changes &changes) {
     const std::string p = std::string("native:") + page + ":";
     if (id.compare(0, p.size(), p) != 0) return false;
     const std::string key = id.substr(p.size());
-    const std::string prefix = page == std::string("u3mp") ? "u3mp_" : "u2mp_";
+    const std::string prefix = page == std::string("tlou_mp") ? "tlou_" : page == std::string("u3mp") ? "u3mp_" : "u2mp_";
     if (kind == "button" && key.compare(0, 8, "section:") == 0) {   // the tab's own side bar (mp_layout)
         for (auto &s : MP_SECTIONS)
             if (key.compare(8, std::string::npos, s.key) == 0) {
@@ -3667,7 +3848,7 @@ bool act_mp(const State &state, const char *page, const std::vector<std::string>
         return false;
     }
     if (act_pkg(key, kind, value, changes)) return true;   // the console package makers (crossplay_section)
-    if (kind == "button" && act_mp_wizard(state, page, page == std::string("u3mp") ? u3_steps() : u2_steps(), key, changes))
+    if (kind == "button" && page != std::string("tlou_mp") && act_mp_wizard(state, page, page == std::string("u3mp") ? u3_steps() : u2_steps(), key, changes))
         return true;
     if (kind == "button" && std::find(buttons.begin(), buttons.end(), key) != buttons.end()) {
         std::string name = prefix + key;
@@ -3711,6 +3892,13 @@ const std::vector<std::string> U2MP_BUTTONS = {"ps3:choose", "ps3:clear", "data:
 // GRAPHICS: DISPLAY's resolution and picture (with the stable extras), PERFORMANCE's frame rate and the counter; the
 // settings fewer players touch are folded away. The experimental ones are on EXPERIMENTAL.
 Value page_graphics(const State &state) {
+    if (is_tlou(state)) {   // its picture is the PS4's 1080p at up to 60 fps: only the window and the last pass over it
+        Value display = page_display(state);
+        Value page = array();
+        page.items.push_back(take_section(display, "native:display:picture"));
+        page.items.push_back(take_section(display, "native:display:counter"));
+        return page;
+    }
     Value display = page_display(state), perf = page_performance(state), advanced = page_advanced(state);
     Value page = array();
     for (auto &item : perf.items)   // the "★ = recommended" note
@@ -3754,6 +3942,16 @@ Value page_graphics(const State &state) {
 Value page_game(const State &state) {
     Value advanced = page_advanced(state);
     Value game = take_section(advanced, "native:advanced:game");
+    if (is_tlou(state)) {
+        Value own = array();
+        for (const char *key : {"language", "menu_shortcut"}) own.items.push_back(take_row(game, std::string("native:advanced:row:") + key));
+        for (auto &r : own.items)
+            if (str_or(r.get("id"), "") == "native:advanced:row:language")
+                r.set("hint", Value::text("The system language the game starts with: menus and subtitles, and speech where your copy has it."));
+        Value page = array();
+        page.items.push_back(section("native:advanced:game", "Game", with_separators(std::move(own.items))));
+        return page;
+    }
     add_rows(game, {toggle_row(state, "torch_forward")});
     Value page = array();
     page.items.push_back(std::move(game));
@@ -3813,6 +4011,11 @@ Value page_overview(const State &state) {
         line.items.push_back(packed(button(p + "play:" + key, any ? "Continue" : "Play", any ? "primary" : "secondary"), "left"));
         sp.push_back(row(p + "row:" + key, title, hint, box(p + "game:" + key, "h", std::move(line))));
     }
+    if (o.get("tlou") && o.get("tlou")->truthy()) {   // The Last of Us, once its folder is good
+        Value line = array();
+        line.items.push_back(packed(button(p + "play:tlou", "Play", "secondary"), "left"));
+        sp.push_back(row(p + "row:tlou", "The Last of Us Remastered", "Its saves are listed in the game.", box(p + "game:tlou", "h", std::move(line))));
+    }
     Value sp_items = array();
     for (auto &v : with_separators(std::move(sp)).items) sp_items.items.push_back(v);
     page.items.push_back(section(p + "singleplayer", "Singleplayer", std::move(sp_items)));
@@ -3820,7 +4023,7 @@ Value page_overview(const State &state) {
     // MULTIPLAYER (right): both imports as marks on one line, then the RPCN part (account, server, friends)
     const std::string mp_setup = str_or(o.get("mp_setup"), "");
     std::vector<Value> mp, recent;   // recent: the recently played players (their own box on the left)
-    if (mp_setup != "done" && mp_setup != "wanted") {
+    if (!is_tlou(state) && mp_setup != "done" && mp_setup != "wanted") {
         mp.push_back(label(p + "mp_off", "Not set up. Set it up to play Uncharted 2 and 3 online with friends.", MUTED, CARD, 10));
         Value b = array();
         b.items.push_back(packed(button(p + "mp_start", "Set up multiplayer", "primary"), "left"));
@@ -3848,15 +4051,19 @@ Value page_overview(const State &state) {
             line.items.push_back(packed(std::move(t), "left"));
             marks.items.push_back(box(p + "imp_line:" + key, "h", std::move(line)));
         };
-        mark("u2", ready("u2"), "Uncharted 2");
-        mark("u3", ready("u3"), "Uncharted 3");
-        mark("dns", ds == "ok" ? "ok" : ds == "checking" || ds.empty() ? "now" : "bad", "DNS");
+        if (is_tlou(state)) {   // nothing to import, no DNS
+            mark("tlou", o.get("tlou") && o.get("tlou")->truthy() ? "ok" : "todo", "Installed");
+        } else {
+            mark("u2", ready("u2"), "Uncharted 2");
+            mark("u3", ready("u3"), "Uncharted 3");
+            mark("dns", ds == "ok" ? "ok" : ds == "checking" || ds.empty() ? "now" : "bad", "DNS");
+        }
         Value imports = box(p + "imports", "v", std::move(marks));
         // the online library's part: the DNS / server / account pickers, friends, recent players
         if (state.online_page.kind == Value::Array && !state.online_page.items.empty()) {
             for (auto &sec : state.online_page.items) {
                 Value pickers;
-                std::vector<Value> rest = rpcn_overview(p, sec, online_game == "u2" ? "multiplayer" : "u3mp", recent, pickers);
+                std::vector<Value> rest = rpcn_overview(p, sec, online_game == "tlou" ? "tlou_mp" : online_game == "u2" ? "multiplayer" : "u3mp", recent, pickers);
                 std::vector<Value> top;
                 top.push_back(std::move(imports));
                 top.push_back(std::move(pickers));
@@ -3986,19 +4193,19 @@ Value compact_page(Value page) {
 // they came from (GAME's speakers, the Multiplayer tabs' voice chat), so a click still goes to that page's code.
 Value page_audio(const State &state) {
     // one box of plain setting rows (one-line descriptions): the speakers, then the selected game's voice chat
-    // (Uncharted 2 or 3: each keeps its own settings; Uncharted 1 has no multiplayer, so no voice chat)
+    // (Uncharted 2, 3 or The Last of Us: each keeps its own settings; Uncharted 1 has no multiplayer, so no voice chat)
     const std::string game = config_str(state, "game", "u1");
     std::vector<Value> rows;
     rows.push_back(row("native:advanced:row:speakers", "Speakers",
                        "Stereo, 5.1 or 7.1; Auto follows the system's speaker setup.",
                        choice("native:advanced:speakers", Value::text(config_str(state, "speakers", "auto")), SPEAKERS, "auto")));
-    if (game == "u2" || game == "u3") {
-        const bool u3 = game == "u3";
-        rows.push_back(label("native:audio:voice_head", u3 ? "VOICE CHAT · UNCHARTED 3" : "VOICE CHAT · UNCHARTED 2",
+    if (game != "u1") {
+        const bool u3 = game == "u3", tlou = game == "tlou";
+        rows.push_back(label("native:audio:voice_head", tlou ? "VOICE CHAT · THE LAST OF US" : u3 ? "VOICE CHAT · UNCHARTED 3" : "VOICE CHAT · UNCHARTED 2",
                              MUTED, CARD, 8));
-        for (auto &r : voice_rows(state, u3 ? "native:u3mp:" : "native:multiplayer:", u3 ? "u3mp_" : "u2mp_",
-                                  u3 ? "With the other PC players; Ctrl+M mutes your microphone."
-                                     : "With the other PC players; Ctrl+M mutes your microphone."))
+        for (auto &r : voice_rows(state, tlou ? "native:tlou_mp:" : u3 ? "native:u3mp:" : "native:multiplayer:",
+                                  tlou ? "tlou_" : u3 ? "u3mp_" : "u2mp_",
+                                  "With the other PC players; Ctrl+M mutes your microphone."))
             rows.push_back(short_hint(r));
     }
     Value page = array();
@@ -4198,6 +4405,7 @@ UN_API int un_page(const char *name, const char *state_json, char *out, int cap)
     if (n == "controls") return give(json::dump(page_controls(state), false), out, cap);
     if (n == "u3mp") return give(json::dump(page_u3mp(state), false), out, cap);
     if (n == "multiplayer") return give(json::dump(page_u2mp(state), false), out, cap);
+    if (n == "tlou_mp") return give(json::dump(page_tlou_mp(state), false), out, cap);
     if (n == "graphics") return give(json::dump(page_graphics(state), false), out, cap);
     if (n == "game") return give(json::dump(page_game(state), false), out, cap);
     if (n == "experimental") return give(json::dump(compact_page(page_experimental(state)), false), out, cap);
@@ -4229,6 +4437,7 @@ UN_API int un_page_act(const char *name, const char *id, const char *kind, const
     else if (n == "controls") act_controls(state, i, k, value, changes);
     else if (n == "u3mp") act_mp(state, "u3mp", U3MP_BUTTONS, i, k, value, changes);
     else if (n == "multiplayer") act_mp(state, "multiplayer", U2MP_BUTTONS, i, k, value, changes);
+    else if (n == "tlou_mp") act_mp(state, "tlou_mp", {}, i, k, value, changes);
     else return 2;
     Value result = Value::object();
     result.set("config", std::move(changes.config));

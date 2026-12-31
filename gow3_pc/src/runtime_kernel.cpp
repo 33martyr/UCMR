@@ -232,6 +232,16 @@ static ABI int32_t kernel_utc_to_localtime(int64_t utc,int64_t *local,GuestTimes
     if (dst_out) *dst_out=(uint64_t)daylight;
     return 0;
 }
+/* The reverse. The offset is the one of the resulting UTC time, so a time near a clock change comes back right. */
+static ABI int32_t kernel_localtime_to_utc(int64_t local,int64_t,int64_t *utc,GuestTimezone *tz,int32_t *dst_sec) {
+    if (!tz) return ERR(22);
+    int64_t guess=local,there;
+    for (int i=0;i<2;++i) { kernel_utc_to_localtime(guess,&there,NULL,NULL); guess=local-(there-guess); }
+    kernel_gettimezone(tz);
+    if (utc) *utc=guess;
+    if (dst_sec) *dst_sec=0;
+    return 0;
+}
 static ABI int32_t posix_gettimeofday(GuestTimeval *tv,GuestTimezone *tz) {
     struct timeval t;
     gettimeofday(&t,NULL);
@@ -451,7 +461,7 @@ static const RuntimeExport exports[]={
     {"sceKernelUsleep",kernel_usleep}, {"usleep",posix_usleep}, {"sleep",posix_sleep},
     {"nanosleep",posix_nanosleep}, {"sceKernelNanosleep",kernel_nanosleep},
     {"sceKernelGettimezone",kernel_gettimezone}, {"gettimeofday",posix_gettimeofday},
-    {"sceKernelConvertUtcToLocaltime",kernel_utc_to_localtime},
+    {"sceKernelConvertUtcToLocaltime",kernel_utc_to_localtime}, {"sceKernelConvertLocaltimeToUtc",kernel_localtime_to_utc},
     {"sceKernelGettimeofday",kernel_gettimeofday},
     {"time",posix_time},
     {"getpagesize",get_pagesize}, {"getpid",get_pid}, {"sched_yield",yield},

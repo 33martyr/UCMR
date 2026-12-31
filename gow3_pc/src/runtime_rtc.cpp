@@ -10,6 +10,7 @@
 #include <time.h>
 
 #define ERR_INVALID_POINTER ((int32_t)0x80B50002)
+#define ERR_BAD_PARSE ((int32_t)0x80B50007)
 #define ERR_INVALID_YEAR ((int32_t)0x80B50008)
 #define ERR_INVALID_MONTH ((int32_t)0x80B50009)
 #define ERR_INVALID_DAY ((int32_t)0x80B5000A)
@@ -129,20 +130,60 @@ static ABI int32_t rtc_get_time_t(const DateTime *t, int64_t *seconds) {
     uint64_t tick=to_tick(t);
     *seconds=tick<UNIX_EPOCH_TICKS ? 0 : (int64_t)((tick-UNIX_EPOCH_TICKS)/1000000); return 0;
 }
-/* "Wed, 25 Sep 2026 12:00:00 +0300" for the given UTC tick (NULL = now) in local time. */
-static ABI int32_t rtc_rfc2822_local(char *out, const uint64_t *utc_tick) {
-    if (!out) return ERR_INVALID_POINTER;
-    uint64_t utc=utc_tick ? *utc_tick : now_utc();
-    int64_t offset=local_offset(utc);
+static const char *const month_names[]={"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+/* "Wed, 25 Sep 2026 12:00:00 +0300" for a UTC tick, in the zone that is offset microseconds from UTC. */
+static int32_t rfc2822(char *out, uint64_t utc, int64_t offset) {
     DateTime t; from_tick((uint64_t)((int64_t)utc+offset),&t);
     static const char *days[]={"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
-    static const char *months[]={"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
     int64_t minutes=offset/60000000;
     char text[64];
     snprintf(text,sizeof(text),"%s, %02u %s %04u %02u:%02u:%02u %c%02d%02d",days[rtc_day_of_week(t.year,t.month,t.day)],t.day,
-             months[t.month-1],t.year,t.hour,t.minute,t.second,minutes<0 ? '-' : '+',
+             month_names[t.month-1],t.year,t.hour,t.minute,t.second,minutes<0 ? '-' : '+',
              (int)((minutes<0 ? -minutes : minutes)/60),(int)((minutes<0 ? -minutes : minutes)%60));
     memcpy(out,text,strlen(text)+1); /* 31 characters + NUL, the SDK's buffer size */
+    return 0;
+}
+/* The given UTC tick (NULL = now) in local time, and in a zone given in minutes. */
+static ABI int32_t rtc_rfc2822_local(char *out, const uint64_t *utc_tick) {
+    if (!out) return ERR_INVALID_POINTER;
+    uint64_t utc=utc_tick ? *utc_tick : now_utc();
+    return rfc2822(out,utc,local_offset(utc));
+}
+static ABI int32_t rtc_rfc2822(char *out, const uint64_t *utc_tick, int32_t minutes) {
+    if (!out) return ERR_INVALID_POINTER;
+    return rfc2822(out,utc_tick ? *utc_tick : now_utc(),(int64_t)minutes*60000000);
+}
+static ABI int32_t rtc_add_seconds(uint64_t *out, const uint64_t *in, int64_t seconds) {
+    if (!out || !in) return ERR_INVALID_POINTER;
+    *out=*in+(uint64_t)seconds*1000000; return 0;
+}
+/* The UTC tick of a date in a web format: RFC 2822 (above) or RFC 3339 ("2026-09-25T12:00:00.5+03:00"). */
+static ABI int32_t rtc_parse_date(uint64_t *utc, const char *text) {
+    if (!utc || !text) return ERR_INVALID_POINTER;
+    DateTime t={};
+    unsigned year,month,day,hour,minute,second;
+    int used=0;
+    if (sscanf(text," %4u-%2u-%2u%*1[Tt ]%2u:%2u:%2u%n",&year,&month,&day,&hour,&minute,&second,&used)!=6) {
+        char name[4]="";
+        if (const char *comma=strchr(text,',')) text=comma+1;
+        if (sscanf(text," %2u %3s %4u %2u:%2u:%2u%n",&day,name,&year,&hour,&minute,&second,&used)!=6) return ERR_BAD_PARSE;
+        month=0;
+        for (unsigned i=0;i<12;++i) if (!strcmp(name,month_names[i])) month=i+1;
+    }
+    text+=used;
+    t.year=(uint16_t)year; t.month=(uint16_t)month; t.day=(uint16_t)day;
+    t.hour=(uint16_t)hour; t.minute=(uint16_t)minute; t.second=(uint16_t)second;
+    if (*text=='.') {
+        uint32_t unit=100000;
+        for (++text;*text>='0' && *text<='9';++text,unit/=10) t.microsecond+=(uint32_t)(*text-'0')*unit;
+    }
+    int32_t e=validate(&t);
+    if (e) return e;
+    int64_t zone=0; /* minutes; GMT, UT and Z are 0 */
+    char sign[2]; unsigned zone_hour,zone_minute;
+    if (sscanf(text," %1[+-]%2u%*1[:]%2u",sign,&zone_hour,&zone_minute)==3 || sscanf(text," %1[+-]%2u%2u",sign,&zone_hour,&zone_minute)==3)
+        zone=(int64_t)(zone_hour*60+zone_minute)*(sign[0]=='-' ? -1 : 1);
+    *utc=(uint64_t)((int64_t)to_tick(&t)-zone*60000000);
     return 0;
 }
 
@@ -153,5 +194,6 @@ static const RuntimeExport exports[]={
     {"sceRtcGetDayOfWeek",rtc_day_of_week}, {"sceRtcGetTick",rtc_get_tick}, {"sceRtcSetTick",rtc_set_tick},
     {"sceRtcGetTickResolution",rtc_tick_resolution}, {"sceRtcSetTime_t",rtc_set_time_t},
     {"sceRtcGetTime_t",rtc_get_time_t}, {"sceRtcFormatRFC2822LocalTime",rtc_rfc2822_local},
+    {"sceRtcFormatRFC2822",rtc_rfc2822}, {"sceRtcTickAddSeconds",rtc_add_seconds}, {"sceRtcParseDateTime",rtc_parse_date},
 };
 uintptr_t runtime_rtc_resolve(const char *name) { return RUNTIME_LOOKUP(exports,name); }

@@ -62,7 +62,7 @@ int cmd_inject(int argc, char **argv) {
     const Elf e = Elf::parse(read_file(argv[2]), argv[2]);
     const Layer l = Layer::parse(read_file(argv[3]), argv[3]);
     LayerConfig cfg;
-    cfg.game = argc > 5 && std::string(argv[5]) == "u2" ? 2 : 3;
+    cfg.game = argc > 5 ? game_number(argv[5]) : 3;
     cfg.title_id = argc > 6 ? argv[6] : "BCES01670";
     cfg.build = argc > 7 ? argv[7] : "000000000000";
     cfg.layer_version = argc > 8 ? argv[8] : "";
@@ -204,6 +204,20 @@ int cmd_verify(const std::string &orig_path, const std::string &patched_path, co
         std::printf("memory plan: %lld KiB moved from the hidden loading heap to code and data (the layer takes %llu KiB)\n",
                     (long long)(moved[0] >> 10), (unsigned long long)(ours >> 10));
     }
+    // The Last of Us (ps3elf.h, find_download_branches): beq cr7,target -> b target
+    std::vector<uint32_t> downloads;
+    try {
+        downloads = find_download_branches(a);
+    } catch (const std::exception &) {   // another game
+    }
+    for (uint32_t at : downloads) {
+        for (uint64_t j = 0; j < 4; ++j) allowed.insert((uint64_t)a.off(at, 4) + j);
+        const uint32_t was = a.u32(at), is = b.u32(at);
+        if ((is >> 26) == 18 && (is & 3) == 0 && (int16_t)(was & 0xfffc) == (int32_t)(is << 6) >> 6) continue;
+        std::printf("FAIL: downloads: the instruction at %08x is %08x\n", at, is);
+        return 1;
+    }
+    if (!downloads.empty()) std::printf("downloads from the game's old server: off (%zu places)\n", downloads.size());
     // the friend list (ps3elf.h, find_friend_list): the immediates of the li (100 -> 250) and of the picker's compare
     // (100 -> 99), both changed or neither
     const FriendList fl = find_friend_list(a);
@@ -437,7 +451,7 @@ int main(int argc, char **argv) {
         if (c == "unself" && argc == 4) return cmd_unself(argv[2], argv[3]);
         if (c == "selftest" && argc == 2) return cmd_selftest();
         std::fprintf(stderr,
-                     "usage: ps3pkg_tool imports <elf> | layer <ps3net.bin> | inject <elf> <layer> <out.elf> [u2|u3] [title] [build] [version]\n"
+                     "usage: ps3pkg_tool imports <elf> | layer <ps3net.bin> | inject <elf> <layer> <out.elf> [u2|u3|tlou] [title] [build] [version]\n"
                      "                   | verify <elf> <patched.elf> <layer> | eboot <elf> <EBOOT.BIN> | sfo <PARAM.SFO>\n"
                      "                   | pkg <file.pkg> | unself <EBOOT.BIN> <out.elf> | selftest\n");
         return 2;

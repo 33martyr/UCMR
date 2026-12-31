@@ -103,17 +103,13 @@ bool readable_program(const fs::path &path) {
     }
 }
 
-}  // namespace
-
-extern "C" {
-
-// Runs the check and writes a report to out. Its first line reads "<folder>: N files checked, M not found, K empty, P
-// unreadable"; after it come one "missing <file>", "empty   <file>" or "unread  <file>" line for each. If the game folder
-// has a uroot subfolder, that subfolder is what gets checked. Returns 0 when everything is there, 1 when something is
-// absent, empty or unreadable, 3 when most of the files are absent (another game's folder), and 2 when the listing
-// itself is unusable (out says why).
-UN_API int un_check_game_files(const un_path_char *root, const un_path_char *game, char *out, int cap) {
-    const fs::path list_path = port::path(port::wtext(root, L".")) / "tools" / "game_files_102.json.gz";
+// Runs the check with a list in tools/ and writes a report to out. Its first line reads "<folder>: N files checked, M not
+// found, K empty, P unreadable"; after it come one "missing <file>", "empty   <file>" or "unread  <file>" line for each.
+// If the game folder has a uroot subfolder, that subfolder is what gets checked. Returns 0 when everything is there, 1 when
+// something is absent, empty or unreadable, 3 when most of the files are absent (another game's folder), and 2 when the
+// listing itself is unusable (out says why).
+int check_files(const char *list_name, const un_path_char *root, const un_path_char *game, char *out, int cap) {
+    const fs::path list_path = port::path(port::wtext(root, L".")) / "tools" / list_name;
     std::string gz, text;
     Value wanted;
     if (!read_file(list_path, gz))
@@ -153,6 +149,18 @@ UN_API int un_check_game_files(const un_path_char *root, const un_path_char *gam
     if (status < 0) return status;
     if (missing_count * 2 > wanted.fields.size()) return 3;
     return missing_count || empty_count || unread_count ? 1 : 0;
+}
+
+}  // namespace
+
+extern "C" {
+
+UN_API int un_check_game_files(const un_path_char *root, const un_path_char *game, char *out, int cap) {
+    return check_files("game_files_102.json.gz", root, game, out, cap);
+}
+// The Last of Us Remastered: its own list, without the speech archives (each region has its own languages)
+UN_API int un_check_tlou_files(const un_path_char *root, const un_path_char *game, char *out, int cap) {
+    return check_files("game_files_tlou.json.gz", root, game, out, cap);
 }
 
 }  // extern "C"

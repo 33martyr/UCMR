@@ -6,13 +6,13 @@
 // u3_online_call(request) takes one request, a JSON object (UTF-8), and returns its reply as a JSON text that the caller
 // gives back with u3_online_free (which wipes it: hand-off replies carry secrets). A text that is not a JSON object, or
 // names no known "op", gets {"error": "..."}.
-//   {"op":"hello"}                                            -> {"abi":2,"games":["u3","u2"]}
+//   {"op":"hello"}                                            -> {"abi":2,"games":["u3","u2","tlou"]}
 //   {"op":"open","user_dir":"<utf-8 path>","state":{"dns":"...","direct":bool}}   -> {"ok":true} / {"ok":false}
-//   {"op":"tick","host":{"game_alive":bool,"game":"u1"|"u2"|"u3"}}               -> {"out":{"config":{...}}}
-//   {"op":"page","game":"u3"|"u2"}                            -> {"out":[...page nodes...]}
-//   {"op":"act","game":"u3"|"u2","id":"online:...","kind":"...","value":<json>,"host":{...}}   -> {"out":{"config":{...}}}
+//   {"op":"tick","host":{"game_alive":bool,"game":"u1"|"u2"|"u3"|"tlou"}}               -> {"out":{"config":{...}}}
+//   {"op":"page","game":"u3"|"u2"|"tlou"}                            -> {"out":[...page nodes...]}
+//   {"op":"act","game":"u3"|"u2"|"tlou","id":"online:...","kind":"...","value":<json>,"host":{...}}   -> {"out":{"config":{...}}}
 //        game: the MULTIPLAYER page the action came from
-//   {"op":"handoff","game":"u3"|"u2","host":{...}}            -> {"out":{"set":{...},"unset":[...]}}   (secret values)
+//   {"op":"handoff","game":"u3"|"u2"|"tlou","host":{...}}            -> {"out":{"set":{...},"unset":[...]}}   (secret values)
 // u3_online_end(): the launcher is closing (its window is gone). A game linked through a session's relay right now keeps
 // its session: this keeps ticking (game_alive true) until no link is left, then ends every session and returns. With
 // nothing linked it returns at once.
@@ -100,7 +100,7 @@ Value handle_request(const Value &m, bool *secret) {
         r.set("abi", Value::integer(2));
         Value games;
         games.kind = Value::Array;
-        games.items = {Value::text("u3"), Value::text("u2")};
+        games.items = {Value::text("u3"), Value::text("u2"), Value::text("tlou")};
         r.set("games", std::move(games));
         return r;
     }

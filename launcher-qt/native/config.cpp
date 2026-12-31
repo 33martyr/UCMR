@@ -263,7 +263,7 @@ bool ini_update(const fs::path &user_dir, const char *game, const Pairs &changes
 
 using json::Value;
 
-const char *const GAME_KEYS[] = {"u1", "u2", "u3"};
+const char *const GAME_KEYS[] = {"u1", "u2", "u3", "tlou"};
 const char *const RESOLUTION_IDS[] = {"960x540", "1280x720", "1600x900", "1920x1080", "2560x1440", "2880x1620", "3840x2160"};
 const char *const ASPECT_IDS[] = {"16:10", "16:9", "21:9", "32:9"};
 
@@ -272,6 +272,11 @@ Value launcher_defaults() {
     d.set("game", Value::text("u1"));
     d.set("diagnostics", Value::boolean(true));
     d.set("game_dir", Value::text(""));
+    d.set("tlou_dir", Value::text(""));          // The Last of Us Remastered: its own game folder
+    d.set("tlou_update_dir", Value::text(""));   // and its update
+    Value dlc;
+    dlc.kind = Value::Array;
+    d.set("tlou_dlc", dlc);                      // its DLC folders
     d.set("language", Value::text("1"));
     d.set("unlock", Value::boolean(false));
     // every other launcher setting with the value it has while unset (2026-11-23: launcher.json records all of them),

@@ -235,6 +235,17 @@ int main(int argc, char **argv) {
                            v.get("config")->get("mp_section")->s == "storage";
         check(saved, ("un_page_act " + tab + " section").c_str(), saved ? "" : r);
     }
+    {   // The Last of Us: the account and the PS3 package maker, whose list holds only releases Sony has the update of
+        const std::string s = "{\"config\": {\"game\": \"tlou\", \"mp_section\": \"crossplay\"}, \"ini\": {}}";
+        const std::string pg = text([&](char *o, int c) { return page("tlou_mp", s.c_str(), o, c); }, status);
+        check(status == 0 && pg.find("native:tlou_mp:crossplay:ps3_tlou") != std::string::npos && pg.find("BCUS-98174") != std::string::npos &&
+                  pg.find("own copy") == std::string::npos && pg.find("section:import") == std::string::npos, "un_page tlou_mp: PS3 package maker");
+        const std::string r = text([&](char *o, int c) {
+            return page_act("tlou_mp", "native:tlou_mp:ps3pkg:tlou:title", "dropdown", "\"BCES01585\"", s.c_str(), o, c); }, status);
+        const std::string m = text([&](char *o, int c) {
+            return page_act("tlou_mp", "native:tlou_mp:crossplay:ps3_tlou", "button", "null", s.c_str(), o, c); }, status);
+        check(r.find("ps3pkg_tlou_title") != std::string::npos && m.find("ps3pkg_tlou") != std::string::npos, "un_page_act tlou_mp crossplay", r + m);
+    }
     for (const char *game : {"multiplayer", "u3mp"}) {
         const std::string id = std::string("native:") + game + ":voice";
         const std::string r =

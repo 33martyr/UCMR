@@ -364,6 +364,24 @@ void on_helper(const char *npid, uint32_t ip, uint16_t port) {
     if (!p->last_rx) p->last_rx = rt::now_us();
 }
 
+bool peer_address(const char *npid, uint32_t *ip, uint16_t *port) {
+    rt::Guard l(g_lock);
+    const Peer *p = find(npid);
+    if (!p || !p->ip || !p->port) return false;
+    *ip = p->ip;
+    *port = p->port;
+    return true;
+}
+bool peer_at(uint32_t ip, uint16_t port, char npid[17]) {
+    rt::Guard l(g_lock);
+    for (const Peer &p : g_peers) {
+        if (!p.npid[0] || p.ip != ip || p.port != port) continue;
+        rt::str_copy(npid, 17, p.npid);
+        return true;
+    }
+    return false;
+}
+
 // ============================================================================================ API
 int32_t create_ctx(uint32_t handler, uint32_t arg, uint32_t *ctx_id) {
     rt::Guard l(g_lock);

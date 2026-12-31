@@ -38,7 +38,7 @@ enum : uint32_t {
     NID_socketclose = 0x6db6e8cd, NID_gethostbyname = 0x71f4c717, NID_errno_loc = 0x6005cde1,
     NID_cellNetCtlGetInfo = 0x1e585b5d,
     NID_cellFsOpen = 0x718bf5f8, NID_cellFsRead = 0x4d5ff8e2, NID_cellFsWrite = 0xecdcf2ab, NID_cellFsClose = 0x2cb51f0d,
-    NID_cellFsMkdir = 0xba901fe6,
+    NID_cellFsMkdir = 0xba901fe6, NID_cellFsLseek = 0xa397d042, NID_cellFsStat = 0x7de6dced,
     NID_sys_ppu_thread_create = 0x24a1ea07, NID_sys_ppu_thread_exit = 0xaff080a4,
     NID_sys_time_get_system_time = 0x8461e528,
     NID_cellSysutilCheckCallback = 0x189a74da,
@@ -607,6 +607,24 @@ bool file_append(const char *path, const void *d, uint32_t n) {
 bool dir_make(const char *path) {
     const uint32_t r = (uint32_t)import(NID_cellFsMkdir, addr(path), (uint64_t)0777);
     return r == 0 || r == FS_EEXIST;
+}
+
+int32_t file_read_at(const char *path, uint64_t at, void *buf, uint32_t cap) {
+    const int32_t fd = fs_open(path, FS_RDONLY);
+    if (fd < 0) return -1;
+    uint64_t got = 0, where = 0;
+    int32_t r = s32(import(NID_cellFsLseek, (int64_t)fd, at, (int64_t)0, addr(&where)));
+    if (r == 0) r = s32(import(NID_cellFsRead, (int64_t)fd, addr(buf), (uint64_t)cap, addr(&got)));
+    import(NID_cellFsClose, (int64_t)fd);
+    return r == 0 ? (int32_t)got : -1;
+}
+bool file_stat(const char *path, uint64_t *size, int64_t *changed) {
+    // CellFsStat: s32 mode, uid, gid, then s64 read, changed, status-changed times, u64 size, block size (packed to 4)
+    alignas(8) uint8_t st[56] = {};
+    if (s32(import(NID_cellFsStat, addr(path), addr(st))) != 0) return false;
+    *changed = (int64_t)get_be64(st + 0x14);
+    *size = get_be64(st + 0x24);
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------------- config

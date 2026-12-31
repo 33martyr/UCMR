@@ -125,6 +125,17 @@ void runtime_audio_report(void);
 uintptr_t runtime_pad_resolve(const char *name);
 void runtime_pad_report(void);
 uintptr_t runtime_rtc_resolve(const char *name);
+/* The Last of Us Remastered (UNCHARTED_GAME=tlou, set by the launcher). Whatever only that game needs asks this first,
+ * so that the Uncharted games run exactly as without it. */
+int runtime_is_tlou(void);
+void runtime_tlou_install(unsigned char *image, uint64_t size);
+const char *runtime_tlou_symbol(const char *nid); /* names of the functions only it imports, */
+uintptr_t runtime_tlou_resolve(const char *name); /* and those functions; 0 in another game */
+void runtime_tlou_online_install(const unsigned char *image, uint64_t size);
+uintptr_t runtime_tlou_online_resolve(const char *name); /* its network calls once signed in to RPCN; asked first */
+uintptr_t runtime_tlou_voice_resolve(const char *name);  /* the voice library its voice chat uses, in the same case */
+/* The game's own segments (address, size, ELF flags), for the functions that describe loaded modules. */
+void runtime_set_main_segments(const uint64_t (*segments)[3], uint32_t count);
 const char *runtime_file_user_dir(void);
 /* Recomp Achievements (runtime_achievements.cpp): with RL_SESSION set (RecompLauncher), the trophies go to the launcher
  * as achievements. start: connect once (from the first trophy context); trophy: a newly earned trophy of list 1-3;

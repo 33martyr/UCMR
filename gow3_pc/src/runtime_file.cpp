@@ -810,6 +810,8 @@ PAIR(fsync,(int fd),(fd))
 static ABI int64_t posix_access(const char *p,int m) { return posix(do_access(p,m)); }
 static ABI int64_t sce_mkdir(const char *p,int m) { return sce(path_op(p,0,m)); }
 static ABI int64_t posix_mkdir(const char *p,int m) { return posix(path_op(p,0,m)); }
+/* File times are not kept; a missing file is still an error. */
+static ABI int64_t sce_utimes(const char *p,const void *) { GuestStat s; return sce(do_stat(p,&s)); }
 static ABI int64_t sce_rmdir(const char *p) { return sce(path_op(p,1,0)); }
 static ABI int64_t posix_rmdir(const char *p) { return posix(path_op(p,1,0)); }
 static ABI int64_t sce_unlink(const char *p) { return sce(path_op(p,2,0)); }
@@ -829,7 +831,7 @@ static const RuntimeExport exports[]={
     {"sceKernelFstat",sce_fstat}, {"fstat",posix_fstat},
     {"sceKernelStat",sce_stat}, {"stat",posix_stat},
     {"sceKernelGetdirentries",sce_getdents}, {"getdirentries",posix_getdents},
-    {"sceKernelRename",sce_rename}, {"rename",posix_rename},
+    {"sceKernelUtimes",sce_utimes}, {"sceKernelRename",sce_rename}, {"rename",posix_rename},
     {"sceKernelFtruncate",sce_ftruncate}, {"ftruncate",posix_ftruncate},
     {"sceKernelTruncate",sce_truncate}, {"truncate",posix_truncate},
     {"sceKernelFsync",sce_fsync}, {"fsync",posix_fsync},

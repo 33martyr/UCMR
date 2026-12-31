@@ -1,10 +1,13 @@
 // host_test.cpp - unit and loopback tests of the PS3 network layer on a PC (test/build_host.sh).
 //   host_test            all offline tests (framing, parsers, NP structures through the hooks, signaling + P2P over
 //                        127.0.0.1 against a fake peer)
+//   host_test --tlou     the servers of The Last of Us instead (another game: a run of its own)
 //   host_test --live     also: TLS to np.rpcs3.net:31313 and the server's greeting (no login)
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -16,6 +19,9 @@
 #include "../p2p.h"
 #include "../rpcn.h"
 #include "../sig.h"
+#include "../tlou.h"
+#include "../../../../gow3_pc/src/tlou/net_frame.h"
+#include "../../../../gow3_pc/src/tlou/session.h"
 #include "../tls/tls.h"
 #include "host_rt.h"
 
@@ -1479,8 +1485,449 @@ static void test_live(const char *host, uint16_t port) {
     rt::net_close(s);
 }
 
+// ============================================================================================ The Last of Us
+// The game's own servers (tlou_net.cpp, tlou_rooms.cpp) through the socket hooks, with a fake RPCN: host_test --tlou.
+namespace tl {
+using ref::W;
+using Bin = std::vector<uint8_t>;
+static std::mutex m;
+static std::vector<Sent> sent;
+static std::atomic<int> state{rpcn::ONLINE};
+static bool send(uint16_t cmd, uint8_t *b, uint32_t n, uint32_t cookie) {
+    std::lock_guard<std::mutex> l(m);
+    sent.push_back(Sent{cmd, cookie, Bin(b, b + n)});
+    rt::release(b);
+    return true;
+}
+static int get_state() { return state; }
+static Sent next(uint16_t cmd) {   // the next request to RPCN; it must be this one
+    for (int i = 0; i < 300; i++) {
+        {
+            std::lock_guard<std::mutex> l(m);
+            if (!sent.empty()) {
+                Sent s = sent.front();
+                sent.erase(sent.begin());
+                if (s.cmd != cmd) { printf("FAIL: request %u, expected %u\n", s.cmd, cmd); g_fail++; }
+                return s;
+            }
+        }
+        rt::sleep_us(5000);
+    }
+    printf("FAIL: no request %u\n", cmd);
+    g_fail++;
+    return Sent{};
+}
+static bool none() { std::lock_guard<std::mutex> l(m); return sent.empty(); }
+static Bin body(const W &w) {
+    Bin b = ref::shape_a(w);
+    memcpy(b.data(), "NPWR06418_00", 12);
+    return b;
+}
+static uint32_t game(const Bin &b) {   // in game memory
+    const uint32_t a = rt_host::galloc((uint32_t)b.size() + 1);
+    if (!b.empty()) memcpy(G(a), b.data(), b.size());
+    return a;
+}
+static uint32_t address(uint32_t ip, uint16_t port) {
+    const uint32_t a = rt_host::galloc(16);
+    G(a)[1] = 2;
+    rt::put_be16(G(a + 2), port);
+    rt::put_be32(G(a + 4), ip);
+    return a;
+}
+constexpr uint32_t SERVER = 0x0a4e0001;
+static int64_t open_to(uint16_t port, uint32_t type = 1) {
+    const int64_t s = hook(0x9c056962, {2, type, 0});
+    CHECK(tlou::is_fd((int32_t)s));
+    const uint32_t one = rt_host::galloc(4);
+    rt::put_be32(G(one), 1);
+    CHECK(hook(0x88f03575, {(uint64_t)s, 0xffff, 0x1100, one, 4}) == 0);
+    CHECK(hook(0x64f66d35, {(uint64_t)s, address(SERVER, port), 16}) == 0);
+    return s;
+}
+static bool put(int64_t s, const Bin &b) { return hook(0xdc751b40, {(uint64_t)s, game(b), b.size(), 0}) == (int64_t)b.size(); }
+static bool put(int64_t s, const std::string &t) { return put(s, Bin(t.begin(), t.end())); }
+static int64_t errno_now() { return rt::get_be32(G(g_errno_loc)); }
+static Bin take(int64_t s, bool *ended = nullptr) {   // everything there is now
+    Bin all;
+    const uint32_t buf = rt_host::galloc(3000);
+    for (;;) {
+        const int64_t n = hook(0xfba04f37, {(uint64_t)s, buf, 3000, 0});
+        if (n > 0) { all.insert(all.end(), G(buf), G(buf) + n); continue; }
+        if (ended) *ended = n == 0;
+        if (n < 0) CHECK(errno_now() == 35);
+        return all;
+    }
+}
+static Bin wait_for(int64_t s) {
+    for (int i = 0; i < 300; i++) {
+        Bin b = take(s);
+        if (!b.empty()) return b;
+        rt::sleep_us(5000);
+    }
+    printf("FAIL: no answer to the game\n");
+    g_fail++;
+    return {};
+}
+static int16_t poll(int64_t s) {
+    const uint32_t p = rt_host::galloc(8);
+    rt::put_be32(G(p), (uint32_t)s);
+    rt::put_be16(G(p + 4), 5);
+    hook(0x051ee3ee, {p, 1, 0});
+    return (int16_t)rt::get_be16(G(p + 6));
+}
+static bool selected(int64_t s) {
+    const uint32_t set = rt_host::galloc(128), t = rt_host::galloc(16);
+    rt::put_be32(G(set) + (s >> 5) * 4, 1u << (s & 31));
+    return hook(0x3f09e20a, {(uint64_t)s + 1, set, 0, 0, t}) == 1 && (rt::get_be32(G(set) + (s >> 5) * 4) >> (s & 31) & 1);
+}
+
+static void names() {
+    hook(0x71f4c717, {gstr("some.server", 11)});
+    CHECK(rt_host::orig_calls(0x71f4c717) == 0);   // never the console's own (the answer is in our memory: not visible here)
+    const int64_t s = hook(0x9c056962, {2, 2, 0});
+    const uint32_t one = rt_host::galloc(4), from = rt_host::galloc(16), len = rt_host::galloc(4), buf = rt_host::galloc(512);
+    rt::put_be32(G(one), 1);
+    rt::put_be32(G(len), 16);
+    hook(0x88f03575, {(uint64_t)s, 0xffff, 0x1100, one, 4});
+    CHECK(poll(s) == 4);
+    const uint8_t q[] = {0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 'a', 2, 'b', 'c', 0, 0, 1, 0, 1};
+    const uint32_t dns = address(0x08080808, 53);
+    CHECK(hook(0x9647570b, {(uint64_t)s, game(Bin(q, q + sizeof q)), sizeof q, 0, dns, 16}) == sizeof q);
+    CHECK(poll(s) == 5 && selected(s));
+    CHECK(hook(0x1f953b9f, {(uint64_t)s, buf, 512, 0, from, len}) == (int64_t)sizeof q + 16);
+    CHECK(!memcmp(G(buf), q, 2) && G(buf)[2] == 0x81 && rt::get_be16(G(buf + 6)) == 1 && !memcmp(G(buf + 12), q + 12, 10));
+    CHECK(rt::get_be32(G(buf) + sizeof q + 12) == SERVER && rt::get_be32(G(from + 4)) == 0x08080808 && rt::get_be16(G(from + 2)) == 53);
+    CHECK(hook(0x1f953b9f, {(uint64_t)s, buf, 512, 0, from, len}) == -1 && !selected(s));
+    CHECK(hook(0x6db6e8cd, {(uint64_t)s}) == 0 && hook(0x6db6e8cd, {(uint64_t)s}) == -1 && errno_now() == 9);
+}
+
+// the socket calls that need no server's answer
+static void calls() {
+    const int64_t s = open_to(80);
+    const uint32_t v = rt_host::galloc(4), len = rt_host::galloc(4), addr = rt_host::galloc(16);
+    const auto option = [&](uint32_t opt) {
+        rt::put_be32(G(len), 4);
+        CHECK(hook(0x5a045bd1, {(uint64_t)s, 0xffff, opt, v, len}) == 0);
+        return rt::get_be32(G(v));
+    };
+    CHECK(option(0x1008) == 1 && option(0x1100) == 1 && option(0x1007) == 0);   // type, not blocking, no error
+    rt::put_be32(G(len), 16);
+    CHECK(hook(0xf9ec2db6, {(uint64_t)s, addr, len}) == 0 && rt::get_be32(G(addr + 4)) == SERVER && rt::get_be16(G(addr + 2)) == 80);
+    CHECK(hook(0x13efe7f5, {(uint64_t)s, addr, len}) == 0 && G(addr)[1] == 2);
+    CHECK(hook(0xa50777c6, {(uint64_t)s, 2}) == 0);
+    CHECK(hook(0x6db6e8cd, {(uint64_t)s}) == 0);
+    const int64_t n = hook(0x9c056962, {2, 1, 0});   // one that waits for others: nobody comes
+    rt::put_be32(G(v), 1);
+    CHECK(hook(0xf9ec2db6, {(uint64_t)n, addr, len}) == -1 && errno_now() == 57);
+    CHECK(hook(0x88f03575, {(uint64_t)n, 0xffff, 0x1100, v, 4}) == 0);
+    CHECK(hook(0xb0a59804, {(uint64_t)n, address(0, 1000), 16}) == 0 && hook(0x28e208bb, {(uint64_t)n, 4}) == 0);
+    CHECK(hook(0xc94f6939, {(uint64_t)n, addr, len}) == -1 && errno_now() == 35);
+    CHECK(hook(0x6db6e8cd, {(uint64_t)n}) == 0);
+    CHECK(!rt_host::orig_calls(0xb0a59804) && !rt_host::orig_calls(0x28e208bb) && !rt_host::orig_calls(0xc94f6939) &&
+          !rt_host::orig_calls(0x5a045bd1) && !rt_host::orig_calls(0x13efe7f5) && !rt_host::orig_calls(0xa50777c6));
+}
+
+static std::string text(const Bin &b) { return std::string(b.begin(), b.end()); }
+static void web(const std::string &usrdir) {
+    const int64_t refused = hook(0x9c056962, {2, 1, 0});
+    CHECK(hook(0x64f66d35, {(uint64_t)refused, address(SERVER, 443), 16}) == -1 && errno_now() == 61);
+    CHECK(hook(0x64f66d35, {(uint64_t)refused, address(0x01020304, 80), 16}) == -1 && errno_now() == 61);
+    hook(0x6db6e8cd, {(uint64_t)refused});
+    const int64_t s = open_to(80);
+    CHECK(poll(s) == 4);
+    CHECK(put(s, "GET /x/profiles/me/profile.7?a=b HTTP/1.1\r\nHost: h\r\n\r\n"));
+    CHECK(text(take(s)) == "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n");
+    std::string file(50000, ' ');
+    for (size_t i = 0; i < file.size(); i++) file[i] = (char)(i * 7 + i / 251);
+    CHECK(put(s, "PUT /x/profiles/me/profile.7 HTTP/1.1\r\nHost: h\r\nexpect: 100-Continue\r\nContent-Length: 50000\r\n\r\n"));
+    CHECK(text(take(s)) == "HTTP/1.1 100 Continue\r\n\r\n");
+    CHECK(put(s, file.substr(0, 20001)) && take(s).empty() && put(s, file.substr(20001)));
+    CHECK(text(take(s)).rfind("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n", 0) == 0);
+    CHECK(std::filesystem::file_size(usrdir + "/ucmr/tlou-me_profile.7") == 50000);
+    CHECK(put(s, "GET /x/profiles/me/profile.7?a=b HTTP/1.1\r\n\r\nHEAD /x/profiles/me/profile.7 HTTP/1.1\r\nConnection: close\r\n\r\n"));
+    bool ended = false;
+    CHECK(poll(s) == 5);
+    const std::string got = text(take(s, &ended));
+    const size_t at = got.find("\r\n\r\n") + 4, second = at + file.size();
+    CHECK(got.rfind("HTTP/1.1 200 OK\r\nContent-Length: 50000\r\nLast-Modified: ", 0) == 0 && got.compare(at, file.size(), file) == 0);
+    CHECK(got.compare(second, 40, "HTTP/1.1 200 OK\r\nContent-Length: 50000\r\nL", 40) == 0 && got.find("Connection: close") != got.npos && ended);
+    hook(0x6db6e8cd, {(uint64_t)s});
+
+    // the online settings: the package's copy goes to the game's folder (that of the disc), the answer has its date
+    const std::string settings = file.substr(100, 40000);
+    rt::file_write((usrdir + "/ucmr/net10.bin").c_str(), settings.data(), (uint32_t)settings.size());
+    const int64_t c = open_to(80);
+    CHECK(put(c, "HEAD /net10.bin.psarc.crypt HTTP/1.1\r\n\r\n") && text(take(c)).rfind("HTTP/1.1 404", 0) == 0);   // no folder yet
+    rt::dir_make("/dev_hdd0/game/BCUS98174DATA2/USRDIR");
+    CHECK(put(c, "HEAD /net10.bin.psarc.crypt HTTP/1.1\r\n\r\n"));
+    const std::string head = text(take(c));
+    uint64_t size = 0;
+    int64_t changed = 0;
+    CHECK(rt::file_stat("/dev_hdd0/game/BCUS98174DATA2/USRDIR/net10.bin", &size, &changed) && size == settings.size());
+    char date[40];
+    const time_t t = (time_t)changed;
+    strftime(date, sizeof date, "%a, %d %b %Y %H:%M:%S GMT", gmtime(&t));
+    CHECK(head.find(std::string("Last-Modified: ") + date + "\r\n") != head.npos);
+    CHECK(put(c, "POST /stats HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc") && text(take(c)).rfind("HTTP/1.1 200", 0) == 0);
+    hook(0x6db6e8cd, {(uint64_t)c});
+}
+
+static void services() {
+    alignas(16) uint8_t area[4096] = {};
+    for (int i = 0; i < 2000; i++) area[i] = (uint8_t)(i * i + 3 * i);
+    const uint8_t *key = area + 16 * 40;
+    tlou::key_area(area, sizeof area);
+    Bin hello(0x58, 0);
+    hello[0] = 0x11;
+    rt::put_be32(&hello[4], 77);
+    memcpy(&hello[0x18], "ticket-server", 13);
+    const int64_t s = open_to(5000);
+    CHECK(put(s, Bin(hello.begin(), hello.begin() + 20)) && take(s).empty());   // in two pieces
+    CHECK(put(s, Bin(hello.begin() + 20, hello.end())));
+    const Bin back = take(s);
+    CHECK(back.size() == 8 && back[0] == 0x22 && rt::get_be32(&back[4]) == 0x55434d52);
+    for (uint32_t i = 0; i < 2; i++) {
+        const std::string f = tlou::NetFrame::seal(std::string(i ? 1000 : 301, 'x'), 0x55434d52 + i, key);
+        CHECK(put(s, f));
+        const auto answer = tlou::NetFrame::open(text(take(s)), 77 + i, key);
+        CHECK(answer && *answer == "ok");
+    }
+    hook(0x6db6e8cd, {(uint64_t)s});
+    memcpy(&hello[0x18], "board-server\0", 14);
+    const int64_t b = open_to(5001);
+    CHECK(put(b, hello) && take(b).size() == 8 && put(b, tlou::NetFrame::seal("get x", 0x55434d52, key)));
+    bool ended = false;
+    const auto answer = tlou::NetFrame::open(text(take(b, &ended)), 77, key);
+    CHECK(answer && *answer == "-\n" && ended);
+    hook(0x6db6e8cd, {(uint64_t)b});
+}
+
+// ---- matchmaking
+struct M {   // a session message
+    Bin b;
+    M(uint32_t number, size_t size) : b(size) { u32(0, number); }
+    M &u8(size_t at, uint32_t v) { b[at] = (uint8_t)v; return *this; }
+    M &u16(size_t at, uint32_t v) { rt::put_be16(&b[at], (uint16_t)v); return *this; }
+    M &u32(size_t at, uint32_t v) { rt::put_be32(&b[at], v); return *this; }
+    M &id(size_t at, uint64_t v) { rt::put_le64(&b[at], v); return *this; }
+    M &raw(size_t at, const void *d, size_t n) { memcpy(&b[at], d, n); return *this; }
+    M &npid(size_t at, const char *name) { np::npid_write(&b[at], name); return *this; }
+};
+static bool same(const Bin &got, const Bin &want) {
+    if (got == want) return true;
+    printf("  got (%zu):", got.size());
+    for (size_t i = 0; i < got.size(); i++) printf(i < want.size() && got[i] == want[i] ? " %02x" : " [%02x]", got[i]);
+    printf("\n  want %zu bytes\n", want.size());
+    return false;
+}
+static Bin operator+(Bin a, const Bin &b) { a.insert(a.end(), b.begin(), b.end()); return a; }
+static Bin ps3_data(uint8_t seed) {
+    Bin d(32, 0);
+    for (int i = 0; i < 0x16; i++) d[i] = (uint8_t)(seed + i);
+    return d;
+}
+static Bin ps4_data(const Bin &ps3) {
+    Bin d(40);
+    tlou::member_data_to_ps4(ps3.data(), d.data());
+    return d;
+}
+static W a_member(const char *name, uint16_t id, const Bin &ps3) {
+    const Bin d = ps4_data(ps3);
+    return W().m(1, W().s(1, name)).u(3, id).m(8, W().u(1, 5).m(2, ref::bin(0x59, d.data(), d.size())));
+}
+static Bin shared(const char *name, uint16_t flags, uint16_t owner, uint8_t attributes) {
+    Bin d(tlou::kSharedSize, 0);
+    memcpy(d.data(), name, strlen(name));
+    rt::put_be16(&d[0x80], flags);
+    rt::put_be16(&d[0x82], owner);
+    d[0x84] = attributes;
+    return d;
+}
+constexpr uint64_t ROOM = 0x1122334455667788ull;
+static W a_room(uint16_t owner, const Bin &block, const std::vector<W> &members, uint64_t id = ROOM) {
+    W r;
+    r.w(1, 1).u(2, 7).u(4, id).u(6, 8);
+    for (const W &x : members) r.m(7, x);
+    return r.w(8, owner).m(11, W().w(2, owner).m(3, ref::bin(0x57, block.data(), block.size())));
+}
+static void news(uint16_t type, const W &w, uint64_t room = ROOM) {
+    const Bin b = notif(type, room, 0, w);
+    np::m2_on_notify(type, b.data(), (uint32_t)b.size());
+}
+static void publish_is(const Bin &block, uint32_t flags) {
+    CHECK(same(next(rpcn::C_SET_ROOM_DATA_INTERNAL).body, body(W().u(1, ROOM).m(4, ref::bin(0x57, block.data(), block.size())))));
+    CHECK(same(next(rpcn::C_SET_ROOM_DATA_EXTERNAL).body, body(W().u(1, ROOM).m(2, ref::intattr(0x4f, flags)))));
+}
+
+static void sessions() {
+    using namespace tlou;
+    // another player, on this PC
+    const int peer = rt::net_socket(rt::NET_SOCK_DGRAM);
+    rt::SockAddr pa;
+    pa.ip = 0x7f000001;
+    rt::net_bind(peer, pa);
+    rt::net_getsockname(peer, &pa);
+    sig::on_helper("peer_b", 0x7f000001, pa.port);
+    CHECK(p2p::start());
+
+    const int64_t s = open_to(6000);
+    CHECK(put(s, M(kHello, 0x30).b));
+    Sent r = next(rpcn::C_GET_SERVER_LIST);
+    CHECK(r.body == Bin((const uint8_t *)"NPWR06418_00", (const uint8_t *)"NPWR06418_00" + 12) && take(s).empty());
+    reply_to(r, {0, 2, 0, 9, 0, 3, 0});
+    r = next(rpcn::C_GET_WORLD_LIST);
+    CHECK(r.body.size() == 14 && r.body[12] == 3 && r.body[13] == 0);
+    reply_to(r, {0, 2, 0, 0, 0, 8, 0, 0, 0, 7, 0, 0, 0});
+    CHECK(same(wait_for(s), M(kHelloAnswer, 0x10).u32(8, 0x5543).u32(0xc, 0x4d52).b));
+    CHECK(put(s, M(kHelloDone, 8).b + M(kPing, 4).b));
+
+    // create
+    const Bin mine = ps3_data(1), theirs = ps3_data(0x40);
+    const Bin block = shared("My room", 0, 0, 5);
+    CHECK(put(s, M(kCreate, 0xe8).u32(8, 33).u32(0xc, 0xabc).u32(0x10, 6).u32(0x14, 0x12345678).u16(0x1c, 40).u16(0x24, 8)
+                     .u8(0x26, 32).u8(0x27, 5).raw(0x28, "My room", 7).raw(0xa8, mine.data(), 32).b));
+    r = next(rpcn::C_CREATE_ROOM);
+    const Bin mine4 = ps4_data(mine);
+    CHECK(same(r.body, body(W().u(1, 7).u(3, 8).m(5, ref::bin(0x57, block.data(), block.size())).m(6, ref::intattr(0x4c, 0xabc))
+                                .m(6, ref::intattr(0x4d, 0x12300111)).m(6, ref::intattr(0x4e, 40)).m(6, ref::intattr(0x4f, 0))
+                                .m(6, ref::intattr(0x50, 6)).m(15, ref::bin(0x59, mine4.data(), mine4.size())).w(16, 0)
+                                .m(17, W().w(1, 1).w(2, 0).w(3, 0)))));
+    reply_to(r, ref::reply(W().m(1, a_room(0x10, block, {a_member("tester01", 0x10, mine)}))));
+    CHECK(same(take(s), M(kJoined, 0xa0 + 0x68).u32(8, 33).u16(0xc, 0x10).u16(0xe, 0x10).id(0x10, ROOM).u16(0x18, 8).u16(0x1a, 1)
+                            .raw(0x20, "My room", 7).npid(0xa0, "tester01").u16(0xc4, 0x10).u8(0xc7, 32).raw(0xc8, mine.data(), 32).b +
+                            M(kAttributes, 0x10).u8(4, 5).id(8, ROOM).b));
+    // another player joins, and changes their data
+    news(rpcn::N_USER_JOINED_ROOM, W().u(1, ROOM).m(2, W().m(1, a_member("peer_b", 0x21, theirs))));
+    CHECK(same(take(s), M(kMemberJoined, 0x78).id(8, ROOM).npid(0x10, "peer_b").u16(0x34, 0x21).u8(0x37, 32).raw(0x38, theirs.data(), 32).b));
+    const Bin later = ps3_data(0x60);
+    news(rpcn::N_UPDATED_ROOM_MEMBER_DATA_INTERNAL, W().m(1, a_member("peer_b", 0x21, later)));
+    CHECK(same(take(s), M(kMemberData, 0x50).u16(4, 0x21).u8(6, 32).id(8, ROOM).raw(0x10, later.data(), 32).b));
+    // our own data: the game hears of it when RPCN has it
+    CHECK(put(s, M(kSetMemberData, 0x50).u8(4, 32).id(8, ROOM).raw(0x10, later.data(), 32).b) && take(s).empty());
+    r = next(rpcn::C_SET_ROOM_MEMBER_DATA_INTERNAL);
+    const Bin later4 = ps4_data(later);
+    CHECK(same(r.body, body(W().u(1, ROOM).w(2, 0x10).w(3, 0).m(4, ref::bin(0x59, later4.data(), later4.size())))));
+    reply_to(r, {0});
+    CHECK(same(take(s), M(kMemberData, 0x50).u16(4, 0x10).u8(6, 32).id(8, ROOM).raw(0x10, later.data(), 32).b));
+    // the owner's changes
+    CHECK(put(s, M(kSetAttributes, 0x10).u8(4, 0xf2).u8(5, 0x02).id(8, ROOM).b));
+    publish_is(shared("My room", 0, 0, 7), 0);
+    CHECK(same(take(s), M(kAttributes, 0x10).u8(4, 7).id(8, ROOM).b));
+    CHECK(put(s, M(kSetFlags, 0x10).u16(4, 0x102).id(8, ROOM).b));
+    publish_is(shared("My room", 0x102, 0, 7), 0x102);
+    CHECK(same(take(s), M(kFlags, 0x10).u16(4, 0x102).id(8, ROOM).b));
+    CHECK(put(s, M(kHostRank, 0x12).u16(4, 1).id(8, ROOM).u16(0x10, 0x21).b));
+    CHECK(same(next(rpcn::C_SET_ROOM_DATA_INTERNAL).body, body(W().u(1, ROOM).w(7, 0x21))));
+    // handed to the other player, whose change comes from player to player
+    CHECK(put(s, M(kPromote, 0x10).u16(4, 0x21).id(8, ROOM).b));
+    CHECK(same(next(rpcn::C_SET_ROOM_DATA_INTERNAL).body, body(W().u(1, ROOM).w(7, 0x21))));
+    publish_is(shared("My room", 0x102, 0x21, 7), 0x102);
+    CHECK(same(take(s), M(kOwner, 0x10).u16(4, 0x21).id(8, ROOM).b));
+    const auto control = [&](uint32_t number, uint32_t what, uint32_t value, uint32_t mask, uint16_t port) {
+        Bin c(6 + kControlSize, 0);
+        p2p::put_header(c.data(), 2, 2, p2p::FLAG_DGRAM);
+        memcpy(&c[6], "TLR1", 4);
+        c[10] = (uint8_t)(what - kHello);
+        c[11] = (uint8_t)mask;
+        rt::put_be16(&c[12], (uint16_t)value);
+        rt::put_be32(&c[14], number);
+        rt::put_le64(&c[6 + 0x10], ROOM);
+        p2p::on_datagram(c.data(), (uint32_t)c.size(), 0x7f000001, port, rt::now_us());
+    };
+    control(5, kSetFlags, 3, 0, (uint16_t)(pa.port ^ 1));   // from somebody else
+    CHECK(none() && take(s).empty());
+    control(5, kSetFlags, 3, 0, pa.port);
+    control(5, kSetFlags, 3, 0, pa.port);                 // the same one again
+    control(4, kSetFlags, 9, 0, pa.port);                 // an old one
+    publish_is(shared("My room", 3, 0x21, 7), 3);
+    CHECK(none() && same(take(s), M(kFlags, 0x10).u16(4, 3).id(8, ROOM).b));
+    // they leave: ours again
+    news(rpcn::N_USER_LEFT_ROOM, W().m(1, a_member("peer_b", 0x21, later)).w(2, 1));
+    publish_is(shared("My room", 3, 0, 7), 3);
+    CHECK(same(take(s), M(kMemberLeft, 0x18).id(8, ROOM).u16(0x10, 0x21).b + M(kOwner, 0x10).u16(4, 0x10).id(8, ROOM).b));
+    CHECK(put(s, M(kLeave, 0x10).id(8, ROOM).b));
+    CHECK(same(next(rpcn::C_LEAVE_ROOM).body, body(W().u(1, ROOM))) && take(s).empty());
+
+    // search: full rooms and our own are not shown
+    CHECK(put(s, M(kSearch, 0x24).u32(8, 34).u32(0xc, 0xabc).u32(0x10, 0x12345678).u16(0x1c, 10).u16(0x1e, 50).b));
+    r = next(rpcn::C_SEARCH_ROOM);
+    W want;
+    want.u(1, 3).u(2, 7).u(4, 1).u(5, 20);
+    const auto filter = [&](uint32_t op, uint16_t id, uint32_t v) { want.m(8, W().w(1, op).m(2, ref::intattr(id, v))); };
+    filter(1, 0x4c, 0xabc); filter(1, 0x4d, 0x12300111); filter(2, 0x4e, 0xffff); filter(6, 0x4e, 10); filter(4, 0x4e, 50);
+    for (uint32_t id = 0x4c; id <= 0x56; id++) want.w(10, id);
+    CHECK(same(r.body, body(want)));
+    const auto row = [](uint64_t id, uint32_t members, const char *owner) {
+        return W().u(6, id).w(8, 8).w(10, members).m(12, W().s(1, owner)).m(15, ref::intattr(0x50, 6)).m(15, ref::intattr(0x4f, 9));
+    };
+    reply_to(r, ref::reply(W().u(1, 1).u(2, 3).m(3, row(1, 8, "peer_c")).m(3, row(2, 1, "tester01")).m(3, row(ROOM, 2, "peer_b"))));
+    CHECK(same(take(s), M(kFound, 0x10 + 0x38).u32(8, 34).u32(0xc, 1).id(0x10, ROOM).u32(0x18, 6).u16(0x1c, 2).u16(0x20, 9).npid(0x24, "peer_b").b));
+
+    // join it
+    CHECK(put(s, M(kJoin, 0x58).u32(8, 35).u8(0xc, 32).id(0x10, ROOM).raw(0x18, mine.data(), 32).b));
+    r = next(rpcn::C_JOIN_ROOM);
+    const uint8_t zero[16] = {};
+    CHECK(same(r.body, body(W().u(1, ROOM).m(4, ref::bin(0x59, mine4.data(), mine4.size())).m(5, W().by(1, zero, 16)).w(6, 0))));
+    const Bin block2 = shared("Theirs", 0, 0x10, 0);   // handed to us
+    reply_to(r, ref::reply(W().m(1, a_room(0x21, block2, {a_member("peer_b", 0x21, theirs), a_member("tester01", 0x10, mine)}))));
+    CHECK(same(take(s), M(kJoined, 0xa0 + 2 * 0x68).u32(8, 35).u16(0xc, 0x10).u16(0xe, 0x10).id(0x10, ROOM).u16(0x18, 8).u16(0x1a, 2)
+                            .raw(0x20, "Theirs", 6).npid(0xa0, "peer_b").u16(0xc4, 0x21).u8(0xc7, 32).raw(0xc8, theirs.data(), 32)
+                            .npid(0x108, "tester01").u16(0x12c, 0x10).u8(0x12f, 32).raw(0x130, mine.data(), 32).b));
+    // our change goes to the player the RPCN room belongs to
+    CHECK(put(s, M(kSetName, 0x90).id(8, ROOM).raw(0x10, "New", 3).b) && none());
+    uint8_t in[600];
+    int got = 0;
+    for (int i = 0; i < 400 && got != (int)(6 + kControlSize); i++) {
+        rt::PollFd p{peer, 1, 0};
+        rt::SockAddr from;
+        if (rt::net_poll(&p, 1, 10) > 0) got = rt::net_recvfrom(peer, in, sizeof in, &from);
+    }
+    CHECK(got == (int)(6 + kControlSize) && rt::get_le16(in) == 2 && !memcmp(in + 6, "TLR1", 4) && in[10] == kSetName - kHello &&
+          rt::get_le64(in + 6 + 0x10) == ROOM && !strcmp((char *)in + 6 + 0x18, "New"));
+    const Bin block3 = shared("New", 0, 0x10, 0);
+    news(rpcn::N_UPDATED_ROOM_DATA_INTERNAL, W().m(1, a_room(0x21, block3, {a_member("peer_b", 0x21, theirs), a_member("tester01", 0x10, mine)})));
+    CHECK(same(take(s), M(kName, 0x90).id(8, ROOM).raw(0x10, "New", 3).b));
+    // removed by the RPCN room's owner
+    control(6, kKick, 0, 0, pa.port);
+    CHECK(same(take(s), M(kKicked, 0x10).id(8, ROOM).b));
+    CHECK(same(next(rpcn::C_LEAVE_ROOM).body, body(W().u(1, ROOM))));
+
+    // a refused join; the link is lost in a room, with a search under way
+    CHECK(put(s, M(kJoin, 0x58).u32(8, 36).u8(0xc, 32).id(0x10, ROOM).b));
+    reply_to(next(rpcn::C_JOIN_ROOM), {16});
+    CHECK(same(take(s), M(kJoined, 0xa0).u32(8, 36).b));
+    CHECK(put(s, M(kJoin, 0x58).u32(8, 37).u8(0xc, 32).id(0x10, ROOM).b));
+    reply_to(next(rpcn::C_JOIN_ROOM), ref::reply(W().m(1, a_room(0x21, block, {a_member("peer_b", 0x21, theirs), a_member("tester01", 0x10, mine)}))));
+    CHECK(take(s).size() == 0xa0 + 2 * 0x68 + 0x10);
+    CHECK(put(s, M(kSearch, 0x24).u32(8, 38).b));
+    next(rpcn::C_SEARCH_ROOM);
+    state = rpcn::CONNECTING;
+    CHECK(same(wait_for(s), M(kDestroyed, 0x10).id(8, ROOM).b + M(kFound, 0x10).u32(8, 38).b));
+    // an answer nobody waits for: the room is left again
+    reply_to(Sent{rpcn::C_JOIN_ROOM, 999, {}}, ref::reply(W().m(1, a_room(0x21, block, {a_member("tester01", 0x10, mine)}))));
+    CHECK(same(next(rpcn::C_LEAVE_ROOM).body, body(W().u(1, ROOM))));
+    CHECK(hook(0x6db6e8cd, {(uint64_t)s}) == 0 && none());
+    rt::net_close(peer);
+}
+
+static void run(const std::string &usrdir) {
+    m2::set_transport(send, get_state);
+    set_cfg("tester01");
+    sig::init();
+    const size_t before = rt_host::heap_in_use();
+    printf("names\n");         names();
+    printf("socket calls\n");  calls();
+    printf("web servers\n");   web(usrdir);
+    printf("services\n");      services();
+    printf("matchmaking\n");   sessions();
+    CHECK(rt_host::heap_in_use() == before);
+}
+}  // namespace tl
+
 int main(int argc, char **argv) {
     bool live = argc > 1 && !strcmp(argv[1], "--live");
+    const bool tlou = argc > 1 && !strcmp(argv[1], "--tlou");
     // the game folder of the test: a folder of its own, with a players met list from "an earlier start" in it
     std::error_code fe;
     const std::filesystem::path usr = std::filesystem::temp_directory_path(fe) / "ucmr-ps3net-host-test";
@@ -1489,10 +1936,17 @@ int main(int argc, char **argv) {
     const std::string usrdir = usr.generic_string(), met = usrdir + "/ucmr/players.txt";
     const char met_text[] = "met_one\r\nmet_two\n\nthis_name_is_far_too_long\nx\n";
     rt::file_write(met.c_str(), met_text, sizeof met_text - 1);
-    rt_host::init(3, "BLUS30758", usrdir.c_str());
+    rt_host::init(tlou ? 4 : 3, tlou ? "NPUA80960" : "BLUS30758", usrdir.c_str());
     rt_host::quiet(true);
     g_errno_loc = rt_host::galloc(4);
     rt_host::set_import(0x6005cde1, f_errno_loc);
+    if (tlou) {
+        tl::run(usrdir);
+        printf("heap: %zu bytes in use, peak %zu\n", rt_host::heap_in_use(), rt_host::heap_peak());
+        printf("%d passed, %d failed\n", g_pass, g_fail);
+        fflush(stdout);
+        _Exit(g_fail ? 1 : 0);   // the net thread is still running
+    }
     test_pass_through();
     test_cfg();
     set_cfg("tester01");

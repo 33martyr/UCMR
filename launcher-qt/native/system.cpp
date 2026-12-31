@@ -187,7 +187,8 @@ Value tables() {
     const char *rows[][7] = {
         {"u1", "1", "DRAKE'S FORTUNE", "Uncharted: Drake's Fortune", "Uncharted 1  \xE2\x80\xA2  double-click to start", "eboot.bin", "uncharted"},
         {"u2", "2", "AMONG THIEVES", "Uncharted 2: Among Thieves", "Uncharted 2  \xE2\x80\xA2  double-click to start", "big2-ps4_Shipping.elf", "big2-ps4_Shipping"},
-        {"u3", "3", "DRAKE'S DECEPTION", "Uncharted 3: Drake's Deception", "Uncharted 3  \xE2\x80\xA2  double-click to start", "big3-ps4_Shipping.elf", "big3-ps4_Shipping"}};
+        {"u3", "3", "DRAKE'S DECEPTION", "Uncharted 3: Drake's Deception", "Uncharted 3  \xE2\x80\xA2  double-click to start", "big3-ps4_Shipping.elf", "big3-ps4_Shipping"},
+        {"tlou", "", "REMASTERED", "The Last of Us Remastered", "The Last of Us  \xE2\x80\xA2  double-click to start", "eboot.bin", "tlou"}};
     const char *keys[] = {"key", "number", "title", "name", "subtitle", "exe", "log"};
     for (auto &r : rows) {
         Value g = Value::object();

@@ -94,8 +94,11 @@ struct Layer {
     void set32(uint32_t va, uint32_t v) { put32(image, va - base, v); }
 };
 
+// The games a package can be made for, by the name the launcher uses; 0 = none of them.
+inline uint32_t game_number(const std::string &name) { return name == "u2" ? 2 : name == "u3" ? 3 : name == "tlou" ? 4 : 0; }
+
 struct LayerConfig {   // rt::Config
-    uint32_t game = 0;   // 2 or 3
+    uint32_t game = 0;   // 2, 3 or 4 (Uncharted 2, Uncharted 3, The Last of Us)
     std::string title_id, build, layer_version;
 };
 
@@ -172,6 +175,10 @@ struct FriendList {
     uint32_t capacity = 0, picker = 0, entry_size = 0;
 };
 FriendList find_friend_list(const Elf &e);
+
+// The Last of Us asks its old server for changed texts and map settings unless a flag says no. The three branches that
+// test the flag (two for the maps, one for the texts); throws when they are not found.
+std::vector<uint32_t> find_download_branches(const Elf &e);
 struct HookResult {
     uint32_t nid = 0, entry = 0, slot = 0;
     std::vector<uint32_t> stubs;   // patched stub addresses

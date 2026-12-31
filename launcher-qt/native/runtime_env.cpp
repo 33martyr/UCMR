@@ -481,6 +481,45 @@ std::string game_version(const std::string &game) {
 #endif
 }
 
+// The Last of Us Remastered: what the runtime needs for it, apart from the Collection's settings below (their shader
+// numbers, pokes and readbacks belong to those games). It renders at 1920x1080 with the vblank unlimited.
+Env build_tlou(const Inputs &in) {
+    Env env = in.original;
+    env.set("UNCHARTED_GAME", in.game_key);   // switches on its functions and fixes (gow3_pc/src/runtime_tlou.cpp)
+    std::string version;
+    for (const std::string &file : {join(in.root, "VERSION"), join(join(in.root, "tools"), "VERSION")})
+        if (version.empty() && exists(file) && read_file(file, version)) version = strip(version.substr(0, version.find('\n')));
+    if (!version.empty()) env.setdefault("UNCHARTED_LAUNCHER_VERSION", version);
+#ifdef _WIN32   // a development build's libraries, as below
+    env.set("PATH", join(norm(env.get("MSYS2_ROOT", "C:/msys64")), "clang64\\bin") + ";" + env.get("PATH", ""));
+#endif
+    env.set("GOW3_GPU_USER_DIR", in.user);
+    env.set("GOW3_CONFIG", join(in.user, "probe-" + in.game_key + ".ini"));
+    env.set("GOW3_LOADEXEC_FILE", in.loadexec);
+    const std::string pad_file = join(in.user, "probe-pad.txt");
+    write_file(pad_file, "");
+    env.set("GOW3_PAD_FILE", pad_file);
+    for (const auto &[name, value] : std::initializer_list<std::pair<const char *, const char *>>{
+             {"GOW3_DMEM_REPORT_MB", "4608"},   // the direct memory the game is told it has
+             {"GOW3_VBLANK_HZ", "0"},
+             {"GOW3_UPSCALER", "off"},
+             {"GOW3_DRAW_PIPE", "1"},
+             {"GOW3_VK_RECORD_THREAD", "1"},
+             {"GOW3_DIRECT_MEMORY_ACCESS", "1"},
+             {"GOW3_DMA_SYNC", "pointers 256"},
+             {"GOW3_SYNC_GPU_CONSTANTS", "1"},
+             {"GOW3_TINY_IMAGE_READBACK", "1"},
+             {"GOW3_PIPELINE_CACHE", "1"},
+             {"GOW3_PIPELINE_BINARIES", "0"}})
+        env.setdefault(name, value);
+    if (env.get("UNCHARTED_DIAGNOSTICS", "1") != "0") env.setdefault("GOW3_FRAME_STATS", "1");
+    const std::string language = strip(orig(in, "UNCHARTED_LANGUAGE")), speakers = lower(strip(orig(in, "UNCHARTED_SPEAKERS")));
+    env.setdefault("GOW3_USER_ID", "1");
+    if (digits_only(language)) env.setdefault("GOW3_LANGUAGE", language);
+    if (speakers == "auto" || speakers == "2" || speakers == "6" || speakers == "8") env.setdefault("GOW3_AUDIO_SPEAKERS", speakers);
+    return env;
+}
+
 // Produces the full environment for the runtime process. Lines meant for the starter's log are appended to `prints`.
 Env build(const Inputs &in, std::vector<std::string> &prints, std::string &capture_dir, std::string &trigger) {
     Env env = in.original;
@@ -873,7 +912,7 @@ UN_API int un_runtime_env(const char *inputs_json, char *out, int cap) {
     std::vector<std::string> prints;
     std::string capture_dir, trigger;
     try {
-        Env env = build(in, prints, capture_dir, trigger);
+        Env env = in.game_key == "tlou" ? build_tlou(in) : build(in, prints, capture_dir, trigger);
         Value result = Value::object(), list, lines;
         list.kind = Value::Array;
         lines.kind = Value::Array;

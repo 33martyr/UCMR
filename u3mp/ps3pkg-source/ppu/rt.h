@@ -115,6 +115,8 @@ int32_t file_read(const char *path, void *buf, uint32_t cap); // bytes read, -1 
 bool file_write(const char *path, const void *d, uint32_t n); // create / truncate
 bool file_append(const char *path, const void *d, uint32_t n);
 bool dir_make(const char *path);
+int32_t file_read_at(const char *path, uint64_t at, void *buf, uint32_t cap);   // from an offset on; -1 if missing
+bool file_stat(const char *path, uint64_t *size, int64_t *changed);             // changed: seconds since 1970
 
 // ---------------------------------------------------------------- the package's settings (written by the maker into
 // our data segment before the ELF is saved; read-only at run time)
@@ -127,7 +129,7 @@ struct MenuPage {
         mem_context, title_vt;
 };
 struct Config {
-    uint32_t game;                // 2 or 3
+    uint32_t game;                // 2 or 3 (Uncharted), 4 (The Last of Us)
     char title_id[10];            // "BCES01670"
     char build[16];               // "YYYYMMDDHHMM" of the MAKE
     char layer_version[16];       // the launcher version that shipped this layer
