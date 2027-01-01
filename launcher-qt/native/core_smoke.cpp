@@ -506,6 +506,17 @@ int main(int argc, char **argv) {
         check(written && status == 0 && json::parse(r, v) && v.is_object() && !v.get("u3mp_dns") && !v.get("u2mp_dns"),
               "un_config_read: a stored DNS is dropped", stored);
     }
+    // settings of any age, and none at all (a first start), are brought up to date
+    for (const char *stored : {"{}", "{\"version\": 1, \"low_vram\": \"off\"}", "{\"version\": 9, \"low_vram\": \"off\"}", "{\"version\": 12}"}) {
+        const port::arg_string file = port::arg(port::utf8(dir / "launcher.json")),
+                               none = port::arg(port::utf8(dir / "none.json")), user = port::arg(port::utf8(dir));
+        const bool written = config_write(file.c_str(), stored) == 0;
+        const std::string r = text([&](char *o, int c) { return config_read(file.c_str(), none.c_str(), user.c_str(), 0, o, c); }, status);
+        json::Value v;
+        const bool read = written && status == 0 && json::parse(r, v) && v.is_object();
+        const json::Value *games = read ? v.get("games") : nullptr, *last = games ? games->get("tlou") : nullptr;
+        check(last && last->get("multithreaded") && last->get("multithreaded")->truthy(), "un_config_read: settings brought up to date", stored);
+    }
     std::filesystem::remove_all(dir, ec);
     return failed;
 }

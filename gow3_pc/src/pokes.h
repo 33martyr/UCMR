@@ -24,6 +24,7 @@ namespace pokes {
 
 struct Poke {
     bool deref = false;     // offset names a pointer; the value lives add bytes past where it points
+    std::string row;        // or the value behind this row of the game's debug menus (row_value)
     uint64_t offset = 0;    // image offset
     uint64_t add = 0;
     uint32_t value = 1;
@@ -39,6 +40,11 @@ std::vector<Poke> parse(const char *text);
 // ("cheat_<name>", "game_speed_<value>") need the cheat password's key ("cheat_key=" in the file; launcher-qt/native
 // cheat_lock.h) in a game started with multiplayer; everything else, and every switch without multiplayer, may.
 bool switch_allowed(const std::string &name, const std::string &text, bool multiplayer);
+
+// "@<row>" entries: where the value of the named row is, 0 while unknown (The Last of Us, runtime_tlou_settings.cpp).
+extern uintptr_t (*row_value)(const std::string &name);
+// Reads this process's own memory; false where it is not mapped.
+bool read_memory(uintptr_t address, void *out, size_t size);
 
 }  // namespace pokes
 #endif

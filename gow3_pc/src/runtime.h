@@ -128,6 +128,7 @@ uintptr_t runtime_rtc_resolve(const char *name);
 /* The Last of Us Remastered (UNCHARTED_GAME=tlou, set by the launcher). Whatever only that game needs asks this first,
  * so that the Uncharted games run exactly as without it. */
 int runtime_is_tlou(void);
+void runtime_direct_size_told(uint32_t megabytes); /* the size sceKernelGetDirectMemorySize returns, set before the game starts */
 void runtime_tlou_install(unsigned char *image, uint64_t size);
 const char *runtime_tlou_symbol(const char *nid); /* names of the functions only it imports, */
 uintptr_t runtime_tlou_resolve(const char *name); /* and those functions; 0 in another game */

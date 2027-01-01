@@ -24,6 +24,7 @@
 #include "runtime_gamesettings.h"
 #include "runtime_discord.h"
 #include "runtime_split.h"
+#include "runtime_tlou_settings.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -932,6 +933,7 @@ static void sample(PadData *d) {
         if (d->buttons) d->buttons=0;
         else hold_after_capture=0;
     }
+    if (runtime_is_tlou()) d->buttons=runtime_tlou_menu_buttons(d->buttons);
     freeze_picture_on_options(d->buttons);
 }
 

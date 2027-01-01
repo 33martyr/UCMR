@@ -18,6 +18,8 @@
 
 static char user_dir[600];
 extern "C" const char *runtime_file_user_dir(void) { return user_dir; }
+static int tlou = 0;
+extern "C" int runtime_is_tlou(void) { return tlou; }
 
 namespace {
 
@@ -96,7 +98,7 @@ struct Launcher {
 }  // namespace
 
 int main() {
-    // A user folder with saved trophies: U1 1, 5 and the platinum, U3 2; U2 9 is earned while connecting.
+    // A user folder with saved trophies: U1 1, 5 and the platinum, U3 2, The Last of Us 3; U2 9 is earned while connecting.
     std::snprintf(user_dir, sizeof(user_dir), "%s/ucmr-ach-test-user", std::getenv("TMPDIR") ? std::getenv("TMPDIR")
                   : std::getenv("TEMP") ? std::getenv("TEMP") : "/tmp");
     make_dir(user_dir);
@@ -104,6 +106,7 @@ int main() {
     write_file(std::string(user_dir) + "/trophy/trophy01.txt", "1 100\n0 101\n5 102\n");
     write_file(std::string(user_dir) + "/trophy/trophy02.txt", "9 103\n");
     write_file(std::string(user_dir) + "/trophy/trophy03.txt", "2 104\n");
+    write_file(std::string(user_dir) + "/trophy/trophy00.txt", "3 105\n0 106\n");
 
     // before start (no session yet) nothing is kept
     runtime_achievements_trophy(1, 7);
@@ -131,6 +134,7 @@ int main() {
         "{\"t\":\"native\",\"id\":101,\"earlier\":true}",
         "{\"t\":\"native\",\"id\":105,\"earlier\":true}",
         "{\"t\":\"native\",\"id\":302,\"earlier\":true}",
+        "{\"t\":\"event\",\"name\":\"tlou_403\",\"frame\":0,\"earlier\":true}",
         "{\"t\":\"native\",\"id\":209}",
     };
     for (const std::string &want : expected) {
@@ -148,13 +152,21 @@ int main() {
     std::printf("got: %s\n", live.c_str());
     assert(live == "{\"t\":\"native\",\"id\":358}");
 
+    runtime_achievements_trophy(0, 12);   // no such list in the Collection: nothing
+    tlou = 1;
+    runtime_achievements_trophy(0, 13);   // The Last of Us' own list
+    const std::string last = launcher.line();
+    std::printf("got: %s\n", last.c_str());
+    assert(last == "{\"t\":\"event\",\"name\":\"tlou_413\",\"frame\":0}");
+    tlou = 0;
+
     // the launcher goes away: the next trophy finds the channel closed, and the popups come back
     launcher.close_all();
     runtime_achievements_trophy(1, 2);
     runtime_achievements_trophy(1, 3);
     assert(!runtime_achievements_quiet());
 
-    for (const char *f : {"trophy01.txt", "trophy02.txt", "trophy03.txt"}) std::remove((std::string(user_dir) + "/trophy/" + f).c_str());
+    for (const char *f : {"trophy00.txt", "trophy01.txt", "trophy02.txt", "trophy03.txt"}) std::remove((std::string(user_dir) + "/trophy/" + f).c_str());
     std::printf("achievements-test: ok\n");
     return 0;
 }

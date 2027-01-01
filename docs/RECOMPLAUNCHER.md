@@ -8,27 +8,33 @@ RecompLauncher's Developer tools: Settings, Developers, "Add a build") after eve
 
 What the file tells RecompLauncher:
 
-- **Easy Setup (`inputs`):** the player picks the PS4 game's folder once (the folder with `eboot.bin`). RecompLauncher
-  writes it into `launcher.json` as `game_dir` on every start (`config.game_path`), so UCMR's launcher uses it. Update
-  1.02 is found beside it as before (`<folder>-patch`), or set in UCMR's launcher.
-- **Checks the player's copy (`inputs[].check`):** the folder must have `eboot.bin` and one of the Collection's title IDs
-  in `sce_sys/param.sfo`: CUSA02320, CUSA02343, CUSA02344 or CUSA02826. Another ID is refused with a plain reason, so a
-  newly found region has to be added here.
-- **Setup Step (`prepare`):** `launcher/native/game_starter --check-game-files <folder>` compares the folder with the
-  Collection's file list (`tools/game_files_102.json.gz`, the launcher's "Check game files"; `gamefiles.cpp`). It
-  prints RecompLauncher's `progress` lines and the verdict last, exits 1 when files are missing, empty or unreadable (the
-  incomplete dumps of #247 / #296), and leaves `analysis/game-files-checked.txt` (`prepare.done`) when the copy is
-  complete.
-- **One entry per game (`games`):** Uncharted 1, 2 and 3 each have their own tile, and Play goes straight into the
-  game (`"opens": "game"`): the launcher is started with `--play u1`, `u2` or `u3`, whose window stays hidden unless it
-  has to ask something. UCMR's own launcher window (multiplayer import, resolution, upscaling, servers) is started from
-  the install folder: the action "Open the UCMR folder". When Easy Setup was skipped, RecompLauncher leaves the
-  arguments out, and Play opens that window.
+- **Easy Setup (`inputs`):** the player picks the PS4 game's folder once (the folder with `eboot.bin`): the Collection's
+  for the Uncharted tiles, The Last of Us Remastered's for its own tile. Each tile names the inputs it needs, so a player
+  with only one of the two games is never asked for the other. RecompLauncher hands the picked folders over as arguments
+  (`--game-dir=`, `--tlou-dir=`, `--tlou-update-dir=`); UCMR's launcher takes a folder only when it holds that game, and
+  keeps it in `launcher.json`. An input that was not picked leaves its argument out. The Collection's update 1.02 is
+  copied into `update` (`into`); The Last of Us' update 1.11 is used from where it is.
+- **Checks the player's copy (`inputs[].check`):** the folder must have `eboot.bin` and one of the game's title IDs in
+  `sce_sys/param.sfo`: CUSA02320, CUSA02343, CUSA02344 or CUSA02826 for the Collection; CUSA00552, CUSA00554, CUSA00556 or
+  CUSA00557 for The Last of Us Remastered. Another ID is refused with a plain reason, so a newly found region has to be
+  added here.
+- **Setup Step (`prepare`):** `launcher/native/game_starter --check-game-files [<Collection folder>] [--tlou=<folder>]
+  [--tlou-update=<folder>]` checks the folders that were picked. The Collection is compared with its file list
+  (`tools/game_files_102.json.gz`, the launcher's "Check game files"; `gamefiles.cpp`), The Last of Us with its own
+  (`tools/game_files_tlou.json.gz`), and the versions of the updates are checked. It prints RecompLauncher's
+  `progress` lines and the verdict last, exits 1 when files are missing, empty or unreadable (the incomplete dumps of
+  issues 247 and 296), and leaves `analysis/game-files-checked.txt` (`prepare.done`) when all is complete.
+- **One entry per game (`games`):** Uncharted 1, 2 and 3 and The Last of Us Remastered each have their own tile, and Play
+  goes straight into the game (`"opens": "game"`): the launcher is started with `--play u1`, `u2`, `u3` or `tlou`, whose
+  window stays hidden unless it has to ask something. UCMR's own launcher window (multiplayer import, resolution,
+  upscaling, servers) is started from the install folder: the action "Open the UCMR folder". When Easy Setup was skipped,
+  RecompLauncher leaves the arguments out, and Play opens that window.
 - **Settings in the launcher (`config`, `settings`):** RecompLauncher's settings screen shows texture filtering, depth of
   field, cutscene stretch, Uncharted 3 exposure, speakers, the torch, the unlocks, the experimental shadows and
   textures (under its advanced options) and the performance log. It writes them into `launcher.json` with the same
   keys and values as UCMR's own launcher (JSON values: `"true"`, `"\"16\""`).
-- **Save backups (`saves`):** `analysis/uncharted-user/savedata` (all save profiles).
+- **Save backups (`saves`):** `analysis/uncharted-user/savedata` (all save profiles); The Last of Us' tile has its own,
+  `analysis/uncharted-user/tlou/savedata`.
 - **Folders and actions:** the install folder (for UCMR's own launcher window), saves and logs (`analysis`, each game's `boot.log`).
 - **System:** 64-bit Windows 10 or newer, or Linux with glibc 2.35, with Vulkan 1.3; macOS 13.3 or newer.
 - **Mods:** not used. RecompLauncher's Mods tab takes mods from Thunderstore or GameBanana for the mod loaders it knows
@@ -58,7 +64,7 @@ the runtime (`gow3_pc/src/runtime_achievements.cpp`) reports every trophy there 
 already earned first (marked `earlier`), then each new one as it is earned. While RecompLauncher shows its toasts
 (`quiet`), the runtime shows no trophy popup of its own; the in-game Trophies tab still updates.
 
-One list covers all three games: an achievement's id is the game's trophy list number times 100 plus the trophy id
+One list covers the three Uncharted games: an achievement's id is the game's trophy list number times 100 plus the trophy id
 (Uncharted 1: 101-153, Uncharted 2: 201-252, Uncharted 3: 301-358). The platinums are left out (finishing the list
 is Mastered). The list RecompLauncher hosts is `docs/recomp-achievements.json`: paste it in the developer hub under
 Achievements after changing it. Points: bronze 5, silver 10, gold 25. Each game's "Charted! - Easy" (earned on any
@@ -66,5 +72,12 @@ difficulty) is a `progression` achievement, Uncharted 3's the `win`, so the rele
 are finished. Trophy ids follow the PS4 lists' order (the 8 trophies a game update added come last), checked against
 the pictures in the game's trophy packs; the names come from the public trophy lists, since the packs keep theirs
 encrypted.
+
+The Last of Us Remastered's list (401-449, its trophy id plus 400) is in its own entry of `recomplauncher.json`, because
+in a release with several games each game's `achievements` belong to its entry. Its platinum is left out too. "No Matter
+What - Easy" is the `win`; the Left Behind, Factions map and Grounded trophies are `bonus`. An id must never change once
+released. A list in that file is unlocked by event names, so the runtime reports these trophies as `event` messages
+(`tlou_401` ...), not as `native` ones.
+
 The list says `"console": "ps3"`: the hub takes no `ps4` (PS3 trophy lists have the same form), and the runtime says
 the same in its hello.

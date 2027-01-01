@@ -824,9 +824,16 @@ Result run_game(const Args &args, const std::wstring &game, const std::string &e
     // The launcher stores settings separately for each game. Read the ones for the executable being started, which
     // matters when the Collection menu hands over to another game.
     const std::string game_key = game_key_of(executable);
-    std::wstring resolution = env(widen("UNCHARTED_RESOLUTION_" + std::string(game_key == "u1" ? "U1" : game_key == "u2" ? "U2" : "U3")).c_str());
+    std::string KEY = game_key;
+    for (char &c : KEY) if (c >= 'a' && c <= 'z') c -= 32;
+    std::wstring resolution = env(widen("UNCHARTED_RESOLUTION_" + KEY).c_str());
     if (resolution.empty()) resolution = env(L"UNCHARTED_RESOLUTION");
-    if (g_tlou) resolution.clear();   // it renders at its own 1920x1080
+    // The Last of Us: only update 1.11 holds more than one picture size (gow3_pc/src/runtime_tlou_settings.cpp)
+    const std::string tlou_version = g_tlou ? sfo_value(game, "APP_VER") : "";
+    if (g_tlou && tlou_version != "01.11" && !resolution.empty() && lower(resolution) != L"1920x1080") {
+        print("Render resolution " + utf8(resolution) + " needs update 1.11 of The Last of Us Remastered: this start uses 1920x1080");
+        resolution.clear();
+    }
     resolution = lower(resolution);
     int width = 1920, height = 1080;
     if (!resolution.empty()) {

@@ -3123,25 +3123,6 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         scheduler.PopPendingOperations();
     }
     const auto& regs = Regs();
-    // Everything that happens when a new frame begins; called from the display pass below, or
-    // from the upscale when the game renders below the output size.
-    const auto begin_frame = [&]() {
-        scene_started = false;
-        ReportSceneViewports();
-        camera_motion->OnDisplayPass(cb_descs[0].first);
-        if (upscaler->OnFrameStart()) {
-            object_motion->InvalidateHistory();
-            camera_motion->InvalidateHistory();
-        }
-        camera_motion->SetJitter(upscaler->Jitter());
-        object_motion->OnFrameStart();
-        NoteFrameStart();
-        static const char* scene_debug = std::getenv("GOW3_SCENE_DEBUG");
-        static auto scene_debug_poll = std::chrono::steady_clock::time_point{};
-        scene_debug_frame =
-            scene_debug && TriggerPollDue(scene_debug_poll) && std::remove(scene_debug) == 0;
-        scene_targets->debug = scene_debug_frame;
-    }; // begin_frame
     // gow3: a frame begins at the display pass, the draw that copies the finished frame into a
     // display buffer (the target of the draw before it holds that frame). Uncharted performs
     // two such copies into the same display buffer every frame (484cdbf5 followed by 749bbec9;
@@ -3160,7 +3141,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
                          Gow3Toggle::Disabled(Gow3Toggle::OneFrameStart));
     if (starts_frame) {
         frame_display_address = display_cb.Address();
-        begin_frame();
+        BeginFrame(cb_descs[0].first);
     }
     // gow3: without camera motion (Uncharted) the GPU profiler marks frames at the display pass
     // too. Its results are read with a wait four frames later, so everything recorded so far is
@@ -3189,7 +3170,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         // The upscale stands in for the guest's copy. Like after a finished draw, dispatches
         // recorded later bind without this draw's sharps.
         bind_prepared = nullptr;
-        begin_frame();
+        BeginFrame(cb_descs[0].first);
         return; // nothing of the guest's copy is recorded
     }
     if (!upscaler->CompositeFrames() && fragment &&
@@ -3787,8 +3768,29 @@ static void RecordFullBarrier(vk::CommandBuffer cmdbuf) {
     cmdbuf.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
 }
 
+// Everything that happens when a new frame begins: called at the display pass, or at the upscale when
+// the game renders below the output size.
+void Rasterizer::BeginFrame(VideoCore::ImageId frame) {
+    scene_started = false;
+    ReportSceneViewports();
+    camera_motion->OnDisplayPass(frame);
+    if (upscaler->OnFrameStart()) {
+        object_motion->InvalidateHistory();
+        camera_motion->InvalidateHistory();
+    }
+    camera_motion->SetJitter(upscaler->Jitter());
+    object_motion->OnFrameStart();
+    NoteFrameStart();
+    static const char* scene_debug = std::getenv("GOW3_SCENE_DEBUG");
+    static auto scene_debug_poll = std::chrono::steady_clock::time_point{};
+    scene_debug_frame =
+        scene_debug && TriggerPollDue(scene_debug_poll) && std::remove(scene_debug) == 0;
+    scene_targets->debug = scene_debug_frame;
+}
+
 void Rasterizer::NoteDisplayStorageWrite(const Shader::Info& cs) {
-    if (!upscaler->CompositeFrames()) {
+    const bool ends_frame = camera_motion->Enabled() && camera_motion->FramesEndInCompute();
+    if (!upscaler->CompositeFrames() && !ends_frame) {
         return;
     }
     for (const auto& image_desc : cs.images) {
@@ -3797,7 +3799,12 @@ void Rasterizer::NoteDisplayStorageWrite(const Shader::Info& cs) {
         }
         const VAddr address = image_desc.GetSharp(cs).Address();
         if (address && FrameCapture::IsDisplayBuffer(address)) {
-            upscaler->OnDisplayStorageWrite(address);
+            if (upscaler->CompositeFrames()) {
+                upscaler->OnDisplayStorageWrite(address);
+            } else if (scene_started || address != frame_display_address) {
+                frame_display_address = address;
+                BeginFrame({});
+            }
             return;
         }
     }

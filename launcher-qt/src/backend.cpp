@@ -128,6 +128,11 @@ void Backend::start()
 #endif
     QJsonObject args;
     args.insert("direct", m_direct.isEmpty() ? QJsonValue() : QJsonValue(m_direct));
+    // the game folders picked in RecompLauncher (recomplauncher.json): --game-dir=, --tlou-dir=, --tlou-update-dir=
+    for (const QString &a : QCoreApplication::arguments())
+        for (const char *key : {"game_dir", "tlou_dir", "tlou_update_dir"})
+            if (const QString flag = "--" + QString(key).replace('_', '-') + '='; a.startsWith(flag))
+                args.insert(key, a.mid(flag.size()));
     // the screen for the Video tab's Auto setup: its size in pixels (Qt's size is scaled by the display scaling and
     // a Mac's Retina factor) and refresh rate, the same on every system
     if (const QScreen *screen = QGuiApplication::primaryScreen()) {

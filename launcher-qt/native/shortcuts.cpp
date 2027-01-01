@@ -151,7 +151,7 @@ Value shortcuts(const std::wstring &root, const Value &request) {
         out.set("kind", Value::text("info"));
         out.set("text", Value::text("These shortcuts are now on your desktop:\n" + lines(made) +
                                     "\n\nEach one opens its game right away with the launcher's settings. A command "
-                                    "prompt does the same with \"UCMR_Launcher.exe\" --play u1 (or u2, u3)."));
+                                    "prompt does the same with \"UCMR_Launcher.exe\" --play u1 (or u2, u3, tlou)."));
     } else {
         out.set("kind", Value::text("info"));
         out.set("text", Value::text("The shortcut is on your desktop:\n" + first_link));
@@ -517,7 +517,7 @@ Value shortcuts(const fs::path &root, const Value &request) {
         out.set("kind", Value::text("info"));
         out.set("text", Value::text("These shortcuts are now on your desktop:\n" + lines(made) +
                                     "\n\nEach one opens its game right away with the launcher's settings. A terminal "
-                                    "does the same with ./UCMR_Launcher --play u1 (or u2, u3) in the launcher's folder." +
+                                    "does the same with ./UCMR_Launcher --play u1 (or u2, u3, tlou) in the launcher's folder." +
                                     allow));
     } else {
         out.set("kind", Value::text("info"));

@@ -228,7 +228,7 @@ private:
 
     bool enabled = false;
     bool failed = false;
-    u64 trigger_hash = 0x9a9cf8a9;
+    std::vector<u64> trigger_hashes{0x9a9cf8a9}; ///< GOW3_UPSCALE_BEFORE_CS
     VideoCore::ImageId scene_color{};
     bool done_this_frame = false;
     u32 preset_file_frames = 0; ///< GOW3_PRESET_FILE polling

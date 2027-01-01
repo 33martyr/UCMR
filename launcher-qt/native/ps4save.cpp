@@ -19,7 +19,7 @@
 // A save that is replaced is moved, whole, to <user dir>/savedata-before-import/<profile>/<title>/<time>/ first.
 //
 //   un_ps4_save(request_json, out, cap)
-//     request: {"op": "check" | "import", "folder": the picked folder, "user_dir", "game_dir", "game": u1 | u2 | u3,
+//     request: {"op": "check" | "import", "folder": the picked folder, "user_dir", "game_dir", "game": u1 | u2 | u3 | tlou,
 //               "profile": "1".."16"}
 //     out: {"kind": found | imported | encrypted | game_folder | other_game | other_title | bad_name | twice | none |
 //                   no_game_dir | failed,
@@ -115,6 +115,7 @@ struct Scan {
     std::vector<Save> saves;
     std::vector<std::string> other_titles, bad_names;
     bool encrypted = false, game_folder = false;
+    std::string only_title;   // The Last of Us: the title of the player's game, whose saves all belong to it
     int folders = 0;
 };
 
@@ -162,7 +163,7 @@ void take(const fs::path &folder, Scan &out) {
     if (s.dir.empty()) s.dir = has_title_prefix(folder_name) ? folder_name.substr(10) : folder_name;
     // another region's copy: a PS4 title (CUSA.....) whose save carries one of the Collection's save names
     const bool other_region = has_title_prefix(title_id + "_x") && owner(s.dir) != '?';
-    if (!is_collection_id(title_id) && !other_region) {
+    if (out.only_title.empty() ? !is_collection_id(title_id) && !other_region : title_id != out.only_title) {
         out.other_titles.push_back(title_id.empty() ? "?" : title_id);
         return;
     }
@@ -303,11 +304,13 @@ Value run(const Value &q) {
     const std::string op = field(q, "op"), folder = field(q, "folder"), user_dir = field(q, "user_dir"),
                       game = field(q, "game");
     std::string profile = field(q, "profile");
-    const char number = game == "u1" ? '1' : game == "u2" ? '2' : game == "u3" ? '3' : 0;
+    const char number = game == "u1" ? '1' : game == "u2" ? '2' : game == "u3" ? '3' : game == "tlou" ? 'T' : 0;
+    const bool last = number == 'T';
     const long p = profile.empty() || profile.find_first_not_of("0123456789") != std::string::npos ? 0 : std::atol(profile.c_str());
     if (p < 1 || p > 16) profile = "1";
 
     Scan found;
+    if (last) found.only_title = game_title(field(q, "game_dir"));
     std::error_code ec;
     fs::path picked = port::path_utf8(folder);
     if (name_of(picked) == "sce_sys" && fs::is_regular_file(picked / "param.sfo", ec)) picked = picked.parent_path();
@@ -318,7 +321,7 @@ Value run(const Value &q) {
     std::vector<std::string> other_games, twice;
     bool own = false;
     for (auto &s : found.saves) {
-        const char o = owner(s.dir);
+        const char o = last ? number : owner(s.dir);
         if (o != number && o != 'C' && o != '?') {
             const std::string g(1, o);
             if (std::find(other_games.begin(), other_games.end(), g) == other_games.end()) other_games.push_back(g);

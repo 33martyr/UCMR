@@ -71,6 +71,9 @@ CameraMotion::CameraMotion(const Instance& instance_, Scheduler& scheduler_,
         list = *end == ',' ? end + 1 : end;
     }
     velocity_mode = for_upscaler && !velocity_shaders.empty();
+    if (const char* at = std::getenv("GOW3_VELOCITY_CLIP")) {
+        velocity_clip = u32(std::strtoul(at, nullptr, 10));
+    }
     if (const char* size = std::getenv("GOW3_SCENE_SIZE")) {
         u32 w = 0, h = 0;
         if (std::sscanf(size, "%ux%u", &w, &h) == 2 && w && h) {
@@ -301,6 +304,18 @@ extern "C" int gow3gpu_camera_yaw(float* yaw_degrees, double* age_seconds) {
 }
 
 void CameraMotion::OnVelocityConstants(const float* c, u32 dwords) {
+    if (velocity_clip != 0) {
+        if (dwords < velocity_clip + 12) {
+            return;
+        }
+        std::copy_n(c + velocity_clip, 12, velocity_camera.to_previous_clip.begin());
+        velocity_camera.uv_to_view = {c[0], c[1], c[2], c[3]};
+        velocity_camera.depth_to_z = {c[8], c[9]};
+        velocity_camera.valid =
+            c[9] != 0.0f && std::ranges::all_of(velocity_camera.to_previous_clip,
+                                                [](float v) { return std::isfinite(v); });
+        return;
+    }
     // Uncharted's camera velocity pass (its pixel shader, read from the shader dump):
     //   z = c9 / (depth - c8), view = (z (c0 u + c2), z (c1 v + c3), z)
     //   p = M view + t (M, t: rows c12..c23; pixels with stencil bits 0xc0 add c56..c58)

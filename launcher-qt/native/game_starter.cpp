@@ -13,6 +13,9 @@
 // gamefiles.cpp: the launcher's "Check game files"). It is RecompLauncher's setup step (recomplauncher.json "prepare"),
 // so it prints RecompLauncher's progress lines and puts the verdict last; exit 0 when nothing is missing. A complete
 // copy leaves analysis/game-files-checked.txt (recomplauncher.json "prepare.done"); every check removes it first.
+// --tlou=<folder> and --tlou-update=<folder> name The Last of Us Remastered and its update 1.11, checked the same way
+// (un_check_tlou_files); the Collection's folder may then be left out.
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -20,6 +23,7 @@
 #include <functional>
 #include <string>
 #include <system_error>
+#include <vector>
 
 namespace {
 
@@ -27,7 +31,7 @@ namespace {
 std::filesystem::path checked_mark(const std::filesystem::path &root) { return root / "analysis" / "game-files-checked.txt"; }
 
 // prints the check's report and verdict, and on success leaves the mark; the exit code (un_check_game_files: 0 complete,
-// 1 files missing, empty or unreadable, 2 the file list itself unusable, 3 not the Collection)
+// 1 files missing, empty or unreadable, 2 the file list itself unusable, 3 not that game)
 int game_files_verdict(int status, const char *report, const std::filesystem::path &root)
 {
     if (status == 0) {
@@ -93,6 +97,74 @@ int update_verdict(const std::function<std::string(const std::filesystem::path &
     return status;
 }
 
+// The Last of Us Remastered: its files, then its update 1.11 when one was picked (the game runs as version 1.00 without).
+int last_verdict(int status, const char *report, const std::function<std::string(const std::filesystem::path &)> &version,
+                 const std::filesystem::path &root, const std::filesystem::path &game, const std::filesystem::path &update)
+{
+    if (const int files = game_files_verdict(status, report, root); files != 0) return files;
+    std::string v = version(game);
+    if (!update.empty()) v = version(update);
+    const bool good = update.empty() || v == "01.11";
+    if (good) {
+        std::puts(v == "01.11" ? "progress 1 Update 1.11 is there"
+                               : "progress 1 No update 1.11: the game plays as version 1.00, at 1080p");
+    } else {
+        std::printf("The update folder is version %s; the port needs update 1.11.\n", v.empty() ? "?" : v.c_str());
+        std::error_code ec;
+        std::filesystem::remove(checked_mark(root), ec);
+    }
+    std::fflush(stdout);
+    return good ? 0 : 1;
+}
+
+using CheckCall = std::function<int(const std::filesystem::path &, char *, int)>;
+
+// a file check's exit code, its report in full
+int checked(const CheckCall &check, const std::filesystem::path &folder, std::string &report)
+{
+    report.assign(1 << 16, '\0');
+    int status = check(folder, &report[0], (int)report.size());
+    if (status < 0) {   // the report needs a bigger buffer
+        report.assign((size_t)-status, '\0');
+        status = check(folder, &report[0], (int)report.size());
+    }
+    return status;
+}
+
+// --check-game-files' arguments: the Collection's folder, --tlou=<folder>, --tlou-update=<folder>
+int check_copies(const std::vector<std::filesystem::path::string_type> &args, const CheckCall &collection, const CheckCall &last,
+                 const std::function<std::string(const std::filesystem::path &)> &version,
+                 const std::function<int(const std::filesystem::path &, std::string &)> &problems, const std::filesystem::path &root)
+{
+    std::filesystem::path game, last_game, last_update;
+    for (const auto &a : args) {
+        auto after = [&a](const std::string &flag, std::filesystem::path &to) {
+            if (a.size() < flag.size() || !std::equal(flag.begin(), flag.end(), a.begin())) return false;
+            to = a.substr(flag.size());
+            return true;
+        };
+        if (!after("--tlou=", last_game) && !after("--tlou-update=", last_update)) game = a;
+    }
+    std::puts("progress 0 Checking the game files");
+    std::fflush(stdout);
+    std::error_code ec;
+    std::filesystem::remove(checked_mark(root), ec);
+    int status = 2;
+    std::string report;
+    if (!game.empty()) {
+        status = checked(collection, game, report);
+        if (const int files = game_files_verdict(status, report.c_str(), root); files != 0) return files;
+        status = update_verdict(version, problems, root, game);
+        if (status != 0) return status;
+    }
+    if (!last_game.empty()) {
+        status = checked(last, last_game, report);
+        return last_verdict(status, report.c_str(), version, root, last_game, last_update);
+    }
+    if (game.empty()) std::puts("No game folder was given to check.");
+    return status;
+}
+
 }  // namespace
 
 #ifdef _WIN32
@@ -104,6 +176,7 @@ int update_verdict(const std::function<std::string(const std::filesystem::path &
 extern "C" __declspec(dllimport) long long un_start_game(const wchar_t *root, const char *args_json);   // start.cpp
 extern "C" __declspec(dllimport) int un_apply_update(int argc, const char *const *argv);              // apply.cpp
 extern "C" __declspec(dllimport) int un_check_game_files(const wchar_t *root, const wchar_t *game, char *out, int cap);
+extern "C" __declspec(dllimport) int un_check_tlou_files(const wchar_t *root, const wchar_t *game, char *out, int cap);
 extern "C" __declspec(dllimport) int un_system(const char *what, const wchar_t *arg, char *out, int cap);   // system.cpp
 extern "C" __declspec(dllimport) int un_game_update(const char *what, const wchar_t *root, const char *args_json, char *out,
                                                     int cap);   // gameupdate.cpp
@@ -153,21 +226,7 @@ int wmain(int argc, wchar_t **argv) {
     folder = folder.substr(0, folder.find_last_of(L"\\/"));          // launcher\native
     const std::wstring launcher = folder.substr(0, folder.find_last_of(L"\\/"));    // launcher
     const std::wstring root = launcher.substr(0, launcher.find_last_of(L"\\/"));    // the launcher's folder
-    if (argc == 3 && lstrcmpW(argv[1], L"--check-game-files") == 0) {
-        std::puts("progress 0 Checking the game files");
-        std::fflush(stdout);
-        {
-            std::error_code ec;
-            std::filesystem::remove(checked_mark(std::filesystem::path(root)), ec);
-        }
-        std::string report(1 << 16, '\0');
-        int status = un_check_game_files(root.c_str(), argv[2], &report[0], (int)report.size());
-        if (status < 0) {   // the report needs a bigger buffer
-            report.assign((size_t)-status, '\0');
-            status = un_check_game_files(root.c_str(), argv[2], &report[0], (int)report.size());
-        }
-        const int files = game_files_verdict(status, report.c_str(), std::filesystem::path(root));
-        if (files != 0) return files;
+    if (argc >= 2 && lstrcmpW(argv[1], L"--check-game-files") == 0) {
         auto version = [](const std::filesystem::path &f) {
             char out[256] = {0};
             return un_system("app_version", f.wstring().c_str(), out, (int)sizeof out) >= 0 ? std::string(out) : std::string();
@@ -179,7 +238,10 @@ int wmain(int argc, wchar_t **argv) {
             out.resize(std::strlen(out.c_str()));
             return s;
         };
-        return update_verdict(version, problems, std::filesystem::path(root), std::filesystem::path(argv[2]));
+        return check_copies({argv + 2, argv + argc},
+                            [&root](const std::filesystem::path &f, char *out, int cap) { return un_check_game_files(root.c_str(), f.c_str(), out, cap); },
+                            [&root](const std::filesystem::path &f, char *out, int cap) { return un_check_tlou_files(root.c_str(), f.c_str(), out, cap); },
+                            version, problems, std::filesystem::path(root));
     }
     std::string args = "[";
     for (int i = 1; i < argc; ++i) args += (i > 1 ? "," : "") + quoted(utf8(argv[i]));
@@ -249,24 +311,11 @@ int main(int argc, char **argv) {
         if (!apply) { std::fprintf(stderr, "game_starter: %s has no un_apply_update\n", core); return 1; }
         return apply(argc - 2, argv + 2);
     }
-    if (argc == 3 && std::string(argv[1]) == "--check-game-files") {
+    if (argc >= 2 && std::string(argv[1]) == "--check-game-files") {
         using CheckFn = int (*)(const char *, const char *, char *, int);
         auto check = reinterpret_cast<CheckFn>(::dlsym(library, "un_check_game_files"));
-        if (!check) { std::fprintf(stderr, "game_starter: %s has no un_check_game_files\n", core); return 2; }
-        std::puts("progress 0 Checking the game files");
-        std::fflush(stdout);
-        {
-            std::error_code ec;
-            std::filesystem::remove(checked_mark(std::filesystem::path(root)), ec);
-        }
-        std::string report(1 << 16, '\0');
-        int status = check(root.c_str(), argv[2], &report[0], (int)report.size());
-        if (status < 0) {
-            report.assign((size_t)-status, '\0');
-            status = check(root.c_str(), argv[2], &report[0], (int)report.size());
-        }
-        const int files = game_files_verdict(status, report.c_str(), std::filesystem::path(root));
-        if (files != 0) return files;
+        auto last = reinterpret_cast<CheckFn>(::dlsym(library, "un_check_tlou_files"));
+        if (!check || !last) { std::fprintf(stderr, "game_starter: %s has no un_check_game_files\n", core); return 2; }
         using SystemFn = int (*)(const char *, const char *, char *, int);
         using UpdateFn = int (*)(const char *, const char *, const char *, char *, int);
         auto sys = reinterpret_cast<SystemFn>(::dlsym(library, "un_system"));
@@ -283,7 +332,10 @@ int main(int argc, char **argv) {
             out.resize(std::strlen(out.c_str()));
             return s;
         };
-        return update_verdict(version, problems, std::filesystem::path(root), std::filesystem::path(argv[2]));
+        return check_copies({argv + 2, argv + argc},
+                            [check, &root](const std::filesystem::path &f, char *out, int cap) { return check(root.c_str(), f.c_str(), out, cap); },
+                            [last, &root](const std::filesystem::path &f, char *out, int cap) { return last(root.c_str(), f.c_str(), out, cap); },
+                            version, problems, std::filesystem::path(root));
     }
     using StartFn = long long (*)(const char *, const char *);
     auto start = reinterpret_cast<StartFn>(::dlsym(library, "un_start_game"));
