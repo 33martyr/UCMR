@@ -589,6 +589,24 @@ bool FewerDrains() {
     return on;
 }
 
+/// gow3 1 Jan 2027: GOW3_RECHECK_WAITS=1: an unmet memory wait on a compute queue passes as soon as
+/// a fence that meets it is read (Liverpool::QueuedFenceMeets), as a wait on the graphics queue
+/// does when it is reached. The Last of Us: a compute queue reaches its wait ~0.1 ms before the
+/// graphics queue reads the fence; it then waited for the value in memory, which this fence writes
+/// only once the GPU has caught up, and held up both queues ~7 ms in nearly every frame
+/// (suburbs: 61 to 70 FPS). The Last of Us: on by itself (=0: off). Uncharted: off.
+bool RecheckWaits() {
+    static const bool on = [] {
+        const char* env = std::getenv("GOW3_RECHECK_WAITS");
+        const bool value = env ? env[0] == '1' : runtime_is_tlou() != 0;
+        if (value) {
+            std::printf("GPU: compute waits pass once their fence is read (GOW3_RECHECK_WAITS=1)\n");
+        }
+        return value;
+    }();
+    return on;
+}
+
 /// gow3 21 Oct 2026: GOW3_SKIP_IB_DRAIN=1 (multithreaded rendering): a nested command buffer on a
 /// compute queue (INDIRECT_BUFFER) does not drain the draw pipe. The packet itself only reads the
 /// nested buffer's words; every packet in it passes the drain check on its own, as nested buffers
@@ -1314,6 +1332,29 @@ bool Liverpool::LandDeferredFenceFor(const PM4CmdWaitRegMem& wait, const Regs& s
         std::fflush(stdout);
     }
     return false;
+}
+
+// gow3: for an unmet wait on a compute queue, polled (so it never drains the draw pipe or waits): the
+// awaited value is queued for the draw recording thread, which writes it before it runs anything
+// queued after this wait.
+bool Liverpool::QueuedFenceMeets(const PM4CmdWaitRegMem& wait) {
+    u32 value = 0;
+    if (!rasterizer || !RecheckWaits() ||
+        wait.mem_space.Value() != PM4CmdWaitRegMem::MemSpace::Memory ||
+        Gow3Toggle::Disabled(Gow3Toggle::PendingFenceWaits) ||
+        !PendingFenceValue(wait.Address<VAddr>(), value) || !wait.TestValue(value)) {
+        return false;
+    }
+    static u32 passed = 0;
+    static auto last = std::chrono::steady_clock::now();
+    ++passed;
+    if (const auto now = std::chrono::steady_clock::now(); now - last >= std::chrono::seconds{5}) {
+        last = now;
+        std::printf("GPU compute waits passed once their fence was read (5 s): %u\n", passed);
+        std::fflush(stdout);
+        passed = 0;
+    }
+    return true;
 }
 
 bool Liverpool::PendingFenceValue(VAddr address, u32& value) {
@@ -2787,7 +2828,8 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
                     break;
                 }
                 if (!LandDeferredFenceFor(*wait_reg_mem, regs)) {
-                    while (!wait_reg_mem->Test(regs.reg_array)) {
+                    while (!wait_reg_mem->Test(regs.reg_array) &&
+                           !QueuedFenceMeets(*wait_reg_mem)) {
                         if (rasterizer && !rasterizer->DrawPipeIdle()) {
                             rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
                             continue;
@@ -2798,7 +2840,8 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
                 break;
             }
             if (!LandDeferredFenceFor(*wait_reg_mem, regs)) {
-                while (!wait_reg_mem->Test(regs.reg_array)) {
+                while (!wait_reg_mem->Test(regs.reg_array) &&
+                       !QueuedFenceMeets(*wait_reg_mem)) {
                     YIELD_ASC(vqid);
                 }
             }

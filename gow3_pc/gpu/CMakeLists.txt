@@ -328,6 +328,10 @@ target_compile_options(u2mp-events-test PRIVATE -Wall -Wextra -Werror)
 add_executable(name-dictionary-test EXCLUDE_FROM_ALL ../tests/test_name_dictionary.cpp ../src/name_dictionary.cpp)
 target_compile_options(name-dictionary-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_include_directories(name-dictionary-test PRIVATE ../src)
+# the archive reader (no game needed): ninja -C out/gpu psarc-test
+add_executable(psarc-test EXCLUDE_FROM_ALL ../tests/test_psarc.cpp)
+target_compile_options(psarc-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+target_include_directories(psarc-test PRIVATE ../src)
 # GOW3_POKE parser test (no game needed): ninja -C out/gpu pokes-test
 add_executable(pokes-test EXCLUDE_FROM_ALL ../tests/test_pokes.cpp ../src/pokes.cpp)
 target_compile_options(pokes-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
