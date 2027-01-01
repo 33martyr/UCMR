@@ -44,6 +44,8 @@
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_runtime.h" // gow3: GOW3_READBACK_WAKE (scheduler)
 
+extern "C" int runtime_is_tlou(void); // src/runtime_tlou_fixes.cpp
+
 namespace AmdGpu {
 
 static const char* dcb_task_name{"DCB_TASK"};
@@ -592,11 +594,12 @@ bool FewerDrains() {
 /// nested buffer's words; every packet in it passes the drain check on its own, as nested buffers
 /// on the graphics queue do (PipelinedOpcode). Uncharted 3 on the laptop: ~2,300 such
 /// drains a second, the command thread waiting 10-28% of its time in them. Unlike
-/// GOW3_FEWER_DRAINS, memory waits keep their drains. Off by default until measured.
+/// GOW3_FEWER_DRAINS, memory waits keep their drains. Uncharted: set by the launcher with
+/// multithreaded rendering. The Last of Us: on by itself (about 1,000 such drains a second; =0: off).
 bool SkipIbDrain() {
     static const bool on = [] {
         const char* env = std::getenv("GOW3_SKIP_IB_DRAIN");
-        const bool value = env && env[0] == '1';
+        const bool value = env ? env[0] == '1' : runtime_is_tlou() != 0;
         if (value) {
             std::printf("GPU: nested compute buffers do not drain the draw pipe "
                         "(GOW3_SKIP_IB_DRAIN=1)\n");
