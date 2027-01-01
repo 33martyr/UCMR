@@ -24,6 +24,8 @@
 
 extern std::unique_ptr<AmdGpu::Liverpool> liverpool;
 
+extern "C" int runtime_is_tlou(void); // src/runtime_tlou_fixes.cpp
+
 namespace Vulkan {
 
 static constexpr u64 COPY_SHADER_HASH = 0xfefebf9f;
@@ -259,6 +261,14 @@ static bool ExecuteCopyShaderHLE(const Shader::Info& info, const AmdGpu::Compute
 // GOW3_SCALAR_COPY_GPU=1 keeps the GPU copy.
 static constexpr u64 SCALAR_COPY_SHADER_HASH = 0x2d215c3b;
 static constexpr u64 SCALAR_COPY64_SHADER_HASH = 0x6a6422a9;
+// The Last of Us's build of 2d215c3b (the same work). Later draws' SRT walks read what it writes; made
+// on the GPU, those walks waited for the card about twice a frame (~5 ms).
+static constexpr u64 TLOU_SCALAR_COPY_SHADER_HASH = 0x3f8bac22;
+
+bool IsTlouScalarCopy(u64 hash) {
+    static const bool tlou = runtime_is_tlou() != 0;
+    return hash == TLOU_SCALAR_COPY_SHADER_HASH && tlou;
+}
 
 // gow3 diagnostics (GOW3_SCALAR_COPY_CHECK=1): each CPU scalar copy keeps what it read; at the
 // next submission, and at the one after, its source is read again. A source that changed in
@@ -534,6 +544,9 @@ bool ExecuteShaderHLE(const Shader::Info& info, const AmdGpu::Regs& regs,
         return ExecuteCopyShaderHLE(info, cs_program, rasterizer);
     case SCALAR_COPY_SHADER_HASH:
         return ExecuteScalarCopyHLE(info, cs_program, rasterizer, 1);
+    case TLOU_SCALAR_COPY_SHADER_HASH:
+        return IsTlouScalarCopy(info.pgm_hash) &&
+               ExecuteScalarCopyHLE(info, cs_program, rasterizer, 1);
     case SCALAR_COPY64_SHADER_HASH:
         if (SurfacePieceCopy64(info, cs_program, rasterizer)) {
             return true;

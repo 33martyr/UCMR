@@ -1789,9 +1789,9 @@ int SrtPendingDrain() {
 }
 
 /// The copy shaders stage B runs whose destinations the next draws' resource tables read: the
-/// scalar copies 2d215c3b / 6a6422a9 and the copy shader fefebf9f (vk_shader_hle.cpp).
+/// scalar copies 2d215c3b / 6a6422a9, The Last of Us's, and the copy shader fefebf9f (vk_shader_hle.cpp).
 bool IsTableCopyShader(u64 hash) {
-    return hash == 0x2d215c3b || hash == 0x6a6422a9 || hash == 0xfefebf9f;
+    return hash == 0x2d215c3b || hash == 0x6a6422a9 || hash == 0xfefebf9f || IsTlouScalarCopy(hash);
 }
 } // namespace
 

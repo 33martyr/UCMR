@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "common/types.h"
+
 namespace AmdGpu {
 struct ComputeProgram;
 union Regs;
@@ -24,5 +26,8 @@ bool ExecuteShaderHLE(const Shader::Info& info, const AmdGpu::Regs& regs,
 /// since the last submission with guest memory now (Rasterizer::OnSubmit).
 void CheckScalarCopySources();
 
+/// gow3: The Last of Us has its own build of Uncharted's one-dword-per-group constant copy (see
+/// ExecuteScalarCopyHLE). True only for that shader in that game: Uncharted never takes this path.
+bool IsTlouScalarCopy(u64 hash);
 
 } // namespace Vulkan
