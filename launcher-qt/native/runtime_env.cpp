@@ -663,6 +663,7 @@ Env build_tlou(const Inputs &in, std::vector<std::string> &prints, std::string &
     env.setdefault("GOW3_VK_RECORD_THREAD", multithreaded);
     for (const auto &[name, value] : std::initializer_list<std::pair<const char *, const char *>>{
              {"GOW3_DMEM_REPORT_MB", "4608"},   // the direct memory the game is told it has
+             {"GOW3_MIP_TARGETS", "1"},         // its bloom is drawn into mips 1 and 2 of one texture (without it: a pale haze)
              {"GOW3_VBLANK_HZ", "0"},
              {"GOW3_DIRECT_MEMORY_ACCESS", "1"},
              {"GOW3_DMA_SYNC", "pointers 256"},
