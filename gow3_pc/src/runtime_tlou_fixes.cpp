@@ -73,6 +73,32 @@ const char *longer_frame_limit(unsigned char *image, uint64_t size) {
     return "no 20.0 in the image";
 }
 
+/* The engine's six job workers spin while they have nothing to do, as in the Uncharted games: about five of the
+ * processor's cores all the time, in menus too. Its job manager has a sleep mode the game leaves off (a flag read in
+ * three places): after 1000 spins a worker waits until a job is submitted or 10 ms pass. Here the flag reads as on,
+ * and the wait is 1 ms at most, for work that gets ready without being submitted. The same change as the launcher's
+ * for Uncharted (patch_tables.cpp job_sleep); its setting "Waiting game threads: Spin" leaves the game as it was. */
+const char *idle_workers_sleep(unsigned char *image, uint64_t size) {
+    const char *const setting = std::getenv("UNCHARTED_JOB_SLEEP");
+    if (setting && !std::strcmp(setting, "0")) return "off";
+    unsigned char *const end = image + size;
+    /* the worker's loop (1.11: the flag is the upper byte of a word it loaded; 1.00): the jump past its endless spin */
+    unsigned char *loop = find_only(image, end, std::string_view("\x3D\x00\x01\x00\x00\x73\x04\xF3\x90", 9));
+    if (loop) loop += 5;
+    else if ((loop = find_only(image, end, std::string_view("\x80\x7F\x59\x00\x75\x04\xF3\x90", 8)))) loop += 4;
+    /* before the wait: a jump over it when the flag is off, and the wait's limit in milliseconds (1.11 and 1.00) */
+    unsigned char *wait = find_only(image, end, std::string_view("\x80\x78\x59\x00\x74\x1B\x48\x89\xC7\x48\x83", 11));
+    if (!wait) wait = find_only(image, end, std::string_view("\x80\x78\x59\x00\x74\x22\x48\x89\xC7\x48\x83", 11));
+    unsigned char *const limit = wait && end - wait > 40 ? find_only(wait, wait + 40, std::string_view("\xBA\x0A\x00\x00\x00", 5)) : nullptr;
+    /* submitting a job: a jump over waking the workers */
+    unsigned char *const submit = find_only(image, end, std::string_view("\x80\x7F\x59\x00\x74\x2D\x48\x83\xC7\x60\xBE", 11));
+    if (!loop || !limit || !submit) return "not found";
+    loop[0] = 0xEB;
+    wait[4] = wait[5] = submit[4] = submit[5] = 0x90;
+    limit[1] = 1;
+    return nullptr;
+}
+
 /* Going online, the game downloads patches of its maps and newer menu texts from its maker's server, which is gone. A
  * switch in the game leaves them out and uses what the disc (or the update) has: those branches are always taken. */
 const char *no_downloads(unsigned char *image, uint64_t size) {
@@ -197,6 +223,8 @@ void runtime_tlou_install(unsigned char *image, uint64_t size) {
     runtime_tlou_online_install(image, size);
     const char *why = longer_frame_limit(image, size);
     std::printf("The Last of Us: a frame may take 20 seconds: %s\n", why ? why : "on");
+    why = idle_workers_sleep(image, size);
+    std::printf("The Last of Us: idle job workers sleep: %s\n", why ? why : "on");
     runtime_tlou_settings_install(image, size);
     if (!tlou::online_enabled()) return;
     why = no_downloads(image, size);

@@ -144,6 +144,7 @@ const char *runtime_file_user_dir(void);
 void runtime_achievements_start(void);
 void runtime_achievements_trophy(int list, int id);
 int runtime_achievements_quiet(void);
+void runtime_trophies_unlock_all(void); /* runtime_services.cpp: every trophy of the running game */
 int32_t runtime_file_available_space_kb(const char *guest,uint64_t *kb);
 void runtime_savedata_configure(const char *title);
 uintptr_t runtime_savedata_resolve(const char *name);

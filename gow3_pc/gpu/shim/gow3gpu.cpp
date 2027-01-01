@@ -827,6 +827,13 @@ extern "C" void gow3gpu_trophy_earned(int id, int popup) {
     Gow3Trophies::Earned(id, popup != 0);
 }
 
+extern "C" int gow3gpu_trophy_ids(int* ids, int room) {
+    const std::vector<int> list = Gow3Trophies::List().ids;
+    const int count = std::min(room, int(list.size()));
+    std::copy_n(list.begin(), count, ids);
+    return count;
+}
+
 extern "C" int gow3gpu_choice_poll(void) {
     if (g_test_choice >= 0) {
         const int pick = g_test_choice;

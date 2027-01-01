@@ -18,7 +18,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <map>
+#include <new>
 #include <string>
 #include <string_view>
 
@@ -65,17 +67,270 @@ void list_page(Pointer page, const std::string &path, int depth) {
     }
 }
 
+/* ---- pages that are built when they are opened, and rows of our own ----
+ * Some pages list the game's weapons, upgrades and the like, so they are built when they are opened, with memory from a
+ * heap called "Dev Mem". The game makes that heap but only gives it memory on the makers' consoles; without it, opening
+ * such a page ended the game. It gets its memory here, through the game's own set-up of a heap. */
+constexpr size_t kHeapMemory = 0xC0, kHeapSize = 32u << 20;
+constexpr size_t kRowSize = 0xA0, kAction = 0x90;
+constexpr int kPressed = 4; /* what an action is called with when its row is pressed */
+using SetUpHeap = void(ABI *)(unsigned char *heap, void *memory, uint64_t size);
+using Action = bool(ABI *)(unsigned char *row, int event);
+using MakeRow = void(ABI *)(unsigned char *row, const char *label, Action action, void *value, int hidden);
+using AddRow = void(ABI *)(unsigned char *page, unsigned char *row);
+unsigned char *dev_heap;
+SetUpHeap set_up_heap;
+MakeRow make_row;
+AddRow add_row;
+using AddPage = void(ABI *)(unsigned char *page);
+AddPage add_bonuses;
+using UseHeap = void(ABI *)(const int *number, const char *who, int, const char *);
+using UseHeapBefore = void(ABI *)();
+UseHeap use_heap; /* for what the game allocates, until use_heap_before */
+UseHeapBefore use_heap_before;
+using Allocate = unsigned char *(ABI *)(uint64_t size);
+Allocate allocate;
+constexpr int kMenuHeap = 0x13; /* the number of the heap the game makes these menus with */
+
+unsigned char *target(unsigned char *at) { /* of a displacement in the code */
+    int32_t distance;
+    std::memcpy(&distance, at, 4);
+    return at + 4 + distance;
+}
+
+/* lea register,[the text]: the one place in the code that takes this text, past the instruction */
+unsigned char *takes_text(unsigned char *image, uint64_t size, std::string_view text) {
+    const std::string_view code(reinterpret_cast<const char *>(image), size);
+    for (size_t at = 0; (at = code.find("\x48\x8D\x35", at)) != code.npos; ++at) {
+        if (at + 7 > size) break;
+        const unsigned char *const to = target(image + at + 3);
+        if (to > image && to + text.size() < image + size && !to[-1] && !to[text.size()] && !std::memcmp(to, text.data(), text.size()))
+            return image + at + 7;
+    }
+    return nullptr;
+}
+
+const char *find_menu_parts(unsigned char *image, uint64_t size) {
+    /* lea rbx,[the heap]; lea rsi,["Dev Mem"] */
+    unsigned char *const named = takes_text(image, size, "Dev Mem");
+    if (!named || std::memcmp(named - 14, "\x48\x8D\x1D", 3)) return "the heap was not found";
+    /* the set-up: push rbp ... mov [rbx+0C0h],memory; mov [rbx+0C8h],size; test memory,memory */
+    constexpr std::string_view kStart("\x55\x48\x89\xE5\x41\x57\x41\x56", 8);
+    constexpr std::string_view kKeeps("\x4C\x89\xBB\xC0\0\0\0\x4C\x89\xB3\xC8\0\0\0\x4D\x85\xFF", 17);
+    const std::string_view code(reinterpret_cast<const char *>(image), size);
+    const size_t keeps = code.find(kKeeps);
+    if (keeps == code.npos || code.find(kKeeps, keeps + 1) != code.npos) return "the heap's set-up was not found";
+    const size_t start = code.rfind(kStart, keeps);
+    if (start == code.npos || keeps - start > 0x20) return "the heap's set-up has another start";
+    /* the calls in a stretch of code that makes a row or a page, in order */
+    const auto calls_after = [&](unsigned char *at, std::initializer_list<unsigned char **> calls) {
+        for (unsigned char **const call : calls) {
+            const unsigned char *const end = at + 32;
+            while (at < end && *at != 0xE8) ++at;
+            if (at == end) return false;
+            *call = target(at + 1);
+            at += 5;
+        }
+        return true;
+    };
+    unsigned char *action_row, *add, *page_row, *heap_before;
+    unsigned char *const medals = takes_text(image, size, "Give all Medals"), *const net = takes_text(image, size, "Net...");
+    if (!medals || !net || !calls_after(medals, {&action_row, &add}) || !calls_after(net, {&page_row, &add, &heap_before}))
+        return "the makers of rows were not found";
+    /* mov dword [the heap's number],13h; ... call use_heap; mov edi,the size of a page; call; ...; lea rsi,["Net Menu"] */
+    unsigned char *const net_page = takes_text(image, size, "Net Menu");
+    const size_t takes = net_page ? code.rfind(std::string_view("\xBF\xB0\0\0\0\xE8", 6), net_page - image) : code.npos;
+    if (takes == code.npos || net_page - image - takes > 0x20 || image[takes - 5] != 0xE8) return "the menus' heap was not found";
+    /* "Bonuses" (money, medals, treasures, outfits and more): the game can still make this page, nothing asks for it */
+    const unsigned char *const bonuses = takes_text(image, size, "Bonuses");
+    const size_t begin = bonuses ? code.rfind(kStart, bonuses - image) : code.npos;
+    if (begin == code.npos || bonuses - image - begin > 0x40) return "the bonuses were not found";
+    add_bonuses = reinterpret_cast<AddPage>(image + begin);
+    dev_heap = target(named - 11);
+    set_up_heap = reinterpret_cast<SetUpHeap>(image + start);
+    make_row = reinterpret_cast<MakeRow>(action_row);
+    add_row = reinterpret_cast<AddRow>(add);
+    use_heap = reinterpret_cast<UseHeap>(target(image + takes - 4));
+    allocate = reinterpret_cast<Allocate>(target(image + takes + 6));
+    use_heap_before = reinterpret_cast<UseHeapBefore>(heap_before);
+    return nullptr;
+}
+
+using WeaponData = unsigned char *(ABI *)(uint32_t weapon);
+WeaponData weapon_data; /* looks up a weapon's data */
+
+/* The action that gives a weapon first loads what the weapon needs. One of those names is empty in the game sold in
+ * shops, and it gave up because nothing was loaded under it; the empty name is left out here. */
+const char *repair_giving(unsigned char *image, uint64_t size) {
+    unsigned char *at = takes_text(image, size, "Give Player Weapon"), *action = nullptr;
+    for (const unsigned char *const end = at + 0x80; at && at < end && !action; ++at) /* lea r13,[the action] */
+        if (!std::memcmp(at, "\x4C\x8D\x2D", 3) && !std::memcmp(target(at + 3), "\x55\x48\x89\xE5", 4)) action = target(at + 3);
+    if (!action) return "the action was not found";
+    const auto within = [&](const unsigned char *to) { return to >= image && to < image + size; };
+    const auto next = [&](unsigned char *from, std::string_view bytes) -> unsigned char * {
+        const size_t found = std::string_view(reinterpret_cast<const char *>(from), 0x28).find(bytes);
+        return found == std::string_view::npos ? nullptr : from + found;
+    };
+    unsigned char *load = nullptr, *check = nullptr, *look_up = nullptr;
+    for (unsigned char *b = action; b < action + 0x200; ++b) {
+        if (!look_up && !std::memcmp(b, "\x44\x89\xF7\xE8", 4)) look_up = b + 4; /* mov edi,r14d (the weapon); call */
+        if (std::memcmp(b, "\x48\x8D", 2) || (b[2] != 0x35 && b[2] != 0x3D) || !within(target(b + 3)) || *target(b + 3)) continue;
+        if (b[2] == 0x35 && !load) load = next(b + 7, "\xE8");                         /* lea rsi,[""]; ... call load */
+        if (b[2] == 0x3D && !check) check = next(b + 7, std::string_view("\x84\xC0\x0F\x84", 4)); /* lea rdi,[""]; ... is it loaded? */
+    }
+    if (!load || !check || !look_up) return "its parts were not found";
+    std::memset(load, 0x90, 5);
+    std::memset(check + 2, 0x90, 6);
+    weapon_data = reinterpret_cast<WeaponData>(target(look_up));
+    return nullptr;
+}
+
+ABI bool unlock_trophies(unsigned char *, int event) {
+    if (event == kPressed) runtime_trophies_unlock_all();
+    return true;
+}
+
+void complete_menus(Pointer quick_page) {
+    if (!dev_heap) return;
+    if (!field<Pointer>(dev_heap, kHeapMemory))
+        set_up_heap(dev_heap, ::operator new(kHeapSize, std::align_val_t{4096}), kHeapSize);
+    use_heap(&kMenuHeap, "", 0, "");
+    add_bonuses(quick_page);
+    static unsigned char own_rows[1][kRowSize];
+    make_row(own_rows[0], "Unlock All Trophies", unlock_trophies, nullptr, 0);
+    add_row(quick_page, own_rows[0]);
+    use_heap_before();
+}
+
+/* The rows of weapons have no label: the game sold in shops has no names for them. Each weapon's data still says which
+ * model it uses, so that is its name here. */
+constexpr size_t kModel = 0x20, kHeldLike = 0x98; /* texts in a weapon's data */
+constexpr int kDevHeap = 8;                       /* the number of "Dev Mem" */
+std::map<uint32_t, std::string> weapon_names;
+Action games_upgrades, games_weapon;
+
+/* The game frees a row's or page's label with it, so each one gets its own copy in the game's memory. */
+void set_label(Pointer of, const std::string &text) {
+    unsigned char *const label = allocate(text.size() + 1);
+    if (!label) return;
+    std::memcpy(label, text.c_str(), text.size() + 1);
+    std::memcpy(of + kLabel, &label, sizeof label);
+}
+
+void label_weapons(Pointer page, const int *heap) {
+    use_heap(heap, "", 0, "");
+    for (Pointer row = field<Pointer>(page, kFirstRow); row; row = field<Pointer>(row, kNext)) {
+        const auto name = weapon_names.find(field<uint32_t>(row, kValue));
+        if (name == weapon_names.end() || !text_of(field<Pointer>(row, kLabel)).empty()) continue;
+        set_label(row, name->second);
+        if (const Pointer opens = field<Pointer>(row, kOpens); opens && field<Pointer>(opens, 0) == field<Pointer>(page, 0))
+            set_label(opens, name->second);
+    }
+    use_heap_before();
+}
+
+void name_weapons() { /* once a game is loaded: its data is not there before */
+    const auto give = rows.find("Quick/Give Player Weapon...");
+    if (!weapon_data || !weapon_names.empty() || give == rows.end()) return;
+    const Pointer page = field<Pointer>(give->second, kOpens);
+    std::map<std::string, int> used;
+    for (Pointer row = field<Pointer>(page, kFirstRow); row; row = field<Pointer>(row, kNext)) {
+        const auto id = field<uint32_t>(row, kValue);
+        if (!id || !text_of(field<Pointer>(row, kLabel)).empty()) continue; /* dividers have no weapon */
+        const Pointer weapon = weapon_data(id);
+        if (!weapon) continue;
+        std::string name = text_of(field<Pointer>(weapon, kModel));
+        if (name.empty() || name == "none" || name == "NO_ART_GROUP") name = text_of(field<Pointer>(weapon, kHeldLike));
+        if (const int n = ++used[name]; n > 1) name += " " + std::to_string(n);
+        weapon_names.emplace(id, std::move(name));
+    }
+    label_weapons(page, &kMenuHeap);
+    std::printf("The Last of Us: %zu weapons named in the debug menus\n", weapon_names.size());
+}
+
+ABI bool no_action(unsigned char *, int) { return true; }
+
+/* for the pages the game builds and frees itself, so their rows are in its memory too */
+void add_game_row(Pointer page, const char *label, Action action, void *value) {
+    use_heap(&kDevHeap, "", 0, "");
+    if (unsigned char *const row = allocate(kRowSize)) {
+        make_row(row, label, action, value, 0);
+        add_row(page, row);
+    }
+    use_heap_before();
+}
+
+/* an upgrade's row: a click starts to edit it, left and right change its level. Its action gets the new level. */
+constexpr size_t kSetLevel = 0x98, kLevel = 0xA0, kHighest = 0xAC;
+using SetLevel = int(ABI *)(unsigned char *row, int event, int level);
+
+ABI bool highest_levels(unsigned char *own, int event) {
+    if (event != kPressed) return true;
+    for (Pointer row = field<Pointer>(field<Pointer>(own, kValue), kFirstRow); row; row = field<Pointer>(row, kNext)) {
+        const auto set_level = field<SetLevel>(row, kSetLevel);
+        if (row == own || !set_level) continue;
+        const int level = set_level(row, kPressed, field<int>(row, kHighest));
+        std::memcpy(row + kLevel, &level, sizeof level);
+    }
+    return true;
+}
+
+/* A page without rows cannot be left again, so it gets one that says why it is empty. */
+ABI bool open_weapon(unsigned char *row, int event) {
+    const bool result = games_weapon(row, event);
+    const Pointer page = field<Pointer>(row, kOpens);
+    if (event != kPressed || !page) return result;
+    if (field<Pointer>(page, kFirstRow)) add_game_row(page, "Set All to Maximum", highest_levels, page);
+    else add_game_row(page, "This weapon has no upgrades", no_action, nullptr);
+    return result;
+}
+
+ABI bool open_upgrades(unsigned char *row, int event) {
+    const bool result = games_upgrades(row, event);
+    const Pointer page = field<Pointer>(row, kOpens);
+    if (event != kPressed || !page) return result;
+    label_weapons(page, &kDevHeap);
+    for (Pointer weapon = field<Pointer>(page, kFirstRow); weapon; weapon = field<Pointer>(weapon, kNext)) {
+        games_weapon = field<Action>(weapon, kAction);
+        const Action ours = open_weapon;
+        if (games_weapon) std::memcpy(weapon + kAction, &ours, sizeof ours);
+    }
+    if (!field<Pointer>(page, kFirstRow)) add_game_row(page, "The player has no weapons", no_action, nullptr);
+    return result;
+}
+
+void finish_pages() {
+    if (!dev_heap) return;
+    if (const auto upgrades = rows.find("Quick/Player Weapon Upgrades..."); upgrades != rows.end()) {
+        games_upgrades = field<Action>(upgrades->second, kAction);
+        const Action ours = open_upgrades;
+        if (games_upgrades) std::memcpy(upgrades->second + kAction, &ours, sizeof ours);
+    }
+    const auto net = rows.find("Dev/Net...");
+    const Pointer page = net == rows.end() ? nullptr : field<Pointer>(net->second, kOpens);
+    if (page && !field<Pointer>(page, kFirstRow)) {
+        static unsigned char hint[kRowSize];
+        use_heap(&kMenuHeap, "", 0, "");
+        make_row(hint, "Only once multiplayer is started", no_action, nullptr, 0);
+        add_row(page, hint);
+        use_heap_before();
+    }
+}
+
 ABI void menu_frame(unsigned char *manager) {
     if (!listed.load(std::memory_order_relaxed)) {
         const Pointer quick = field<Pointer>(manager, kQuickMenu), dev = field<Pointer>(manager, kDevMenu);
         if (quick && dev) {
+            complete_menus(field<Pointer>(quick, kRootPage));
             list_page(field<Pointer>(quick, kRootPage), "Quick", 0);
             list_page(field<Pointer>(dev, kRootPage), "Dev", 0);
             std::printf("The Last of Us: %zu rows in its debug menus\n", rows.size());
+            finish_pages();
             listed.store(true, std::memory_order_release);
         }
     }
     const unsigned char wanted = combo.exchange(0);
+    if (wanted && dev_heap) name_weapons();
     unsigned char *const settings = engine[0], *const state = engine[state_index];
     static bool was_on;
     static unsigned char games_own;
@@ -90,12 +345,6 @@ ABI void menu_frame(unsigned char *manager) {
     state[kCombo] = before | wanted;
     game_menu_frame(manager);
     state[kCombo] = before;
-}
-
-unsigned char *target(unsigned char *at) { /* of a displacement in the code */
-    int32_t distance;
-    std::memcpy(&distance, at, 4);
-    return at + 4 + distance;
 }
 
 const char *hook_menu(unsigned char *image, uint64_t size) {
@@ -260,6 +509,10 @@ void runtime_tlou_settings_install(unsigned char *image, uint64_t size) {
     no_shake = find_no_shake(image, size);
     if (!why) pokes::row_value = row_value;
     std::printf("The Last of Us: cheats, game speeds and debug menus: %s\n", why ? why : "ready");
+    why = find_menu_parts(image, size);
+    std::printf("The Last of Us: weapons and upgrades in the debug menus: %s\n", why ? why : "ready");
+    why = repair_giving(image, size);
+    std::printf("The Last of Us: giving weapons in the debug menus: %s\n", why ? why : "ready");
     unsigned width = 0, height = 0;
     const char *wanted = std::getenv("UNCHARTED_TLOU_SIZE");
     if (wanted && std::sscanf(wanted, "%ux%u", &width, &height) == 2 && !(width == 1920 && height == 1080)) {

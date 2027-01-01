@@ -13,7 +13,7 @@
 #   - when it is clean, Microsoft's line above all, put its SHA-256 below. When it is not, change the core until it is.
 set -euo pipefail
 
-scanned=ea16b36944b3c6f449a8d2f44e0354f6b2d78accf8ee936eab80f8d065349652   # 31 December 2026: 0 of 69 engines
+scanned=19dd28d7e83c28e8c1c575535523d58edb8195309955806026f113dc77ca5f2f   # 1 January 2027: 0 of 70 engines
 
 built=$(sha256sum < "$1" | cut -d ' ' -f 1)
 if [[ $built != "$scanned" ]]; then

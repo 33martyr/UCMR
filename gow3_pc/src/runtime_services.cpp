@@ -585,19 +585,20 @@ static void trophy_load(int list) { /* trophy_lock held */
     while (fscanf(f,"%d %lld",&id,&when)==2) if (id>=0 && id<128) trophy_flags[list][id/32]|=1u<<(id%32);
     fclose(f);
 }
+/* A context's list, -1: none. The Last of Us has one list, its service label is 0. */
 static int trophy_list_of(int32_t ctx) { /* trophy_lock held */
-    for (int i=0;i<8;++i) if (trophy_contexts[i].ctx==ctx) return trophy_contexts[i].list;
-    return 0;
+    for (int i=0;i<8;++i) if (ctx && trophy_contexts[i].ctx==ctx) return trophy_contexts[i].list;
+    return -1;
 }
 static ABI int32_t trophy_context(int32_t *ctx,int32_t user,uint32_t label,uint64_t options) {
     (void)user; (void)options;
     if (!ctx) return TROPHY_INVALID;
     *ctx=new_id();
-    const int list=label>=1 && label<TROPHY_LISTS ? (int)label : 0;
+    const int list=label>=1 && label<TROPHY_LISTS ? (int)label : label==0 && runtime_is_tlou() ? 0 : -1;
     printf("Runtime: trophy context %d: service label %u (list %d)\n",*ctx,label,list);
     pthread_mutex_lock(&trophy_lock);
     for (int i=0;i<8;++i) if (!trophy_contexts[i].ctx) { trophy_contexts[i].ctx=*ctx; trophy_contexts[i].list=list; break; }
-    if (list) trophy_load(list);
+    if (list>=0) trophy_load(list);
     pthread_mutex_unlock(&trophy_lock);
     runtime_achievements_start();   /* connects to RecompLauncher once, when it started the game */
     return 0;
@@ -608,23 +609,21 @@ static ABI int32_t trophy_register(int32_t ctx,int32_t handle,uint64_t options) 
     pthread_mutex_lock(&trophy_lock);
     const int list=trophy_list_of(ctx);
     uint32_t flags[4]={0};
-    if (list) memcpy(flags,trophy_flags[list],sizeof(flags));
+    if (list>=0) memcpy(flags,trophy_flags[list],sizeof(flags));
     pthread_mutex_unlock(&trophy_lock);
-    if (list) {
+    if (list>=0) {
         char guest[64], pack[1024];
         snprintf(guest,sizeof(guest),"/app0/sce_sys/trophy/trophy%02d.trp",list);
         if (!runtime_file_translate(guest,pack,sizeof(pack))) gow3gpu_trophy_list(pack,list,flags);
     }
     return 0;
 }
-static ABI int32_t trophy_unlock(int32_t ctx,int32_t handle,int32_t id,int32_t *platinum) {
-    (void)handle;
-    if (platinum) *platinum=-1;
-    if (id<0 || id>=128) return TROPHY_INVALID;
+/* Marks a trophy as earned, saves it and shows it, unless it was earned before. */
+static void trophy_earn(int list,int id,int popup) {
+    if (list<0 || id<0 || id>=128) return;
     pthread_mutex_lock(&trophy_lock);
-    const int list=trophy_list_of(ctx);
     int earned_now=0;
-    if (list && !(trophy_flags[list][id/32]>>(id%32) & 1)) {
+    if (!(trophy_flags[list][id/32]>>(id%32) & 1)) {
         trophy_flags[list][id/32]|=1u<<(id%32);
         earned_now=1;
         char path[700]; trophy_file(list,path,sizeof(path));
@@ -637,9 +636,28 @@ static ABI int32_t trophy_unlock(int32_t ctx,int32_t handle,int32_t id,int32_t *
     printf("Runtime: trophy %d of list %d %s\n",id,list,earned_now ? "earned" : "unlocked again");
     if (earned_now) {
         runtime_achievements_trophy(list,id);   /* RecompLauncher's achievements, when it started the game */
-        gow3gpu_trophy_earned(id,!runtime_achievements_quiet());
+        gow3gpu_trophy_earned(id,popup && !runtime_achievements_quiet());
     }
+}
+static ABI int32_t trophy_unlock(int32_t ctx,int32_t handle,int32_t id,int32_t *platinum) {
+    (void)handle;
+    if (platinum) *platinum=-1;
+    if (id<0 || id>=128) return TROPHY_INVALID;
+    pthread_mutex_lock(&trophy_lock);
+    const int list=trophy_list_of(ctx);
+    pthread_mutex_unlock(&trophy_lock);
+    trophy_earn(list,id,1);
     return 0;
+}
+/* The debug menu's "Unlock all trophies": every trophy of the running game's list, one popup for the platinum (id 0). */
+void runtime_trophies_unlock_all(void) {
+    pthread_mutex_lock(&trophy_lock);
+    const int list=trophy_contexts[0].ctx ? trophy_contexts[0].list : -1;
+    pthread_mutex_unlock(&trophy_lock);
+    int ids[128];
+    const int count=gow3gpu_trophy_ids(ids,128);
+    for (int i=0;i<count;++i) if (ids[i]) trophy_earn(list,ids[i],0);
+    if (count) trophy_earn(list,0,1);
 }
 static ABI int32_t trophy_game_info(int32_t ctx,int32_t handle,void *details,void *data) {
     (void)ctx; (void)handle;
@@ -657,7 +675,7 @@ static ABI int32_t trophy_unlock_state(int32_t ctx,int32_t handle,uint32_t *flag
     memset(flags,0,16); *count=0;
     pthread_mutex_lock(&trophy_lock);
     const int list=trophy_list_of(ctx);
-    if (list) memcpy(flags,trophy_flags[list],16);
+    if (list>=0) memcpy(flags,trophy_flags[list],16);
     pthread_mutex_unlock(&trophy_lock);
     for (int i=0;i<4;++i) for (uint32_t bits=flags[i];bits;bits&=bits-1) ++*count;
     return 0;
