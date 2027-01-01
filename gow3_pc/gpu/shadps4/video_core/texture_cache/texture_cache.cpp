@@ -34,6 +34,7 @@
 
 // src/runtime_videodec.c: the last decoded video frame buffer (diagnostics).
 extern "C" volatile unsigned long long runtime_video_frame_lo, runtime_video_frame_hi;
+extern "C" int runtime_is_tlou(void); // src/runtime_tlou_fixes.cpp
 
 namespace VideoCore {
 
@@ -1063,8 +1064,56 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
     return {merged_image_id, -1, -1};
 }
 
+// gow3: The Last of Us draws its shadow maps one layer after another, and each layer made the array
+// one layer larger: up to 48 times a new image, a new allocation (up to 260 ms on a full graphics
+// card) and a copy of all layers before it. An array that grows gets room for LayerStep layers at a
+// time, and takes the next ones in place.
+static constexpr u32 LayerStep = 16;
+
+static bool OnlyLayersGrow(const ImageInfo& from, const ImageInfo& to) {
+    static const bool used = runtime_is_tlou() != 0;
+    return used && from.props.is_depth && to.props.is_depth && from.num_samples == 1 &&
+           to.num_samples == 1 && from.resources.levels == 1 && to.resources.levels == 1 &&
+           from.resources.layers < to.resources.layers && from.size == to.size &&
+           from.pitch == to.pitch && from.pixel_format == to.pixel_format &&
+           from.type == to.type && from.tile_mode == to.tile_mode;
+}
+
+bool TextureCache::GrowLayers(const ImageInfo& info, ImageId image_id) {
+    Image& image = slot_images[image_id];
+    const u32 had = image.info.resources.layers, layers = info.resources.layers;
+    if (image.backing_images.size() != 1 || True(image.flags & ImageFlagBits::Aliased) ||
+        layers > image.backing->image.image_ci.arrayLayers) {
+        return false;
+    }
+    UntrackImage(image_id);
+    UnregisterImage(image_id);
+    if (const VAddr htile = image.info.meta_info.htile_addr) {
+        std::unique_lock metas_lock{metas_mutex};
+        surface_metas.erase(htile);
+    }
+    // The new layers were in no barrier yet: their layout is still undefined.
+    auto& states = image.backing->subresource_states;
+    if (states.empty()) {
+        states.assign(had, image.backing->state);
+    }
+    states.resize(layers);
+    image.info = info;
+    image.guest_end = info.guest_address + info.guest_size;
+    RegisterImage(image_id);
+    TrackImage(image_id);
+    runtime.ClearImage(&image, {.base = {.level = 0, .layer = had}, .extent = {1, layers - had}},
+                       {.depthStencil = vk::ClearDepthStencilValue{0.0f, 0}});
+    return true;
+}
+
 ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
-    const auto new_image_id = slot_images.insert(instance, runtime, slot_image_views, info);
+    const bool grows = OnlyLayersGrow(slot_images[image_id].info, info);
+    if (grows && GrowLayers(info, image_id)) {
+        return image_id;
+    }
+    const u32 room = grows ? Common::AlignUp(u32(info.resources.layers), LayerStep) : 0;
+    const auto new_image_id = slot_images.insert(instance, runtime, slot_image_views, info, room);
     RegisterImage(new_image_id);
 
     auto& src_image = slot_images[image_id];

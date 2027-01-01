@@ -29,6 +29,9 @@ void gow3gpu_trophy_list(const char *pack, int list, const uint32_t earned[4]) {
 void gow3gpu_trophy_earned(int id, int popup) { if (popup) ++trophies_shown; trophy_last_shown=id; }
 void runtime_achievements_start(void) {}
 void runtime_achievements_trophy(int list, int id) { (void)list; (void)id; }
+static int is_tlou;
+int runtime_is_tlou(void) { return is_tlou; }
+int gow3gpu_trophy_ids(int *ids, int room) { const int count=room<3 ? room : 3; for (int i=0;i<count;++i) ids[i]=i; return count; }
 int runtime_achievements_quiet(void) { return 0; }
 static char test_user[64];
 const char *runtime_file_user_dir(void) { return test_user; }
@@ -150,6 +153,18 @@ int main(void) {
     assert(trophy_unlock_state(trophy_ctx,trophy_hd,flags,&count)==0 && flags[0]==1u<<5 && count==1);
     char trophy_path[128];
     trophy_file(2,trophy_path,sizeof(trophy_path)); remove(trophy_path);
+    /* Service label 0 is a list in The Last of Us only; "Unlock all trophies" shows one popup, the platinum's. */
+    memset(trophy_contexts,0,sizeof(trophy_contexts));
+    assert(trophy_context(&trophy_ctx,1,0,0)==0 && trophy_unlock(trophy_ctx,trophy_hd,1,&platinum)==0 && trophies_shown==1);
+    assert(trophy_unlock_state(trophy_ctx,trophy_hd,flags,&count)==0 && count==0);
+    memset(trophy_contexts,0,sizeof(trophy_contexts));
+    is_tlou=1;
+    assert(trophy_context(&trophy_ctx,1,0,0)==0 && trophy_unlock(trophy_ctx,trophy_hd,1,&platinum)==0 && trophies_shown==2);
+    runtime_trophies_unlock_all();
+    assert(trophies_shown==3 && trophy_last_shown==0);
+    assert(trophy_unlock_state(trophy_ctx,trophy_hd,flags,&count)==0 && flags[0]==7 && count==3);
+    is_tlou=0;
+    trophy_file(0,trophy_path,sizeof(trophy_path)); remove(trophy_path);
     snprintf(trophy_path,sizeof(trophy_path),"%s/trophy",test_user); rmdir(trophy_path); rmdir(test_user);
 
     float ratio=0; assert(safe_area(&ratio)==0 && ratio==1.0f && safe_area(NULL)==SYSTEM_PARAMETER);

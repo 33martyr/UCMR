@@ -56,6 +56,8 @@ int gow3gpu_choice_poll(void);
  * popup is 0 (RecompLauncher shows its own toast). */
 void gow3gpu_trophy_list(const char *pack_path, int list, const uint32_t earned[4]);
 void gow3gpu_trophy_earned(int id, int popup);
+/* The trophy ids of the running game's list, as many as fit; returns their number. */
+int gow3gpu_trophy_ids(int *ids, int room);
 /* 1 while the in-game settings menu is open: the game's pad input is held neutral. */
 int gow3gpu_overlay_captures_input(void);
 /* Mouse movement since the last call (pixels) and held sources (bit 0 left, 1 middle, 2 right,
