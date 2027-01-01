@@ -511,9 +511,11 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
 
 void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst,
                                   const VideoCore::Buffer* buffer, u64 offset) {
-    const u32 num_mips = std::min(src->info.resources.levels, dst->info.resources.levels);
     const u32 num_layers = std::min(src->info.resources.layers, dst->info.resources.layers);
-    ASSERT(src->info.resources.layers == dst->info.resources.layers && num_mips == 1);
+    // Only what both images have: the first mip, the layers and the size they share.
+    const vk::Extent3D extent = {std::min(src->info.size.width, dst->info.size.width),
+                                 std::min(src->info.size.height, dst->info.size.height),
+                                 std::min(src->info.size.depth, dst->info.size.depth)};
 
     SetBackingSamples(dst, dst->info.num_samples, false);
     SetBackingSamples(src, src->info.num_samples);
@@ -529,7 +531,7 @@ void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst,
             .layerCount = num_layers,
         },
         .imageOffset = {0, 0, 0},
-        .imageExtent = {src->info.size.width, src->info.size.height, src->info.size.depth},
+        .imageExtent = extent,
     };
     const auto copy_size = BufferImageCopySize(buffer_copy, src->info.pixel_format);
 
@@ -630,14 +632,26 @@ void Runtime::CopyMip(VideoCore::Image* src, VideoCore::Image* dst, u32 mip, u32
 
 void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
     if (src->info.num_samples == 1 && dst->info.num_samples == 1) {
-        if (instance.IsMaintenance8Supported() ||
-            src->info.props.is_depth == dst->info.props.is_depth) {
+        // gow3 1 Jan 2027: a depth image with stencil and one without (D32SfloatS8 and D32Sfloat) cannot be
+        // copied directly: Vulkan wants the same format. NVIDIA writes past the end of the smaller one and
+        // the device is lost (The Last of Us, leaving the first room of the military city). Their depth
+        // bits are the same, so these go through a buffer.
+        const bool depth_format_change = src->info.props.is_depth && dst->info.props.is_depth &&
+                                         src->info.pixel_format != dst->info.pixel_format &&
+                                         src->info.num_bits == dst->info.num_bits;
+        if (!depth_format_change &&
+            (instance.IsMaintenance8Supported() ||
+             src->info.props.is_depth == dst->info.props.is_depth)) {
             CopyImage(src, dst);
         } else {
-            // Perform depth from/to color copy using the intermediate copy buffer.
+            // Perform the copy using an intermediate buffer.
             static constexpr size_t COPY_BUFFER_SIZE = 128_MB;
+            const size_t size = size_t{src->info.size.width} * src->info.size.height *
+                                src->info.size.depth * src->info.resources.layers *
+                                (src->info.num_bits / 8);
             const auto copy_ref =
-                staging_pool.Request(COPY_BUFFER_SIZE, VideoCore::MemoryType::DeviceLocal);
+                staging_pool.Request(std::max(COPY_BUFFER_SIZE, size),
+                                     VideoCore::MemoryType::DeviceLocal);
             CopyImageWithBuffer(src, dst, copy_ref.buffer, copy_ref.offset);
         }
     } else if (src->info.num_samples == 1 && dst->info.num_samples > 1 &&
