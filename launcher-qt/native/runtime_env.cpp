@@ -661,6 +661,9 @@ Env build_tlou(const Inputs &in, std::vector<std::string> &prints, std::string &
     const std::string multithreaded = orig(in, "UNCHARTED_MULTITHREADED_TLOU", "1");
     env.setdefault("GOW3_DRAW_PIPE", multithreaded);
     env.setdefault("GOW3_VK_RECORD_THREAD", multithreaded);
+    // The game measures its frames by reading the processor's clock itself, so it must be told that clock's real frequency.
+    // Without this it is told 1 GHz and runs too fast: 2.7 times on a 2.69 GHz clock.
+    env.setdefault("GOW3_NATIVE_TSC", "1");
     for (const auto &[name, value] : std::initializer_list<std::pair<const char *, const char *>>{
              {"GOW3_DMEM_REPORT_MB", "4608"},   // the direct memory the game is told it has
              {"GOW3_MIP_TARGETS", "1"},         // its bloom is drawn into mips 1 and 2 of one texture (without it: a pale haze)
