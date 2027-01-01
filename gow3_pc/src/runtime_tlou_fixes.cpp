@@ -122,6 +122,18 @@ const char *no_downloads(unsigned char *image, uint64_t size) {
     return !patches ? "patches not found" : !texts ? "texts not found" : nullptr;
 }
 
+/* Factions in version 1.11 opens only when the free map download is installed. The game's own way past that question
+ * (the one of Left Behind sold on its own) is always taken. Nothing tells the game that the maps are there: what it
+ * offers and tells other players stays true. Version 1.00 does not ask. */
+const char *no_map_download(unsigned char *image, uint64_t size) {
+    /* test byte [rax+1CCh],8; jne past it; mov edi,(the list of downloads) */
+    constexpr std::string_view kQuestion("\xF6\x80\xCC\x01\0\0\x08\x75\x56\xBF\x15\x19\x5E\x83", 14);
+    unsigned char *const found = find_only(image, image + size, kQuestion);
+    if (!found) return "not asked for";
+    found[7] = 0xEB;
+    return nullptr;
+}
+
 /* ---- crossplay: version 1.11 talks to version 1.11 on a PS3 ----
  * Both number their messages between players alike, except that the PS4 game has one more, at 57h: a group of up to 16
  * changes that a PS3 only knows one by one. Here the group goes out one by one and the messages after it are sent and
@@ -229,6 +241,8 @@ void runtime_tlou_install(unsigned char *image, uint64_t size) {
     if (!tlou::online_enabled()) return;
     why = no_downloads(image, size);
     std::printf("The Last of Us: no downloads from its old server: %s\n", why ? why : "on");
+    why = no_map_download(image, size);
+    std::printf("The Last of Us: Factions without the free map download: %s\n", why ? why : "on");
     why = speak_with_ps3(image, size);
     tlou::crossplay = !why;
     std::printf("The Last of Us: crossplay with PS3: %s\n", why ? why : "on");
