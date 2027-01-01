@@ -3855,7 +3855,7 @@ Value page_tlou_mp(const State &state) {
     if (mp_section(state) == "account") {
         Value rows = array();
         rows.items.push_back(label(p + "about", "In the game: MULTIPLAYER. A public match starts with six players or more, as on the console. "
-                                                "The map DLC is not needed: it only adds its maps (SETUP, step 4).",
+                                                "With update 1.11, Factions also asks for the free map DLC (SETUP, step 4).",
                                    MUTED, CARD, 10));
         Value about = section(p + "box:about", "Factions", std::move(rows));
         about.set("column", Value::text("wide"));
