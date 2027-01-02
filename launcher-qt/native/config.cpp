@@ -294,7 +294,7 @@ Value launcher_defaults() {
     d.set("job_sleep", Value::text("auto"));
     d.set("low_vram", Value::text("auto"));
     d.set("game_speed", Value::text("1"));
-    for (const char *cheat : {"invincible", "ammo", "noreload", "grenades", "onehit", "debug"})
+    for (const char *cheat : {"invincible", "ammo", "noreload", "grenades", "onehit", "debug", "everything"})
         d.set(std::string("cheat_") + cheat, Value::boolean(false));
     d.set("u3mp_voice", Value::text("open"));
     d.set("u3mp_voice_key", Value::text("T"));

@@ -238,6 +238,7 @@ const std::vector<std::pair<std::string, std::string>> GAME_SPEEDS = {
     {"1", "Normal"}, {"0.2", "0.2x"}, {"0.5", "0.5x"}, {"1.75", "1.75x"}};
 
 Value unlocks_section(const State &state);   // defined with ADVANCED's toggles
+Value tlou_unlocks_section(const State &state);
 std::string config_str(const State &state, const std::string &key, const std::string &fallback);
 bool is_tlou(const State &state) { return config_str(state, "game", "u1") == "tlou"; }
 std::string text_of(const Value &v);
@@ -250,7 +251,7 @@ Value packed_fill(Value item, const char *side, const char *fill);
 bool cheats_unlocked(const State &state) { return cheat_lock::key_valid(config_str(state, "cheat_key", "")); }
 
 // the password box: typing goes to the core's memory only (call cheat_password), Enter or Unlock checks it
-Value cheat_password_row() {
+Value cheat_password_row(bool last) {
     Value entry = Value::object();
     entry.set("t", Value::text("entry"));
     entry.set("id", Value::text("native:cheats:field:password"));
@@ -266,7 +267,8 @@ Value cheat_password_row() {
     well.items.push_back(std::move(entry));
     return row("native:cheats:row:password", "Cheat password",
                "Needed only for multiplayer: a game started with a switch here or a game speed on has no multiplayer "
-               "without it, only the campaign. Unlock all chapters and Unlock all rewards never need it.",
+               "without it, only the campaign. " +
+                   std::string(last ? "Unlock all chapters never needs it." : "Unlock all chapters and Unlock all rewards never need it."),
                box("native:cheats:well:password", "v", std::move(well)));
 }
 
@@ -314,10 +316,10 @@ Value page_cheats(const State &state) {
     Value page = array();
     if (!cheats_unlocked(state)) {
         items.items.push_back(separator());
-        items.items.push_back(cheat_password_row());
+        items.items.push_back(cheat_password_row(last));
     }
     page.items.push_back(section("native:cheats", "Developer switches", std::move(items)));
-    if (!last) page.items.push_back(unlocks_section(state));   // the right column
+    page.items.push_back(last ? tlou_unlocks_section(state) : unlocks_section(state));   // the right column
     return page;
 }
 
@@ -351,6 +353,10 @@ bool act_cheats(const State &state, const std::string &id, const std::string &ki
     const std::string prefix = "native:cheats:cheat_";
     if (kind != "toggle" || id.compare(0, prefix.size(), prefix) != 0) return false;
     const std::string key = id.substr(std::strlen("native:cheats:"));
+    if (key == "cheat_everything") {   // The Last of Us only
+        changes.config.set(key, Value::boolean(value.truthy()));
+        return true;
+    }
     for (auto &cheat : cheat_list())
         if (key == "cheat_" + cheat[0]) {
             changes.config.set(key, Value::boolean(value.truthy()));
@@ -1941,6 +1947,25 @@ Value toggle_row(const State &state, const std::string &key) {
 Value unlocks_section(const State &state) {
     std::vector<Value> unlocks;
     add_toggles(unlocks, state, UNLOCKS);
+    Value s = section("native:advanced:unlocks", "Unlocks", with_separators(std::move(unlocks)));
+    s.set("column", Value::text("right"));
+    return s;
+}
+
+// The Last of Us: the first switch is ADVANCED's as well. The second one gives the player things, so for multiplayer it
+// needs the cheat password like the developer switches (core.cpp locked_cheats_on).
+Value tlou_unlocks_section(const State &state) {
+    std::vector<Value> unlocks;
+    unlocks.push_back(row("native:advanced:row:unlock", "Unlock all chapters",
+                          "Makes every chapter available in Chapter Select at once, without touching your saves or "
+                          "progress.",
+                          toggle("native:advanced:unlock", config_bool(state, "unlock", false))));
+    unlocks.push_back(row("native:cheats:row:cheat_everything", "Unlock everything",
+                          "All guns, upgrades and collectibles. They stay in your saves, also after you switch this "
+                          "off: to keep your own progress as it is, choose another save profile first. Also gives you "
+                          "all recipes and opens all bonuses; in Factions, all items. Multiplayer with this on needs "
+                          "the cheat password.",
+                          toggle("native:cheats:cheat_everything", config_bool(state, "cheat_everything", false))));
     Value s = section("native:advanced:unlocks", "Unlocks", with_separators(std::move(unlocks)));
     s.set("column", Value::text("right"));
     return s;

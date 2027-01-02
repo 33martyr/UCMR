@@ -726,6 +726,7 @@ bool locked_cheats_on() {
         const Value *v = g.config.get(std::string("cheat_") + name);
         if (v && v->truthy()) return true;
     }
+    if (const Value *v = text(g.config, "game") == "tlou" ? g.config.get("cheat_everything") : nullptr; v && v->truthy()) return true;
     const std::string speed = text(g.config, "game_speed");
     return !speed.empty() && speed != "1";
 }
@@ -746,7 +747,7 @@ void write_voice_settings() {
             const Value *v = g.config.get(std::string(game) + key);
             text += std::string(game) + key + "=" + (v && v->kind == Value::String ? v->s : std::string(fallback)) + "\n";
         }
-    for (const char *key : {"no_camera_shake"}) {
+    for (const char *key : {"no_camera_shake", "unlock", "cheat_everything"}) {   // the last two: The Last of Us
         const Value *v = g.config.get(key);
         text += std::string(key) + "=" + (v && v->truthy() ? "1" : "0") + "\n";
     }
