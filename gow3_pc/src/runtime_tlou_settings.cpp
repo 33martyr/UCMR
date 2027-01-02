@@ -11,6 +11,7 @@
  *   L3 + touchpad click   Quick Menu  (Xbox pad: left stick click + Back;  keyboard: Left Shift + Tab) */
 #include "runtime_tlou_settings.h"
 #include "runtime.h"
+#include "runtime_tlou_unlocks.h"
 #include "pokes.h"
 #include "u3fix/u3fix_hook.h"
 
@@ -39,6 +40,7 @@ unsigned char **engine;   /* its first pointer: the settings; engine[state_index
 unsigned state_index;
 std::atomic<bool> listed;
 unsigned char debug_mode; /* held by the live switch "cheat_debug" */
+unsigned char everything; /* and by "cheat_everything": runtime_tlou_unlocks.cpp */
 std::atomic<unsigned char> combo;
 std::map<std::string, unsigned char *, std::less<>> rows;
 
@@ -156,7 +158,7 @@ const char *find_menu_parts(unsigned char *image, uint64_t size) {
     return nullptr;
 }
 
-using WeaponData = unsigned char *(ABI *)(uint32_t weapon);
+using tlou_unlocks::WeaponData;
 WeaponData weapon_data; /* looks up a weapon's data */
 
 /* The action that gives a weapon first loads what the weapon needs. One of those names is empty in the game sold in
@@ -317,6 +319,11 @@ void finish_pages() {
     }
 }
 
+Pointer opened_by(std::string_view row) {
+    const auto found = rows.find(row);
+    return found == rows.end() ? nullptr : field<Pointer>(found->second, kOpens);
+}
+
 ABI void menu_frame(unsigned char *manager) {
     if (!listed.load(std::memory_order_relaxed)) {
         const Pointer quick = field<Pointer>(manager, kQuickMenu), dev = field<Pointer>(manager, kDevMenu);
@@ -329,6 +336,8 @@ ABI void menu_frame(unsigned char *manager) {
             listed.store(true, std::memory_order_release);
         }
     }
+    static const Pointer weapons = opened_by("Quick/Give Player Weapon..."), net = opened_by("Dev/Net...");
+    if (weapon_data) tlou_unlocks::frame(everything, weapons, net, weapon_data);
     const unsigned char wanted = combo.exchange(0);
     if (wanted && dev_heap) name_weapons();
     unsigned char *const settings = engine[0], *const state = engine[state_index];
@@ -475,6 +484,7 @@ unsigned char *find_no_shake(unsigned char *image, uint64_t size) {
 
 uintptr_t row_value(const std::string &name) {
     if (name == "debug mode") return reinterpret_cast<uintptr_t>(&debug_mode);
+    if (name == "everything") return reinterpret_cast<uintptr_t>(&everything);
     if (name == "no camera shake") return reinterpret_cast<uintptr_t>(no_shake);
     if (!listed.load(std::memory_order_acquire)) return 0;
     /* values without a row, found from a row's value in the same render settings */
@@ -513,6 +523,8 @@ void runtime_tlou_settings_install(unsigned char *image, uint64_t size) {
     std::printf("The Last of Us: weapons and upgrades in the debug menus: %s\n", why ? why : "ready");
     why = repair_giving(image, size);
     std::printf("The Last of Us: giving weapons in the debug menus: %s\n", why ? why : "ready");
+    why = tlou_unlocks::find(image, size);
+    std::printf("The Last of Us: unlocking everything: %s\n", why ? why : "ready");
     unsigned width = 0, height = 0;
     const char *wanted = std::getenv("UNCHARTED_TLOU_SIZE");
     if (wanted && std::sscanf(wanted, "%ux%u", &width, &height) == 2 && !(width == 1920 && height == 1080)) {

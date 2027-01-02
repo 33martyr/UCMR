@@ -653,6 +653,9 @@ Env build_tlou(const Inputs &in, std::vector<std::string> &prints, std::string &
         add_switch(v, "cheat_invincible", {"@Quick/Invincible Player=1/0", "@Quick/  No Hit Reactions When Invincible=1/0"});
         add_switch(v, "cheat_ammo", {"@Quick/Infinite Ammo=1/0"});
         add_switch(v, "cheat_noreload", {"@Quick/No Reload=1/0"});
+        add_switch(v, "unlock", {"@Quick/Bonuses.../Give All Chapters=1/0"});
+        add_switch(v, "cheat_everything", {"@everything=1/0", "@Quick/Bonuses.../Give All Movies=1/0",
+                                           "@Quick/Bonuses.../Give All Menu Features=1/0"});
         add_speeds(v, "@Dev/Clock.../Master Clock Multiplier");
         env.set("GOW3_LIVE_POKE", v);
     }

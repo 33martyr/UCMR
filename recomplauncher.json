@@ -213,8 +213,8 @@
     },
     {
       "id": "unlock",
-      "label": "Unlock all chapters (Uncharted)",
-      "help": "Makes all chapters in Chapter Select and the Brutal difficulty available immediately in all three games, without touching your saves or progress. Requires update 1.02.",
+      "label": "Unlock all chapters",
+      "help": "Makes all chapters in Chapter Select available immediately, and in Uncharted the Brutal difficulty, without touching your saves or progress. Uncharted requires update 1.02.",
       "group": "Game",
       "defaults": { "unlock": "false" },
       "choices": [
